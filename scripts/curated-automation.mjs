@@ -340,7 +340,7 @@ async function plan() {
     } catch { /* the pending PR is outdated; publish replaces it */ }
     if (Date.now() - Date.parse(open[0].created_at) > STALE_PR_MS) alerts.push(`Catalog publication PR #${open[0].number} has not merged after three hours: ${open[0].html_url}`);
   }
-  if (hasReleases && payload.expiresAt && Date.parse(payload.expiresAt) - now.getTime() < 2 * 86_400_000) {
+  if (hasReleases && payload.expiresAt && Date.parse(payload.expiresAt) - now.getTime() < 3 * 86_400_000) {
     alerts.push(`The signed catalog on main expires at ${payload.expiresAt}; automatic renewal has not merged yet.`);
   }
 
