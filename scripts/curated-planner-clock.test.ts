@@ -66,3 +66,17 @@ it('selects an approved archive baseline after discovery advances beyond the pla
   expect(selected.id).not.toBe(latest.candidate.id);
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
+
+it.each([[60, 1], [72, 0]] as const)('reports the publication warning with %i hours remaining', (hours, expected) => {
+  const script = ts.createSourceFile('curated-automation.mjs',
+    readFileSync(new URL('./curated-automation.mjs', import.meta.url), 'utf8'),
+    ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const plan = script.statements.filter(ts.isFunctionDeclaration).find(fn => fn.name?.text === 'plan')!;
+  const warning = plan.body!.statements.filter(ts.isIfStatement)
+    .find(node => node.thenStatement.getText(script).includes('automatic renewal has not merged yet'))!;
+  const now = new Date('2026-12-04T00:00:00Z');
+  const expiresAt = new Date(now.getTime() + hours * 3_600_000).toISOString();
+  const alerts: string[] = [];
+  runInNewContext(warning.getText(script), { hasReleases: true, payload: { expiresAt }, now, alerts });
+  expect(alerts).toHaveLength(expected);
+});
