@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
+import { installerSecurityReason } from '@/lib/qa/installer-security-holds';
 import { isIntuneApprovalFailure } from '@/lib/intune-approval';
 import { T, Var } from "gt-next";
 import Link from 'next/link';
@@ -849,6 +850,9 @@ function UploadJobCard({
   const prefersReducedMotion = useReducedMotion();
 
   const securityBlocked = job.status === 'qa_failed' && job.qa_status?.category === 'installer_security_hold';
+  const recordedScanMessage = job.status === 'qa_failed' && !job.qa_status
+    && job.error_code === 'QA_FAILED_EXECUTION_PROFILE' && job.error_message === installerSecurityReason(1)
+    ? 'This job recorded one VirusTotal engine flag for the installer.' : undefined;
   const installerFindings = job.qa_status?.installerFindings;
   const canSkipSecurityHold =
     !job.security_hold_skip &&
@@ -860,7 +864,7 @@ function UploadJobCard({
       job.status === 'qa_failed');
   const progressStatusMessage = ['blocked_upstream', 'awaiting_qa'].includes(job.status)
     ? job.qa_status?.message || 'Validation status is temporarily unavailable. Next event: updated validation information.'
-    : job.status_message;
+    : (recordedScanMessage ?? job.status_message);
   const availabilityCode = job.status === 'qa_failed' && job.qa_status?.category === 'unavailable'
     && (job.qa_status.reasonCode === 'VERSION_UNAVAILABLE' || job.qa_status.reasonCode === 'PACKAGE_UNAVAILABLE' || job.qa_status.reasonCode === 'ARCHITECTURE_UNAVAILABLE')
     ? job.qa_status.reasonCode : null;
@@ -1269,7 +1273,7 @@ function UploadJobCard({
           {/* Error message */}
           {['failed', 'qa_failed'].includes(job.status) && (job.error_message || job.error_code || job.status_message) && (
             <ErrorDisplay
-              errorMessage={availabilityCode ? job.qa_status?.message : (job.error_message || job.status_message)}
+              errorMessage={availabilityCode ? job.qa_status?.message : (recordedScanMessage || job.error_message || job.status_message)}
               errorStage={job.error_stage}
               errorCategory={job.error_category}
               errorCode={availabilityCode || job.error_code}

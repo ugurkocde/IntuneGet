@@ -245,3 +245,15 @@ it('removes only a confirmed dismissed row even if the reconciliation refresh fa
  expect(document.body.textContent).toContain('New survivor');
  expect(document.body.textContent).toContain('Synthetic refresh failure');
 });
+
+it('shows the scanner verdict recorded by a failed job without promising another scan', async () => {
+  const reason = 'VirusTotal: 1 engine flagged, rechecking daily';
+  f.fetch.mockResolvedValue(Response.json({ jobs: [{
+    ...job(1), status: 'qa_failed', error_code: 'QA_FAILED_EXECUTION_PROFILE',
+    error_message: reason, status_message: reason, error_stage: 'validation',
+  }] }));
+  await render();
+  expect(document.body.textContent).toContain('This job recorded one VirusTotal engine flag for the installer.');
+  expect(document.body.textContent).not.toContain('rechecking daily');
+  expect(document.body.textContent).not.toContain('before the installation test ran');
+});
