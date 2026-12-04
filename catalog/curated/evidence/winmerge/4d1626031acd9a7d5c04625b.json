@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "websiteCommit": "26df416054b933b05069beb98c4b257dd1420a5d",
+    "runAttempt": "1",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+    "runId": "46615377022",
+    "workflowCommit": "9e9ff271d5aebdd50612005a9c280462262eda68",
+    "repository": "ugurkocde/IntuneGet-Workflows"
+  },
+  "candidate": {
+    "appId": "winmerge",
+    "version": "2.16.60.2",
+    "installerUrl": "https://github.com/WinMerge/winmerge/releases/download/v2.16.60.2/WinMerge-2.16.60.2-x64-Setup.exe",
+    "vendorSha256": "7b31e9fe35c8be9537237ba30a6b67941855ff0a47721432cc7dde1743f20b34",
+    "releaseNotesUrl": "https://github.com/WinMerge/winmerge/releases/tag/v2.16.60.2",
+    "discoveredAt": "2026-11-27T14:15:50.722Z",
+    "id": "4d1626031acd9a7d5c04625b"
+  },
+  "previous": {
+    "appId": "winmerge",
+    "version": "2.16.60",
+    "installerUrl": "https://github.com/WinMerge/winmerge/releases/download/v2.16.60/WinMerge-2.16.60-x64-Setup.exe",
+    "vendorSha256": "ed01097f60b63b3e7d58b3036064c40f05504a47c23c231a1081142295815f7f",
+    "releaseNotesUrl": "https://github.com/WinMerge/winmerge/releases/tag/v2.16.60",
+    "discoveredAt": "2026-10-27T13:28:27.168Z",
+    "id": "5381610c4baa023ff1d866ac"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "4d1626031acd9a7d5c04625b",
+      "installerSha256": "7b31e9fe35c8be9537237ba30a6b67941855ff0a47721432cc7dde1743f20b34",
+      "sourceUrl": "https://github.com/WinMerge/winmerge/releases/download/v2.16.60.2/WinMerge-2.16.60.2-x64-Setup.exe",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "status": "valid",
+        "publisher": "Takashi Sawanaka"
+      },
+      "security": {
+        "signatureVersion": "1.463.553.0",
+        "engineVersion": "1.1.26100.4",
+        "status": "clean",
+        "scanner": "defender",
+        "scannedAt": "2026-12-01T09:29:33.5218853Z",
+        "malicious": 0,
+        "installerSha256": "7b31e9fe35c8be9537237ba30a6b67941855ff0a47721432cc7dde1743f20b34",
+        "suspicious": 0
+      }
+    },
+    "previous": {
+      "candidateId": "5381610c4baa023ff1d866ac",
+      "installerSha256": "ed01097f60b63b3e7d58b3036064c40f05504a47c23c231a1081142295815f7f",
+      "sourceUrl": "https://github.com/WinMerge/winmerge/releases/download/v2.16.60/WinMerge-2.16.60-x64-Setup.exe",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "status": "valid",
+        "publisher": "Takashi Sawanaka"
+      },
+      "security": {
+        "signatureVersion": "1.463.553.0",
+        "engineVersion": "1.1.26100.4",
+        "status": "clean",
+        "scanner": "defender",
+        "scannedAt": "2026-12-01T09:29:36.9076811Z",
+        "malicious": 0,
+        "installerSha256": "ed01097f60b63b3e7d58b3036064c40f05504a47c23c231a1081142295815f7f",
+        "suspicious": 0
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "4d1626031acd9a7d5c04625b",
+    "packageId": "IntuneGet.Curated.WinMerge",
+    "installerUrl": "https://github.com/WinMerge/winmerge/releases/download/v2.16.60.2/WinMerge-2.16.60.2-x64-Setup.exe",
+    "installerSha256": "7b31e9fe35c8be9537237ba30a6b67941855ff0a47721432cc7dde1743f20b34",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.WinMerge",
+      "displayName": "WinMerge",
+      "publisher": "WinMerge",
+      "version": "2.16.60.2",
+      "architecture": "x64",
+      "installerSha256": "7b31e9fe35c8be9537237ba30a6b67941855ff0a47721432cc7dde1743f20b34",
+      "installerType": "inno",
+      "installScope": "machine",
+      "silentSwitches": "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-",
+      "uninstallCommand": "REGISTRY_UNINSTALL_KEY:WinMerge_is1:WinMerge",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_WinMerge\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"2.16.60.2\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_WinMerge\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"2.16.60.2\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "858EB8FA2D1B16D151BC5A96F8C8B119EE79DBF5036BD017CC29B98B99205D96",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.WinMerge\",\"publisher\":\"IntuneGet QA\",\"version\":\"2.16.60.2\",\"wingetId\":\"IntuneGet.Curated.WinMerge\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"2.16.60.2\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_WinMerge\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"87DBAD78DC8BD6A17FC23EF0AF8FCA5B29C5665A374684DF66E39C312E0853EE\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"7B31E9FE35C8BE9537237BA30A6B67941855FF0A47721432CC7DDE1743F20B34\",\"silentArgs\":\"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-\",\"sourceType\":\"inno\",\"uninstallCommand\":\"REGISTRY_UNINSTALL_KEY:WinMerge_is1:WinMerge\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"2.16.60.2\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_WinMerge\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"F30CFC9FAC6914B1F5E1D5DF0C40AA2258C766241ABAA6FDFA5F2F23D7B3E3E3\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "f30cfc9fac6914b1f5e1d5df0c40aa2258c766241abaa6fdfa5f2f23d7b3e3e3",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "installerVersion": "2.16.60.2",
+    "installerSha256": "7b31e9fe35c8be9537237ba30a6b67941855ff0a47721432cc7dde1743f20b34",
+    "previousInstallerSha256": "ed01097f60b63b3e7d58b3036064c40f05504a47c23c231a1081142295815f7f",
+    "upgradeFromVersion": "2.16.60",
+    "testedAt": "2026-12-01T09:31:33.8012744Z",
+    "executionProfileSha256": "858EB8FA2D1B16D151BC5A96F8C8B119EE79DBF5036BD017CC29B98B99205D96",
+    "executionContext": "LocalSystem",
+    "testLevel": "psadt-package",
+    "phases": {
+      "install": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "finalUninstallExitCode": 0,
+        "cleanUninstallExitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "architecture": "x64",
+    "candidateId": "4d1626031acd9a7d5c04625b",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14"
+  },
+  "verifiedAt": "2026-12-01T09:31:40.0262831Z",
+  "authenticatedArtifact": {
+    "id": 15470633024,
+    "sha256": "ab336a48f1d0e824cdeab6d9e919196a2779a5318c7cefcf270c1d0f645ee861"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-04T04:42:09.246Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}
