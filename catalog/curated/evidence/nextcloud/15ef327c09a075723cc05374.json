@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "websiteCommit": "26df416054b933b05069beb98c4b257dd1420a5d",
+    "workflowCommit": "15fc0745a2f8469f7674770bfbf5c886c44c1497",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+    "runId": "46658864754",
+    "runAttempt": "1",
+    "repository": "ugurkocde/IntuneGet-Workflows"
+  },
+  "candidate": {
+    "appId": "nextcloud",
+    "version": "35.0.5",
+    "installerUrl": "https://github.com/nextcloud-releases/desktop/releases/download/v35.0.5/Nextcloud-35.0.5-x64.msi",
+    "vendorSha256": "e9e5d62e902ac5f713d919c4f7d2615de6e38b9c763603427e11e5a524242879",
+    "releaseNotesUrl": "https://github.com/nextcloud-releases/desktop/releases/tag/v35.0.5",
+    "discoveredAt": "2026-11-30T17:14:42.321Z",
+    "id": "15ef327c09a075723cc05374"
+  },
+  "previous": {
+    "appId": "nextcloud",
+    "version": "35.0.3",
+    "installerUrl": "https://github.com/nextcloud-releases/desktop/releases/download/v35.0.3/Nextcloud-35.0.3-x64.msi",
+    "vendorSha256": "09dbaecd4585078f33cbcd62482fc244d2146a92aeef2f3324a68478b12685d2",
+    "releaseNotesUrl": "https://github.com/nextcloud-releases/desktop/releases/tag/v35.0.3",
+    "discoveredAt": "2026-11-05T09:17:26.912Z",
+    "id": "cab6ddaacf8de8471ac42a60"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "15ef327c09a075723cc05374",
+      "installerSha256": "e9e5d62e902ac5f713d919c4f7d2615de6e38b9c763603427e11e5a524242879",
+      "sourceUrl": "https://github.com/nextcloud-releases/desktop/releases/download/v35.0.5/Nextcloud-35.0.5-x64.msi",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "status": "valid",
+        "publisher": "Nextcloud GmbH"
+      },
+      "security": {
+        "scanner": "defender",
+        "scannedAt": "2026-12-01T13:51:35.871542Z",
+        "signatureVersion": "1.463.556.0",
+        "malicious": 0,
+        "suspicious": 0,
+        "engineVersion": "1.1.26100.4",
+        "status": "clean",
+        "installerSha256": "e9e5d62e902ac5f713d919c4f7d2615de6e38b9c763603427e11e5a524242879"
+      }
+    },
+    "previous": {
+      "candidateId": "cab6ddaacf8de8471ac42a60",
+      "installerSha256": "09dbaecd4585078f33cbcd62482fc244d2146a92aeef2f3324a68478b12685d2",
+      "sourceUrl": "https://github.com/nextcloud-releases/desktop/releases/download/v35.0.3/Nextcloud-35.0.3-x64.msi",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "status": "valid",
+        "publisher": "Nextcloud GmbH"
+      },
+      "security": {
+        "scanner": "defender",
+        "scannedAt": "2026-12-01T13:51:54.0964393Z",
+        "signatureVersion": "1.463.556.0",
+        "malicious": 0,
+        "suspicious": 0,
+        "engineVersion": "1.1.26100.4",
+        "status": "clean",
+        "installerSha256": "09dbaecd4585078f33cbcd62482fc244d2146a92aeef2f3324a68478b12685d2"
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "15ef327c09a075723cc05374",
+    "packageId": "IntuneGet.Curated.Nextcloud",
+    "installerUrl": "https://github.com/nextcloud-releases/desktop/releases/download/v35.0.5/Nextcloud-35.0.5-x64.msi",
+    "installerSha256": "e9e5d62e902ac5f713d919c4f7d2615de6e38b9c763603427e11e5a524242879",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.Nextcloud",
+      "displayName": "Nextcloud Desktop",
+      "publisher": "Nextcloud GmbH",
+      "version": "35.0.5",
+      "architecture": "x64",
+      "installerSha256": "e9e5d62e902ac5f713d919c4f7d2615de6e38b9c763603427e11e5a524242879",
+      "installerType": "msi",
+      "installScope": "machine",
+      "silentSwitches": "/qn /norestart REBOOT=ReallySuppress ALLUSERS=1",
+      "uninstallCommand": "REGISTRY_UNINSTALL:Nextcloud Desktop",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Nextcloud\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"35.0.5\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Nextcloud\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"35.0.5\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "1967AD03C100F80E157B92726E8E059A99E86A24392FBADC0447FF50C3D75C3E",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.Nextcloud\",\"publisher\":\"IntuneGet QA\",\"version\":\"35.0.5\",\"wingetId\":\"IntuneGet.Curated.Nextcloud\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"35.0.5\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Nextcloud\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"7DC7704867DA89710E353E01D3B53839FE6C505AB64D29413E7C307796FEB3D5\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"E9E5D62E902AC5F713D919C4F7D2615DE6E38B9C763603427E11E5A524242879\",\"silentArgs\":\"/qn /norestart REBOOT=ReallySuppress ALLUSERS=1\",\"sourceType\":\"msi\",\"uninstallCommand\":\"REGISTRY_UNINSTALL:Nextcloud Desktop\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"35.0.5\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Nextcloud\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"61BFBAE509FD54CCF534A7242C1523850F0BB1A998FA6F16FD7C40BCF3266A92\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "61bfbae509fd54ccf534a7242c1523850f0bb1a998fa6f16fd7c40bcf3266a92",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "candidateId": "15ef327c09a075723cc05374",
+    "installerVersion": "35.0.5",
+    "testedAt": "2026-12-01T13:54:35.51595Z",
+    "testLevel": "psadt-package",
+    "executionContext": "LocalSystem",
+    "phases": {
+      "install": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "passed": true,
+        "finalUninstallExitCode": 0,
+        "cleanUninstallExitCode": 0
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "previousInstallerSha256": "09dbaecd4585078f33cbcd62482fc244d2146a92aeef2f3324a68478b12685d2",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "executionProfileSha256": "1967AD03C100F80E157B92726E8E059A99E86A24392FBADC0447FF50C3D75C3E",
+    "architecture": "x64",
+    "installerSha256": "e9e5d62e902ac5f713d919c4f7d2615de6e38b9c763603427e11e5a524242879",
+    "upgradeFromVersion": "35.0.3"
+  },
+  "verifiedAt": "2026-12-01T13:54:44.2458108Z",
+  "authenticatedArtifact": {
+    "id": 15495500315,
+    "sha256": "9747d7f771c2c4b6e213ab5fac8ce2c9cf9c9359ea5f41adcb939ed81c503681"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-04T04:42:09.246Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}
