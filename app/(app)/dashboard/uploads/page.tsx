@@ -772,6 +772,10 @@ function UploadJobCard({
   const prefersReducedMotion = useReducedMotion();
 
   const securityBlocked = job.status === 'qa_failed' && job.qa_status?.category === 'installer_security_hold';
+  const installerFindings = job.qa_status?.installerFindings;
+  const progressStatusMessage = ['blocked_upstream', 'awaiting_qa'].includes(job.status)
+    ? job.qa_status?.message || 'Validation status is temporarily unavailable. Next event: updated validation information.'
+    : job.status_message;
   const availabilityCode = job.status === 'qa_failed' && job.qa_status?.category === 'unavailable'
     && (job.qa_status.reasonCode === 'VERSION_UNAVAILABLE' || job.qa_status.reasonCode === 'PACKAGE_UNAVAILABLE' || job.qa_status.reasonCode === 'ARCHITECTURE_UNAVAILABLE')
     ? job.qa_status.reasonCode : null;
@@ -898,7 +902,8 @@ function UploadJobCard({
         <div
           className={cn(
             'w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0 shadow-sm relative',
-            config.bg
+            config.bg,
+            installerFindings && 'hidden sm:flex'
           )}
         >
           <StatusIcon className={cn('w-6 h-6', config.color)} />
@@ -919,7 +924,7 @@ function UploadJobCard({
 
         {/* Content */}
         <div className="flex-1 min-w-0">
-          <div className="flex items-start justify-between gap-4">
+          <div className={cn('flex items-start justify-between gap-4', installerFindings && 'flex-col sm:flex-row')}>
             <div>
               <h3 className="text-text-primary text-[15px] font-semibold">{job.display_name}</h3>
               <p className="text-text-secondary text-sm mt-0.5">
@@ -964,7 +969,7 @@ function UploadJobCard({
                 </div>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className={cn('flex items-center gap-2', installerFindings && 'flex-wrap')}>
               {canRemove && (
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
@@ -1047,25 +1052,70 @@ function UploadJobCard({
 
           {/* Progress Stepper for active and failed jobs */}
           {(isActive || job.status === 'failed' || job.status === 'qa_failed') && (
-            <ProgressStepper
-              progress={job.progress_percent}
-              status={job.status}
-              statusMessage={['blocked_upstream', 'awaiting_qa'].includes(job.status)
-                ? job.qa_status?.message || 'Validation status is temporarily unavailable. Next event: updated validation information.'
-                : job.status_message}
-              startTime={['blocked_upstream', 'awaiting_qa'].includes(job.status)
-                ? job.qa_requested_at || job.created_at
-                : job.packaging_started_at || job.qa_requested_at || job.created_at}
-              endTime={['failed', 'qa_failed'].includes(job.status) ? job.completed_at : null}
-              errorStage={job.error_stage}
-              qaRequired={Boolean(
-                job.qa_requested_at ||
-                job.qa_completed_at ||
-                job.qa_candidate_id ||
-                ['blocked_upstream', 'awaiting_qa', 'qa_failed'].includes(job.status)
-              )}
-              qaHref={job.qa_candidate_id ? '/qa' : undefined}
-            />
+            <div className={installerFindings ? 'hidden sm:block' : 'contents'}>
+              <ProgressStepper
+                progress={job.progress_percent}
+                status={job.status}
+                statusMessage={progressStatusMessage}
+                startTime={['blocked_upstream', 'awaiting_qa'].includes(job.status)
+                  ? job.qa_requested_at || job.created_at
+                  : job.packaging_started_at || job.qa_requested_at || job.created_at}
+                endTime={['failed', 'qa_failed'].includes(job.status) ? job.completed_at : null}
+                errorStage={job.error_stage}
+                qaRequired={Boolean(
+                  job.qa_requested_at ||
+                  job.qa_completed_at ||
+                  job.qa_candidate_id ||
+                  ['blocked_upstream', 'awaiting_qa', 'qa_failed'].includes(job.status)
+                )}
+                qaHref={job.qa_candidate_id ? '/qa' : undefined}
+              />
+            </div>
+          )}
+          {installerFindings && (
+            <>
+              <div className="mt-3 space-y-1 text-sm sm:hidden">
+                <p aria-live="polite">{job.qa_status?.message}</p>
+                {job.qa_candidate_id && (
+                  <Link href="/qa" className="inline-flex min-h-8 items-center gap-1 text-xs font-medium text-text-primary underline underline-offset-2">
+                    <T>View installation test</T><ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </Link>
+                )}
+              </div>
+              <section aria-label="VirusTotal findings" className="mt-3 rounded-lg border border-overlay/10 bg-overlay/5 p-3 text-sm">
+                <h4 className="font-medium text-text-primary"><T>VirusTotal findings</T></h4>
+                <dl className="mt-2 grid grid-cols-3 gap-2">
+                  <div>
+                    <dt className="text-xs text-text-muted"><T>Malicious</T></dt>
+                    <dd className="font-semibold tabular-nums text-text-primary">{installerFindings.malicious ?? <T>Unavailable</T>}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-text-muted"><T>Suspicious</T></dt>
+                    <dd className="font-semibold tabular-nums text-text-primary">{installerFindings.suspicious ?? <T>Unavailable</T>}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-text-muted"><T>Total engines</T></dt>
+                    <dd className="font-semibold tabular-nums text-text-primary">{installerFindings.totalEngines ?? <T>Unavailable</T>}</dd>
+                  </div>
+                </dl>
+                <div className="mt-1 flex flex-wrap items-center gap-x-4 text-xs">
+                  <span className="text-text-muted">
+                    {installerFindings.analyzedAt ? (
+                      <>
+                        <T>Analyzed on</T>{' '}
+                        <time dateTime={installerFindings.analyzedAt} translate="no">
+                          {new Date(installerFindings.analyzedAt).toLocaleDateString(undefined, { timeZone: 'UTC' })}
+                        </time>
+                      </>
+                    ) : <T>Analysis date unavailable</T>}
+                  </span>
+                  <a className="inline-flex min-h-8 items-center gap-1 font-medium text-text-primary underline underline-offset-2"
+                    href={installerFindings.reportUrl} target="_blank" rel="noopener noreferrer">
+                    <T>View VirusTotal report</T><ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                </div>
+              </section>
+            </>
           )}
           {['blocked_upstream', 'awaiting_qa'].includes(job.status) && job.qa_status?.nextEventAt && Number.isFinite(Date.parse(job.qa_status.nextEventAt)) && (
             <p className="mt-2 text-xs text-text-muted">

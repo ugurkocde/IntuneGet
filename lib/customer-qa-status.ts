@@ -1,7 +1,7 @@
 import { knownUnavailableDisposition, unsupportedDependencyIdentifier } from '@/lib/unsupported-dependency';
 import { COMPATIBILITY_BATCH_LIMIT, PACKAGE_VERSION_UNAVAILABLE_MESSAGE, packageCompatibilityKey } from '@/lib/package-eligibility';
 import type { PackagingJob } from '@/lib/db/types';
-import type { CustomerQaStatus } from '@/types/customer-qa';
+import type { CustomerInstallerFindings, CustomerQaStatus } from '@/types/customer-qa';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { loadInstallerSecurityHolds, installerSecurityReason } from '@/lib/qa/installer-security-holds';
 import { qaSourceKey, qaSourceRetryAtMany } from '@/lib/qa/source-backoff';
@@ -10,7 +10,8 @@ import { describeQaGateError, QaGateNotPassedError } from '@/lib/qa/gate';
 import { customerUpstreamStatus } from '@/lib/customer-upstream-status';
 
 type Candidate = Pick<Database['public']['Tables']['qa_candidates']['Row'], 'id' | 'winget_id' | 'version' | 'architecture' | 'installer_url' | 'installer_sha256' | 'package_profile_sha256' | 'status' | 'phase' | 'next_retry_at'>;
-type Result = Pick<Database['public']['Tables']['qa_package_results']['Row'], 'package_profile_sha256' | 'winget_id' | 'tested_version' | 'architecture' | 'installer_sha256' | 'virustotal_status' | 'virustotal_malicious' | 'virustotal_suspicious' | 'outcome'>;
+type Result = Pick<Database['public']['Tables']['qa_package_results']['Row'], 'package_profile_sha256' | 'winget_id' | 'tested_version' | 'architecture' | 'installer_sha256' | 'virustotal_status' | 'virustotal_malicious' | 'virustotal_suspicious' | 'virustotal_total_engines' | 'virustotal_scanned_at_utc' | 'outcome'>;
+type Reputation = Pick<Database['public']['Tables']['catalog_file_reputation']['Row'], 'sha256' | 'status' | 'malicious' | 'suspicious' | 'total_engines' | 'analyzed_at'>;
 const unavailable: CustomerQaStatus = { category: 'unavailable', message: 'Validation status is temporarily unavailable. Next event: updated validation information.', nextEventAt: null };
 const reputationUnknown: CustomerQaStatus = { category: 'reputation_unknown', message: 'Installer reputation is not yet verified. Next event: a verified security verdict.', nextEventAt: null };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -18,6 +19,40 @@ const digest = /^[a-f0-9]{64}$/i;
 const time = (value: string | null | undefined) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
 const same = (a: string | null, b: string | null) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
 const tupleMatches = (job: PackagingJob, row: Candidate) => same(job.winget_id, row.winget_id) && job.version === row.version && same(job.architecture, row.architecture) && same(job.installer_sha256, row.installer_sha256);
+const terminalSecurityRefusal = (job: PackagingJob) => job.status === 'failed' && job.error_code === 'QA_SECURITY_FLAGGED_CURRENT_VERSION';
+const flaggedStatus: CustomerQaStatus = { category: 'installer_security_hold', message: 'VirusTotal flagged this installer. Deployment is blocked.', nextEventAt: null };
+const count = (value: number | null | undefined) => typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
+
+function installerFindings(hash: string, { heldMalicious, cached, result, recordedDetection }: {
+  heldMalicious?: number;
+  cached?: Reputation;
+  result?: Result;
+  recordedDetection?: boolean;
+}): CustomerInstallerFindings | undefined {
+  if (!digest.test(hash) || hash === '0'.repeat(64)) return undefined;
+  const cachedScan = cached?.status === 'found' && {
+    malicious: count(cached.malicious), suspicious: count(cached.suspicious),
+    totalEngines: count(cached.total_engines), analyzedAt: time(cached.analyzed_at),
+  };
+  const qaScan = result && {
+    malicious: count(result.virustotal_malicious), suspicious: count(result.virustotal_suspicious),
+    totalEngines: count(result.virustotal_total_engines), analyzedAt: time(result.virustotal_scanned_at_utc),
+  };
+  // Keep the figures from a single scan. A hold can outlive a different scan
+  // or be recorded from a workflow refusal that provides only the count.
+  const scan = [cachedScan || undefined, qaScan]
+    .filter(scan => scan && (
+      heldMalicious === undefined ? (scan.malicious ?? 0) > 0 || (scan.suspicious ?? 0) > 0
+        : scan.malicious === heldMalicious && (heldMalicious > 0 || (scan.suspicious ?? 0) > 0)
+    ))
+    .sort((a, b) => (b?.analyzedAt ?? '').localeCompare(a?.analyzedAt ?? ''))[0];
+  const malicious = heldMalicious && heldMalicious > 0 ? heldMalicious : null;
+  if (!scan && malicious === null && !recordedDetection) return undefined;
+  return {
+    ...(scan || { malicious, suspicious: null, totalEngines: null, analyzedAt: null }),
+    reportUrl: `https://www.virustotal.com/gui/file/${hash}`,
+  };
+}
 
 /** Recognize a recorded gate disposition without rendering arbitrary stored text. */
 function storedReputationHold(job: PackagingJob): CustomerQaStatus {
@@ -51,59 +86,87 @@ async function enrichExistingCustomerQaStatus<T extends PackagingJob>(jobs: T[])
     return availability ? { ...job, qa_status: availability } : job;
   });
   const waiting = jobs.filter(job => job.status === 'awaiting_qa');
+  const flagged = jobs.filter(terminalSecurityRefusal);
   const eligibleFailed = jobs.filter(job => job.status === 'qa_failed' && job.error_code === 'QA_FAILED_EXECUTION_PROFILE'
     && [installerSecurityReason(0), installerSecurityReason(1)].includes(job.error_message || ''));
-  if (!waiting.length && !eligibleFailed.length) return jobs;
-  const fallback = () => jobs.map(job => job.status === 'awaiting_qa' ? { ...job, qa_status: storedReputationHold(job) } : job);
-  const ids = [...new Set([...waiting, ...eligibleFailed].map(job => job.qa_candidate_id).filter((id): id is string => typeof id === 'string' && uuid.test(id)))];
-  if (!isSupabaseServerConfigured() || !ids.length || ids.length > 50) return fallback();
+  if (!waiting.length && !eligibleFailed.length && !flagged.length) return jobs;
+  const fallback = () => jobs.map(job => {
+    if (terminalSecurityRefusal(job)) {
+      const findings = installerFindings(job.installer_sha256?.toLowerCase() ?? '', { recordedDetection: true });
+      return { ...job, qa_status: findings ? { ...flaggedStatus, installerFindings: findings } : flaggedStatus };
+    }
+    return job.status === 'awaiting_qa' ? { ...job, qa_status: storedReputationHold(job) } : job;
+  });
+  const ids = [...new Set([...waiting, ...eligibleFailed, ...flagged].map(job => job.qa_candidate_id).filter((id): id is string => typeof id === 'string' && uuid.test(id)))];
+  const evidenceJobs = [...waiting, ...eligibleFailed, ...flagged].filter(job =>
+    digest.test(job.installer_sha256 ?? '') &&
+    (terminalSecurityRefusal(job) || job.qa_candidate_id === null || uuid.test(job.qa_candidate_id ?? '')));
+  const hashes = [...new Set(evidenceJobs.map(job => job.installer_sha256!.toLowerCase()))];
+  if (!isSupabaseServerConfigured() || (!ids.length && !hashes.length) || ids.length > 50 || hashes.length > 50) return fallback();
   try {
     const client = createServerClient();
-    const candidates = await client.from('qa_candidates')
-      .select('id,winget_id,version,architecture,installer_url,installer_sha256,package_profile_sha256,status,phase,next_retry_at')
-      .in('id', ids).limit(ids.length + 1);
-    if (candidates.error || (candidates.data?.length ?? 0) > ids.length) return fallback();
-    const rows = (candidates.data || []).filter(row => ids.includes(row.id) && digest.test(row.installer_sha256));
-    const profiles = [...new Set(rows.map(row => row.package_profile_sha256).filter((p): p is string => typeof p === 'string' && digest.test(p)))];
-    const hashes = [...new Set(rows.map(row => row.installer_sha256.toLowerCase()))];
-    const [holds, retries, results, reputation] = await Promise.all([
-      loadInstallerSecurityHolds(client, rows.map(row => row.installer_sha256)),
-      qaSourceRetryAtMany(client, rows.map(qaSourceKey)),
-      profiles.length ? client.from('qa_package_results')
-        .select('package_profile_sha256,winget_id,tested_version,architecture,installer_sha256,virustotal_status,virustotal_malicious,virustotal_suspicious,outcome')
-        .in('package_profile_sha256', profiles).limit(profiles.length + 1) : Promise.resolve({ data: [], error: null }),
-      hashes.length ? client.from('catalog_file_reputation').select('sha256,status,malicious,suspicious')
-        .in('sha256', hashes).limit(hashes.length + 1) : Promise.resolve({ data: [], error: null }),
+    // Hash evidence applies even when demand never linked a QA candidate.
+    // An unavailable candidate, cache, or retry lookup cannot hide a known hold.
+    const [candidates, holds, reputation] = await Promise.all([
+      (async () => {
+        if (!ids.length) return [];
+        const { data, error } = await client.from('qa_candidates')
+          .select('id,winget_id,version,architecture,installer_url,installer_sha256,package_profile_sha256,status,phase,next_retry_at')
+          .in('id', ids).limit(ids.length + 1);
+        return error || (data?.length ?? 0) > ids.length ? null : (data ?? []);
+      })().catch(() => null),
+      loadInstallerSecurityHolds(client, hashes).catch(() => null),
+      (async () => {
+        if (!hashes.length) return [];
+        const { data, error } = await client.from('catalog_file_reputation').select('sha256,status,malicious,suspicious,total_engines,analyzed_at')
+          .in('sha256', hashes).limit(hashes.length + 1);
+        return error || (data?.length ?? 0) > hashes.length ? null : (data ?? []);
+      })().catch(() => null),
     ]);
-    if (results.error || (results.data?.length ?? 0) > profiles.length || reputation.error || (reputation.data?.length ?? 0) > hashes.length) return fallback();
+    const rows = (candidates ?? []).filter(row => ids.includes(row.id) && digest.test(row.installer_sha256));
+    const profiles = [...new Set([...rows.map(row => row.package_profile_sha256), ...evidenceJobs.map(job => job.execution_profile_sha256)]
+      .filter((p): p is string => typeof p === 'string' && digest.test(p)))];
+    const [retries, results] = await Promise.all([
+      qaSourceRetryAtMany(client, rows.map(qaSourceKey)).catch(() => null),
+      (async () => {
+        if (!profiles.length) return [];
+        const { data, error } = await client.from('qa_package_results')
+          .select('package_profile_sha256,winget_id,tested_version,architecture,installer_sha256,virustotal_status,virustotal_malicious,virustotal_suspicious,virustotal_total_engines,virustotal_scanned_at_utc,outcome')
+          .in('package_profile_sha256', profiles).limit(profiles.length + 1);
+        return error || (data?.length ?? 0) > profiles.length ? null : (data ?? []);
+      })().catch(() => null),
+    ]);
+    const resultMatches = (job: PackagingJob, result: Result, profile: string | null | undefined) =>
+      same(result.package_profile_sha256, profile ?? null) && same(result.winget_id, job.winget_id)
+      && result.tested_version === job.version && same(result.architecture, job.architecture)
+      && same(result.installer_sha256, job.installer_sha256);
     return jobs.map(job => {
+      const candidate = rows.find(row => row.id === job.qa_candidate_id && tupleMatches(job, row));
+      const hash = evidenceJobs.includes(job) ? job.installer_sha256!.toLowerCase() : '';
+      const hold = holds?.get(hash);
+      const cached = reputation?.find(row => same(row.sha256, hash));
+      const result = results?.find(row => resultMatches(job, row, candidate?.package_profile_sha256 ?? job.execution_profile_sha256));
+      const recordedDetection = terminalSecurityRefusal(job);
+      const findings = installerFindings(hash, { heldMalicious: hold?.malicious, cached, result, recordedDetection });
+      const evidence = findings ? { installerFindings: findings } : {};
       if (job.status === 'qa_failed') {
         if (!eligibleFailed.some(row => row.id === job.id)) return job;
-        const candidate = rows.find(row => row.id === job.qa_candidate_id);
-        if (!candidate || !tupleMatches(job, candidate) || candidate.status !== 'error' || candidate.phase !== 'scanning_installer'
+        if (!candidate || candidate.status !== 'error' || candidate.phase !== 'scanning_installer'
           || !digest.test(job.execution_profile_sha256 || '') || !digest.test(candidate.package_profile_sha256 || '')
           || !same(job.execution_profile_sha256, candidate.package_profile_sha256)) return job;
-        const hold = holds.get(candidate.installer_sha256.toLowerCase());
-        if (!hold || ![installerSecurityReason(0), installerSecurityReason(1)].includes(hold.reason)) return job;
-        const failedResult = (results.data as Result[]).some(row => row.outcome === 'Failed'
-          && same(row.package_profile_sha256, candidate.package_profile_sha256) && same(row.winget_id, candidate.winget_id)
-          && row.tested_version === candidate.version && same(row.architecture, candidate.architecture)
-          && same(row.installer_sha256, candidate.installer_sha256));
-        if (failedResult) return job;
+        if (!hold || !results || ![installerSecurityReason(0), installerSecurityReason(1)].includes(hold.reason)) return job;
+        if (results.some(row => row.outcome === 'Failed' && resultMatches(job, row, candidate.package_profile_sha256))) return job;
         return { ...job, qa_status: { category: 'installer_security_hold' as const,
-          message: 'A security check stopped this deployment before the installation test ran.', nextEventAt: null } };
+          message: 'A security check stopped this deployment before the installation test ran.', nextEventAt: null, ...evidence } };
       }
+      if (recordedDetection) return { ...job, qa_status: { ...flaggedStatus, ...evidence } };
       if (job.status !== 'awaiting_qa') return job;
-      const candidate = rows.find(row => row.id === job.qa_candidate_id);
-      if (!candidate || !tupleMatches(job, candidate)) return { ...job, qa_status: storedReputationHold(job) };
-      const hold = holds.get(candidate.installer_sha256.toLowerCase());
-      const cached = reputation.data?.find(row => same(row.sha256, candidate.installer_sha256));
-      const result = (results.data as Result[]).find(row => row.package_profile_sha256 === candidate.package_profile_sha256 && same(row.winget_id, candidate.winget_id) && row.tested_version === candidate.version && same(row.architecture, candidate.architecture) && same(row.installer_sha256, candidate.installer_sha256));
       let status: CustomerQaStatus;
-      if (hold) status = { category: 'installer_security_hold', message: hold.reason + ' Next event: a scheduled security check.', nextEventAt: time(hold.nextCheckAt) };
-      else if ((cached?.malicious ?? 0) > 0 || (cached?.suspicious ?? 0) > 0 || (result && ((result.virustotal_malicious ?? 0) > 0 || (result.virustotal_suspicious ?? 0) > 0 || ['flagged', 'suspicious'].includes(result.virustotal_status ?? '')))) {
-        const malicious = Math.max(cached?.malicious ?? 0, result?.virustotal_malicious ?? 0);
-        status = { category: 'installer_security_hold', message: Number.isInteger(malicious) && malicious > 0 ? installerSecurityReason(malicious) + ' Next event: updated security evidence.' : 'Installer security review is required. Next event: updated security evidence.', nextEventAt: null };
+      if (hold) status = { category: 'installer_security_hold', message: hold.reason + ' Next event: a scheduled security check.', nextEventAt: time(hold.nextCheckAt), ...evidence };
+      else if (findings || ['flagged', 'suspicious'].includes(result?.virustotal_status ?? '')) {
+        status = { ...flaggedStatus, message: 'Installer security review is required. Next event: updated security evidence.', ...evidence };
+      } else if (!candidate || !holds || !reputation || !results || !retries) {
+        status = storedReputationHold(job);
       } else {
         const sourceTimes = [candidate.next_retry_at, retries.get(qaSourceKey(candidate))].map(time).filter((t): t is string => t !== null && Date.parse(t) > Date.now()).sort();
         if (sourceTimes.length) status = { category: 'source_retry', message: 'Installer source checks are deferred. Next event: a scheduled source check.', nextEventAt: sourceTimes.at(-1)! };
