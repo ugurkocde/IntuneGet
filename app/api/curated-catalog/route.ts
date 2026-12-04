@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { CuratedCatalogError } from '@/lib/curated-catalog/core.mjs';
 import { getCuratedCatalog } from '@/lib/curated-catalog/server';
 import { buildCuratedCartItem } from '@/lib/curated-catalog/package';
 
@@ -25,7 +26,11 @@ export async function GET() {
       })),
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
-    console.error('Curated catalog verification failed:', error instanceof Error ? error.name : 'Unknown error');
+    if (error instanceof CuratedCatalogError && error.code === 'CURATED_CATALOG_EXPIRED') {
+      console.error('Curated catalog verification failed', 'CURATED_CATALOG_EXPIRED');
+    } else {
+      console.error('Curated catalog verification failed');
+    }
     return NextResponse.json({ error: 'The curated catalog is temporarily unavailable. Please try again later.' }, { status: 503, headers: { 'Cache-Control': 'no-store' } });
   }
 }

@@ -85,7 +85,7 @@ describe('curated approval trust boundary', () => {
   });
   it('expires approvals at their validity boundary', () => {
     const { envelope, keys } = signedFixture();
-    expect(() => verifyCatalog(envelope, CURATED_APPS, keys, new Date(envelope.payload.expiresAt!))).toThrow(/expired/);
+    expect(() => verifyCatalog(envelope, CURATED_APPS, keys, new Date(envelope.payload.expiresAt!))).toThrow(expect.objectContaining({ code: 'CURATED_CATALOG_EXPIRED' }));
   });
   it('requires a short catalog lifetime', () => {
     const fixture = signedFixture();
@@ -248,7 +248,7 @@ describe('curated catalog serving across definition changes', () => {
     expect(result.payload.releases).toHaveLength(1);
     expect(verifyCatalogReleases(envelope, CURATED_APPS, keys).current).toBe(true);
     expect(() => verifyCatalogReleases(envelope, CURATED_APPS, {})).toThrow(/not trusted/);
-    expect(() => verifyCatalogReleases(envelope, CURATED_APPS, keys, new Date(Date.now() + 2 * 86_400_000))).toThrow(/expired/);
+    expect(() => verifyCatalogReleases(envelope, CURATED_APPS, keys, new Date(Date.now() + 2 * 86_400_000))).toThrow(expect.objectContaining({ code: 'CURATED_CATALOG_EXPIRED' }));
   });
   it('drops only releases that no longer satisfy the current definitions', () => {
     const { envelope, keys } = signedFixture();
