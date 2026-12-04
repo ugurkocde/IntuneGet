@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "workflowCommit": "e6b7c2f56d452ac0ab56845aa27728a65b73ff13",
+    "runId": "46756657068",
+    "runAttempt": "1",
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "websiteCommit": "26df416054b933b05069beb98c4b257dd1420a5d",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml"
+  },
+  "candidate": {
+    "appId": "mongodb-compass",
+    "version": "1.53.4",
+    "installerUrl": "https://github.com/mongodb-js/compass/releases/download/v1.53.4/mongodb-compass-1.53.4-win32-x64.msi",
+    "vendorSha256": "a7df81e8b32c29b5fda326d6032e2a2e0062e8510d8eb6e51844cda6008b3be0",
+    "releaseNotesUrl": "https://github.com/mongodb-js/compass/releases/tag/v1.53.4",
+    "discoveredAt": "2026-12-01T14:43:59.284Z",
+    "id": "e7c7cd27b7eaad8cb365f813"
+  },
+  "previous": {
+    "appId": "mongodb-compass",
+    "version": "1.53.3",
+    "installerUrl": "https://github.com/mongodb-js/compass/releases/download/v1.53.3/mongodb-compass-1.53.3-win32-x64.msi",
+    "vendorSha256": "5a9d8452eea1dd2a8a66d4d3dcb6fa53f965f9c24437a99a915c235057a0e786",
+    "releaseNotesUrl": "https://github.com/mongodb-js/compass/releases/tag/v1.53.3",
+    "discoveredAt": "2026-11-20T10:40:57.842Z",
+    "id": "1a846033a2d7467c5d9c0f6c"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "e7c7cd27b7eaad8cb365f813",
+      "installerSha256": "a7df81e8b32c29b5fda326d6032e2a2e0062e8510d8eb6e51844cda6008b3be0",
+      "sourceUrl": "https://github.com/mongodb-js/compass/releases/download/v1.53.4/mongodb-compass-1.53.4-win32-x64.msi",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "status": "valid",
+        "publisher": "MongoDB, Inc."
+      },
+      "security": {
+        "malicious": 0,
+        "status": "clean",
+        "suspicious": 0,
+        "installerSha256": "a7df81e8b32c29b5fda326d6032e2a2e0062e8510d8eb6e51844cda6008b3be0",
+        "scanner": "defender",
+        "scannedAt": "2026-12-01T22:23:06.2375864Z",
+        "signatureVersion": "1.463.558.0",
+        "engineVersion": "1.1.26100.4"
+      }
+    },
+    "previous": {
+      "candidateId": "1a846033a2d7467c5d9c0f6c",
+      "installerSha256": "5a9d8452eea1dd2a8a66d4d3dcb6fa53f965f9c24437a99a915c235057a0e786",
+      "sourceUrl": "https://github.com/mongodb-js/compass/releases/download/v1.53.3/mongodb-compass-1.53.3-win32-x64.msi",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "status": "valid",
+        "publisher": "MongoDB, Inc."
+      },
+      "security": {
+        "malicious": 0,
+        "status": "clean",
+        "suspicious": 0,
+        "installerSha256": "5a9d8452eea1dd2a8a66d4d3dcb6fa53f965f9c24437a99a915c235057a0e786",
+        "scanner": "defender",
+        "scannedAt": "2026-12-01T22:23:50.7106233Z",
+        "signatureVersion": "1.463.558.0",
+        "engineVersion": "1.1.26100.4"
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "e7c7cd27b7eaad8cb365f813",
+    "packageId": "IntuneGet.Curated.MongoDBCompass",
+    "installerUrl": "https://github.com/mongodb-js/compass/releases/download/v1.53.4/mongodb-compass-1.53.4-win32-x64.msi",
+    "installerSha256": "a7df81e8b32c29b5fda326d6032e2a2e0062e8510d8eb6e51844cda6008b3be0",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.MongoDBCompass",
+      "displayName": "MongoDB Compass",
+      "publisher": "MongoDB, Inc.",
+      "version": "1.53.4",
+      "architecture": "x64",
+      "installerSha256": "a7df81e8b32c29b5fda326d6032e2a2e0062e8510d8eb6e51844cda6008b3be0",
+      "installerType": "msi",
+      "installScope": "machine",
+      "silentSwitches": "/qn /norestart ALLUSERS=1",
+      "uninstallCommand": "REGISTRY_UNINSTALL:MongoDB Compass",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_MongoDBCompass\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"1.53.4\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_MongoDBCompass\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"1.53.4\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "069184AE62EEFA3AB4D19BF24A37CE43361B6A9094B5D44C2526310A1C87A8B3",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.MongoDBCompass\",\"publisher\":\"IntuneGet QA\",\"version\":\"1.53.4\",\"wingetId\":\"IntuneGet.Curated.MongoDBCompass\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"1.53.4\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_MongoDBCompass\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"F9D268FD64F197B9E5CA50869C0361202B9356F6104F79E1C2B97E843072C1E6\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"A7DF81E8B32C29B5FDA326D6032E2A2E0062E8510D8EB6E51844CDA6008B3BE0\",\"silentArgs\":\"/qn /norestart ALLUSERS=1\",\"sourceType\":\"msi\",\"uninstallCommand\":\"REGISTRY_UNINSTALL:MongoDB Compass\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"1.53.4\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_MongoDBCompass\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"795F7B1ECE06E68748CBE84C0DF32FF9EAF647348201575E211D56EE8AAAEDE2\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "795f7b1ece06e68748cbe84c0df32ff9eaf647348201575e211d56ee8aaaede2",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "testLevel": "psadt-package",
+    "upgradeFromVersion": "1.53.3",
+    "previousInstallerSha256": "5a9d8452eea1dd2a8a66d4d3dcb6fa53f965f9c24437a99a915c235057a0e786",
+    "phases": {
+      "install": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "cleanUninstallExitCode": 0,
+        "passed": true,
+        "finalUninstallExitCode": 0
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "executionContext": "LocalSystem",
+    "architecture": "x64",
+    "installerSha256": "a7df81e8b32c29b5fda326d6032e2a2e0062e8510d8eb6e51844cda6008b3be0",
+    "executionProfileSha256": "069184AE62EEFA3AB4D19BF24A37CE43361B6A9094B5D44C2526310A1C87A8B3",
+    "candidateId": "e7c7cd27b7eaad8cb365f813",
+    "testedAt": "2026-12-01T22:26:00.8787175Z",
+    "installerVersion": "1.53.4"
+  },
+  "verifiedAt": "2026-12-01T22:26:09.9031639Z",
+  "authenticatedArtifact": {
+    "id": 15546471930,
+    "sha256": "711ef950dcb6e35c158b711456db2e05c30c414ce385c2b8604f15a6db630a1f"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-04T04:42:09.246Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}
