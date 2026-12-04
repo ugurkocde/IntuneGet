@@ -275,8 +275,10 @@ async function fetchInstallerManifestFromRawFallback(
       signal: AbortSignal.timeout(5_000),
     });
     if (response.ok) return parseInstallerManifest(await response.text());
-  } catch {
-    throw new GitHubUnavailableError(primaryStatus);
+    console.warn('Raw installer manifest request failed', { wingetId, version, status: response.status });
+  } catch (error) {
+    const reason = error instanceof GitHubUnavailableError ? error.message : error instanceof Error ? error.name : 'Unknown error';
+    console.warn('Raw installer manifest request failed', { wingetId, version, reason });
   }
 
   throw new GitHubUnavailableError(primaryStatus);
@@ -1040,9 +1042,12 @@ export async function getInstallers(
  */
 export async function getLiveInstallers(
   wingetId: string,
-  version: string
+  version: string,
+  { listingRateLimited = false } = {}
 ): Promise<NormalizedInstaller[]> {
-  const installerManifest = await fetchInstallerManifestFromGitHub(wingetId, version);
+  const installerManifest = listingRateLimited
+    ? await fetchInstallerManifestFromRawFallback(wingetId, version, 429)
+    : await fetchInstallerManifestFromGitHub(wingetId, version);
   if (!installerManifest) {
     return [];
   }
