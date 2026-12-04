@@ -25,6 +25,7 @@ import {
   Trash2,
   AlertTriangle,
   ShieldCheck,
+  ShieldAlert,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -46,7 +47,8 @@ import { ErrorDisplay } from '@/components/ErrorDisplay';
 import { EspProfileSelector } from '@/components/EspProfileSelector';
 import { PageHeader, AnimatedStatCard, StatCardGrid, AnimatedEmptyState, SkeletonCard, SkeletonGrid } from '@/components/dashboard';
 import type { PackageAssignment } from '@/types/upload';
-import type { CustomerQaStatus } from '@/types/customer-qa';
+import type { CustomerQaStatus, CustomerSecurityHoldSkip } from '@/types/customer-qa';
+import { SkipSecurityCheckDialog } from '@/components/qa/SkipSecurityCheckDialog';
 import { CustomerWaitOptions } from '@/components/CustomerWaitOptions';
 import { customerJobSnapshotKey, type CustomerJobSnapshot } from '@/lib/customer-wait-options';
 import {
@@ -58,6 +60,8 @@ import {
 
 interface PackagingJob {
   qa_status?: CustomerQaStatus;
+  security_hold_skip?: CustomerSecurityHoldSkip;
+  installer_sha256?: string | null;
   id: string;
   user_id: string;
   tenant_id?: string;
@@ -149,6 +153,9 @@ export default function UploadsPage() {
   // the tenant so a team can avoid deploying the same app twice.
   const [viewScope, setViewScope] = useState<'mine' | 'tenant'>('mine');
   const [jobsSnapshotKey, setJobsSnapshotKey] = useState<string | null>(null);
+  const [skipDialogJob, setSkipDialogJob] = useState<PackagingJob | null>(null);
+  const [isSkippingSecurity, setIsSkippingSecurity] = useState(false);
+  const [skipError, setSkipError] = useState<string | null>(null);
   const jobScope = { viewScope, isMspUser, selectedTenantId, userId: user?.id, userTenantId: user?.tenantId };
   const redeployScope = useRef(jobScope);
   useLayoutEffect(() => { redeployScope.current = jobScope; });
@@ -346,6 +353,53 @@ export default function UploadsPage() {
     } finally {
       cancellingJob.current = null;
       setCancellingJobId(null);
+    }
+  };
+
+  const handleSkipSecurityCheck = async () => {
+    if (!skipDialogJob || isSkippingSecurity) return;
+    setIsSkippingSecurity(true);
+    setSkipError(null);
+    try {
+      const accessToken = await getAccessToken();
+      if (!accessToken) {
+        setSessionExpired(true);
+        setSkipDialogJob(null);
+        return;
+      }
+      const response = await fetch('/api/package/skip-security-check', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+          ...(isMspUser && selectedTenantId ? { 'X-MSP-Tenant-Id': selectedTenantId } : {}),
+        },
+        body: JSON.stringify({
+          jobId: skipDialogJob.id,
+          confirmed: true,
+          ...(skipDialogJob.installer_sha256 ? { installerSha256: skipDialogJob.installer_sha256 } : {}),
+        }),
+      });
+      if (response.status === 401) {
+        setSessionExpired(true);
+        setSkipDialogJob(null);
+        return;
+      }
+      if (!response.ok) {
+        const contentType = response.headers.get('content-type');
+        if (contentType?.includes('application/json')) {
+          const errorData = await response.json();
+          throw new Error(errorData.error || 'Could not skip the security check.');
+        }
+        throw new Error(`Could not skip the security check (${response.status}).`);
+      }
+      setSkipDialogJob(null);
+      setSkipError(null);
+      await fetchJobs();
+    } catch (err) {
+      setSkipError(err instanceof Error ? err.message : 'Could not skip the security check.');
+    } finally {
+      setIsSkippingSecurity(false);
     }
   };
 
@@ -732,6 +786,10 @@ export default function UploadsPage() {
                 isCancelling={cancellingJobId === job.id}
                 onRedeploy={handleRedeploy}
                 isRedeploying={redeployingJobId === job.id}
+                onRequestSkipSecurity={(target) => {
+                  setSkipError(null);
+                  setSkipDialogJob(target);
+                }}
                 showOwner={viewScope === 'tenant'}
                 tenantLabel={managedTenants?.find(tenant => tenant.tenant_id === job.tenant_id)?.display_name || job.tenant_id || null}
                 waitOptionsContext={waitOptionsContext}
@@ -740,6 +798,23 @@ export default function UploadsPage() {
           </AnimatePresence>
         </motion.div>
       )}
+
+      <SkipSecurityCheckDialog
+        open={Boolean(skipDialogJob)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setSkipDialogJob(null);
+            setSkipError(null);
+          }
+        }}
+        displayName={skipDialogJob?.display_name ?? ''}
+        version={skipDialogJob?.version ?? ''}
+        architecture={skipDialogJob?.architecture}
+        findings={skipDialogJob?.qa_status?.installerFindings}
+        isSubmitting={isSkippingSecurity}
+        error={skipError}
+        onConfirm={handleSkipSecurityCheck}
+      />
     </div>
   );
 }
@@ -753,6 +828,7 @@ function UploadJobCard({
   isCancelling,
   onRedeploy,
   isRedeploying,
+  onRequestSkipSecurity,
   showOwner,
   waitOptionsContext,
   tenantLabel,
@@ -765,6 +841,7 @@ function UploadJobCard({
   isCancelling?: boolean;
   onRedeploy: (job: PackagingJob, forceCreate?: boolean) => void;
   isRedeploying?: boolean;
+  onRequestSkipSecurity?: (job: PackagingJob) => void;
   showOwner?: boolean;
   waitOptionsContext: CustomerJobSnapshot;
   tenantLabel: string | null;
@@ -773,6 +850,14 @@ function UploadJobCard({
 
   const securityBlocked = job.status === 'qa_failed' && job.qa_status?.category === 'installer_security_hold';
   const installerFindings = job.qa_status?.installerFindings;
+  const canSkipSecurityHold =
+    !job.security_hold_skip &&
+    !job.github_run_id &&
+    !job.intune_app_id &&
+    job.qa_status?.category === 'installer_security_hold' &&
+    (job.status === 'awaiting_qa' ||
+      (job.status === 'failed' && job.error_code === 'QA_SECURITY_FLAGGED_CURRENT_VERSION') ||
+      job.status === 'qa_failed');
   const progressStatusMessage = ['blocked_upstream', 'awaiting_qa'].includes(job.status)
     ? job.qa_status?.message || 'Validation status is temporarily unavailable. Next event: updated validation information.'
     : job.status_message;
@@ -1114,8 +1199,55 @@ function UploadJobCard({
                     <T>View VirusTotal report</T><ExternalLink className="h-3 w-3" aria-hidden="true" />
                   </a>
                 </div>
+                {canSkipSecurityHold && onRequestSkipSecurity && (
+                  <div className="mt-3 pt-3 border-t border-overlay/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                    <p className="text-xs text-text-muted">
+                      <T>You can override this security hold for this deployment in your tenant.</T>
+                    </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => onRequestSkipSecurity(job)}
+                      className="w-full sm:w-auto border-status-warning/40 text-status-warning bg-status-warning/10 hover:bg-status-warning/20 hover:border-status-warning/60 font-medium"
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+                      <T>Skip security check and continue</T>
+                    </Button>
+                  </div>
+                )}
               </section>
             </>
+          )}
+          {!installerFindings && canSkipSecurityHold && onRequestSkipSecurity && (
+            <div className="mt-3 rounded-lg border border-status-warning/25 bg-status-warning/10 p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+              <p className="text-xs text-text-secondary">
+                <T>This deployment is waiting on a security check. You can override this hold for your tenant.</T>
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => onRequestSkipSecurity(job)}
+                className="w-full sm:w-auto border-status-warning/40 text-status-warning bg-status-warning/10 hover:bg-status-warning/20 hover:border-status-warning/60 font-medium"
+              >
+                <ShieldAlert className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+                <T>Skip security check and continue</T>
+              </Button>
+            </div>
+          )}
+          {job.security_hold_skip && (
+            <div className="mt-3 rounded-lg border border-status-warning/25 bg-status-warning/10 px-3 py-2 text-xs text-status-warning flex items-center gap-2">
+              <ShieldAlert className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />
+              <span>
+                <T>Security check skipped by</T>{' '}
+                <span className="font-semibold" translate="no">{job.security_hold_skip.actor}</span>{' '}
+                <T>on</T>{' '}
+                <time dateTime={job.security_hold_skip.skippedAt} translate="no">
+                  {new Date(job.security_hold_skip.skippedAt).toLocaleDateString(undefined, { timeZone: 'UTC' })}
+                </time>
+              </span>
+            </div>
           )}
           {['blocked_upstream', 'awaiting_qa'].includes(job.status) && job.qa_status?.nextEventAt && Number.isFinite(Date.parse(job.qa_status.nextEventAt)) && (
             <p className="mt-2 text-xs text-text-muted">

@@ -1,9 +1,10 @@
 import { knownUnavailableDisposition, unsupportedDependencyIdentifier } from '@/lib/unsupported-dependency';
 import { COMPATIBILITY_BATCH_LIMIT, PACKAGE_VERSION_UNAVAILABLE_MESSAGE, packageCompatibilityKey } from '@/lib/package-eligibility';
 import type { PackagingJob } from '@/lib/db/types';
-import type { CustomerInstallerFindings, CustomerQaStatus } from '@/types/customer-qa';
+import type { CustomerInstallerFindings, CustomerQaStatus, CustomerSecurityHoldSkip } from '@/types/customer-qa';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { loadInstallerSecurityHolds, installerSecurityReason } from '@/lib/qa/installer-security-holds';
+import { loadSecurityHoldSkipsByJobIds } from '@/lib/qa/security-hold-skip';
 import { qaSourceKey, qaSourceRetryAtMany } from '@/lib/qa/source-backoff';
 import type { Database } from '@/types/database';
 import { describeQaGateError, QaGateNotPassedError } from '@/lib/qa/gate';
@@ -223,6 +224,22 @@ async function annotateCurrentDependency<T extends PackagingJob>(jobs: Array<T &
   }
 }
 
-export async function enrichCustomerQaStatus<T extends PackagingJob>(jobs: T[]): Promise<Array<T & { qa_status?: CustomerQaStatus }>> {
-  return annotateCurrentDependency(await enrichExistingCustomerQaStatus(jobs));
+async function attachSecurityHoldSkips<T extends PackagingJob>(
+  jobs: Array<T & { qa_status?: CustomerQaStatus }>
+): Promise<Array<T & { qa_status?: CustomerQaStatus; security_hold_skip?: CustomerSecurityHoldSkip }>> {
+  if (!jobs.length || !isSupabaseServerConfigured()) return jobs;
+  const ids = jobs.map(job => job.id).filter(id => uuid.test(id));
+  if (!ids.length) return jobs;
+  const skips = await loadSecurityHoldSkipsByJobIds(createServerClient(), ids);
+  if (!skips.size) return jobs;
+  return jobs.map(job => {
+    const skip = skips.get(job.id);
+    return skip ? { ...job, security_hold_skip: skip } : job;
+  });
+}
+
+export async function enrichCustomerQaStatus<T extends PackagingJob>(
+  jobs: T[]
+): Promise<Array<T & { qa_status?: CustomerQaStatus; security_hold_skip?: CustomerSecurityHoldSkip }>> {
+  return attachSecurityHoldSkips(await annotateCurrentDependency(await enrichExistingCustomerQaStatus(jobs)));
 }

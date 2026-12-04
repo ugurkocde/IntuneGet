@@ -7,6 +7,7 @@ import { getApprovedCuratedRelease } from '@/lib/curated-catalog/server';
 import { classifyQaFailure } from '@/lib/qa/classify';
 import { createServerClient } from '@/lib/supabase';
 import { loadInstallerSecurityHolds } from '@/lib/qa/installer-security-holds';
+import { loadVerifiedSecurityHoldSkip } from '@/lib/qa/security-hold-skip';
 import {
   getPackageCompatibilityBlock,
   type PackageCompatibilityBlockCode,
@@ -187,7 +188,24 @@ export async function enforceQaGate(input: {
   qaOverride?: boolean;
   sourceType?: 'winget' | 'custom' | 'curated';
   curatedReleaseId?: string;
+  /** Optional job/tenant binding used strictly to verify an audited customer security hold skip. */
+  jobId?: string;
+  tenantId?: string;
 }): Promise<void> {
+  let verifiedSkipCache: Promise<boolean> | null = null;
+  const hasVerifiedSecurityHoldSkip = (wingetId: string, version: string, sha256: string): Promise<boolean> => {
+    if (!input.jobId || !input.tenantId) return Promise.resolve(false);
+    if (!verifiedSkipCache) {
+      verifiedSkipCache = loadVerifiedSecurityHoldSkip(createServerClient(), {
+        jobId: input.jobId,
+        tenantId: input.tenantId,
+        wingetId,
+        version,
+        installerSha256: sha256,
+      }).then((skip) => skip !== null);
+    }
+    return verifiedSkipCache;
+  };
   if (isCuratedPackageId(input.wingetId) || input.sourceType === 'curated') {
     const { app, release } = getApprovedCuratedRelease(input.wingetId, input.version, input.curatedReleaseId);
     // The execution profile (default or a verified custom PSADT configuration)
@@ -210,7 +228,10 @@ export async function enforceQaGate(input: {
     if (hash.length !== 64 || !/^[a-f0-9]{64}$/.test(hash) || hash === '0'.repeat(64)) throw securityHold();
     try {
       const holds = await loadInstallerSecurityHolds(createServerClient(), [hash]);
-      if (holds.has(hash)) throw securityHold();
+      if (holds.has(hash)) {
+        const skipped = await hasVerifiedSecurityHoldSkip(app.packageId, release.candidate.version, hash);
+        if (!skipped) throw securityHold();
+      }
     } catch (error) {
       if (error instanceof QaGateNotPassedError) throw error;
       throw securityHold(error);
@@ -268,19 +289,22 @@ export async function enforceQaGate(input: {
     if (securityError) throw reputationHold(securityError);
     const malicious = (securityRow?.virustotal_malicious as number | null) ?? 0;
     if (malicious >= 1) {
-      throw new QaSecurityGateError({
-        wingetId: input.wingetId,
-        version: input.version,
-        architecture,
-        malicious,
-        totalEngines: (securityRow?.virustotal_total_engines as number | null) ?? null,
-      });
+      const skipped = await hasVerifiedSecurityHoldSkip(input.wingetId, input.version, installerSha256);
+      if (!skipped) {
+        throw new QaSecurityGateError({
+          wingetId: input.wingetId,
+          version: input.version,
+          architecture,
+          malicious,
+          totalEngines: (securityRow?.virustotal_total_engines as number | null) ?? null,
+        });
+      }
     }
   }
 
   // A successful lifecycle or an installability override does not establish
   // reputation. Only covered, clean evidence for these exact bytes can admit
-  // packaging. QA owns public-installer submission and verdict refreshes.
+  // packaging, unless the tenant admin recorded an exact-hash security skip.
   let reputationResult;
   try {
     reputationResult = await exactPayloadReputationQuery(createServerClient(), {
@@ -291,7 +315,10 @@ export async function enforceQaGate(input: {
   }
   const { data: reputationRow, error: reputationError } = reputationResult;
   if (reputationError) throw reputationHold(reputationError);
-  if (!isCoveredCleanReputation(reputationRow)) throw reputationHold();
+  if (!isCoveredCleanReputation(reputationRow)) {
+    const skipped = await hasVerifiedSecurityHoldSkip(input.wingetId, input.version, installerSha256);
+    if (!skipped) throw reputationHold();
+  }
 
   // Check the bundle being dispatched. Callers that only have a payload tuple
   // must resolve it first; a primary pass never covers stale prerequisites.
@@ -325,14 +352,17 @@ export async function enforceQaGate(input: {
   if (passedRow) return;
 
   if (input.requirePassed) {
-    throw new QaGateNotPassedError({
-      wingetId: input.wingetId,
-      version: input.version,
-      architecture,
-      installerSha256,
-      packageProfileSha256,
-      reason: installerSha256 ? 'missing' : 'installer_sha256',
-    });
+    const skipped = await hasVerifiedSecurityHoldSkip(input.wingetId, input.version, installerSha256);
+    if (!skipped) {
+      throw new QaGateNotPassedError({
+        wingetId: input.wingetId,
+        version: input.version,
+        architecture,
+        installerSha256,
+        packageProfileSha256,
+        reason: installerSha256 ? 'missing' : 'installer_sha256',
+      });
+    }
   }
 
   const row = await getCatalogSource().getQaResult(input.wingetId);
@@ -347,13 +377,16 @@ export async function enforceQaGate(input: {
   }
 
   if ((row.virustotal_malicious ?? 0) >= 1) {
-    throw new QaSecurityGateError({
-      wingetId: row.winget_id,
-      version: row.tested_version,
-      architecture: row.architecture,
-      malicious: row.virustotal_malicious ?? 0,
-      totalEngines: row.virustotal_total_engines ?? null,
-    });
+    const skipped = await hasVerifiedSecurityHoldSkip(input.wingetId, input.version, installerSha256);
+    if (!skipped) {
+      throw new QaSecurityGateError({
+        wingetId: row.winget_id,
+        version: row.tested_version,
+        architecture: row.architecture,
+        malicious: row.virustotal_malicious ?? 0,
+        totalEngines: row.virustotal_total_engines ?? null,
+      });
+    }
   }
 
   if (row.outcome !== 'Failed') return;
