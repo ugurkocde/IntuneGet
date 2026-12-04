@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+    "runAttempt": "1",
+    "runId": "47265858761",
+    "websiteCommit": "26df416054b933b05069beb98c4b257dd1420a5d",
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "workflowCommit": "4629e72a48c8ec1602603dfb048831f132cb4088"
+  },
+  "candidate": {
+    "appId": "calibre",
+    "version": "9.20.0",
+    "installerUrl": "https://github.com/kovidgoyal/calibre/releases/download/v9.20.0/calibre-64bit-9.20.0.msi",
+    "vendorSha256": "bfc1e32611813f39241e297ad90c174cf80b27cda0003cbde904dbd19e20ca3b",
+    "releaseNotesUrl": "https://github.com/kovidgoyal/calibre/releases/tag/v9.20.0",
+    "discoveredAt": "2026-12-04T04:15:51.009Z",
+    "id": "00e82db79b56c0408e6ed974"
+  },
+  "previous": {
+    "appId": "calibre",
+    "version": "9.19.0",
+    "installerUrl": "https://download.calibre-ebook.com/9.19.0/calibre-64bit-9.19.0.msi",
+    "vendorSha256": "241193d5045bdcbc3e7ec000c22ede0b5da1fd2e91e83fa0b17f0e1f67174480",
+    "releaseNotesUrl": "https://github.com/kovidgoyal/calibre/releases/tag/v9.19.0",
+    "discoveredAt": "2026-12-04T04:16:52.692Z",
+    "id": "a0aaad5feca1cdafbc83f974"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "00e82db79b56c0408e6ed974",
+      "installerSha256": "bfc1e32611813f39241e297ad90c174cf80b27cda0003cbde904dbd19e20ca3b",
+      "sourceUrl": "https://github.com/kovidgoyal/calibre/releases/download/v9.20.0/calibre-64bit-9.20.0.msi",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "publisher": "Kovid Goyal",
+        "status": "valid"
+      },
+      "security": {
+        "malicious": 0,
+        "signatureVersion": "1.463.595.0",
+        "status": "clean",
+        "scanner": "defender",
+        "scannedAt": "2026-12-04T04:30:32.8490191Z",
+        "engineVersion": "1.1.26100.4",
+        "installerSha256": "bfc1e32611813f39241e297ad90c174cf80b27cda0003cbde904dbd19e20ca3b",
+        "suspicious": 0
+      }
+    },
+    "previous": {
+      "candidateId": "a0aaad5feca1cdafbc83f974",
+      "installerSha256": "241193d5045bdcbc3e7ec000c22ede0b5da1fd2e91e83fa0b17f0e1f67174480",
+      "sourceUrl": "https://download.calibre-ebook.com/9.19.0/calibre-64bit-9.19.0.msi",
+      "finalOrigin": "https://download.calibre-ebook.com",
+      "signature": {
+        "publisher": "Kovid Goyal",
+        "status": "valid"
+      },
+      "security": {
+        "malicious": 0,
+        "signatureVersion": "1.463.595.0",
+        "status": "clean",
+        "scanner": "defender",
+        "scannedAt": "2026-12-04T04:32:05.4941561Z",
+        "engineVersion": "1.1.26100.4",
+        "installerSha256": "241193d5045bdcbc3e7ec000c22ede0b5da1fd2e91e83fa0b17f0e1f67174480",
+        "suspicious": 0
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "00e82db79b56c0408e6ed974",
+    "packageId": "IntuneGet.Curated.Calibre",
+    "installerUrl": "https://github.com/kovidgoyal/calibre/releases/download/v9.20.0/calibre-64bit-9.20.0.msi",
+    "installerSha256": "bfc1e32611813f39241e297ad90c174cf80b27cda0003cbde904dbd19e20ca3b",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.Calibre",
+      "displayName": "calibre",
+      "publisher": "Kovid Goyal",
+      "version": "9.20.0",
+      "architecture": "x64",
+      "installerSha256": "bfc1e32611813f39241e297ad90c174cf80b27cda0003cbde904dbd19e20ca3b",
+      "installerType": "msi",
+      "installScope": "machine",
+      "silentSwitches": "/qn /norestart ALLUSERS=1",
+      "uninstallCommand": "REGISTRY_UNINSTALL:calibre",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Calibre\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"9.20.0\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Calibre\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"9.20.0\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "0DDC89D8D4AC44A2EF6176F19A17668FE6FDAA0F00191D8A6925848C8B29EE52",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.Calibre\",\"publisher\":\"IntuneGet QA\",\"version\":\"9.20.0\",\"wingetId\":\"IntuneGet.Curated.Calibre\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"9.20.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Calibre\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"8E46B48AED47C15895FC51E0C13E50C942C9F2C44882926A66A58B47AE034C0D\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"BFC1E32611813F39241E297AD90C174CF80B27CDA0003CBDE904DBD19E20CA3B\",\"silentArgs\":\"/qn /norestart ALLUSERS=1\",\"sourceType\":\"msi\",\"uninstallCommand\":\"REGISTRY_UNINSTALL:calibre\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"9.20.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Calibre\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"50DD768EA43B2412BDCD7C29913FE693AA9B8291F57BE734B1CFF8A5A2AD08EF\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "50dd768ea43b2412bdcd7c29913fe693aa9b8291f57be734b1cff8a5a2ad08ef",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "upgradeFromVersion": "9.19.0",
+    "installerSha256": "bfc1e32611813f39241e297ad90c174cf80b27cda0003cbde904dbd19e20ca3b",
+    "executionContext": "LocalSystem",
+    "candidateId": "00e82db79b56c0408e6ed974",
+    "installerVersion": "9.20.0",
+    "executionProfileSha256": "0DDC89D8D4AC44A2EF6176F19A17668FE6FDAA0F00191D8A6925848C8B29EE52",
+    "architecture": "x64",
+    "testedAt": "2026-12-04T04:35:41.5855475Z",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "phases": {
+      "install": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "finalUninstallExitCode": 0,
+        "passed": true,
+        "cleanUninstallExitCode": 0
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "testLevel": "psadt-package",
+    "previousInstallerSha256": "241193d5045bdcbc3e7ec000c22ede0b5da1fd2e91e83fa0b17f0e1f67174480"
+  },
+  "verifiedAt": "2026-12-04T04:35:50.9608762Z",
+  "authenticatedArtifact": {
+    "id": 15808224781,
+    "sha256": "03e33f036f079d0d64482e5c2927eab07004da70c38e75927a974838cdcac11b"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-04T04:42:09.246Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}
