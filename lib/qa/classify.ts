@@ -46,9 +46,12 @@ function makeClassification(
  * dirty uninstall.
  */
 export function classifyQaFailure(
-  phases: QaPhaseResults,
+  phases: QaPhaseResults | null,
   changes: QaChanges | null
 ): QaClassification {
+  if (!phases?.install) {
+    return makeClassification('unclassified', 'unknown', 'low', 'Installation phase details are unavailable.');
+  }
   const install = phases.install;
   const detectionAfterInstall = phases.detectionAfterInstall;
   const uninstall = phases.uninstall;

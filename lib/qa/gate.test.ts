@@ -26,17 +26,19 @@ vi.mock('@/lib/catalog', () => ({
 }));
 vi.mock('@/lib/supabase', () => ({
   createServerClient: () => ({
-    from: () => {
+    from: (table: string) => {
+      const filters: Record<string, unknown> = {};
       const builder: Record<string, unknown> = {};
       builder.select = vi.fn(() => builder);
       builder.eq = vi.fn((...args: unknown[]) => {
+        filters[String(args[0])] = args[1];
         packageEqMock(...args);
         return builder;
       });
       builder.gte = vi.fn(() => builder);
       builder.order = vi.fn(() => builder);
       builder.limit = vi.fn(() => builder);
-      builder.maybeSingle = getPackageResultMock;
+      builder.maybeSingle = () => getPackageResultMock(table, filters);
       return builder;
     },
   }),
@@ -115,6 +117,27 @@ describe('enforceQaGate', () => {
     getPackageCompatibilityBlockMock.mockResolvedValue(null);
     getPackageResultMock.mockReset();
     packageEqMock.mockReset();
+  });
+
+  it.each([true, false])('blocks an exact installation failure after a verified skip, phase details present=%s', async hasDetails => {
+    const jobId = '11111111-1111-4111-8111-111111111111';
+    const tenantId = 'tenant';
+    const { winget_id, tested_version, architecture } = failedRow;
+    getPackageResultMock.mockImplementation((table, filters) => {
+      if (table === 'qa_security_hold_skips') return { data: {
+        job_id: jobId, tenant_id: tenantId, winget_id, version: tested_version,
+        installer_sha256: installerSha256, actor_user_id: 'operator', skipped_at: '2026-10-22T12:00:00Z',
+      }, error: null };
+      if (filters.outcome === 'Failed') {
+        expect(filters).toEqual({ winget_id, tested_version, architecture, installer_sha256: installerSha256, outcome: 'Failed' });
+        return { data: { ...failedRow, phase_results: hasDetails ? failedRow.phase_results : null }, error: null };
+      }
+      return { data: null, error: null };
+    });
+    await expect(enforceQaGate({
+      wingetId: winget_id, version: tested_version, architecture, installerSha256,
+      requirePassed: true, jobId, tenantId,
+    })).rejects.toBeInstanceOf(QaGateError);
   });
 
   describe('known clean reputation', () => {

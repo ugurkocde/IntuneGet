@@ -1,0 +1,5 @@
+{
+  "title": "See installer security findings on deployment jobs",
+  "summary": "When VirusTotal flags an installer, the deployment job shows the available engine counts, analysis date, and a link to the public report. Jobs show this evidence even before an installation test is linked.",
+  "type": "improved"
+}

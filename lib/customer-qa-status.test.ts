@@ -89,6 +89,68 @@ const reputationMessage = (patch = {}) => describeQaGateError(new QaGateNotPasse
   packageProfileSha256: profile, reason: 'reputation', ...patch,
 }));
 const recordedJob = (patch = {}) => job({ status_message: reputationMessage(), error_code: 'QA_NOT_PASSED_CURRENT_VERSION', ...patch });
+const recordedVerdict = () => ({
+  sha256: hash, status: 'found', malicious: 3, suspicious: 2, total_engines: 57,
+  analyzed_at: '2026-10-22T10:00:00Z',
+});
+
+it.each([
+  { status: 'awaiting_qa', error_code: 'QA_NOT_PASSED_CURRENT_VERSION' },
+  { status: 'failed', error_code: 'QA_SECURITY_FLAGGED_CURRENT_VERSION' },
+])('shows exact VirusTotal findings without a linked candidate for $status', async patch => {
+  state.reputation = [recordedVerdict()];
+  holds.mockResolvedValue(new Map([[hash, { reason: 'VirusTotal refused execution for this installer hash.', malicious: 3, nextCheckAt: '2030-01-01' }]]));
+  const [actual] = await enrichCustomerQaStatus([recordedJob({ ...patch, qa_candidate_id: null, installer_sha256: hash.toUpperCase() })]);
+
+  expect(actual.qa_status).toMatchObject({
+    category: 'installer_security_hold',
+    installerFindings: {
+      malicious: 3, suspicious: 2, totalEngines: 57, analyzedAt: '2026-10-22T10:00:00.000Z',
+      reportUrl: `https://www.virustotal.com/gui/file/${hash}`,
+    },
+  });
+  expect(actual.qa_status?.message).not.toContain('not yet verified');
+  expect(from.mock.calls.map(([table]) => table)).toEqual(['catalog_file_reputation']);
+  expect(holds).toHaveBeenCalledWith(expect.anything(), [hash]);
+});
+
+it('preserves a known detection when the scan record is inaccessible', async () => {
+  state.error = true;
+  holds.mockResolvedValue(new Map([[hash, { reason: 'VirusTotal refused execution for this installer hash.', malicious: 3, nextCheckAt: '2030-01-01' }]]));
+  const [actual] = await enrichCustomerQaStatus([recordedJob({ qa_candidate_id: null })]);
+  expect(actual.qa_status).toMatchObject({
+    category: 'installer_security_hold',
+    installerFindings: { malicious: 3, suspicious: null, totalEngines: null, analyzedAt: null },
+  });
+  expect(actual.qa_status?.message).not.toContain('not yet verified');
+});
+
+it('provides the exact report link for a recorded refusal without inventing counts', async () => {
+  state.error = true;
+  const [actual] = await enrichCustomerQaStatus([recordedJob({
+    status: 'failed', error_code: 'QA_SECURITY_FLAGGED_CURRENT_VERSION', qa_candidate_id: null,
+  })]);
+  expect(actual.qa_status).toMatchObject({
+    category: 'installer_security_hold',
+    installerFindings: {
+      malicious: null, suspicious: null, totalEngines: null, analyzedAt: null,
+      reportUrl: `https://www.virustotal.com/gui/file/${hash}`,
+    },
+  });
+});
+
+it('does not attach another hash or a conflicting scan to the current hold', async () => {
+  state.reputation = [{ ...recordedVerdict(), sha256: 'f'.repeat(64) }];
+  const input = recordedJob({ qa_candidate_id: null });
+  expect((await enrichCustomerQaStatus([input]))[0].qa_status?.installerFindings).toBeUndefined();
+
+  state.reputation = [{ ...recordedVerdict(), malicious: 1 }];
+  holds.mockResolvedValue(new Map([[hash, { reason: 'VirusTotal refused execution for this installer hash.', malicious: 3, nextCheckAt: '2030-01-01' }]]));
+  expect((await enrichCustomerQaStatus([input]))[0].qa_status?.installerFindings).toMatchObject({
+    malicious: 3, suspicious: null, totalEngines: null, analyzedAt: null,
+  });
+});
+
 function expectPrivateFree(status: unknown) {
   expect(JSON.stringify(status)).not.toMatch(/VirusTotal|engine|https?:|[a-f0-9]{64}|10000000-0000|\u2013|\u2014/i);
 }

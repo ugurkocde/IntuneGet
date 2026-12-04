@@ -348,6 +348,8 @@ export async function triggerPackagingWorkflow(
     qaOverride: inputs.qaOverride,
     sourceType: inputs.sourceType,
     curatedReleaseId: inputs.curatedReleaseId,
+    jobId: inputs.jobId,
+    tenantId: inputs.tenantId,
   });
 
   // Record time before triggering to help find the run
