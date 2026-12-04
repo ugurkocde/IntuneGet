@@ -92,7 +92,7 @@ describe('customer security hold skip enforcement at QA gate', () => {
         return q;
       }
       if (table === 'qa_package_results') {
-        let mode: 'malicious' | 'reputation' | 'passed' = 'reputation';
+        let mode: 'malicious' | 'reputation' | 'passed' | 'failed' = 'reputation';
         const q: Record<string, unknown> = {
           select: vi.fn((cols: string) => {
             if (cols.includes('outcome')) mode = 'passed';
@@ -100,7 +100,10 @@ describe('customer security hold skip enforcement at QA gate', () => {
             else mode = 'malicious';
             return q;
           }),
-          eq: vi.fn(() => q),
+          eq: vi.fn((column: string, value: string) => {
+            if (column === 'outcome' && value === 'Failed') mode = 'failed';
+            return q;
+          }),
           gte: vi.fn(() => {
             mode = 'malicious';
             return q;
@@ -108,12 +111,12 @@ describe('customer security hold skip enforcement at QA gate', () => {
           order: vi.fn(() => q),
           limit: vi.fn(() => q),
           maybeSingle: vi.fn(async () => ({
-            data:
-              mode === 'malicious'
-                ? state.maliciousRow
-                : mode === 'passed'
-                  ? state.passedRow
-                  : state.reputationRow,
+            data: {
+              malicious: state.maliciousRow,
+              reputation: state.reputationRow,
+              passed: state.passedRow,
+              failed: null,
+            }[mode],
             error: null,
           })),
         };

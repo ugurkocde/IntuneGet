@@ -6,7 +6,7 @@ import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { loadInstallerSecurityHolds } from '@/lib/qa/installer-security-holds';
 import { normalizeInstallerSha256 } from '@/lib/qa/security-hold-skip';
 import { getPackageCompatibilityBlock } from '@/lib/package-eligibility';
-import { describeQaGateError, QaGateNotPassedError } from '@/lib/qa/gate';
+import { describeQaGateError, exactPayloadFailureQuery, QaGateNotPassedError } from '@/lib/qa/gate';
 import type { Win32CartItem } from '@/types/upload';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -147,12 +147,13 @@ export async function POST(request: NextRequest) {
     }
 
     const architecture = (job.architecture || 'x64').trim().toLowerCase();
-    const compatibilityBlock = await getPackageCompatibilityBlock(supabase, {
+    const payload = {
       wingetId: job.winget_id,
       version: job.version,
       architecture,
       installerSha256: normalizedSha256.toUpperCase(),
-    });
+    };
+    const compatibilityBlock = await getPackageCompatibilityBlock(supabase, payload);
     if (compatibilityBlock) {
       return NextResponse.json(
         { error: 'This installer has a compatibility block and cannot be skipped.' },
@@ -161,7 +162,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Read all security hold and VirusTotal verdict evidence strictly server-side.
-    const [holds, reputationRes, resultsRes] = await Promise.all([
+    const [holds, reputationRes, resultsRes, failureRes] = await Promise.all([
       loadInstallerSecurityHolds(supabase, [normalizedSha256]),
       supabase
         .from('catalog_file_reputation')
@@ -170,16 +171,17 @@ export async function POST(request: NextRequest) {
         .maybeSingle(),
       supabase
         .from('qa_package_results')
-        .select('virustotal_status,virustotal_malicious,virustotal_suspicious,virustotal_total_engines,virustotal_scanned_at_utc,outcome')
+        .select('virustotal_status,virustotal_malicious,virustotal_suspicious,virustotal_total_engines,virustotal_scanned_at_utc')
         .eq('winget_id', job.winget_id)
         .eq('tested_version', job.version)
         .eq('architecture', architecture)
         .eq('installer_sha256', normalizedSha256.toUpperCase())
         .order('tested_at_utc', { ascending: false })
-        .limit(5),
+        .limit(1).maybeSingle(),
+      exactPayloadFailureQuery(supabase, payload),
     ]);
 
-    if (reputationRes.error || resultsRes.error) {
+    if (reputationRes.error || resultsRes.error || failureRes.error) {
       return NextResponse.json(
         { error: 'Security verdict data is temporarily unavailable. Please try again.' },
         { status: 503 }
@@ -188,17 +190,13 @@ export async function POST(request: NextRequest) {
 
     const hold = holds.get(normalizedSha256);
     const cached = reputationRes.data ?? undefined;
-    const qaRows = Array.isArray(resultsRes.data) ? resultsRes.data : [];
-    const qaResult = qaRows[0];
+    const qaResult = resultsRes.data;
 
-    if (isPretestQaFailed) {
-      const hasLifecycleFailure = qaRows.some((row) => row.outcome === 'Failed');
-      if (!hold || hasLifecycleFailure) {
-        return NextResponse.json(
-          { error: 'This deployment failed installation testing rather than a security hold.' },
-          { status: 409 }
-        );
-      }
+    if (failureRes.data || (isPretestQaFailed && !hold)) {
+      return NextResponse.json(
+        { error: 'This deployment failed installation testing rather than a security hold.' },
+        { status: 409 }
+      );
     }
 
     const expectedReputationMessage = describeQaGateError(

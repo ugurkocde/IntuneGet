@@ -50,6 +50,13 @@ export function exactPayloadMaliciousQuery(client: SupabaseClient, key: ExactQaP
     .limit(1).maybeSingle();
 }
 
+export function exactPayloadFailureQuery(client: SupabaseClient, key: ExactQaPayloadKey) {
+  return client.from('qa_package_results').select('tested_at_utc, phase_results, changes')
+    .eq('winget_id', key.wingetId).eq('tested_version', key.version)
+    .eq('architecture', key.architecture).eq('installer_sha256', key.installerSha256.toUpperCase())
+    .eq('outcome', 'Failed').limit(1).maybeSingle();
+}
+
 export class QaGateError extends Error {
   readonly code = 'QA_FAILED_CURRENT_VERSION' as const;
 
@@ -185,6 +192,8 @@ export async function enforceQaGate(input: {
   /** The trusted resolver's bundle, when the caller already prepares dispatch. */
   resolvedPackageDependencies?: readonly Pick<PackagedWingetDependency, 'installerSha256'>[];
   requirePassed?: boolean;
+  /** Resume relies on the skip even if reputation evidence has since changed. */
+  securityHoldSkipped?: boolean;
   qaOverride?: boolean;
   sourceType?: 'winget' | 'custom' | 'curated';
   curatedReleaseId?: string;
@@ -193,7 +202,7 @@ export async function enforceQaGate(input: {
   tenantId?: string;
 }): Promise<void> {
   let verifiedSkipCache: Promise<boolean> | null = null;
-  const hasVerifiedSecurityHoldSkip = (wingetId: string, version: string, sha256: string): Promise<boolean> => {
+  const hasVerifiedSecurityHoldSkip = (wingetId: string, version: string, architecture: string, sha256: string): Promise<boolean> => {
     if (!input.jobId || !input.tenantId) return Promise.resolve(false);
     if (!verifiedSkipCache) {
       verifiedSkipCache = loadVerifiedSecurityHoldSkip(createServerClient(), {
@@ -202,7 +211,18 @@ export async function enforceQaGate(input: {
         wingetId,
         version,
         installerSha256: sha256,
-      }).then((skip) => skip !== null);
+      }).then(async (skip) => {
+        if (!skip) return false;
+        const { data, error } = await exactPayloadFailureQuery(createServerClient(), {
+          wingetId, version, architecture, installerSha256: sha256,
+        });
+        if (error) throw new Error(`Could not read app-version QA result: ${error.message}`);
+        if (data) throw new QaGateError({
+          wingetId, testedVersion: version, architecture, testedAtUtc: data.tested_at_utc,
+          classification: classifyQaFailure(data.phase_results, data.changes),
+        });
+        return true;
+      });
     }
     return verifiedSkipCache;
   };
@@ -228,12 +248,12 @@ export async function enforceQaGate(input: {
     if (hash.length !== 64 || !/^[a-f0-9]{64}$/.test(hash) || hash === '0'.repeat(64)) throw securityHold();
     try {
       const holds = await loadInstallerSecurityHolds(createServerClient(), [hash]);
-      if (holds.has(hash)) {
-        const skipped = await hasVerifiedSecurityHoldSkip(app.packageId, release.candidate.version, hash);
+      if (holds.has(hash) || input.securityHoldSkipped) {
+        const skipped = await hasVerifiedSecurityHoldSkip(app.packageId, release.candidate.version, app.architecture, hash);
         if (!skipped) throw securityHold();
       }
     } catch (error) {
-      if (error instanceof QaGateNotPassedError) throw error;
+      if (error instanceof QaGateNotPassedError || error instanceof QaGateError) throw error;
       throw securityHold(error);
     }
     return;
@@ -273,6 +293,9 @@ export async function enforceQaGate(input: {
   }
 
   if (!installerSha256) throw reputationHold();
+  if (input.securityHoldSkipped && !await hasVerifiedSecurityHoldSkip(input.wingetId, input.version, architecture, installerSha256)) {
+    throw reputationHold();
+  }
 
   // Security gate: a malicious VirusTotal verdict for this exact installer
   // blocks packaging even when the installability gate is overridden.
@@ -289,7 +312,7 @@ export async function enforceQaGate(input: {
     if (securityError) throw reputationHold(securityError);
     const malicious = (securityRow?.virustotal_malicious as number | null) ?? 0;
     if (malicious >= 1) {
-      const skipped = await hasVerifiedSecurityHoldSkip(input.wingetId, input.version, installerSha256);
+      const skipped = await hasVerifiedSecurityHoldSkip(input.wingetId, input.version, architecture, installerSha256);
       if (!skipped) {
         throw new QaSecurityGateError({
           wingetId: input.wingetId,
@@ -316,7 +339,7 @@ export async function enforceQaGate(input: {
   const { data: reputationRow, error: reputationError } = reputationResult;
   if (reputationError) throw reputationHold(reputationError);
   if (!isCoveredCleanReputation(reputationRow)) {
-    const skipped = await hasVerifiedSecurityHoldSkip(input.wingetId, input.version, installerSha256);
+    const skipped = await hasVerifiedSecurityHoldSkip(input.wingetId, input.version, architecture, installerSha256);
     if (!skipped) throw reputationHold();
   }
 
@@ -352,7 +375,7 @@ export async function enforceQaGate(input: {
   if (passedRow) return;
 
   if (input.requirePassed) {
-    const skipped = await hasVerifiedSecurityHoldSkip(input.wingetId, input.version, installerSha256);
+    const skipped = await hasVerifiedSecurityHoldSkip(input.wingetId, input.version, architecture, installerSha256);
     if (!skipped) {
       throw new QaGateNotPassedError({
         wingetId: input.wingetId,
@@ -377,7 +400,7 @@ export async function enforceQaGate(input: {
   }
 
   if ((row.virustotal_malicious ?? 0) >= 1) {
-    const skipped = await hasVerifiedSecurityHoldSkip(input.wingetId, input.version, installerSha256);
+    const skipped = await hasVerifiedSecurityHoldSkip(input.wingetId, input.version, architecture, installerSha256);
     if (!skipped) {
       throw new QaSecurityGateError({
         wingetId: row.winget_id,

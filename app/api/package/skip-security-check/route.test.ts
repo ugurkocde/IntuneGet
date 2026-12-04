@@ -76,6 +76,7 @@ describe('POST /api/package/skip-security-check', () => {
   let holdMutations: string[];
   let reputationRow: Record<string, unknown> | null;
   let qaResultRows: Record<string, unknown>[];
+  let failureReadError: boolean;
   let insertError: { code?: string; message: string } | null;
 
   beforeEach(() => {
@@ -92,6 +93,7 @@ describe('POST /api/package/skip-security-check', () => {
       analyzed_at: '2026-10-22T12:00:00Z',
     };
     qaResultRows = [];
+    failureReadError = false;
     insertError = null;
 
     mocks.isSupabaseServerConfigured.mockReturnValue(true);
@@ -141,11 +143,20 @@ describe('POST /api/package/skip-security-check', () => {
         return q;
       }
       if (table === 'qa_package_results') {
+        let rows = qaResultRows;
+        let error: { message: string } | null = null;
         const q = {
           select: vi.fn(() => q),
-          eq: vi.fn(() => q),
+          eq: (column: string, value: string) => {
+            if (column === 'outcome' && failureReadError) error = { message: 'Lookup unavailable' };
+            rows = rows.filter(row => row[column] === value);
+            return q;
+          },
           order: vi.fn(() => q),
-          limit: vi.fn(async () => ({ data: qaResultRows, error: null })),
+          limit: (count: number) => ({
+            data: rows.slice(0, count), error: null,
+            maybeSingle: async () => ({ data: rows.slice(0, count)[0] ?? null, error }),
+          }),
         };
         return q;
       }
@@ -247,6 +258,31 @@ describe('POST /api/package/skip-security-check', () => {
       error_code: null,
       completed_at: null,
     });
+  });
+
+  it.each([
+    ['awaiting_qa', 'QA_NOT_PASSED_CURRENT_VERSION'],
+    ['failed', 'QA_SECURITY_FLAGGED_CURRENT_VERSION'],
+    ['qa_failed', 'QA_FAILED_EXECUTION_PROFILE'],
+  ])('rejects an older exact installation failure for %s', async (status, error_code) => {
+    const job = makeJob({ status, error_code });
+    mocks.getById.mockResolvedValue(job);
+    const tuple = { winget_id: job.winget_id, tested_version: job.version,
+      architecture: job.architecture, installer_sha256: job.installer_sha256 };
+    qaResultRows = [...Array(5).fill({ ...tuple, outcome: 'Passed' }), { ...tuple, outcome: 'Failed' }];
+
+    const response = await POST(makeRequest({ jobId: JOB_ID, confirmed: true }));
+    expect(response.status).toBe(409);
+    expect(insertedSkips).toHaveLength(0);
+    expect(jobUpdates).toHaveLength(0);
+  });
+
+  it('holds the job when the failure lookup is unavailable', async () => {
+    failureReadError = true;
+    const response = await POST(makeRequest({ jobId: JOB_ID, confirmed: true }));
+    expect(response.status).toBe(503);
+    expect(insertedSkips).toHaveLength(0);
+    expect(jobUpdates).toHaveLength(0);
   });
 
   it('rejects a hash mismatch between confirmation dialog and server job hash', async () => {

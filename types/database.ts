@@ -69,7 +69,7 @@ export interface Database {
           skipped_at?: string;
         };
         Update: never;
-        Relationships: GenericRelationship[];
+        Relationships: [];
       };
       catalog_file_reputation: {
         Row: { sha256: string; status: 'pending' | 'found' | 'not_found' | 'error'; malicious: number | null; suspicious: number | null; total_engines: number | null; analyzed_at: string | null; checked_at: string | null; retry_after: string; requested_at: string; priority: number };

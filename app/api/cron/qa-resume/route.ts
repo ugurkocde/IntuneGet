@@ -576,6 +576,7 @@ export async function GET(request: Request) {
         packageProfileSha256: job.execution_profile_sha256 || '',
         resolvedPackageDependencies: customerResultDependencies,
         qaOverride: skipCustomerQa,
+        securityHoldSkipped,
         sourceType: observedConfig?.sourceType,
         curatedReleaseId: observedConfig?.curatedReleaseId,
         jobId: job.id,
