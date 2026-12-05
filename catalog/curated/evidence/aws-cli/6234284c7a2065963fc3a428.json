@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "runId": "47423497352",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+    "runAttempt": "1",
+    "websiteCommit": "3761afdfcb0fdeeffad9e6da5f4e8c4d0b561b89",
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "workflowCommit": "b813b9360e2107e4fb0b9995935f56c2f1238af3"
+  },
+  "candidate": {
+    "appId": "aws-cli",
+    "version": "2.43.3",
+    "installerUrl": "https://awscli.amazonaws.com/AWSCLIV2-2.43.3.msi",
+    "vendorSha256": null,
+    "releaseNotesUrl": "https://aws.amazon.com/cli/",
+    "discoveredAt": "2026-12-04T20:15:59.32Z",
+    "id": "6234284c7a2065963fc3a428"
+  },
+  "previous": {
+    "appId": "aws-cli",
+    "version": "2.43.2",
+    "installerUrl": "https://awscli.amazonaws.com/AWSCLIV2-2.43.2.msi",
+    "vendorSha256": null,
+    "releaseNotesUrl": "https://aws.amazon.com/cli/",
+    "discoveredAt": "2026-12-03T15:45:37.298Z",
+    "id": "38f8bd474e349df42e17ba9e"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "6234284c7a2065963fc3a428",
+      "installerSha256": "86fd2324fd709084ea5796f5dc9b08de88a5a6b6c5ece0dd04ea37496501ab4a",
+      "sourceUrl": "https://awscli.amazonaws.com/AWSCLIV2-2.43.3.msi",
+      "finalOrigin": "https://awscli.amazonaws.com",
+      "signature": {
+        "publisher": "Amazon Web Services, Inc.",
+        "status": "valid"
+      },
+      "security": {
+        "malicious": 0,
+        "engineVersion": "1.1.26100.4",
+        "status": "clean",
+        "installerSha256": "86fd2324fd709084ea5796f5dc9b08de88a5a6b6c5ece0dd04ea37496501ab4a",
+        "suspicious": 0,
+        "scannedAt": "2026-12-04T21:06:23.2098012Z",
+        "signatureVersion": "1.463.606.0",
+        "scanner": "defender"
+      }
+    },
+    "previous": {
+      "candidateId": "38f8bd474e349df42e17ba9e",
+      "installerSha256": "dc27771f4efb6d0e4bc3831b721f41299509f3d56dc02d7f559a82b9f38c03db",
+      "sourceUrl": "https://awscli.amazonaws.com/AWSCLIV2-2.43.2.msi",
+      "finalOrigin": "https://awscli.amazonaws.com",
+      "signature": {
+        "publisher": "Amazon Web Services, Inc.",
+        "status": "valid"
+      },
+      "security": {
+        "malicious": 0,
+        "engineVersion": "1.1.26100.4",
+        "status": "clean",
+        "installerSha256": "dc27771f4efb6d0e4bc3831b721f41299509f3d56dc02d7f559a82b9f38c03db",
+        "suspicious": 0,
+        "scannedAt": "2026-12-04T21:06:32.9021667Z",
+        "signatureVersion": "1.463.606.0",
+        "scanner": "defender"
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "6234284c7a2065963fc3a428",
+    "packageId": "IntuneGet.Curated.AWSCLI",
+    "installerUrl": "https://awscli.amazonaws.com/AWSCLIV2-2.43.3.msi",
+    "installerSha256": "86fd2324fd709084ea5796f5dc9b08de88a5a6b6c5ece0dd04ea37496501ab4a",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.AWSCLI",
+      "displayName": "AWS Command Line Interface v2",
+      "publisher": "Amazon Web Services",
+      "version": "2.43.3",
+      "architecture": "x64",
+      "installerSha256": "86fd2324fd709084ea5796f5dc9b08de88a5a6b6c5ece0dd04ea37496501ab4a",
+      "installerType": "msi",
+      "installScope": "machine",
+      "silentSwitches": "/qn /norestart ALLUSERS=1",
+      "uninstallCommand": "REGISTRY_UNINSTALL:AWS Command Line Interface v2",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_AWSCLI\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"2.43.3\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_AWSCLI\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"2.43.3\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "81386B0DCEA4CDD82941A721A54DB8ED6E32E7A2A8D33AAA1D40B3D26CCBF675",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.AWSCLI\",\"publisher\":\"IntuneGet QA\",\"version\":\"2.43.3\",\"wingetId\":\"IntuneGet.Curated.AWSCLI\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"2.43.3\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_AWSCLI\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"23C1BE121450CC87948ED014BE11801586EF72EA1C3381C03E1F5CB955EF9398\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"86FD2324FD709084EA5796F5DC9B08DE88A5A6B6C5ECE0DD04EA37496501AB4A\",\"silentArgs\":\"/qn /norestart ALLUSERS=1\",\"sourceType\":\"msi\",\"uninstallCommand\":\"REGISTRY_UNINSTALL:AWS Command Line Interface v2\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"2.43.3\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_AWSCLI\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"38A912C5D192EE4ABD7BFB95F45235B4234C595A995A7CD4E2BC2768C73D186C\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "38a912c5d192ee4abd7bfb95f45235b4234c595a995a7cd4e2bc2768c73d186c",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "testedAt": "2026-12-04T21:12:20.3204595Z",
+    "executionProfileSha256": "81386B0DCEA4CDD82941A721A54DB8ED6E32E7A2A8D33AAA1D40B3D26CCBF675",
+    "architecture": "x64",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "upgradeFromVersion": "2.43.2",
+    "testLevel": "psadt-package",
+    "installerSha256": "86fd2324fd709084ea5796f5dc9b08de88a5a6b6c5ece0dd04ea37496501ab4a",
+    "previousInstallerSha256": "dc27771f4efb6d0e4bc3831b721f41299509f3d56dc02d7f559a82b9f38c03db",
+    "phases": {
+      "install": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "finalUninstallExitCode": 0,
+        "cleanUninstallExitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "executionContext": "LocalSystem",
+    "installerVersion": "2.43.3",
+    "candidateId": "6234284c7a2065963fc3a428"
+  },
+  "verifiedAt": "2026-12-04T21:12:28.7152223Z",
+  "authenticatedArtifact": {
+    "id": 15891101300,
+    "sha256": "f5bee8434d110636413e4914ac84ba0bdef50aa66af102b2e34ff7fe84595357"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-05T11:41:22.022Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}
