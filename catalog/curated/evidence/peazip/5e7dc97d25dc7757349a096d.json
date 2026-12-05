@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "workflowCommit": "f0462e3662b24bf5b963a14bee6f1c6ca0da3bc1",
+    "websiteCommit": "f2e3fe53803c05d6c584b27e7b66a2b894dfd26f",
+    "runAttempt": "1",
+    "runId": "47498528880",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml"
+  },
+  "candidate": {
+    "appId": "peazip",
+    "version": "11.5.0",
+    "installerUrl": "https://github.com/peazip/PeaZip/releases/download/11.5.0/peazip-11.5.0.WIN64.exe",
+    "vendorSha256": "78aeff4d2c918a6762fb02df70ae3adfa1d26bee35c179b2c8092daa154a3ce3",
+    "releaseNotesUrl": "https://github.com/peazip/PeaZip/releases/tag/11.5.0",
+    "discoveredAt": "2026-12-05T08:17:50.466Z",
+    "id": "5e7dc97d25dc7757349a096d"
+  },
+  "previous": {
+    "appId": "peazip",
+    "version": "11.4.0",
+    "installerUrl": "https://github.com/peazip/PeaZip/releases/download/11.4.0/peazip-11.4.0.WIN64.exe",
+    "vendorSha256": "7c7e70f4bb64b0f8e6f088c33bb14d7791d9a7c1a762d062f3bfec1bbb8ac9d3",
+    "releaseNotesUrl": "https://github.com/peazip/PeaZip/releases/tag/11.4.0",
+    "discoveredAt": "2026-10-17T06:32:36.861Z",
+    "id": "fb480bf35fcb69a7cdfe5dc9"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "5e7dc97d25dc7757349a096d",
+      "installerSha256": "78aeff4d2c918a6762fb02df70ae3adfa1d26bee35c179b2c8092daa154a3ce3",
+      "sourceUrl": "https://github.com/peazip/PeaZip/releases/download/11.5.0/peazip-11.5.0.WIN64.exe",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "status": "unsigned",
+        "publisher": null
+      },
+      "security": {
+        "installerSha256": "78aeff4d2c918a6762fb02df70ae3adfa1d26bee35c179b2c8092daa154a3ce3",
+        "malicious": 0,
+        "signatureVersion": "1.463.608.0",
+        "scanner": "defender",
+        "scannedAt": "2026-12-05T08:29:43.1412155Z",
+        "status": "clean",
+        "suspicious": 0,
+        "engineVersion": "1.1.26100.4"
+      }
+    },
+    "previous": {
+      "candidateId": "fb480bf35fcb69a7cdfe5dc9",
+      "installerSha256": "7c7e70f4bb64b0f8e6f088c33bb14d7791d9a7c1a762d062f3bfec1bbb8ac9d3",
+      "sourceUrl": "https://github.com/peazip/PeaZip/releases/download/11.4.0/peazip-11.4.0.WIN64.exe",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "status": "unsigned",
+        "publisher": null
+      },
+      "security": {
+        "installerSha256": "7c7e70f4bb64b0f8e6f088c33bb14d7791d9a7c1a762d062f3bfec1bbb8ac9d3",
+        "malicious": 0,
+        "signatureVersion": "1.463.608.0",
+        "scanner": "defender",
+        "scannedAt": "2026-12-05T08:29:49.4611521Z",
+        "status": "clean",
+        "suspicious": 0,
+        "engineVersion": "1.1.26100.4"
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "5e7dc97d25dc7757349a096d",
+    "packageId": "IntuneGet.Curated.PeaZip",
+    "installerUrl": "https://github.com/peazip/PeaZip/releases/download/11.5.0/peazip-11.5.0.WIN64.exe",
+    "installerSha256": "78aeff4d2c918a6762fb02df70ae3adfa1d26bee35c179b2c8092daa154a3ce3",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.PeaZip",
+      "displayName": "PeaZip",
+      "publisher": "Giorgio Tani",
+      "version": "11.5.0",
+      "architecture": "x64",
+      "installerSha256": "78aeff4d2c918a6762fb02df70ae3adfa1d26bee35c179b2c8092daa154a3ce3",
+      "installerType": "inno",
+      "installScope": "machine",
+      "silentSwitches": "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-",
+      "uninstallCommand": "REGISTRY_UNINSTALL_KEY:{5A2BC38A-406C-4A5B-BF45-6991F9A05325}_is1:PeaZip",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_PeaZip\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"11.5.0\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_PeaZip\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"11.5.0\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "5AF74DFBB2A6358968668DB87CB09B0687D1EAA8FE4256B45670356FA88DA2FD",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.PeaZip\",\"publisher\":\"IntuneGet QA\",\"version\":\"11.5.0\",\"wingetId\":\"IntuneGet.Curated.PeaZip\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"11.5.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_PeaZip\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"7B9749A08B76E47A23B9DD7CAAE4ED62714503DC598B156BC768B44CCC97B15F\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"78AEFF4D2C918A6762FB02DF70AE3ADFA1D26BEE35C179B2C8092DAA154A3CE3\",\"silentArgs\":\"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-\",\"sourceType\":\"inno\",\"uninstallCommand\":\"REGISTRY_UNINSTALL_KEY:{5A2BC38A-406C-4A5B-BF45-6991F9A05325}_is1:PeaZip\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"11.5.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_PeaZip\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"B4F776B75C1CE4A34348E4E983C67FC23DE921EA0BFB4688CF32C992B9B09DD6\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "b4f776b75c1ce4a34348e4e983c67fc23de921ea0bfb4688cf32c992b9b09dd6",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "executionProfileSha256": "5AF74DFBB2A6358968668DB87CB09B0687D1EAA8FE4256B45670356FA88DA2FD",
+    "previousInstallerSha256": "7c7e70f4bb64b0f8e6f088c33bb14d7791d9a7c1a762d062f3bfec1bbb8ac9d3",
+    "upgradeFromVersion": "11.4.0",
+    "phases": {
+      "install": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "cleanUninstallExitCode": 0,
+        "finalUninstallExitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "installerSha256": "78aeff4d2c918a6762fb02df70ae3adfa1d26bee35c179b2c8092daa154a3ce3",
+    "architecture": "x64",
+    "installerVersion": "11.5.0",
+    "testLevel": "psadt-package",
+    "testedAt": "2026-12-05T08:31:31.886451Z",
+    "executionContext": "LocalSystem",
+    "candidateId": "5e7dc97d25dc7757349a096d",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14"
+  },
+  "verifiedAt": "2026-12-05T08:31:39.8033094Z",
+  "authenticatedArtifact": {
+    "id": 15929867966,
+    "sha256": "ffe9cf8dff4fc2e9e0ae0f1efb85b8c3664a2511abe51ef1cf86ab0ef00f398b"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-05T11:41:22.022Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}

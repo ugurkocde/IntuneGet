@@ -1,8 +1,8 @@
 {
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": "2026-12-04T04:42:09.246Z",
-    "expiresAt": "2026-12-11T04:42:09.246Z",
+    "generatedAt": "2026-12-05T11:41:22.022Z",
+    "expiresAt": "2026-12-12T11:41:22.022Z",
     "definitionsSha256": "260475c1f1435d9e7c72b821517f835b240b28f422721cb39e8703417f21b0dd",
     "releases": [
       {
@@ -16526,6 +16526,182 @@
             "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/qbittorrent/001e4769989608bf937bff3a.json"
           }
         }
+      },
+      {
+        "id": "aws-cli:6234284c7a2065963fc3a428",
+        "candidate": {
+          "appId": "aws-cli",
+          "version": "2.43.3",
+          "installerUrl": "https://awscli.amazonaws.com/AWSCLIV2-2.43.3.msi",
+          "vendorSha256": null,
+          "releaseNotesUrl": "https://aws.amazon.com/cli/",
+          "discoveredAt": "2026-12-04T20:15:59.32Z",
+          "id": "6234284c7a2065963fc3a428"
+        },
+        "installerSha256": "86fd2324fd709084ea5796f5dc9b08de88a5a6b6c5ece0dd04ea37496501ab4a",
+        "executionProfileSha256": "81386B0DCEA4CDD82941A721A54DB8ED6E32E7A2A8D33AAA1D40B3D26CCBF675",
+        "preparedBy": "github-actions:ugurkocde/IntuneGet-Workflows/.github/workflows/curated-catalog-verification.yml",
+        "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+        "approvedAt": "2026-12-05T11:41:22.022Z",
+        "evidence": {
+          "verifiedAt": "2026-12-04T21:12:28.7152223Z",
+          "installerSha256": "86fd2324fd709084ea5796f5dc9b08de88a5a6b6c5ece0dd04ea37496501ab4a",
+          "installerVersion": "2.43.3",
+          "architecture": "x64",
+          "sourceReviewedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+          "sourceReportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/aws-cli/6234284c7a2065963fc3a428.json",
+          "signature": {
+            "publisher": "Amazon Web Services, Inc.",
+            "status": "valid"
+          },
+          "provenance": {
+            "repository": "ugurkocde/IntuneGet-Workflows",
+            "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+            "workflowCommit": "b813b9360e2107e4fb0b9995935f56c2f1238af3",
+            "websiteCommit": "3761afdfcb0fdeeffad9e6da5f4e8c4d0b561b89",
+            "runId": "47423497352",
+            "runAttempt": 1,
+            "artifactId": "15891101300",
+            "artifactSha256": "f5bee8434d110636413e4914ac84ba0bdef50aa66af102b2e34ff7fe84595357"
+          },
+          "security": {
+            "malicious": 0,
+            "engineVersion": "1.1.26100.4",
+            "status": "clean",
+            "installerSha256": "86fd2324fd709084ea5796f5dc9b08de88a5a6b6c5ece0dd04ea37496501ab4a",
+            "suspicious": 0,
+            "scannedAt": "2026-12-04T21:06:23.2098012Z",
+            "signatureVersion": "1.463.606.0",
+            "scanner": "defender",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/aws-cli/6234284c7a2065963fc3a428.json"
+          },
+          "qa": {
+            "testedAt": "2026-12-04T21:12:20.3204595Z",
+            "executionProfileSha256": "81386B0DCEA4CDD82941A721A54DB8ED6E32E7A2A8D33AAA1D40B3D26CCBF675",
+            "architecture": "x64",
+            "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+            "upgradeFromVersion": "2.43.2",
+            "testLevel": "psadt-package",
+            "installerSha256": "86fd2324fd709084ea5796f5dc9b08de88a5a6b6c5ece0dd04ea37496501ab4a",
+            "previousInstallerSha256": "dc27771f4efb6d0e4bc3831b721f41299509f3d56dc02d7f559a82b9f38c03db",
+            "phases": {
+              "install": {
+                "exitCode": 0,
+                "passed": true
+              },
+              "detectionAfterInstall": {
+                "passed": true
+              },
+              "upgrade": {
+                "exitCode": 0,
+                "passed": true
+              },
+              "detectionAfterUpgrade": {
+                "passed": true
+              },
+              "uninstall": {
+                "finalUninstallExitCode": 0,
+                "cleanUninstallExitCode": 0,
+                "passed": true
+              },
+              "detectionAfterUninstall": {
+                "passed": true
+              }
+            },
+            "executionContext": "LocalSystem",
+            "installerVersion": "2.43.3",
+            "candidateId": "6234284c7a2065963fc3a428",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/aws-cli/6234284c7a2065963fc3a428.json"
+          }
+        }
+      },
+      {
+        "id": "peazip:5e7dc97d25dc7757349a096d",
+        "candidate": {
+          "appId": "peazip",
+          "version": "11.5.0",
+          "installerUrl": "https://github.com/peazip/PeaZip/releases/download/11.5.0/peazip-11.5.0.WIN64.exe",
+          "vendorSha256": "78aeff4d2c918a6762fb02df70ae3adfa1d26bee35c179b2c8092daa154a3ce3",
+          "releaseNotesUrl": "https://github.com/peazip/PeaZip/releases/tag/11.5.0",
+          "discoveredAt": "2026-12-05T08:17:50.466Z",
+          "id": "5e7dc97d25dc7757349a096d"
+        },
+        "installerSha256": "78aeff4d2c918a6762fb02df70ae3adfa1d26bee35c179b2c8092daa154a3ce3",
+        "executionProfileSha256": "5AF74DFBB2A6358968668DB87CB09B0687D1EAA8FE4256B45670356FA88DA2FD",
+        "preparedBy": "github-actions:ugurkocde/IntuneGet-Workflows/.github/workflows/curated-catalog-verification.yml",
+        "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+        "approvedAt": "2026-12-05T11:41:22.022Z",
+        "evidence": {
+          "verifiedAt": "2026-12-05T08:31:39.8033094Z",
+          "installerSha256": "78aeff4d2c918a6762fb02df70ae3adfa1d26bee35c179b2c8092daa154a3ce3",
+          "installerVersion": "11.5.0",
+          "architecture": "x64",
+          "sourceReviewedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+          "sourceReportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/peazip/5e7dc97d25dc7757349a096d.json",
+          "signature": {
+            "status": "unsigned",
+            "publisher": null
+          },
+          "provenance": {
+            "repository": "ugurkocde/IntuneGet-Workflows",
+            "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+            "workflowCommit": "f0462e3662b24bf5b963a14bee6f1c6ca0da3bc1",
+            "websiteCommit": "f2e3fe53803c05d6c584b27e7b66a2b894dfd26f",
+            "runId": "47498528880",
+            "runAttempt": 1,
+            "artifactId": "15929867966",
+            "artifactSha256": "ffe9cf8dff4fc2e9e0ae0f1efb85b8c3664a2511abe51ef1cf86ab0ef00f398b"
+          },
+          "security": {
+            "installerSha256": "78aeff4d2c918a6762fb02df70ae3adfa1d26bee35c179b2c8092daa154a3ce3",
+            "malicious": 0,
+            "signatureVersion": "1.463.608.0",
+            "scanner": "defender",
+            "scannedAt": "2026-12-05T08:29:43.1412155Z",
+            "status": "clean",
+            "suspicious": 0,
+            "engineVersion": "1.1.26100.4",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/peazip/5e7dc97d25dc7757349a096d.json"
+          },
+          "qa": {
+            "executionProfileSha256": "5AF74DFBB2A6358968668DB87CB09B0687D1EAA8FE4256B45670356FA88DA2FD",
+            "previousInstallerSha256": "7c7e70f4bb64b0f8e6f088c33bb14d7791d9a7c1a762d062f3bfec1bbb8ac9d3",
+            "upgradeFromVersion": "11.4.0",
+            "phases": {
+              "install": {
+                "passed": true,
+                "exitCode": 0
+              },
+              "detectionAfterInstall": {
+                "passed": true
+              },
+              "upgrade": {
+                "passed": true,
+                "exitCode": 0
+              },
+              "detectionAfterUpgrade": {
+                "passed": true
+              },
+              "uninstall": {
+                "cleanUninstallExitCode": 0,
+                "finalUninstallExitCode": 0,
+                "passed": true
+              },
+              "detectionAfterUninstall": {
+                "passed": true
+              }
+            },
+            "installerSha256": "78aeff4d2c918a6762fb02df70ae3adfa1d26bee35c179b2c8092daa154a3ce3",
+            "architecture": "x64",
+            "installerVersion": "11.5.0",
+            "testLevel": "psadt-package",
+            "testedAt": "2026-12-05T08:31:31.886451Z",
+            "executionContext": "LocalSystem",
+            "candidateId": "5e7dc97d25dc7757349a096d",
+            "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/peazip/5e7dc97d25dc7757349a096d.json"
+          }
+        }
       }
     ],
     "withdrawnReleaseIds": [
@@ -16535,5 +16711,5 @@
     ]
   },
   "keyId": "curated-2026-10-03-1791049821613",
-  "signature": "z/gOWzS9KzhasE7ywjPzliTl3tRyLX1pQTMuUNvgj5WYSj9S5zztSIzcpc+sQvHI5h/2AxgrO5qhrLR9rLetAg=="
+  "signature": "EBDO6CU3LT5N8S7XnL8zxli+sFykif1s6w1ErLtldRkCA9JLJMRmGn1AyBl9b92kCFPLczzfgX/QtdxP3yrzDg=="
 }
