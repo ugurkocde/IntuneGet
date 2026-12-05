@@ -4,6 +4,7 @@ import { parseAccessToken } from '@/lib/auth-utils';
 import { getServerClientOrNull } from '@/lib/supabase';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { aggregateDashboardStats } from '@/lib/analytics/dashboard-stats';
+import { loadSecurityHoldSkipsByJobIds } from '@/lib/qa/security-hold-skip';
 
 export async function GET(request: NextRequest) {
   try {
@@ -29,7 +30,23 @@ export async function GET(request: NextRequest) {
       }
       jobs = await getDatabase().jobs.getAnalyticsJobs({ tenantId });
     }
-    return NextResponse.json({ ...aggregateDashboardStats(jobs, scope === 'tenant'), scope }, { headers: { 'Cache-Control': 'private, no-store' } });
+    const stats = aggregateDashboardStats(jobs, scope === 'tenant');
+    const supabaseForSkips = getServerClientOrNull();
+    if (supabaseForSkips && stats.recentActivity.length > 0) {
+      const skips = await loadSecurityHoldSkipsByJobIds(
+        supabaseForSkips,
+        stats.recentActivity.map(item => item.id)
+      );
+      if (skips.size > 0) {
+        stats.recentActivity = stats.recentActivity.map(item => {
+          const skip = skips.get(item.id);
+          return skip
+            ? { ...item, securityHoldSkip: { actor: skip.actor, skippedAt: skip.skippedAt } }
+            : item;
+        });
+      }
+    }
+    return NextResponse.json({ ...stats, scope }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch {
     return NextResponse.json({ error: 'Failed to fetch statistics' }, { status: 503 });
   }
