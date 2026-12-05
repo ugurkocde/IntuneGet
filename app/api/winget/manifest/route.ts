@@ -18,12 +18,14 @@ export async function GET(request: NextRequest) {
     // History remains useful for installed apps, but it must not advertise
     // removed releases as deployable or resurrect their cached installers.
     let versions: string[];
+    let listingRateLimited = false;
     try {
       versions = await fetchAvailableVersionsLive(packageId, { strict: true });
     } catch (error) {
       // An exact selection can still be verified through the manifest's raw
       // fallback. Discovering a replacement needs a successful live listing.
       if (!requestedVersion || !(error instanceof GitHubUnavailableError)) throw error;
+      listingRateLimited = error.status === 429;
       versions = [requestedVersion];
     }
     const version = requestedVersion
@@ -42,7 +44,7 @@ export async function GET(request: NextRequest) {
 
     const [manifest, installers] = await Promise.all([
       getManifest(packageId, version),
-      getLiveInstallers(packageId, version),
+      getLiveInstallers(packageId, version, { listingRateLimited }),
     ]);
     if (installers.length === 0) {
       return NextResponse.json({

@@ -47,7 +47,7 @@ describe('manifest selection availability', () => {
     const response = await GET(new NextRequest('https://example.test/api/winget/manifest?id=Example.App'));
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ manifest: { version: '2.0' }, versions: ['2.0'], installers: [currentInstaller] });
-    expect(mocks.installers).toHaveBeenCalledWith('Example.App', '2.0');
+    expect(mocks.installers).toHaveBeenCalledWith('Example.App', '2.0', { listingRateLimited: false });
     expect(response.headers.get('cache-control')).toContain('no-store');
   });
 
@@ -69,7 +69,7 @@ describe('manifest selection availability', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ manifest: { version: resolved }, versions, installers: [currentInstaller] });
     expect(mocks.manifest).toHaveBeenCalledWith('Example.App', resolved);
-    expect(mocks.installers).toHaveBeenCalledWith('Example.App', resolved);
+    expect(mocks.installers).toHaveBeenCalledWith('Example.App', resolved, { listingRateLimited: false });
   });
 
   it('does not substitute a different release when resolving a version prefix', async () => {
@@ -111,6 +111,6 @@ describe('manifest selection availability', () => {
     const response = await GET(new NextRequest('https://example.test/api/winget/manifest?id=Example.App&version=2.0'));
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ versions: ['2.0'], installers: [currentInstaller] });
-    expect(mocks.installers).toHaveBeenCalledWith('Example.App', '2.0');
+    expect(mocks.installers).toHaveBeenCalledWith('Example.App', '2.0', { listingRateLimited: true });
   });
 });
