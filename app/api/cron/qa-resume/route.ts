@@ -17,7 +17,7 @@ import { findPendingApprovalBlocks, type IntuneApprovalBlock } from '@/lib/intun
 import { createServerClient } from '@/lib/supabase';
 import { getFeatureFlags } from '@/lib/features';
 import { getAppConfig } from '@/lib/config';
-import { extractSilentSwitches } from '@/lib/msp/silent-switches';
+import { extractSilentSwitches, isExplicitInstallCommandOverride } from '@/lib/msp/silent-switches';
 import { triggerPackagingWorkflow, findPackagingWorkflowRun, getGitHubActionsConfig } from '@/lib/github-actions';
 import { assertCuratedLicenceAccepted, CuratedLicenceError } from '@/lib/curated-catalog/licence';
 import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
@@ -211,7 +211,8 @@ export async function GET(request: Request) {
         silentSwitches: extractSilentSwitches(
           item.installCommand || job.install_command || '',
           installerType,
-          item.nestedInstallerType
+          item.nestedInstallerType,
+          { explicitOverride: isExplicitInstallCommandOverride(item.installCommand, item.psadtConfig) }
         ),
         installerSuccessCodes: item.installerSuccessCodes,
         uninstallCommand: item.uninstallCommand || job.uninstall_command || '',

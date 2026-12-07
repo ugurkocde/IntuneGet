@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { evaluatePackagingContract } from './packaging-contract';
+import { extractSilentSwitches } from './msp/silent-switches';
 
 describe('evaluatePackagingContract', () => {
   it('rejects a plain EXE when no unattended command is declared', () => {
@@ -116,5 +117,23 @@ describe('evaluatePackagingContract', () => {
     });
     expect(result.valid).toBe(false);
     if (!result.valid) expect(result.code).toBe('unsupported-installer-type');
+  });
+
+  it('accepts an explicit EXE property-tail override but not the same command as a default', () => {
+    const command = '"googleearth-win-pro-7.3.7.1327-x64.exe" OMAHA=1';
+    const accepted = evaluatePackagingContract({
+      wingetId: 'Google.EarthPro',
+      installerType: 'exe',
+      silentArgs: extractSilentSwitches(command, 'exe', undefined, { explicitOverride: true }),
+    });
+    const rejected = evaluatePackagingContract({
+      wingetId: 'Google.EarthPro',
+      installerType: 'exe',
+      silentArgs: extractSilentSwitches(command, 'exe'),
+    });
+
+    expect(accepted.valid).toBe(true);
+    expect(rejected.valid).toBe(false);
+    if (!rejected.valid) expect(rejected.code).toBe('silent-install-contract-missing');
   });
 });

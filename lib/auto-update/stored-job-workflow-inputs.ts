@@ -3,7 +3,7 @@ import type { Win32CartItem } from '@/types/upload';
 import type { WorkflowInputs } from '@/lib/github-actions';
 import { buildIntuneAppDescription } from '@/lib/intune-description';
 import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
-import { extractSilentSwitches } from '@/lib/msp/silent-switches';
+import { extractSilentSwitches, isExplicitInstallCommandOverride } from '@/lib/msp/silent-switches';
 
 type StoredPackagingJob = Database['public']['Tables']['packaging_jobs']['Row'];
 
@@ -62,7 +62,8 @@ export function buildStoredJobWorkflowInputs(
     silentSwitches: extractSilentSwitches(
       item.installCommand || job.install_command || '',
       item.installerType || job.installer_type,
-      item.nestedInstallerType
+      item.nestedInstallerType,
+      { explicitOverride: isExplicitInstallCommandOverride(item.installCommand, item.psadtConfig) }
     ),
     installerSuccessCodes: item.installerSuccessCodes,
     uninstallCommand: item.uninstallCommand || job.uninstall_command || '',
