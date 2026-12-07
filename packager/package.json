@@ -43,7 +43,7 @@
   "dependencies": {
     "@azure/identity": "^4.13.1",
     "@azure/msal-node": "^7.2.3",
-    "@supabase/supabase-js": "2.119.2",
+    "@supabase/supabase-js": "2.120.0",
     "commander": "^15.0.0",
     "dotenv": "^18.0.10",
     "http-proxy-agent": "9.1.0",
@@ -52,7 +52,7 @@
     "uuid": "14.0.3"
   },
   "devDependencies": {
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.11",
     "typescript": "^7.0.2"
   }
 }
