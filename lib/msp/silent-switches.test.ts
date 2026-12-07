@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractSilentSwitches } from './silent-switches';
+import { extractSilentSwitches, isExplicitInstallCommandOverride } from './silent-switches';
 
 describe('extractSilentSwitches', () => {
   it.each(['bootstrap_x64.exe', 'bootstrap_x86.exe'])(
@@ -141,4 +141,64 @@ describe('extractSilentSwitches', () => {
     expect(extractSilentSwitches('sample.exe -DeploymentType', 'exe')).toBe('');
   });
 
+  describe('explicit override property tail for plain EXE', () => {
+    const override = { explicitOverride: true };
+
+    it('keeps a bounded NAME=value tail from an explicit override', () => {
+      expect(extractSilentSwitches('"googleearth-win-pro-7.3.7.1327-x64.exe" OMAHA=1', 'exe', undefined, override))
+        .toBe('OMAHA=1');
+      expect(extractSilentSwitches('setup.exe ALLUSERS=1 REBOOT=ReallySuppress', 'exe', undefined, override))
+        .toBe('ALLUSERS=1 REBOOT=ReallySuppress');
+      expect(extractSilentSwitches('setup.exe OMAHA=1', 'zip', 'exe', override)).toBe('OMAHA=1');
+    });
+
+    it('does not accept the tail without an explicit override', () => {
+      expect(extractSilentSwitches('"setup.exe" OMAHA=1', 'exe')).toBe('');
+      expect(extractSilentSwitches('"setup.exe" OMAHA=1', 'exe', undefined, { explicitOverride: false })).toBe('');
+    });
+
+    it('does not apply to non-EXE installer types', () => {
+      expect(extractSilentSwitches('setup.exe OMAHA=1', 'inno', undefined, override))
+        .toBe('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-');
+    });
+
+    it.each([
+      'OMAHA', 'OMAHA=', '=1', '1OMAHA=1', 'A-B=1', 'OMAHA=1 extra', 'OMAHA=1 && other',
+      'OMAHA=1;other', 'OMAHA=1|other', 'OMAHA=1 > out', 'OMAHA=$(x)', 'OMAHA=`x`',
+      'OMAHA="1"', "OMAHA='1'", 'OMAHA=C:\\temp', 'OMAHA=a/b', 'OMAHA=https://x.invalid',
+      'OMAHA=%TEMP%', 'OMAHA=1\nB=2', 'OMAHA=../x', `OMAHA=${'a'.repeat(65)}`,
+      `${'A'.repeat(65)}=1`, Array.from({ length: 17 }, (_, i) => `P${i}=1`).join(' '),
+    ])('rejects unsafe or unbounded property tail %s', (tail) => {
+      expect(extractSilentSwitches(`"sample.exe" ${tail}`, 'exe', undefined, override)).toBe('');
+    });
+  });
+
+});
+
+describe('isExplicitInstallCommandOverride', () => {
+  it('matches the trimmed override on either side', () => {
+    expect(isExplicitInstallCommandOverride('  "setup.exe" OMAHA=1 ', { installCommand: '"setup.exe" OMAHA=1' })).toBe(true);
+    expect(isExplicitInstallCommandOverride('"setup.exe" OMAHA=1', { installCommand: ' "setup.exe" OMAHA=1  ' })).toBe(true);
+  });
+
+  it('rejects a command that differs from the override', () => {
+    expect(isExplicitInstallCommandOverride('"setup.exe" /S', { installCommand: '"setup.exe" OMAHA=1' })).toBe(false);
+  });
+
+  it.each([undefined, '', '   '])('rejects an empty override %j', (override) => {
+    expect(isExplicitInstallCommandOverride('', { installCommand: override })).toBe(false);
+    expect(isExplicitInstallCommandOverride('   ', { installCommand: override })).toBe(false);
+    expect(isExplicitInstallCommandOverride('"setup.exe" /S', { installCommand: override })).toBe(false);
+  });
+
+  it('rejects a missing config', () => {
+    expect(isExplicitInstallCommandOverride('x', undefined)).toBe(false);
+    expect(isExplicitInstallCommandOverride('x', null)).toBe(false);
+  });
+
+  it.each([42, {}, [], null, undefined, true])('never throws for non-string runtime value %j', (value) => {
+    expect(isExplicitInstallCommandOverride(value, { installCommand: 'x' })).toBe(false);
+    expect(isExplicitInstallCommandOverride('x', { installCommand: value })).toBe(false);
+    expect(isExplicitInstallCommandOverride(value, { installCommand: value })).toBe(false);
+  });
 });

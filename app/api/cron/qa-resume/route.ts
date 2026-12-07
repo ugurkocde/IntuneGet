@@ -2,7 +2,7 @@ import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config
 import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { buildQaPackageIdentityFromWorkflowInput } from '@/lib/qa/package-profile';
 import { resolveWingetPackageDependencies } from '@/lib/winget-dependencies';
-import { storedJobItem, buildStoredJobWorkflowInputs } from '@/lib/auto-update/stored-job-workflow-inputs';
+import { storedJobItem, buildStoredJobWorkflowInputs, resolveStoredJobInstallCommand } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
 import { loadInstallerSecurityHolds, installerSecurityReason } from '@/lib/qa/installer-security-holds';
 import { loadVerifiedSecurityHoldSkip } from '@/lib/qa/security-hold-skip';
@@ -194,6 +194,7 @@ export async function GET(request: Request) {
         }
       }
       const installerType = item.installerType || job.installer_type || 'exe';
+      const storedInstallCommand = resolveStoredJobInstallCommand(job, item);
       demandWasEvaluated = true;
       let demand: Awaited<ReturnType<typeof ensureQaDemand>>;
       try {
@@ -209,9 +210,10 @@ export async function GET(request: Request) {
         nestedInstallerType: item.nestedInstallerType,
         nestedInstallerPath: item.nestedInstallerPath,
         silentSwitches: extractSilentSwitches(
-          item.installCommand || job.install_command || '',
+          storedInstallCommand.command,
           installerType,
-          item.nestedInstallerType
+          item.nestedInstallerType,
+          { explicitOverride: storedInstallCommand.explicitOverride }
         ),
         installerSuccessCodes: item.installerSuccessCodes,
         uninstallCommand: item.uninstallCommand || job.uninstall_command || '',

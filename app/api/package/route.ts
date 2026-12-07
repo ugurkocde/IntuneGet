@@ -27,7 +27,7 @@ import { isValidInstallerUrl, isValidSha256 } from '@/lib/custom-app';
 import { verifyTenantConsent } from '@/lib/msp/consent-verification';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { checkStoredConsent } from '@/lib/msp/consent-cache';
-import { extractSilentSwitches } from '@/lib/msp/silent-switches';
+import { extractSilentSwitches, isExplicitInstallCommandOverride } from '@/lib/msp/silent-switches';
 import { buildIntuneAppDescription } from '@/lib/intune-description';
 import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
 import { acquireGraphToken } from '@/lib/graph-token';
@@ -429,7 +429,8 @@ export async function POST(request: NextRequest) {
           silentArgs: extractSilentSwitches(
             item.installCommand,
             item.installerType,
-            item.nestedInstallerType
+            item.nestedInstallerType,
+            { explicitOverride: isExplicitInstallCommandOverride(item.installCommand, item.psadtConfig) }
           ),
           nestedInstallerType: item.nestedInstallerType,
           nestedInstallerFiles: item.nestedInstallerPath ? [item.nestedInstallerPath] : [],
@@ -768,7 +769,8 @@ export async function POST(request: NextRequest) {
                   silentSwitches: extractSilentSwitches(
                     item.installCommand,
                     item.installerType,
-                    item.nestedInstallerType
+                    item.nestedInstallerType,
+                    { explicitOverride: isExplicitInstallCommandOverride(item.installCommand, item.psadtConfig) }
                   ),
                   installerSuccessCodes: item.installerSuccessCodes,
                   uninstallCommand: item.uninstallCommand,
@@ -920,7 +922,8 @@ export async function POST(request: NextRequest) {
               silentSwitches: extractSilentSwitches(
                 item.installCommand,
                 item.installerType,
-                item.nestedInstallerType
+                item.nestedInstallerType,
+                { explicitOverride: isExplicitInstallCommandOverride(item.installCommand, item.psadtConfig) }
               ),
               installerSuccessCodes: item.installerSuccessCodes,
               uninstallCommand: item.uninstallCommand,

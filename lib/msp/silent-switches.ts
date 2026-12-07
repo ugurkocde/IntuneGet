@@ -3,14 +3,41 @@
  * Shared module for extracting silent install switches from install commands
  */
 
+export interface ExtractSilentSwitchesOptions {
+  /**
+   * True only when the command is a customer-supplied install command
+   * override (psadtConfig.installCommand). Catalog and manifest defaults must
+   * never set this.
+   */
+  explicitOverride?: boolean;
+}
+
+/**
+ * True when the install command is the customer's explicit override, i.e. it
+ * equals the trimmed psadtConfig.installCommand.
+ */
+export function isExplicitInstallCommandOverride(
+  installCommand: unknown,
+  psadtConfig: { installCommand?: unknown } | null | undefined
+): boolean {
+  if (typeof installCommand !== 'string') return false;
+  const rawOverride = psadtConfig?.installCommand;
+  if (typeof rawOverride !== 'string') return false;
+  const override = rawOverride.trim();
+  return override.length > 0 && installCommand.trim() === override;
+}
+
 /**
  * Extract silent switches from the install command
  */
 export function extractSilentSwitches(
-  installCommand: string,
+  rawInstallCommand: string,
   installerType: string,
-  nestedInstallerType?: string
+  nestedInstallerType?: string,
+  options: ExtractSilentSwitchesOptions = {}
 ): string {
+  // The launcher is stripped with ^-anchored patterns, so ignore leading whitespace.
+  const installCommand = rawInstallCommand.trimStart();
   // Common silent switches by installer type
   const defaultSwitches: Record<string, string> = {
     msi: '/qn /norestart',
@@ -77,6 +104,20 @@ export function extractSilentSwitches(
     effectiveType === 'exe' && cleaned.length <= 1024 &&
     !/(?:^| )[/-]{1,2}DeploymentType(?:=| |$)/i.test(cleaned) &&
     verbAndSwitches.test(cleaned)
+  ) {
+    return cleaned;
+  }
+
+  // An explicit customer override for a plain EXE may be only a bounded
+  // property tail (for example `OMAHA=1` or `ALLUSERS=1 REBOOT=ReallySuppress`).
+  // Same literal-only rules: alphanumeric/underscore names, bounded unquoted
+  // literal values, no shell syntax, paths, URLs, quotes or metacharacters.
+  // Never applied to catalog or manifest defaults.
+  const literalProperty = String.raw`[A-Za-z_][A-Za-z0-9_]{0,63}=[A-Za-z0-9][A-Za-z0-9_.-]{0,63}`;
+  const propertyTail = new RegExp(`^${literalProperty}(?: +${literalProperty}){0,15}$`);
+  if (
+    options.explicitOverride === true && effectiveType === 'exe' &&
+    cleaned.length <= 1024 && propertyTail.test(cleaned)
   ) {
     return cleaned;
   }
