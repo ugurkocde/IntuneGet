@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildStoredJobWorkflowInputs } from './stored-job-workflow-inputs';
+import { buildStoredJobWorkflowInputs, resolveStoredJobInstallCommand } from './stored-job-workflow-inputs';
+import { extractSilentSwitches, isExplicitInstallCommandOverride } from '@/lib/msp/silent-switches';
 import type { Win32CartItem } from '@/types/upload';
 vi.mock('@/lib/db', () => ({ getDatabase: () => ({ jobs: { getById: vi.fn().mockResolvedValue(null) } }) }));
 
@@ -62,6 +63,23 @@ describe('stored job install command override', () => {
   it('does not treat a manifest property tail as an override', () => {
     const config = exeItem({ psadtConfig: undefined });
     expect(buildStoredJobWorkflowInputs(autoJob(config, '"setup.exe" OMAHA=1'), config, options).silentSwitches).toBe('');
+  });
+
+  it('derives custom cart switches from item.installCommand like /api/package', () => {
+    const cartCommand = '"setup.exe" /VERYSILENT /NORESTART';
+    const config = exeItem({ sourceType: 'custom', installCommand: cartCommand });
+    const expected = extractSilentSwitches(cartCommand, 'exe', undefined, {
+      explicitOverride: isExplicitInstallCommandOverride(cartCommand, config.psadtConfig),
+    });
+    const actual = buildStoredJobWorkflowInputs(autoJob(config, '"setup.exe" /stored'), config, options).silentSwitches;
+    expect(actual).toBe(expected);
+    expect(actual).not.toBe('OMAHA=1');
+  });
+
+  it('prefers a trimmed item.installCommand over the stored column', () => {
+    const config = exeItem({ psadtConfig: undefined, installCommand: '  "setup.exe" /VERYSILENT  ' });
+    expect(resolveStoredJobInstallCommand(autoJob(config), config))
+      .toEqual({ command: '"setup.exe" /VERYSILENT', explicitOverride: false });
   });
 
   it('never marks a curated command as an override', () => {

@@ -18,19 +18,21 @@ export function storedJobItem(job: StoredPackagingJob): Win32CartItem {
 /**
  * Resolve the install command a stored job runs with, once, so extraction and
  * explicit override detection always see the same string. For non-curated
- * jobs the customer's psadtConfig.installCommand wins, then the cart or
- * manifest command, then the stored column. Curated jobs never treat a
- * command as a customer override.
+ * jobs the cart item command wins (matching /api/package), then the customer's
+ * psadtConfig.installCommand, then the stored column. Curated jobs never treat
+ * a command as a customer override.
  */
 export function resolveStoredJobInstallCommand(
   job: StoredPackagingJob,
   item: Win32CartItem
 ): { command: string; explicitOverride: boolean } {
   const asText = (value: unknown) => (typeof value === 'string' ? value : '');
-  const fallback = asText(item.installCommand) || asText(job.install_command);
-  if (item.sourceType === 'curated') return { command: fallback, explicitOverride: false };
-  const override = asText(item.psadtConfig?.installCommand).trim();
-  const command = override || fallback;
+  if (item.sourceType === 'curated') {
+    return { command: asText(item.installCommand) || asText(job.install_command), explicitOverride: false };
+  }
+  const command = asText(item.installCommand).trim()
+    || asText(item.psadtConfig?.installCommand).trim()
+    || asText(job.install_command);
   return { command, explicitOverride: isExplicitInstallCommandOverride(command, item.psadtConfig) };
 }
 
