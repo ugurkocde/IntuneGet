@@ -30,9 +30,16 @@ export function resolveStoredJobInstallCommand(
   if (item.sourceType === 'curated') {
     return { command: asText(item.installCommand) || asText(job.install_command), explicitOverride: false };
   }
-  const command = asText(item.installCommand).trim()
-    || asText(item.psadtConfig?.installCommand).trim()
-    || asText(job.install_command);
+  // Return the cart command untrimmed, exactly as /api/package passes it.
+  // Only auto-update jobs keep the customer override in psadtConfig, so the
+  // fallback never applies to custom cart items or held cart jobs.
+  const cartCommand = asText(item.installCommand);
+  const overrideFallback = job.is_auto_update && item.sourceType !== 'custom'
+    ? asText(item.psadtConfig?.installCommand)
+    : '';
+  const command = cartCommand.trim() ? cartCommand
+    : overrideFallback.trim() ? overrideFallback
+    : asText(job.install_command);
   return { command, explicitOverride: isExplicitInstallCommandOverride(command, item.psadtConfig) };
 }
 

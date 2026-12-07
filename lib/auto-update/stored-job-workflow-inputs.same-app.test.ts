@@ -76,10 +76,36 @@ describe('stored job install command override', () => {
     expect(actual).not.toBe('OMAHA=1');
   });
 
-  it('prefers a trimmed item.installCommand over the stored column', () => {
+  it('returns item.installCommand exactly as /api/package uses it', () => {
     const config = exeItem({ psadtConfig: undefined, installCommand: '  "setup.exe" /VERYSILENT  ' });
     expect(resolveStoredJobInstallCommand(autoJob(config), config))
-      .toEqual({ command: '"setup.exe" /VERYSILENT', explicitOverride: false });
+      .toEqual({ command: '  "setup.exe" /VERYSILENT  ', explicitOverride: false });
+  });
+
+  it('gives a held custom job with an empty item command the same switches as initial dispatch', () => {
+    const config = exeItem({ sourceType: 'custom', installerType: 'msi', installCommand: '  ' });
+    const held = { ...autoJob(config, ''), is_auto_update: false } as ReturnType<typeof autoJob>;
+    const initial = extractSilentSwitches('  ', 'msi', undefined, {
+      explicitOverride: isExplicitInstallCommandOverride('  ', config.psadtConfig),
+    });
+    expect(initial).toBe('/qn /norestart');
+    expect(buildStoredJobWorkflowInputs(held, config, options).silentSwitches).toBe(initial);
+  });
+
+  it('agrees with /api/package for a leading whitespace command', () => {
+    const cartCommand = '   "setup.exe" /VERYSILENT /NORESTART';
+    const config = exeItem({ sourceType: 'custom', psadtConfig: undefined, installCommand: cartCommand });
+    const held = { ...autoJob(config, ''), is_auto_update: false } as ReturnType<typeof autoJob>;
+    const initial = extractSilentSwitches(cartCommand, 'exe', undefined, {
+      explicitOverride: isExplicitInstallCommandOverride(cartCommand, config.psadtConfig),
+    });
+    expect(initial).toBe('/VERYSILENT /NORESTART');
+    expect(buildStoredJobWorkflowInputs(held, config, options).silentSwitches).toBe(initial);
+  });
+
+  it('keeps an explicit OMAHA=1 override that has surrounding whitespace', () => {
+    const config = exeItem({ psadtConfig: { installCommand: '  "setup.exe" OMAHA=1  ' } });
+    expect(buildStoredJobWorkflowInputs(autoJob(config), config, options).silentSwitches).toBe('OMAHA=1');
   });
 
   it('never marks a curated command as an override', () => {

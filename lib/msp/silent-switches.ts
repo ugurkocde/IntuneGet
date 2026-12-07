@@ -31,11 +31,13 @@ export function isExplicitInstallCommandOverride(
  * Extract silent switches from the install command
  */
 export function extractSilentSwitches(
-  installCommand: string,
+  rawInstallCommand: string,
   installerType: string,
   nestedInstallerType?: string,
   options: ExtractSilentSwitchesOptions = {}
 ): string {
+  // The launcher is stripped with ^-anchored patterns, so ignore leading whitespace.
+  const installCommand = rawInstallCommand.trimStart();
   // Common silent switches by installer type
   const defaultSwitches: Record<string, string> = {
     msi: '/qn /norestart',
