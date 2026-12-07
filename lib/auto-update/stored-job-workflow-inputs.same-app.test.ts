@@ -42,3 +42,30 @@ describe('same app stored dispatch binding', () => {
     expect(buildStoredJobWorkflowInputs(job(config), config, options).updateMode).toBeUndefined();
   });
 });
+
+describe('stored job install command override', () => {
+  const override = '"setup.exe" OMAHA=1';
+  const exeItem = (extra: Record<string, unknown> = {}) => ({
+    appSource: 'win32', wingetId: 'Contoso.App', sourceType: 'winget', installerType: 'exe',
+    psadtConfig: { installCommand: override }, ...extra,
+  }) as unknown as Win32CartItem;
+  const autoJob = (config: Win32CartItem, installCommand = '"setup.exe" /manifest') => ({
+    id: 'fixture-job', tenant_id: 'fixture-tenant', winget_id: 'Contoso.App', version: '2', is_auto_update: true,
+    installer_type: 'exe', install_command: installCommand, package_config: config,
+  }) as unknown as Parameters<typeof buildStoredJobWorkflowInputs>[0];
+
+  it('keeps a property only override from an auto update job stored in psadtConfig', () => {
+    const config = exeItem();
+    expect(buildStoredJobWorkflowInputs(autoJob(config), config, options).silentSwitches).toBe('OMAHA=1');
+  });
+
+  it('does not treat a manifest property tail as an override', () => {
+    const config = exeItem({ psadtConfig: undefined });
+    expect(buildStoredJobWorkflowInputs(autoJob(config, '"setup.exe" OMAHA=1'), config, options).silentSwitches).toBe('');
+  });
+
+  it('never marks a curated command as an override', () => {
+    const config = exeItem({ sourceType: 'curated' });
+    expect(buildStoredJobWorkflowInputs(autoJob(config, '"setup.exe" OMAHA=1'), config, options).silentSwitches).toBe('');
+  });
+});

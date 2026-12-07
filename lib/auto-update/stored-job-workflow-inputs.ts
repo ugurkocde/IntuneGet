@@ -15,6 +15,25 @@ export function storedJobItem(job: StoredPackagingJob): Win32CartItem {
     : item;
 }
 
+/**
+ * Resolve the install command a stored job runs with, once, so extraction and
+ * explicit override detection always see the same string. For non-curated
+ * jobs the customer's psadtConfig.installCommand wins, then the cart or
+ * manifest command, then the stored column. Curated jobs never treat a
+ * command as a customer override.
+ */
+export function resolveStoredJobInstallCommand(
+  job: StoredPackagingJob,
+  item: Win32CartItem
+): { command: string; explicitOverride: boolean } {
+  const asText = (value: unknown) => (typeof value === 'string' ? value : '');
+  const fallback = asText(item.installCommand) || asText(job.install_command);
+  if (item.sourceType === 'curated') return { command: fallback, explicitOverride: false };
+  const override = asText(item.psadtConfig?.installCommand).trim();
+  const command = override || fallback;
+  return { command, explicitOverride: isExplicitInstallCommandOverride(command, item.psadtConfig) };
+}
+
 export function buildStoredJobWorkflowInputs(
   job: StoredPackagingJob,
   item: Win32CartItem,
@@ -36,6 +55,7 @@ export function buildStoredJobWorkflowInputs(
   }
   const selectedHash = item.installerSha256 || job.installer_sha256 || '';
   const installerSha256 = item.sourceType === 'custom' ? selectedHash.trim() : selectedHash;
+  const installCommand = resolveStoredJobInstallCommand(job, item);
   const autoUpdate = job.is_auto_update ? item as Win32CartItem & {
     sourceIntuneAppId?: string; autoSupersede?: boolean; supersedenceType?: string;
   } : undefined;
@@ -60,10 +80,10 @@ export function buildStoredJobWorkflowInputs(
     nestedInstallerType: item.nestedInstallerType,
     nestedInstallerPath: item.nestedInstallerPath,
     silentSwitches: extractSilentSwitches(
-      item.installCommand || job.install_command || '',
+      installCommand.command,
       item.installerType || job.installer_type,
       item.nestedInstallerType,
-      { explicitOverride: isExplicitInstallCommandOverride(item.installCommand, item.psadtConfig) }
+      { explicitOverride: installCommand.explicitOverride }
     ),
     installerSuccessCodes: item.installerSuccessCodes,
     uninstallCommand: item.uninstallCommand || job.uninstall_command || '',

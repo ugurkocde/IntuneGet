@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractSilentSwitches } from './silent-switches';
+import { extractSilentSwitches, isExplicitInstallCommandOverride } from './silent-switches';
 
 describe('extractSilentSwitches', () => {
   it.each(['bootstrap_x64.exe', 'bootstrap_x86.exe'])(
@@ -173,4 +173,32 @@ describe('extractSilentSwitches', () => {
     });
   });
 
+});
+
+describe('isExplicitInstallCommandOverride', () => {
+  it('matches the trimmed override on either side', () => {
+    expect(isExplicitInstallCommandOverride('  "setup.exe" OMAHA=1 ', { installCommand: '"setup.exe" OMAHA=1' })).toBe(true);
+    expect(isExplicitInstallCommandOverride('"setup.exe" OMAHA=1', { installCommand: ' "setup.exe" OMAHA=1  ' })).toBe(true);
+  });
+
+  it('rejects a command that differs from the override', () => {
+    expect(isExplicitInstallCommandOverride('"setup.exe" /S', { installCommand: '"setup.exe" OMAHA=1' })).toBe(false);
+  });
+
+  it.each([undefined, '', '   '])('rejects an empty override %j', (override) => {
+    expect(isExplicitInstallCommandOverride('', { installCommand: override })).toBe(false);
+    expect(isExplicitInstallCommandOverride('   ', { installCommand: override })).toBe(false);
+    expect(isExplicitInstallCommandOverride('"setup.exe" /S', { installCommand: override })).toBe(false);
+  });
+
+  it('rejects a missing config', () => {
+    expect(isExplicitInstallCommandOverride('x', undefined)).toBe(false);
+    expect(isExplicitInstallCommandOverride('x', null)).toBe(false);
+  });
+
+  it.each([42, {}, [], null, undefined, true])('never throws for non-string runtime value %j', (value) => {
+    expect(isExplicitInstallCommandOverride(value, { installCommand: 'x' })).toBe(false);
+    expect(isExplicitInstallCommandOverride('x', { installCommand: value })).toBe(false);
+    expect(isExplicitInstallCommandOverride(value, { installCommand: value })).toBe(false);
+  });
 });

@@ -17,11 +17,14 @@ export interface ExtractSilentSwitchesOptions {
  * equals the trimmed psadtConfig.installCommand.
  */
 export function isExplicitInstallCommandOverride(
-  installCommand: string | undefined,
-  psadtConfig: { installCommand?: string } | null | undefined
+  installCommand: unknown,
+  psadtConfig: { installCommand?: unknown } | null | undefined
 ): boolean {
-  const override = psadtConfig?.installCommand?.trim();
-  return Boolean(override) && (installCommand ?? '').trim() === override;
+  if (typeof installCommand !== 'string') return false;
+  const rawOverride = psadtConfig?.installCommand;
+  if (typeof rawOverride !== 'string') return false;
+  const override = rawOverride.trim();
+  return override.length > 0 && installCommand.trim() === override;
 }
 
 /**
