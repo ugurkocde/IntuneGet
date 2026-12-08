@@ -70,18 +70,28 @@ async function countUncancellableQueuedRuns(
     const config = getGitHubActionsConfig();
     const base = `https://api.github.com/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.workflowsRepo)}`;
     let stale = 0;
+    const get = (path: string) => fetch(`${base}${path}`, {
+      cache: 'no-store',
+      headers: { Authorization: `Bearer ${config.token}`, Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28' },
+      signal: AbortSignal.timeout(10_000),
+    });
     for (const { id } of queued) {
-      const response = await fetch(`${base}/actions/runs/${id}`, {
-        cache: 'no-store',
-        headers: { Authorization: `Bearer ${config.token}`, Accept: 'application/vnd.github+json',
-          'X-GitHub-Api-Version': '2022-11-28' },
-        signal: AbortSignal.timeout(10_000),
-      });
+      const response = await get(`/actions/runs/${id}`);
       if (!response.ok) continue;
-      const run = await response.json() as { id?: unknown; status?: unknown; path?: unknown; created_at?: unknown };
+      const run = await response.json() as { id?: unknown; status?: unknown; path?: unknown;
+        event?: unknown; head_branch?: unknown; created_at?: unknown };
       const createdAt = typeof run.created_at === 'string' ? Date.parse(run.created_at) : Number.NaN;
-      if (run.id === id && run.status === 'queued' && run.path === '.github/workflows/intune-qa.yml' &&
-          Number.isFinite(createdAt) && now.getTime() - createdAt >= UNCANCELLABLE_QUEUED_RUN_MS) stale++;
+      // Same identity criteria cancelStaleWaitingQaRuns uses, so only runs it
+      // would have cancelled (and could not) are ever discounted.
+      if (!(run.id === id && run.status === 'queued' && run.path === '.github/workflows/intune-qa.yml' &&
+          run.event === 'workflow_dispatch' && run.head_branch === config.ref &&
+          Number.isFinite(createdAt) && now.getTime() - createdAt >= UNCANCELLABLE_QUEUED_RUN_MS)) continue;
+      // A run between jobs is real work. Only a run with no jobs at all is an orphan.
+      const jobsResponse = await get(`/actions/runs/${id}/jobs?filter=latest&per_page=1`);
+      if (!jobsResponse.ok) continue;
+      const jobs = await jobsResponse.json() as { total_count?: unknown; jobs?: unknown };
+      if (jobs.total_count === 0 && Array.isArray(jobs.jobs) && jobs.jobs.length === 0) stale++;
     }
     return stale;
   } catch {
