@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+    "runAttempt": "1",
+    "websiteCommit": "05ea65115324eebacf8f8ca2fd261684dbffa729",
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "runId": "47984405368",
+    "workflowCommit": "86d3afefd433158ca3de11880ed3de2ee6bc59c6"
+  },
+  "candidate": {
+    "appId": "azure-cli",
+    "version": "2.94.1",
+    "installerUrl": "https://github.com/Azure/azure-cli/releases/download/azure-cli-2.94.1/azure-cli-2.94.1-x64.msi",
+    "vendorSha256": "ec52ea7f2b1ffdb0a5b176ef5ac4ec0a3274e84e0285b2df0fedfcbbd56d53a6",
+    "releaseNotesUrl": "https://github.com/Azure/azure-cli/releases/tag/azure-cli-2.94.1",
+    "discoveredAt": "2026-12-07T23:14:06.146Z",
+    "id": "f6329472540a6dcb21b51675"
+  },
+  "previous": {
+    "appId": "azure-cli",
+    "version": "2.94.0",
+    "installerUrl": "https://github.com/Azure/azure-cli/releases/download/azure-cli-2.94.0/azure-cli-2.94.0-x64.msi",
+    "vendorSha256": "1417a6ee1278ba34ac5b61a8d25c561d30ea50e377077a3c30a00bc7724623e6",
+    "releaseNotesUrl": "https://github.com/Azure/azure-cli/releases/tag/azure-cli-2.94.0",
+    "discoveredAt": "2026-12-02T15:18:25.803Z",
+    "id": "2cfcd929544645d8ba52773c"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "f6329472540a6dcb21b51675",
+      "installerSha256": "ec52ea7f2b1ffdb0a5b176ef5ac4ec0a3274e84e0285b2df0fedfcbbd56d53a6",
+      "sourceUrl": "https://github.com/Azure/azure-cli/releases/download/azure-cli-2.94.1/azure-cli-2.94.1-x64.msi",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "publisher": "Microsoft Corporation",
+        "status": "valid"
+      },
+      "security": {
+        "installerSha256": "ec52ea7f2b1ffdb0a5b176ef5ac4ec0a3274e84e0285b2df0fedfcbbd56d53a6",
+        "signatureVersion": "1.463.660.0",
+        "malicious": 0,
+        "scannedAt": "2026-12-08T04:19:58.6809835Z",
+        "suspicious": 0,
+        "scanner": "defender",
+        "status": "clean",
+        "engineVersion": "1.1.26100.4"
+      }
+    },
+    "previous": {
+      "candidateId": "2cfcd929544645d8ba52773c",
+      "installerSha256": "1417a6ee1278ba34ac5b61a8d25c561d30ea50e377077a3c30a00bc7724623e6",
+      "sourceUrl": "https://github.com/Azure/azure-cli/releases/download/azure-cli-2.94.0/azure-cli-2.94.0-x64.msi",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "publisher": "Microsoft Corporation",
+        "status": "valid"
+      },
+      "security": {
+        "installerSha256": "1417a6ee1278ba34ac5b61a8d25c561d30ea50e377077a3c30a00bc7724623e6",
+        "signatureVersion": "1.463.660.0",
+        "malicious": 0,
+        "scannedAt": "2026-12-08T04:20:09.1536788Z",
+        "suspicious": 0,
+        "scanner": "defender",
+        "status": "clean",
+        "engineVersion": "1.1.26100.4"
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "f6329472540a6dcb21b51675",
+    "packageId": "IntuneGet.Curated.AzureCLI",
+    "installerUrl": "https://github.com/Azure/azure-cli/releases/download/azure-cli-2.94.1/azure-cli-2.94.1-x64.msi",
+    "installerSha256": "ec52ea7f2b1ffdb0a5b176ef5ac4ec0a3274e84e0285b2df0fedfcbbd56d53a6",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.AzureCLI",
+      "displayName": "Azure CLI",
+      "publisher": "Microsoft Corporation",
+      "version": "2.94.1",
+      "architecture": "x64",
+      "installerSha256": "ec52ea7f2b1ffdb0a5b176ef5ac4ec0a3274e84e0285b2df0fedfcbbd56d53a6",
+      "installerType": "msi",
+      "installScope": "machine",
+      "silentSwitches": "/qn /norestart ALLUSERS=1",
+      "uninstallCommand": "REGISTRY_UNINSTALL:Azure CLI",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_AzureCLI\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"2.94.1\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_AzureCLI\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"2.94.1\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "F8D95ECF2E6D72D792C3234EA20FEE5DF99195469C81B10EB6F4A5CA7511BB1B",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.AzureCLI\",\"publisher\":\"IntuneGet QA\",\"version\":\"2.94.1\",\"wingetId\":\"IntuneGet.Curated.AzureCLI\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"2.94.1\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_AzureCLI\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"B23579BD33D403F06FBD83A492A98524E0DB70B9B013394B36793AC0140C68F4\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"EC52EA7F2B1FFDB0A5B176EF5AC4EC0A3274E84E0285B2DF0FEDFCBBD56D53A6\",\"silentArgs\":\"/qn /norestart ALLUSERS=1\",\"sourceType\":\"msi\",\"uninstallCommand\":\"REGISTRY_UNINSTALL:Azure CLI\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"2.94.1\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_AzureCLI\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"BAC564CEE96B579E3FA9F675AEDD17AD1AF8E3E50B876033451525B7A0FC4C05\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "bac564cee96b579e3fa9f675aedd17ad1af8e3e50b876033451525b7a0fc4c05",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "upgradeFromVersion": "2.94.0",
+    "executionProfileSha256": "F8D95ECF2E6D72D792C3234EA20FEE5DF99195469C81B10EB6F4A5CA7511BB1B",
+    "candidateId": "f6329472540a6dcb21b51675",
+    "installerSha256": "ec52ea7f2b1ffdb0a5b176ef5ac4ec0a3274e84e0285b2df0fedfcbbd56d53a6",
+    "testLevel": "psadt-package",
+    "installerVersion": "2.94.1",
+    "previousInstallerSha256": "1417a6ee1278ba34ac5b61a8d25c561d30ea50e377077a3c30a00bc7724623e6",
+    "phases": {
+      "install": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "passed": true,
+        "finalUninstallExitCode": 0,
+        "cleanUninstallExitCode": 0
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "executionContext": "LocalSystem",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "testedAt": "2026-12-08T04:27:55.4258421Z",
+    "architecture": "x64"
+  },
+  "verifiedAt": "2026-12-08T04:28:02.9356787Z",
+  "authenticatedArtifact": {
+    "id": 16134288095,
+    "sha256": "c819d9814ce7e56fb66a8172b13db7997b538971bbeb3584806d811b9c5d845a"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-08T04:41:29.112Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}
