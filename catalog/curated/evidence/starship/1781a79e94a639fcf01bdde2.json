@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "websiteCommit": "a79f48b7ff691a306b6422e73fe73af9af9f5823",
+    "runId": "47677839753",
+    "runAttempt": "1",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "workflowCommit": "55dbcc12cfcd2f07702bd29dc927f19065d19430"
+  },
+  "candidate": {
+    "appId": "starship",
+    "version": "1.28.0",
+    "installerUrl": "https://github.com/starship/starship/releases/download/v1.28.0/starship-x86_64-pc-windows-msvc.msi",
+    "vendorSha256": "6b88a3f6fdc9950b9cb38a074bc45da8dbb799f24727596a02ac83faef2d0250",
+    "releaseNotesUrl": "https://github.com/starship/starship/releases/tag/v1.28.0",
+    "discoveredAt": "2026-12-06T17:12:34.166Z",
+    "id": "1781a79e94a639fcf01bdde2"
+  },
+  "previous": {
+    "appId": "starship",
+    "version": "1.27.0",
+    "installerUrl": "https://github.com/starship/starship/releases/download/v1.27.0/starship-x86_64-pc-windows-msvc.msi",
+    "vendorSha256": "b3b2e17e318d2d96f62d2213830d42587b6c4d35933a8e506b6e83a52151937e",
+    "releaseNotesUrl": "https://github.com/starship/starship/releases/tag/v1.27.0",
+    "discoveredAt": "2026-10-17T09:42:50.025Z",
+    "id": "1aa373a87dd5358cc7f9ffaa"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "1781a79e94a639fcf01bdde2",
+      "installerSha256": "6b88a3f6fdc9950b9cb38a074bc45da8dbb799f24727596a02ac83faef2d0250",
+      "sourceUrl": "https://github.com/starship/starship/releases/download/v1.28.0/starship-x86_64-pc-windows-msvc.msi",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "publisher": "SignPath Foundation",
+        "status": "valid"
+      },
+      "security": {
+        "scannedAt": "2026-12-06T17:26:21.577934Z",
+        "status": "clean",
+        "installerSha256": "6b88a3f6fdc9950b9cb38a074bc45da8dbb799f24727596a02ac83faef2d0250",
+        "scanner": "defender",
+        "signatureVersion": "1.463.635.0",
+        "malicious": 0,
+        "engineVersion": "1.1.26100.4",
+        "suspicious": 0
+      }
+    },
+    "previous": {
+      "candidateId": "1aa373a87dd5358cc7f9ffaa",
+      "installerSha256": "b3b2e17e318d2d96f62d2213830d42587b6c4d35933a8e506b6e83a52151937e",
+      "sourceUrl": "https://github.com/starship/starship/releases/download/v1.27.0/starship-x86_64-pc-windows-msvc.msi",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "publisher": "SignPath Foundation",
+        "status": "valid"
+      },
+      "security": {
+        "scannedAt": "2026-12-06T17:26:23.0461855Z",
+        "status": "clean",
+        "installerSha256": "b3b2e17e318d2d96f62d2213830d42587b6c4d35933a8e506b6e83a52151937e",
+        "scanner": "defender",
+        "signatureVersion": "1.463.635.0",
+        "malicious": 0,
+        "engineVersion": "1.1.26100.4",
+        "suspicious": 0
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "1781a79e94a639fcf01bdde2",
+    "packageId": "IntuneGet.Curated.Starship",
+    "installerUrl": "https://github.com/starship/starship/releases/download/v1.28.0/starship-x86_64-pc-windows-msvc.msi",
+    "installerSha256": "6b88a3f6fdc9950b9cb38a074bc45da8dbb799f24727596a02ac83faef2d0250",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.Starship",
+      "displayName": "Starship",
+      "publisher": "Starship Contributors",
+      "version": "1.28.0",
+      "architecture": "x64",
+      "installerSha256": "6b88a3f6fdc9950b9cb38a074bc45da8dbb799f24727596a02ac83faef2d0250",
+      "installerType": "msi",
+      "installScope": "machine",
+      "silentSwitches": "/qn /norestart ALLUSERS=1",
+      "uninstallCommand": "REGISTRY_UNINSTALL:Starship",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Starship\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"1.28.0\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Starship\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"1.28.0\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "6B323BF60BFBC440A1EC34D65F84A6C95AD7EC68FA52E10D702B745265779D28",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.Starship\",\"publisher\":\"IntuneGet QA\",\"version\":\"1.28.0\",\"wingetId\":\"IntuneGet.Curated.Starship\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"1.28.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Starship\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"FCA9ECE5F7D95C5F9978F312F43897A930FF602C573D73442F5FF329EFAF29F7\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"6B88A3F6FDC9950B9CB38A074BC45DA8DBB799F24727596A02AC83FAEF2D0250\",\"silentArgs\":\"/qn /norestart ALLUSERS=1\",\"sourceType\":\"msi\",\"uninstallCommand\":\"REGISTRY_UNINSTALL:Starship\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"1.28.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Starship\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"7D67FCDA776DEAAD55A39CDF45A7E77F6C7F2D00EAC5F7BFBBE0B6F98FC7809E\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "7d67fcda776deaad55a39cdf45a7e77f6c7f2d00eac5f7bfbbe0b6f98fc7809e",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "testLevel": "psadt-package",
+    "executionProfileSha256": "6B323BF60BFBC440A1EC34D65F84A6C95AD7EC68FA52E10D702B745265779D28",
+    "phases": {
+      "install": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "cleanUninstallExitCode": 0,
+        "finalUninstallExitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "architecture": "x64",
+    "installerSha256": "6b88a3f6fdc9950b9cb38a074bc45da8dbb799f24727596a02ac83faef2d0250",
+    "upgradeFromVersion": "1.27.0",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "previousInstallerSha256": "b3b2e17e318d2d96f62d2213830d42587b6c4d35933a8e506b6e83a52151937e",
+    "executionContext": "LocalSystem",
+    "installerVersion": "1.28.0",
+    "candidateId": "1781a79e94a639fcf01bdde2",
+    "testedAt": "2026-12-06T17:27:33.4321782Z"
+  },
+  "verifiedAt": "2026-12-06T17:27:39.2342553Z",
+  "authenticatedArtifact": {
+    "id": 15999602657,
+    "sha256": "3d3bad713cac5ae0ea4115a3f02284db2917ac68afd04b53faa909bd46f0f684"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-08T04:41:29.112Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}
