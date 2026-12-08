@@ -26,6 +26,9 @@ vi.mock('@/lib/supabase', () => ({ createServerClient: createServerClientMock })
 vi.mock('@/lib/package-eligibility', () => ({ getPackageCompatibilityBlock: getPackageCompatibilityBlockMock }));
 vi.mock('@/lib/qa/dispatch', () => ({ dispatchQaCandidate: dispatchQaCandidateMock, dispatchReaderStaticScan: dispatchReaderStaticScanMock }));
 vi.mock('@/lib/qa/curated-queue', () => ({ dispatchCuratedQueue: dispatchCuratedQueueMock }));
+vi.mock('@/lib/github-actions', () => ({
+  getGitHubActionsConfig: () => ({ token: 't', owner: 'o', workflowsRepo: 'w', ref: 'main' }),
+}));
 vi.mock('@/lib/qa/github-live-qa-inventory', () => ({ readLiveQaInventory: readLiveQaInventoryMock }));
 vi.mock('@/lib/qa/github-actions-health', () => ({
   getGitHubActionsHealth: getGitHubActionsHealthMock,
@@ -450,6 +453,56 @@ describe('GET /api/cron/qa-dispatch', () => {
     expect(dispatchCuratedQueueMock).not.toHaveBeenCalled();
     expect(stub.client.rpc).not.toHaveBeenCalled();
     expect(stub.supersedePayloads).toEqual([]);
+  });
+
+  describe('uncancellable queued foreign run', () => {
+    const runDetail = (createdMsAgo: number, status = 'queued') => ({
+      ok: true, json: async () => ({ id: 456, status, path: '.github/workflows/intune-qa.yml',
+        created_at: new Date(Date.now() - createdMsAgo).toISOString() }),
+    });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it('dispatches past a queued run older than 2 hours that the cancel attempt could not remove', async () => {
+      const stub = createSupabaseStub([candidate('catalog-default')]);
+      createServerClientMock.mockReturnValue(stub.client);
+      readLiveQaInventoryMock.mockResolvedValue(liveInventory('queued'));
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(runDetail(3 * 60 * 60 * 1000)));
+      const body = await (await GET(cronRequest())).json();
+      expect(cancelStaleWaitingQaRunsMock).toHaveBeenCalledTimes(1);
+      expect(body).toMatchObject({ dispatched: true });
+      expect(dispatchCuratedQueueMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('still blocks on a queued run under 2 hours old', async () => {
+      const stub = createSupabaseStub([candidate('catalog-default')]);
+      createServerClientMock.mockReturnValue(stub.client);
+      readLiveQaInventoryMock.mockResolvedValue(liveInventory('queued'));
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(runDetail(60 * 60 * 1000)));
+      expect(await (await GET(cronRequest())).json()).toMatchObject({ reason: 'foreign_qa_run_pending' });
+      expect(dispatchCuratedQueueMock).not.toHaveBeenCalled();
+    });
+
+    it('still blocks when the run age cannot be verified', async () => {
+      const stub = createSupabaseStub([candidate('catalog-default')]);
+      createServerClientMock.mockReturnValue(stub.client);
+      readLiveQaInventoryMock.mockResolvedValue(liveInventory('queued'));
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, json: async () => ({}) }));
+      expect(await (await GET(cronRequest())).json()).toMatchObject({ reason: 'foreign_qa_run_pending' });
+    });
+
+    it('still blocks on an old waiting run and on any in_progress run', async () => {
+      const stub = createSupabaseStub([candidate('catalog-default')]);
+      createServerClientMock.mockReturnValue(stub.client);
+      readLiveQaInventoryMock.mockResolvedValue(liveInventory('waiting'));
+      const fetchMock = vi.fn().mockResolvedValue(runDetail(3 * 60 * 60 * 1000, 'waiting'));
+      vi.stubGlobal('fetch', fetchMock);
+      expect(await (await GET(cronRequest())).json()).toMatchObject({ reason: 'foreign_qa_run_pending' });
+      readLiveQaInventoryMock.mockResolvedValue({ state: 'complete', inventory: { total_count: 2, workflow_runs: [
+        { id: 456, status: 'queued', path: '.github/workflows/intune-qa.yml' },
+        { id: 457, status: 'in_progress', path: '.github/workflows/intune-qa.yml' } ] } });
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(runDetail(3 * 60 * 60 * 1000)));
+      expect(await (await GET(cronRequest())).json()).toMatchObject({ reason: 'foreign_qa_run_active' });
+    });
   });
 
   it('does not mistake the candidate own unlinked queued run for an executing foreign owner', async () => {
