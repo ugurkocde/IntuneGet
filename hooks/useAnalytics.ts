@@ -13,6 +13,10 @@ export interface RecentActivityItem {
   status: 'success' | 'pending' | 'failed';
   intuneAppUrl?: string;
   deployedBy?: string | null;
+  securityHoldSkip?: {
+    actor: string;
+    skippedAt: string;
+  };
 }
 
 export interface FrequentlyDeployedApp {

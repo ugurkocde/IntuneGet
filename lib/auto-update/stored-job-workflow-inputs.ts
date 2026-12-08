@@ -3,7 +3,7 @@ import type { Win32CartItem } from '@/types/upload';
 import type { WorkflowInputs } from '@/lib/github-actions';
 import { buildIntuneAppDescription } from '@/lib/intune-description';
 import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
-import { extractSilentSwitches } from '@/lib/msp/silent-switches';
+import { extractSilentSwitches, isExplicitInstallCommandOverride } from '@/lib/msp/silent-switches';
 
 type StoredPackagingJob = Database['public']['Tables']['packaging_jobs']['Row'];
 
@@ -13,6 +13,34 @@ export function storedJobItem(job: StoredPackagingJob): Win32CartItem {
   return job.is_auto_update && item && item.detectionRules == null && job.detection_rules != null
     ? { ...item, detectionRules: job.detection_rules as unknown as Win32CartItem['detectionRules'] }
     : item;
+}
+
+/**
+ * Resolve the install command a stored job runs with, once, so extraction and
+ * explicit override detection always see the same string. For non-curated
+ * jobs the cart item command wins (matching /api/package), then the customer's
+ * psadtConfig.installCommand, then the stored column. Curated jobs never treat
+ * a command as a customer override.
+ */
+export function resolveStoredJobInstallCommand(
+  job: StoredPackagingJob,
+  item: Win32CartItem
+): { command: string; explicitOverride: boolean } {
+  const asText = (value: unknown) => (typeof value === 'string' ? value : '');
+  if (item.sourceType === 'curated') {
+    return { command: asText(item.installCommand) || asText(job.install_command), explicitOverride: false };
+  }
+  // Return the cart command untrimmed, exactly as /api/package passes it.
+  // Only auto-update jobs keep the customer override in psadtConfig, so the
+  // fallback never applies to custom cart items or held cart jobs.
+  const cartCommand = asText(item.installCommand);
+  const overrideFallback = job.is_auto_update && item.sourceType !== 'custom'
+    ? asText(item.psadtConfig?.installCommand)
+    : '';
+  const command = cartCommand.trim() ? cartCommand
+    : overrideFallback.trim() ? overrideFallback
+    : asText(job.install_command);
+  return { command, explicitOverride: isExplicitInstallCommandOverride(command, item.psadtConfig) };
 }
 
 export function buildStoredJobWorkflowInputs(
@@ -36,6 +64,7 @@ export function buildStoredJobWorkflowInputs(
   }
   const selectedHash = item.installerSha256 || job.installer_sha256 || '';
   const installerSha256 = item.sourceType === 'custom' ? selectedHash.trim() : selectedHash;
+  const installCommand = resolveStoredJobInstallCommand(job, item);
   const autoUpdate = job.is_auto_update ? item as Win32CartItem & {
     sourceIntuneAppId?: string; autoSupersede?: boolean; supersedenceType?: string;
   } : undefined;
@@ -60,9 +89,10 @@ export function buildStoredJobWorkflowInputs(
     nestedInstallerType: item.nestedInstallerType,
     nestedInstallerPath: item.nestedInstallerPath,
     silentSwitches: extractSilentSwitches(
-      item.installCommand || job.install_command || '',
+      installCommand.command,
       item.installerType || job.installer_type,
-      item.nestedInstallerType
+      item.nestedInstallerType,
+      { explicitOverride: installCommand.explicitOverride }
     ),
     installerSuccessCodes: item.installerSuccessCodes,
     uninstallCommand: item.uninstallCommand || job.uninstall_command || '',

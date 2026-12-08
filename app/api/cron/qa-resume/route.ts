@@ -2,9 +2,10 @@ import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config
 import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { buildQaPackageIdentityFromWorkflowInput } from '@/lib/qa/package-profile';
 import { resolveWingetPackageDependencies } from '@/lib/winget-dependencies';
-import { storedJobItem, buildStoredJobWorkflowInputs } from '@/lib/auto-update/stored-job-workflow-inputs';
+import { storedJobItem, buildStoredJobWorkflowInputs, resolveStoredJobInstallCommand } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
 import { loadInstallerSecurityHolds, installerSecurityReason } from '@/lib/qa/installer-security-holds';
+import { loadVerifiedSecurityHoldSkip } from '@/lib/qa/security-hold-skip';
 import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
 import { reopenSupersededQaFailures } from '@/lib/qa/customer-failure-recovery';
 import { NextResponse } from 'next/server';
@@ -88,7 +89,8 @@ export async function GET(request: Request) {
     let item = storedJobItem(job);
     const customRetry = item?.sourceType === 'custom' &&
       Boolean(job.error_details && typeof job.error_details === 'object' && Object.hasOwn(job.error_details, DISPATCH_IDENTITY_KEY));
-    const skipCandidateQa = customRetry || skipCustomerQa;
+    let skipCandidateQa = customRetry || skipCustomerQa;
+    let securityHoldSkipped = false;
     let observed = {
       qa_candidate_id: job.qa_candidate_id,
       installer_sha256: job.installer_sha256,
@@ -120,6 +122,23 @@ export async function GET(request: Request) {
     let customerResultRecovered = false;
     let customerResultDependencies: Awaited<ReturnType<typeof resolveWingetPackageDependencies>> | undefined;
     let demandWasEvaluated = false;
+
+    if (!skipCandidateQa && candidateStatus !== 'passed' && job.tenant_id) {
+      const effectiveSha256 = features.localPackager
+        ? observed.installer_sha256 || ''
+        : (observed.package_config as unknown as Win32CartItem | null)?.installerSha256 || observed.installer_sha256 || '';
+      const verifiedSkip = await loadVerifiedSecurityHoldSkip(supabase, {
+        jobId: job.id,
+        tenantId: job.tenant_id,
+        wingetId: job.winget_id,
+        version: job.version,
+        installerSha256: effectiveSha256,
+      });
+      if (verifiedSkip) {
+        securityHoldSkipped = true;
+        skipCandidateQa = true;
+      }
+    }
 
     if (!skipCandidateQa && (!candidate || candidateStatus === 'superseded')) {
       // A waiting job can outlive the catalog metadata and packager revision
@@ -175,6 +194,7 @@ export async function GET(request: Request) {
         }
       }
       const installerType = item.installerType || job.installer_type || 'exe';
+      const storedInstallCommand = resolveStoredJobInstallCommand(job, item);
       demandWasEvaluated = true;
       let demand: Awaited<ReturnType<typeof ensureQaDemand>>;
       try {
@@ -190,9 +210,10 @@ export async function GET(request: Request) {
         nestedInstallerType: item.nestedInstallerType,
         nestedInstallerPath: item.nestedInstallerPath,
         silentSwitches: extractSilentSwitches(
-          item.installCommand || job.install_command || '',
+          storedInstallCommand.command,
           installerType,
-          item.nestedInstallerType
+          item.nestedInstallerType,
+          { explicitOverride: storedInstallCommand.explicitOverride }
         ),
         installerSuccessCodes: item.installerSuccessCodes,
         uninstallCommand: item.uninstallCommand || job.uninstall_command || '',
@@ -515,7 +536,7 @@ export async function GET(request: Request) {
       }
       continue;
     }
-    const qaDeferred = customRetry || skipCustomerQa || (
+    const qaDeferred = customRetry || skipCustomerQa || securityHoldSkipped || (
       !job.is_auto_update && isDeferredCustomerQaEnabled() &&
       Boolean(candidateStatus && ['queued', 'dispatched', 'running'].includes(candidateStatus))
     );
@@ -557,8 +578,11 @@ export async function GET(request: Request) {
         packageProfileSha256: job.execution_profile_sha256 || '',
         resolvedPackageDependencies: customerResultDependencies,
         qaOverride: skipCustomerQa,
+        securityHoldSkipped,
         sourceType: observedConfig?.sourceType,
         curatedReleaseId: observedConfig?.curatedReleaseId,
+        jobId: job.id,
+        tenantId: job.tenant_id || undefined,
       });
     } catch (error) {
       const terminal = error instanceof QaGateError || error instanceof QaCompatibilityGateError ||
@@ -720,7 +744,9 @@ export async function GET(request: Request) {
       .update({
         status: nextStatus,
         status_message: customRetry ? 'Preparing deployment' : qaDeferred
-          ? skipCustomerQa ? 'Preparing deployment' : 'Preparing deployment while installation validation remains scheduled'
+          ? securityHoldSkipped
+            ? 'Security check skipped; packaging started'
+            : skipCustomerQa ? 'Preparing deployment' : 'Preparing deployment while installation validation remains scheduled'
           : 'Installation test passed; packaging started automatically',
         qa_completed_at: customRetry ? job.qa_completed_at ?? null : qaDeferred ? null : now,
         packaging_started_at: features.localPackager ? null : now,

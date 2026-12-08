@@ -35,6 +35,42 @@ export interface Database {
         Update: { malicious_verdicts?: number; verdict_at?: string; next_check_at?: string; checked_at?: string | null; released_at?: string | null };
         Relationships: GenericRelationship[];
       };
+      qa_security_hold_skips: {
+        Row: {
+          id: string;
+          job_id: string;
+          tenant_id: string;
+          winget_id: string;
+          version: string;
+          installer_sha256: string;
+          actor_user_id: string;
+          actor_email: string | null;
+          malicious_verdicts: number | null;
+          suspicious_verdicts: number | null;
+          total_engines: number | null;
+          analyzed_at: string | null;
+          hold_reason: string | null;
+          skipped_at: string;
+        };
+        Insert: {
+          id?: string;
+          job_id: string;
+          tenant_id: string;
+          winget_id: string;
+          version: string;
+          installer_sha256: string;
+          actor_user_id: string;
+          actor_email?: string | null;
+          malicious_verdicts?: number | null;
+          suspicious_verdicts?: number | null;
+          total_engines?: number | null;
+          analyzed_at?: string | null;
+          hold_reason?: string | null;
+          skipped_at?: string;
+        };
+        Update: never;
+        Relationships: [];
+      };
       catalog_file_reputation: {
         Row: { sha256: string; status: 'pending' | 'found' | 'not_found' | 'error'; malicious: number | null; suspicious: number | null; total_engines: number | null; analyzed_at: string | null; checked_at: string | null; retry_after: string; requested_at: string; priority: number };
         Insert: { sha256: string; status?: 'pending' | 'found' | 'not_found' | 'error'; malicious?: number | null; suspicious?: number | null; total_engines?: number | null; analyzed_at?: string | null; checked_at?: string | null; retry_after?: string; requested_at?: string; priority?: number };

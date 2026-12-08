@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/types/database';
 
-export interface InstallerSecurityHold { nextCheckAt: string; reason: string }
+export interface InstallerSecurityHold { nextCheckAt: string; reason: string; malicious: number }
 export type InstallerSecurityHolds = ReadonlyMap<string, InstallerSecurityHold>;
 export function installerSecurityReason(malicious: number): string {
   if (malicious === 0) return 'VirusTotal: awaiting engine coverage, rechecking daily';
@@ -18,7 +18,7 @@ export async function loadInstallerSecurityHolds(client: SupabaseClient<Database
     if (result.error || !Array.isArray(result.data)) throw new Error('Installer security eligibility is unavailable');
     for (const row of result.data) {
       if (typeof row.sha256 !== 'string' || row.sha256.length !== 64 || !/^[a-f0-9]{64}$/.test(row.sha256) || !Number.isFinite(Date.parse(row.next_check_at)) || !Number.isInteger(row.malicious_verdicts) || row.malicious_verdicts < 0 || row.malicious_verdicts > 9999) throw new Error('Installer security eligibility is invalid');
-      holds.set(row.sha256, { nextCheckAt: row.next_check_at, reason: installerSecurityReason(row.malicious_verdicts) });
+      holds.set(row.sha256, { nextCheckAt: row.next_check_at, reason: installerSecurityReason(row.malicious_verdicts), malicious: row.malicious_verdicts });
     }
   }
   return holds;

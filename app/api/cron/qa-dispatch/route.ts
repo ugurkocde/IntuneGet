@@ -18,12 +18,17 @@ import { qaSourceKey, qaSourceRetryAt } from '@/lib/qa/source-backoff';
 import { dispatchCuratedQueue } from '@/lib/qa/curated-queue';
 import { readLiveQaInventory } from '@/lib/qa/github-live-qa-inventory';
 import { classifyForeignQaRuns } from '@/lib/qa/foreign-workflow-runs';
+import { getGitHubActionsConfig } from '@/lib/github-actions';
 import type { Database } from '@/types/database';
 
 const DISPATCH_TIMEOUT_MS = 15 * 60 * 1000;
 const RUN_TIMEOUT_MS = 5 * 60 * 60 * 1000;
 const STALE_HEARTBEAT_MS = 10 * 60 * 1000;
 const MAX_ATTEMPTS = 2;
+// GitHub can leave an unlinked queued run permanently uncancellable (cancel 409,
+// delete 403, no jobs). It does not hold the concurrency group, so after the
+// stale-waiting cancel attempt it must not block dispatch forever.
+const UNCANCELLABLE_QUEUED_RUN_MS = 2 * 60 * 60 * 1000;
 const QUEUE_SCAN_PAGE_SIZE = 100;
 const MAX_QUEUE_SCAN_PAGES = 10;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -51,6 +56,47 @@ function queueCursor(candidate: {
 
 function postgrestQuoted(value: string): string {
   return `"${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
+}
+
+/** Count unlinked queued runs older than the threshold. Any doubt means the run still blocks. */
+async function countUncancellableQueuedRuns(
+  runs: readonly { id: number; status: string }[],
+  foreignRunIds: readonly number[],
+  now: Date
+): Promise<number> {
+  const queued = runs.filter(run => run.status === 'queued' && foreignRunIds.includes(run.id));
+  if (!queued.length) return 0;
+  try {
+    const config = getGitHubActionsConfig();
+    const base = `https://api.github.com/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.workflowsRepo)}`;
+    let stale = 0;
+    const get = (path: string) => fetch(`${base}${path}`, {
+      cache: 'no-store',
+      headers: { Authorization: `Bearer ${config.token}`, Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28' },
+      signal: AbortSignal.timeout(10_000),
+    });
+    for (const { id } of queued) {
+      const response = await get(`/actions/runs/${id}`);
+      if (!response.ok) continue;
+      const run = await response.json() as { id?: unknown; status?: unknown; path?: unknown;
+        event?: unknown; head_branch?: unknown; created_at?: unknown };
+      const createdAt = typeof run.created_at === 'string' ? Date.parse(run.created_at) : Number.NaN;
+      // Same identity criteria cancelStaleWaitingQaRuns uses, so only runs it
+      // would have cancelled (and could not) are ever discounted.
+      if (!(run.id === id && run.status === 'queued' && run.path === '.github/workflows/intune-qa.yml' &&
+          run.event === 'workflow_dispatch' && run.head_branch === config.ref &&
+          Number.isFinite(createdAt) && now.getTime() - createdAt >= UNCANCELLABLE_QUEUED_RUN_MS)) continue;
+      // A run between jobs is real work. Only a run with no jobs at all is an orphan.
+      const jobsResponse = await get(`/actions/runs/${id}/jobs?filter=latest&per_page=1`);
+      if (!jobsResponse.ok) continue;
+      const jobs = await jobsResponse.json() as { total_count?: unknown; jobs?: unknown };
+      if (jobs.total_count === 0 && Array.isArray(jobs.jobs) && jobs.jobs.length === 0) stale++;
+    }
+    return stale;
+  } catch {
+    return 0;
+  }
 }
 
 export async function GET(request: Request) {
@@ -121,6 +167,9 @@ export async function GET(request: Request) {
       return NextResponse.json({ success: true, dispatched: false,
         reason: 'stale_waiting_run_cancelled', cancelledRuns: cancelledWaitingRunIds.length });
     }
+    // The cancel attempt removed nothing. Old queued runs that are still there
+    // cannot be cancelled by us; do not let them starve every lifecycle.
+    liveRunsAtStart -= await countUncancellableQueuedRuns(result.inventory.workflow_runs, foreign.runIds, now);
   }
 
   let reconciled = 0;
