@@ -39,7 +39,7 @@ function normalizeProductCode(
     : '';
   if (normalizedType === 'msi' || normalizedType === 'wix') return undefined;
   const isSafeNamedKey = /^[A-Za-z0-9][A-Za-z0-9 ._{}()+-]{0,255}$/.test(candidate);
-  const isSafeInnoKey = /^\{[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}\}_[A-Za-z0-9._+-]{1,32}$/.test(candidate);
+  const isSafeInnoKey = /^\{[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}\}(?:_[A-Za-z0-9._+-]{1,32}|\}_is1)$/.test(candidate);
   return isSafeNamedKey || isSafeInnoKey
     ? candidate
     : undefined;

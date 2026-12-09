@@ -1283,7 +1283,7 @@ ${steps}
     // The key forms match lib/detection-rules.ts and the hosted packager: a
     // named ARP key, or an Inno Setup key such as {GUID}_is1.
     const exactRegistryKeyMatch = job.uninstall_command?.match(
-      /^REGISTRY_UNINSTALL_KEY:((?:[A-Za-z0-9][A-Za-z0-9 ._{}()+-]{0,255}|\{[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}\}_[A-Za-z0-9._+-]{1,32})):([\s\S]+)$/
+      /^REGISTRY_UNINSTALL_KEY:((?:[A-Za-z0-9][A-Za-z0-9 ._{}()+-]{0,255}|\{[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}\}(?:_[A-Za-z0-9._+-]{1,32}|\}_is1))):([\s\S]+)$/
     );
     if (exactRegistryKeyMatch) {
       return {
@@ -2026,7 +2026,7 @@ ${nestedPath ? `        $declaredNestedPath = [System.IO.Path]::GetFullPath((Joi
         @(Get-ADTApplication -Name $configuredDisplayName -NameMatch 'Exact')
     }
 
-    if ($installedApps.Count -eq 0 -and -not $capturedUninstallKey) {
+    if ($installedApps.Count -eq 0 -and -not $capturedUninstallKey -and -not $configuredProductCode) {
         $installedApps = @(Get-ADTApplication -Name $configuredDisplayName -NameMatch 'Exact')
     }
     if ($installedApps.Count -eq 0 -and -not $capturedUninstallKey -and -not $configuredProductCode -and $configuredVersionedDisplayName) {

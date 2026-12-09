@@ -20,8 +20,52 @@ import { releaseFixture } from '@/lib/curated-catalog/test-fixtures';
 import { JobProcessor } from '@/packager/src/job-processor';
 import type { PackagingJob } from '@/packager/src/job-poller';
 import { buildQaPackageIdentity } from './package-profile';
+import { buildQaCatalogTestConfig } from './test-config';
 
 describe('bounded registration evidence', () => {
+  it.runIf(process.platform === 'win32')('selects the literal Cursor manifest key among three changed registrations', () => {
+    const key = '{D7D7D7D7-7D7D-7D7D-7D7D-7D7D7D7D7D7D}}_is1';
+    const app = { wingetId: 'Anysphere.Cursor', name: 'Cursor', publisher: 'Anysphere', version: '3.33.34' };
+    const config = buildQaCatalogTestConfig({
+      app, manifest: { InstallerType: 'inno' },
+      installer: { Architecture: 'x64', Scope: 'machine', ProductCode: key,
+        InstallerUrl: 'https://example.com/CursorSetup-x64-3.33.34.exe',
+        InstallerSha256: '6BEB3976F6E20C29D11AF5D8EED514EDDF4A3D5ACF940993D3D580D570464628' },
+    });
+    const generated = generateRegistryUninstallPackage('inno', app.name, [], config.psadtConfig, [],
+      app.wingetId, app.name, app.version, config.uninstallCommand, config.silentArgs,
+      'machine', '', '', undefined, false, app.publisher).replace(/\r\n/g, '\n');
+    const identity = generated.split('\n').filter(line =>
+      /^\s*\$configuredUninstall(?:ProductCode|DisplayName|LocaleHint) =/.test(line)).join('\n');
+    const start = generated.indexOf('    # Capture the registry uninstall entry');
+    const end = generated.indexOf('\n    if ($selectedApplications.Count -eq 1) {\n', start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const selector = generated.slice(start, end);
+    const script = `
+$ErrorActionPreference = 'Stop'
+${identity}
+$adtSession = [pscustomobject]@{ AppVersion = '3.33.34'; AppVendor = 'Anysphere' }
+$preInstallApplications = @()
+$multiProductInstallationVerified = $false
+function Get-ADTApplication { $entries }
+function Start-Sleep { param($Seconds) }
+$cursor = [pscustomobject]@{ PSChildName = '${key}'; PSPath = 'fixture1'; DisplayName = 'Grok Build'; Publisher = 'Anysphere'; DisplayVersion = '3.33.34'; SystemComponent = $false }
+$edge = [pscustomobject]@{ PSChildName = 'Microsoft Edge'; PSPath = 'fixture2'; DisplayName = 'Microsoft Edge'; Publisher = 'Microsoft Corporation'; DisplayVersion = '158.0.4370.61'; SystemComponent = $false }
+$webView = [pscustomobject]@{ PSChildName = 'Microsoft EdgeWebView'; PSPath = 'fixture3'; DisplayName = 'Microsoft Edge WebView2 Runtime'; Publisher = 'Microsoft Corporation'; DisplayVersion = '158.0.4370.61'; SystemComponent = $true }
+$entries = @($edge, $cursor, $webView)
+${selector}
+if ($selectedApplications.Count -ne 1 -or $selectedApplications[0].PSChildName -ne '${key}') { throw "Cursor registry key not selected among three entries (matches=$($selectedApplications.Count))" }
+$cursor.PSChildName = $cursor.PSChildName.Replace('}}', '}')
+${selector}
+if ($selectedApplications.Count -ne 0) { throw 'Different registry key selected' }
+`;
+    const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command',
+      '& ([scriptblock]::Create([Console]::In.ReadToEnd()))'], { input: script, encoding: 'utf8', timeout: 30_000 });
+    expect(result.status, result.stderr || result.error?.message).toBe(0);
+    expect(config.uninstallCommand).toBe(`REGISTRY_UNINSTALL_KEY:${key}:Cursor`);
+    expect(generated).toContain(`$configuredProductCode = '${key}'`);
+  }, 60_000);
   it.runIf(process.platform === 'win32')('selects SSMS from deployment profile metadata without selecting bundled products', () => {
     const identity = buildQaPackageIdentity({
       profileKind: 'deployment-config', wingetId: 'Microsoft.SQLServerManagementStudio.22',
