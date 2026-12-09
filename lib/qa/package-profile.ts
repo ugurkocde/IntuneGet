@@ -16,7 +16,7 @@ import type { PackagedWingetDependency } from '@/lib/winget-dependencies';
 
 export const QA_PSADT_TOOLCHAIN = {
   packagerRepository: 'ugurkocde/IntuneGet',
-  packagerCommit: '37cbdcdbbaedf092b39e18777c44c8d613725e14',
+  packagerCommit: '785d8933a52452aa0cc46c5c48258e0ff5d37a0c',
   packagerScriptPath: '.github/scripts/Create-PSADTPackage.ps1',
   psadtVersion: '4.1.8',
   templateUrl:
@@ -651,6 +651,7 @@ export const QA_PACKAGER_RELEASE_HISTORY = [
   // Preserve the preceding release for unchanged execution profiles. Hook and
   // MSI override behavior changed at the current release and is excluded below.
   '1cc5fb513cf3c23120f2b0741d66f11ee435d409',
+  '37cbdcdbbaedf092b39e18777c44c8d613725e14',
   QA_PSADT_TOOLCHAIN.packagerCommit,
 ] as const;
 
@@ -853,6 +854,13 @@ function passingProfileCompatibilityReason(
     : [];
 
   for (const release of QA_PACKAGER_RELEASE_HISTORY.slice(priorIndex + 1, currentIndex + 1)) {
+    if (
+      release === '785d8933a52452aa0cc46c5c48258e0ff5d37a0c' &&
+      (lowerTextValue(record(profile.app)?.wingetId) === 'anysphere.cursor' ||
+        /^REGISTRY_UNINSTALL_KEY:[^:]+\}\}_is1:/i.test(textValue(installer.uninstallCommand)))
+    ) {
+      return 'compatible-uninstall-identity-changed';
+    }
     if (release === '37cbdcdbbaedf092b39e18777c44c8d613725e14') {
       // Older generators ignored these fields even when the profile contained
       // identical hook text. Their passes cannot certify hook execution.
