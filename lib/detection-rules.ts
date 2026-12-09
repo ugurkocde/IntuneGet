@@ -530,7 +530,7 @@ function generateRegistryUninstallCommand(
     ? /^[A-Za-z0-9][A-Za-z0-9 ._{}()+-]{0,255}$/.test(exactRegistryKey)
     : false;
   const isSafeInnoKey = exactRegistryKey
-    ? /^\{[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}\}_[A-Za-z0-9._+-]{1,32}$/.test(exactRegistryKey)
+    ? /^\{[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}\}(?:_[A-Za-z0-9._+-]{1,32}|\}_is1)$/.test(exactRegistryKey)
     : false;
   if (
     exactRegistryKey &&

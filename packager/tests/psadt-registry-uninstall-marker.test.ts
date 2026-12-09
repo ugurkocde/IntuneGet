@@ -122,18 +122,58 @@ describe('local packager registry uninstall marker', () => {
     }
   });
 
-  it('keeps an Inno Setup registry key on the exact identity path', () => {
+  it.each([
+    '{22222222-2222-2222-2222-222222222222}_is1',
+    '{D7D7D7D7-7D7D-7D7D-7D7D-7D7D7D7D7D7D}}_is1',
+  ])('keeps the Inno Setup registry key %s on the exact identity path', (key) => {
     const script = generator.generateDeployScript(
       job({
         installer_type: 'inno',
-        uninstall_command: 'REGISTRY_UNINSTALL_KEY:{22222222-2222-2222-2222-222222222222}_is1:Inno App',
+        uninstall_command: `REGISTRY_UNINSTALL_KEY:${key}:Inno App`,
       }),
       'setup.exe'
     );
     expectNoMarkerOnCommandLine(script);
-    expect(script).toContain("$configuredUninstallProductCode = '{22222222-2222-2222-2222-222222222222}_is1'");
+    expect(script).toContain(`$configuredUninstallProductCode = '${key}'`);
     expect(script).toContain("$configuredUninstallDisplayName = 'Inno App'");
     expect(script).not.toContain('uninstall identity is malformed');
+  });
+
+  it.runIf(powershell51Available)('requires the configured uninstall key even when another entry has the exact name', () => {
+    const key = '{D7D7D7D7-7D7D-7D7D-7D7D-7D7D7D7D7D7D}}_is1';
+    const selection = (marker: string) => {
+      const script = generator.generateDeployScript(job({ installer_type: 'inno', uninstall_command: marker }), 'setup.exe');
+      const start = script.indexOf('$configuredProductCode =');
+      const end = script.indexOf('if ($installedApps.Count -gt 1', start);
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      return script.slice(start, end);
+    };
+    const exact = selection(`REGISTRY_UNINSTALL_KEY:${key}:Cursor`);
+    const display = selection('REGISTRY_UNINSTALL:Cursor');
+    const fixture = `
+$ErrorActionPreference = 'Stop'
+$adtSession = @{ AppVersion = '3.33.34' }
+function Get-ItemProperty { param($LiteralPath, $ErrorAction) }
+function Get-ADTApplication {
+    param($FilterScript, $Name, $NameMatch)
+    if ($FilterScript) { $entries | Where-Object $FilterScript }
+    else { $entries | Where-Object DisplayName -eq $Name }
+}
+$entries = @([pscustomobject]@{ PSChildName = 'Other'; DisplayName = 'Cursor' })
+${exact}
+if ($installedApps.Count -ne 0) { throw 'Selected unrelated registration' }
+${display}
+if ($installedApps.PSChildName -ne 'Other') { throw 'Display-only lookup failed' }
+$entries += [pscustomobject]@{ PSChildName = '${key}'; DisplayName = 'Grok Build' }
+${exact}
+if ($installedApps.PSChildName -ne '${key}') { throw 'Exact key lookup failed' }
+`;
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      '& ([scriptblock]::Create([Console]::In.ReadToEnd()))'], {
+      input: fixture, encoding: 'utf8', env: windowsPowerShellEnv, timeout: 30_000,
+    });
+    expect(result.status, result.stderr).toBe(0);
   });
 
   it('refuses a marker hidden behind invisible or lookalike characters', () => {
