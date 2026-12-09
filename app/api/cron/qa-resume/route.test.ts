@@ -81,7 +81,12 @@ vi.mock('@/lib/auto-update/trigger', () => ({
 import { POST } from '@/app/api/updates/trigger/route';
 import { GET } from './route';
 import { InstallerPreflightError } from '@/lib/installer-preflight';
-import { GitHubUnavailableError } from '@/lib/manifest-api';
+import { fetchAvailableVersionsLive, getLiveInstallers, GitHubUnavailableError } from '@/lib/manifest-api';
+vi.mock('@/lib/manifest-api', async original => ({
+  ...(await original<typeof import('@/lib/manifest-api')>()),
+  fetchAvailableVersionsLive: vi.fn(),
+  getLiveInstallers: vi.fn(),
+}));
 import { WorkflowDispatchRateLimitError, WorkflowDispatchUnconfirmedError } from '@/lib/workflow-dispatch-rate-limit';
 import { holdCustomerUpstreamJob } from '@/lib/customer-upstream-recovery';
 import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
@@ -277,6 +282,76 @@ describe('GET /api/cron/qa-resume', () => {
     expect(findPendingApprovalBlocksMock).not.toHaveBeenCalled();
     expect(ensureQaDemandMock).not.toHaveBeenCalled();
   });
+
+  it.each(['removed', 'listed alias', 'listing unavailable', 'installer unavailable', 'installer still present', 'legacy checkpoint', 'timestamp checkpoint', 'concurrent update', 'concurrent dispatch'])(
+    'checks independent manifest evidence for a Passed job with an unresolved tuple: %s', async kind => {
+      const legacy = kind === 'legacy checkpoint';
+      const timestamped = kind === 'timestamp checkpoint';
+      const checkpoint = legacy || timestamped;
+      getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+      const job = {
+        error_code: legacy ? 'WORKFLOW_DISPATCH_UNCONFIRMED' : timestamped ? 'WORKFLOW_DISPATCH_RATE_LIMITED' : null,
+        error_details: timestamped ? { workflow_dispatch_unconfirmed_at: '2026-12-09T02:59:00Z' } : null,
+        id: 'manifest-job', status: 'awaiting_qa', winget_id: 'Google.Chrome', version: '158.0.8127.89',
+        qa_candidate_id: 'passed-candidate', architecture: 'x64', installer_sha256: 'B'.repeat(64),
+        execution_profile_sha256: 'A'.repeat(64), updated_at: '2026-12-09T03:00:00Z',
+        package_config: { sourceType: 'winget', installerSha256: 'B'.repeat(64), architecture: 'x64' },
+      };
+      const store = jobStore(job);
+      let reads = 0;
+      createServerClientMock.mockReturnValue({ from: (table: string) => {
+        if (table === 'packaging_jobs') return ++reads === 1
+          ? chain({ data: [structuredClone(job)], error: null }) : store.updateQuery();
+        if (table === 'qa_candidates') return candidateQuery([{
+          ...job, id: job.qa_candidate_id, status: 'passed', package_profile_sha256: job.execution_profile_sha256,
+        }]);
+        if (table === 'qa_package_results') {
+          const clean = chain({ data: { outcome: 'Passed', virustotal_status: 'clean',
+            virustotal_malicious: 0, virustotal_suspicious: 0, virustotal_total_engines: 72 }, error: null });
+          clean.gte = () => chain({ data: null, error: null });
+          return clean;
+        }
+        throw new Error('Unexpected table');
+      } });
+      const { enforceQaGate } = await vi.importActual<typeof import('@/lib/qa/gate')>('@/lib/qa/gate');
+      const { resolveWingetPackageDependencies } = await vi.importActual<typeof import('@/lib/winget-dependencies')>('@/lib/winget-dependencies');
+      enforceQaGateMock.mockImplementation(enforceQaGate);
+      dependencyResolverMock.mockImplementationOnce(resolveWingetPackageDependencies);
+      vi.mocked(getLiveInstallers).mockResolvedValue([]);
+      if (kind === 'installer unavailable') {
+        vi.mocked(getLiveInstallers).mockResolvedValueOnce([]).mockRejectedValueOnce(new GitHubUnavailableError(502));
+      }
+      if (kind === 'installer still present') {
+        vi.mocked(getLiveInstallers).mockResolvedValue([{ architecture: 'x64', sha256: 'C'.repeat(64) } as Awaited<ReturnType<typeof getLiveInstallers>>[number]]);
+      }
+      vi.mocked(fetchAvailableVersionsLive).mockImplementation(async () => {
+        if (kind === 'listing unavailable') throw new GitHubUnavailableError(429);
+        if (kind === 'concurrent dispatch') store.row.callback_run_id = 'synthetic-run';
+        if (kind === 'concurrent update') store.row.updated_at = '2026-12-09T03:01:00Z';
+        return kind === 'listed alias' ? ['v' + job.version] : ['159.0'];
+      });
+      const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
+      expect(await response.json()).toMatchObject({ resumed: 0, failed: kind === 'removed' ? 1 : 0 });
+      expect(store.row.status).toBe(kind === 'removed' ? 'failed' : 'awaiting_qa');
+      if (kind === 'removed') expect(store.row).toMatchObject({ error_code: 'MANIFEST_UNAVAILABLE',
+        error_category: 'validation', status_message: 'The selected package could not be validated. Review your selection before trying again.' });
+      if (checkpoint) {
+        expect(store.row.error_code).toBe(job.error_code);
+        expect(store.row.error_details).toEqual(job.error_details);
+        expect(store.row.completed_at).toBeUndefined();
+        expect(store.row.qa_resume_due_at).toEqual(expect.any(String));
+        expect(findPendingApprovalBlocksMock).not.toHaveBeenCalled();
+      }
+      if (kind === 'concurrent dispatch') expect(store.row.callback_run_id).toBe('synthetic-run');
+      expect(fetchAvailableVersionsLive).toHaveBeenCalledTimes(checkpoint ? 0 : 1);
+      if (!checkpoint) expect(fetchAvailableVersionsLive).toHaveBeenCalledWith(job.winget_id, { strict: true });
+      // Admission reads the installer once. Only an absent listing warrants a separate confirmation.
+      const confirmsInstaller = !checkpoint && kind !== 'listed alias' && kind !== 'listing unavailable';
+      expect(getLiveInstallers).toHaveBeenCalledTimes(confirmsInstaller ? 2 : 1);
+      expect(getLiveInstallers).toHaveBeenLastCalledWith(job.winget_id, job.version);
+      expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledTimes(kind === 'removed' ? 1 : 0);
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    });
 
   it.each([true, false])('keeps an unverified Passed payload waiting before a claim, local=%s', async (localPackager) => {
     getFeatureFlagsMock.mockReturnValue({ localPackager });

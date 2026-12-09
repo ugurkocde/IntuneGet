@@ -1,7 +1,7 @@
 import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config';
 import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { buildQaPackageIdentityFromWorkflowInput } from '@/lib/qa/package-profile';
-import { resolveWingetPackageDependencies } from '@/lib/winget-dependencies';
+import { resolveWingetPackageDependencies, WingetDependencyCompatibilityError } from '@/lib/winget-dependencies';
 import { storedJobItem, buildStoredJobWorkflowInputs, resolveStoredJobInstallCommand } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
 import { loadInstallerSecurityHolds, installerSecurityReason } from '@/lib/qa/installer-security-holds';
@@ -25,6 +25,8 @@ import { ensureQaDemand } from '@/lib/qa/demand';
 import { isDeferredCustomerQaEnabled } from '@/lib/qa/continuity';
 import { QA_PRIORITY_CUSTOMER, QA_PRIORITY_DEMAND } from '@/lib/qa/constants';
 import { InstallerPreflightError } from '@/lib/installer-preflight';
+import { fetchAvailableVersionsLive, getLiveInstallers } from '@/lib/manifest-api';
+import { resolveListedWingetVersion } from '@/lib/winget-version';
 import { reconcileCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
 import { getPackageCompatibilityBlock, PACKAGE_VERSION_UNAVAILABLE_MESSAGE } from '@/lib/package-eligibility';
 import { enforceQaGate, describeQaGateError, QaGateError, QaGateNotPassedError, QaSecurityGateError, QaCompatibilityGateError } from '@/lib/qa/gate';
@@ -140,6 +142,31 @@ export async function GET(request: Request) {
       }
     }
 
+    const failUnchangedManifestJob = async (code: string) => {
+      // Fail only this unchanged execution input. Never expose producer text,
+      // or overwrite a cancellation, relink, or concurrently dispatched job.
+      let update = supabase.from('packaging_jobs').update({
+        status: 'failed', status_message: MANIFEST_FAILURE_MESSAGE,
+        error_message: MANIFEST_FAILURE_MESSAGE, error_code: code,
+        error_stage: 'validation', error_category: 'validation',
+        completed_at: new Date().toISOString(),
+      }).eq('id', job.id).eq('status', 'awaiting_qa')
+        .eq('updated_at', job.updated_at).eq('winget_id', job.winget_id).eq('version', job.version)
+        .is('cancelled_at', null).is('archived_at', null).is('github_run_id', null).is('callback_run_id', null).is('intune_app_id', null);
+      for (const [field, value] of [
+        ['qa_resume_due_at', job.qa_resume_due_at], ['execution_profile_sha256', job.execution_profile_sha256],
+        ['qa_candidate_id', job.qa_candidate_id], ['installer_url', job.installer_url],
+        ['installer_sha256', job.installer_sha256], ['architecture', job.architecture],
+        ['package_config->>installerSha256', item?.installerSha256], ['package_config->>architecture', item?.architecture],
+      ] as const) update = value == null ? update.is(field, null) : update.eq(field, value);
+      const result = await update.select('id').maybeSingle();
+      if (result.error) { waitingIds.push(job.id); waiting++; return; }
+      if (result.data) {
+        failed++;
+        await handleAutoUpdateJobCompletion(job.id, 'failed', MANIFEST_FAILURE_MESSAGE);
+      }
+    };
+
     if (!skipCandidateQa && (!candidate || candidateStatus === 'superseded')) {
       // A waiting job can outlive the catalog metadata and packager revision
       // that created it. Reconcile the exact version against the trusted live
@@ -169,27 +196,7 @@ export async function GET(request: Request) {
           if (!terminal) {
             waitingIds.push(job.id); waiting++; continue;
           }
-          // Fail only this unchanged execution input. Never expose producer text,
-          // or overwrite a cancellation, relink, or concurrently dispatched job.
-          let update = supabase.from('packaging_jobs').update({
-            status: 'failed', status_message: MANIFEST_FAILURE_MESSAGE,
-            error_message: MANIFEST_FAILURE_MESSAGE, error_code: error.code,
-            error_stage: 'validation', error_category: 'validation',
-            completed_at: new Date().toISOString(),
-          }).eq('id', job.id).eq('status', 'awaiting_qa')
-            .eq('updated_at', job.updated_at).eq('winget_id', job.winget_id).eq('version', job.version)
-            .is('cancelled_at', null).is('archived_at', null).is('github_run_id', null).is('intune_app_id', null);
-          for (const [field, value] of [
-            ['qa_candidate_id', job.qa_candidate_id], ['installer_url', job.installer_url],
-            ['installer_sha256', job.installer_sha256], ['architecture', job.architecture],
-            ['package_config->>installerSha256', item.installerSha256], ['package_config->>architecture', item.architecture],
-          ] as const) update = value == null ? update.is(field, null) : update.eq(field, value);
-          const result = await update.select('id').maybeSingle();
-          if (result.error) { waitingIds.push(job.id); waiting++; continue; }
-          if (result.data) {
-            failed++;
-            await handleAutoUpdateJobCompletion(job.id, 'failed', MANIFEST_FAILURE_MESSAGE);
-          }
+          await failUnchangedManifestJob(error.code);
           continue;
         }
       }
@@ -562,6 +569,12 @@ export async function GET(request: Request) {
       }
     }
 
+    const retryDetails = job.error_details && typeof job.error_details === 'object' && !Array.isArray(job.error_details)
+      ? job.error_details : {};
+    const hasUnconfirmedDispatch =
+      job.error_code === 'WORKFLOW_DISPATCH_UNCONFIRMED' ||
+      Object.hasOwn(retryDetails, UNCONFIRMED_AT_KEY);
+
     // Keep reputation holds waiting before any claim. Local packaging has no
     // later workflow gate, and a hosted dispatch failure must not turn a
     // pending verdict into a terminal job failure.
@@ -585,6 +598,27 @@ export async function GET(request: Request) {
         tenantId: job.tenant_id || undefined,
       });
     } catch (error) {
+      if (!hasUnconfirmedDispatch && candidate?.status === 'passed' && !demandWasEvaluated && !qaDeferred &&
+          error instanceof QaGateNotPassedError && error.details.reason === 'reputation' &&
+          error.cause instanceof WingetDependencyCompatibilityError &&
+          error.cause.blockCode === 'trusted_installer_tuple_unavailable' && Date.now() - startedAt < 30_000) {
+        // Withdrawal cannot settle an earlier dispatch. For other jobs a tuple
+        // mismatch alone can mean a changed hash, so confirm withdrawal
+        // independently, preserving the hold on ambiguous or transient reads.
+        let removed = false;
+        try {
+          const versions = await fetchAvailableVersionsLive(job.winget_id, { strict: true });
+          if (!resolveListedWingetVersion(job.version, versions)) {
+            removed = (await getLiveInstallers(job.winget_id, job.version)).length === 0;
+          }
+        } catch {
+          // Keep the existing guarded reputation retry.
+        }
+        if (removed) {
+          await failUnchangedManifestJob('MANIFEST_UNAVAILABLE');
+          continue;
+        }
+      }
       const terminal = error instanceof QaGateError || error instanceof QaCompatibilityGateError ||
         error instanceof CuratedEvidenceMismatchError ||
         (error instanceof QaSecurityGateError && error.details.malicious >= 2);
@@ -680,11 +714,6 @@ export async function GET(request: Request) {
       continue;
     }
 
-    const retryDetails = job.error_details && typeof job.error_details === 'object' && !Array.isArray(job.error_details)
-      ? job.error_details : {};
-    const hasUnconfirmedDispatch =
-      job.error_code === 'WORKFLOW_DISPATCH_UNCONFIRMED' ||
-      Object.hasOwn(retryDetails, UNCONFIRMED_AT_KEY);
     const canReconcileUnconfirmedDispatch =
       customRetry && job.error_code === 'WORKFLOW_DISPATCH_UNCONFIRMED';
 
