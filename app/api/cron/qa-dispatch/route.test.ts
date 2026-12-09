@@ -26,6 +26,9 @@ vi.mock('@/lib/supabase', () => ({ createServerClient: createServerClientMock })
 vi.mock('@/lib/package-eligibility', () => ({ getPackageCompatibilityBlock: getPackageCompatibilityBlockMock }));
 vi.mock('@/lib/qa/dispatch', () => ({ dispatchQaCandidate: dispatchQaCandidateMock, dispatchReaderStaticScan: dispatchReaderStaticScanMock }));
 vi.mock('@/lib/qa/curated-queue', () => ({ dispatchCuratedQueue: dispatchCuratedQueueMock }));
+vi.mock('@/lib/github-actions', () => ({
+  getGitHubActionsConfig: () => ({ token: 't', owner: 'o', workflowsRepo: 'w', ref: 'main' }),
+}));
 vi.mock('@/lib/qa/github-live-qa-inventory', () => ({ readLiveQaInventory: readLiveQaInventoryMock }));
 vi.mock('@/lib/qa/github-actions-health', () => ({
   getGitHubActionsHealth: getGitHubActionsHealthMock,
@@ -285,6 +288,8 @@ function cronRequest(): Request {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // No test may reach api.github.com.
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 503, json: async () => ({}) }));
   getPackageCompatibilityBlockMock.mockReset().mockResolvedValue(null);
   process.env.CRON_SECRET = 'test-cron-secret';
   dispatchQaCandidateMock.mockResolvedValue(undefined);
@@ -300,6 +305,7 @@ it('allows large installer preflight the same bounded window as customer packagi
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   delete process.env.QA_MAINTENANCE_MODE;
   delete process.env.CRON_SECRET;
 });
@@ -450,6 +456,82 @@ describe('GET /api/cron/qa-dispatch', () => {
     expect(dispatchCuratedQueueMock).not.toHaveBeenCalled();
     expect(stub.client.rpc).not.toHaveBeenCalled();
     expect(stub.supersedePayloads).toEqual([]);
+  });
+
+  describe('uncancellable queued foreign run', () => {
+    const OLD = 3 * 60 * 60 * 1000;
+    const runDetail = (createdMsAgo: number, over: Record<string, unknown> = {}) => ({
+      id: 456, status: 'queued', path: '.github/workflows/intune-qa.yml',
+      event: 'workflow_dispatch', head_branch: 'main',
+      created_at: new Date(Date.now() - createdMsAgo).toISOString(), ...over,
+    });
+    const jobsNone = { total_count: 0, jobs: [] };
+    const jobsPresent = { total_count: 1, jobs: [{ id: 1, status: 'queued' }] };
+    function stubGitHub(detail: unknown, jobs: unknown, detailOk = true, jobsOk = true) {
+      const fetchMock = vi.fn(async (url: string) => url.includes('/jobs')
+        ? { ok: jobsOk, status: jobsOk ? 200 : 500, json: async () => jobs }
+        : { ok: detailOk, status: detailOk ? 200 : 500, json: async () => detail });
+      vi.stubGlobal('fetch', fetchMock);
+      return fetchMock;
+    }
+    async function run(inventory = liveInventory('queued')) {
+      const stub = createSupabaseStub([candidate('catalog-default')]);
+      createServerClientMock.mockReturnValue(stub.client);
+      readLiveQaInventoryMock.mockResolvedValue(inventory);
+      return (await GET(cronRequest())).json();
+    }
+
+    it('dispatches past an old matching queued run with zero jobs', async () => {
+      const fetchMock = stubGitHub(runDetail(OLD), jobsNone);
+      expect(await run()).toMatchObject({ dispatched: true });
+      expect(cancelStaleWaitingQaRunsMock).toHaveBeenCalledTimes(1);
+      expect(dispatchCuratedQueueMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls.map(c => c[0]).some(u => u.includes('/jobs?filter=latest&per_page=1'))).toBe(true);
+    });
+
+    it('still blocks an old queued run that has jobs (between jobs)', async () => {
+      stubGitHub(runDetail(OLD), jobsPresent);
+      expect(await run()).toMatchObject({ reason: 'foreign_qa_run_pending' });
+      expect(dispatchCuratedQueueMock).not.toHaveBeenCalled();
+    });
+
+    it('blocks when the jobs lookup fails or is malformed', async () => {
+      stubGitHub(runDetail(OLD), jobsNone, true, false);
+      expect(await run()).toMatchObject({ reason: 'foreign_qa_run_pending' });
+      stubGitHub(runDetail(OLD), { total_count: 0 });
+      expect(await run()).toMatchObject({ reason: 'foreign_qa_run_pending' });
+      expect(dispatchCuratedQueueMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a non workflow_dispatch event', { event: 'push' }],
+      ['a different head branch', { head_branch: 'other' }],
+    ])('blocks an old zero-job queued run with %s', async (_name, over) => {
+      stubGitHub(runDetail(OLD, over), jobsNone);
+      expect(await run()).toMatchObject({ reason: 'foreign_qa_run_pending' });
+      expect(dispatchCuratedQueueMock).not.toHaveBeenCalled();
+    });
+
+    it('still blocks on a fresh queued run', async () => {
+      stubGitHub(runDetail(60 * 60 * 1000), jobsNone);
+      expect(await run()).toMatchObject({ reason: 'foreign_qa_run_pending' });
+      expect(dispatchCuratedQueueMock).not.toHaveBeenCalled();
+    });
+
+    it('still blocks when the run detail cannot be verified', async () => {
+      stubGitHub(runDetail(OLD), jobsNone, false);
+      expect(await run()).toMatchObject({ reason: 'foreign_qa_run_pending' });
+    });
+
+    it('still blocks on an old waiting run and on any in_progress run', async () => {
+      stubGitHub(runDetail(OLD, { status: 'waiting' }), jobsNone);
+      expect(await run(liveInventory('waiting'))).toMatchObject({ reason: 'foreign_qa_run_pending' });
+      stubGitHub(runDetail(OLD), jobsNone);
+      expect(await run({ state: 'complete', inventory: { total_count: 2, workflow_runs: [
+        { id: 456, status: 'queued', path: '.github/workflows/intune-qa.yml' },
+        { id: 457, status: 'in_progress', path: '.github/workflows/intune-qa.yml' } ] } }))
+        .toMatchObject({ reason: 'foreign_qa_run_active' });
+    });
   });
 
   it('does not mistake the candidate own unlinked queued run for an executing foreign owner', async () => {

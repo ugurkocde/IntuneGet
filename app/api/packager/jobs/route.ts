@@ -143,6 +143,7 @@ export async function POST(request: NextRequest) {
           installerSha256: job.installer_sha256 || undefined,
           packageProfileSha256: job.execution_profile_sha256 || undefined,
           qaOverride: item?.qaOverride, sourceType: item?.sourceType, curatedReleaseId: item?.curatedReleaseId,
+          jobId: job.id, tenantId: job.tenant_id || undefined,
         });
       } catch (error) {
         const message = isQaGateError(error) ? describeQaGateError(error)

@@ -436,7 +436,8 @@ export class AutoUpdateTrigger {
           : extractSilentSwitches(
               effectiveInstallCommand,
               sourceInstallerType,
-              updateInfo.nestedInstallerType
+              updateInfo.nestedInstallerType,
+              { explicitOverride: Boolean(customInstallCommand) }
             ),
         installerSuccessCodes: updateInfo.installerSuccessCodes,
         uninstallCommand: updateInfo.uninstallCommand || deploymentConfig.uninstallCommand || '',

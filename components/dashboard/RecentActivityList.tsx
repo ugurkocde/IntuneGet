@@ -3,7 +3,7 @@
 import { T } from 'gt-next';
 import { useRouter } from 'next/navigation';
 import { motion, useReducedMotion } from 'framer-motion';
-import { CheckCircle2, Loader2, XCircle, Ban, Clock } from 'lucide-react';
+import { CheckCircle2, Loader2, XCircle, Ban, Clock, ShieldAlert } from 'lucide-react';
 import { RecentActivityItem } from '@/hooks/useAnalytics';
 import { formatRelativeTime } from '@/lib/utils';
 import { InlineEmptyState } from './AnimatedEmptyState';
@@ -130,6 +130,19 @@ export function RecentActivityList({ activities, loading }: RecentActivityListPr
                 {formatRelativeTime(activity.timestamp)}
               </p>
               {activity.deployedBy !== undefined && <p className="text-xs text-text-muted truncate">{activity.deployedBy || <T>Unknown user</T>}</p>}
+              {activity.securityHoldSkip && (
+                <p className="mt-1 inline-flex items-center gap-1 text-xs text-status-warning">
+                  <ShieldAlert className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />
+                  <span>
+                    <T>Security check skipped by</T>{' '}
+                    <span className="font-medium" translate="no">{activity.securityHoldSkip.actor}</span>{' '}
+                    <T>on</T>{' '}
+                    <time dateTime={activity.securityHoldSkip.skippedAt} translate="no">
+                      {new Date(activity.securityHoldSkip.skippedAt).toLocaleDateString(undefined, { timeZone: 'UTC' })}
+                    </time>
+                  </span>
+                </p>
+              )}
             </div>
 
             {activity.intuneAppUrl && activity.status === 'success' && (

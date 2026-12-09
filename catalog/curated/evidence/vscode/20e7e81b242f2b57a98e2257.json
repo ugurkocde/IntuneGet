@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "runAttempt": "1",
+    "workflowCommit": "745ba84e9b7d822707af91b8c0b71770a71c320f",
+    "runId": "47006596369",
+    "websiteCommit": "26df416054b933b05069beb98c4b257dd1420a5d",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml"
+  },
+  "candidate": {
+    "appId": "vscode",
+    "version": "1.149.0",
+    "installerUrl": "https://vscode.download.prss.microsoft.com/dbazure/download/stable/fd90a6deb021003d28f232fd2199a70348aa3d28/VSCodeSetup-x64-1.149.0.exe",
+    "vendorSha256": "4d1ed48fd5087c26ddea14b70f6d2c207a595f9c5b54116caa426353aedfe7c2",
+    "releaseNotesUrl": "https://code.visualstudio.com/",
+    "discoveredAt": "2026-12-02T11:44:42.173Z",
+    "id": "20e7e81b242f2b57a98e2257"
+  },
+  "previous": {
+    "appId": "vscode",
+    "version": "1.147.0",
+    "installerUrl": "https://vscode.download.prss.microsoft.com/dbazure/download/stable/8a14f0cc1b08d531eb83255ea3764ae22aa932b5/VSCodeSetup-x64-1.147.0.exe",
+    "vendorSha256": "02fd3f76968ed56542cd44f4762a106f5f1175b939bbc10d6d875609da794355",
+    "releaseNotesUrl": "https://code.visualstudio.com/",
+    "discoveredAt": "2026-11-18T09:40:16.107Z",
+    "id": "fdd12c6e919bcfb638947d5c"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "20e7e81b242f2b57a98e2257",
+      "installerSha256": "4d1ed48fd5087c26ddea14b70f6d2c207a595f9c5b54116caa426353aedfe7c2",
+      "sourceUrl": "https://vscode.download.prss.microsoft.com/dbazure/download/stable/fd90a6deb021003d28f232fd2199a70348aa3d28/VSCodeSetup-x64-1.149.0.exe",
+      "finalOrigin": "https://vscode.download.prss.microsoft.com",
+      "signature": {
+        "status": "valid",
+        "publisher": "Microsoft Corporation"
+      },
+      "security": {
+        "status": "clean",
+        "scanner": "defender",
+        "suspicious": 0,
+        "signatureVersion": "1.463.577.0",
+        "engineVersion": "1.1.26100.4",
+        "malicious": 0,
+        "installerSha256": "4d1ed48fd5087c26ddea14b70f6d2c207a595f9c5b54116caa426353aedfe7c2",
+        "scannedAt": "2026-12-03T00:58:50.5385675Z"
+      }
+    },
+    "previous": {
+      "candidateId": "fdd12c6e919bcfb638947d5c",
+      "installerSha256": "02fd3f76968ed56542cd44f4762a106f5f1175b939bbc10d6d875609da794355",
+      "sourceUrl": "https://vscode.download.prss.microsoft.com/dbazure/download/stable/8a14f0cc1b08d531eb83255ea3764ae22aa932b5/VSCodeSetup-x64-1.147.0.exe",
+      "finalOrigin": "https://vscode.download.prss.microsoft.com",
+      "signature": {
+        "status": "valid",
+        "publisher": "Microsoft Corporation"
+      },
+      "security": {
+        "status": "clean",
+        "scanner": "defender",
+        "suspicious": 0,
+        "signatureVersion": "1.463.577.0",
+        "engineVersion": "1.1.26100.4",
+        "malicious": 0,
+        "installerSha256": "02fd3f76968ed56542cd44f4762a106f5f1175b939bbc10d6d875609da794355",
+        "scannedAt": "2026-12-03T00:59:11.5922783Z"
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "20e7e81b242f2b57a98e2257",
+    "packageId": "IntuneGet.Curated.VisualStudioCode",
+    "installerUrl": "https://vscode.download.prss.microsoft.com/dbazure/download/stable/fd90a6deb021003d28f232fd2199a70348aa3d28/VSCodeSetup-x64-1.149.0.exe",
+    "installerSha256": "4d1ed48fd5087c26ddea14b70f6d2c207a595f9c5b54116caa426353aedfe7c2",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.VisualStudioCode",
+      "displayName": "Visual Studio Code",
+      "publisher": "Microsoft Corporation",
+      "version": "1.149.0",
+      "architecture": "x64",
+      "installerSha256": "4d1ed48fd5087c26ddea14b70f6d2c207a595f9c5b54116caa426353aedfe7c2",
+      "installerType": "inno",
+      "installScope": "machine",
+      "silentSwitches": "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS=!runcode",
+      "uninstallCommand": "REGISTRY_UNINSTALL_KEY:{EA457B21-F73E-494C-ACAB-524FDE069978}_is1:Microsoft Visual Studio Code",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_VisualStudioCode\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"1.149.0\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_VisualStudioCode\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"1.149.0\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "57D99BBB44B52FE8BCF75332EE3CC1C6224910FD6D9F266BDB0ED1AA7758C732",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.VisualStudioCode\",\"publisher\":\"IntuneGet QA\",\"version\":\"1.149.0\",\"wingetId\":\"IntuneGet.Curated.VisualStudioCode\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"1.149.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_VisualStudioCode\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"F32FC1EBCA13B235FA9E550B641FDECC5F1E14CBF447E230B7A28CAE593DEFE3\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"4D1ED48FD5087C26DDEA14B70F6D2C207A595F9C5B54116CAA426353AEDFE7C2\",\"silentArgs\":\"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS=!runcode\",\"sourceType\":\"inno\",\"uninstallCommand\":\"REGISTRY_UNINSTALL_KEY:{EA457B21-F73E-494C-ACAB-524FDE069978}_is1:Microsoft Visual Studio Code\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"1.149.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_VisualStudioCode\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"571CB4FAC42F228D11997E1764EC50DCEB56E596FEE55D6D32A3FB51804CF9C3\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "571cb4fac42f228d11997e1764ec50dceb56e596fee55d6d32a3fb51804cf9c3",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "previousInstallerSha256": "02fd3f76968ed56542cd44f4762a106f5f1175b939bbc10d6d875609da794355",
+    "candidateId": "20e7e81b242f2b57a98e2257",
+    "installerSha256": "4d1ed48fd5087c26ddea14b70f6d2c207a595f9c5b54116caa426353aedfe7c2",
+    "architecture": "x64",
+    "testedAt": "2026-12-03T01:03:12.0951837Z",
+    "testLevel": "psadt-package",
+    "executionContext": "LocalSystem",
+    "upgradeFromVersion": "1.147.0",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "phases": {
+      "install": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "passed": true,
+        "finalUninstallExitCode": 0,
+        "cleanUninstallExitCode": 0
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "executionProfileSha256": "57D99BBB44B52FE8BCF75332EE3CC1C6224910FD6D9F266BDB0ED1AA7758C732",
+    "installerVersion": "1.149.0"
+  },
+  "verifiedAt": "2026-12-03T01:03:19.8182569Z",
+  "authenticatedArtifact": {
+    "id": 15673497198,
+    "sha256": "7949492686941dc53f059a1ec1f28d98d32d056f6138506568ec778e7556993e"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-04T04:42:09.246Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}

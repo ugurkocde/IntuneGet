@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
+import { installerSecurityReason } from '@/lib/qa/installer-security-holds';
 import { isIntuneApprovalFailure } from '@/lib/intune-approval';
 import { T, Var } from "gt-next";
 import Link from 'next/link';
@@ -25,6 +26,7 @@ import {
   Trash2,
   AlertTriangle,
   ShieldCheck,
+  ShieldAlert,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -46,7 +48,8 @@ import { ErrorDisplay } from '@/components/ErrorDisplay';
 import { EspProfileSelector } from '@/components/EspProfileSelector';
 import { PageHeader, AnimatedStatCard, StatCardGrid, AnimatedEmptyState, SkeletonCard, SkeletonGrid } from '@/components/dashboard';
 import type { PackageAssignment } from '@/types/upload';
-import type { CustomerQaStatus } from '@/types/customer-qa';
+import type { CustomerQaStatus, CustomerSecurityHoldSkip } from '@/types/customer-qa';
+import { SkipSecurityCheckDialog } from '@/components/qa/SkipSecurityCheckDialog';
 import { CustomerWaitOptions } from '@/components/CustomerWaitOptions';
 import { customerJobSnapshotKey, type CustomerJobSnapshot } from '@/lib/customer-wait-options';
 import {
@@ -58,6 +61,8 @@ import {
 
 interface PackagingJob {
   qa_status?: CustomerQaStatus;
+  security_hold_skip?: CustomerSecurityHoldSkip;
+  installer_sha256?: string | null;
   id: string;
   user_id: string;
   tenant_id?: string;
@@ -149,6 +154,9 @@ export default function UploadsPage() {
   // the tenant so a team can avoid deploying the same app twice.
   const [viewScope, setViewScope] = useState<'mine' | 'tenant'>('mine');
   const [jobsSnapshotKey, setJobsSnapshotKey] = useState<string | null>(null);
+  const [skipDialogJob, setSkipDialogJob] = useState<PackagingJob | null>(null);
+  const [isSkippingSecurity, setIsSkippingSecurity] = useState(false);
+  const [skipError, setSkipError] = useState<string | null>(null);
   const jobScope = { viewScope, isMspUser, selectedTenantId, userId: user?.id, userTenantId: user?.tenantId };
   const redeployScope = useRef(jobScope);
   useLayoutEffect(() => { redeployScope.current = jobScope; });
@@ -346,6 +354,53 @@ export default function UploadsPage() {
     } finally {
       cancellingJob.current = null;
       setCancellingJobId(null);
+    }
+  };
+
+  const handleSkipSecurityCheck = async () => {
+    if (!skipDialogJob || isSkippingSecurity) return;
+    setIsSkippingSecurity(true);
+    setSkipError(null);
+    try {
+      const accessToken = await getAccessToken();
+      if (!accessToken) {
+        setSessionExpired(true);
+        setSkipDialogJob(null);
+        return;
+      }
+      const response = await fetch('/api/package/skip-security-check', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+          ...(isMspUser && selectedTenantId ? { 'X-MSP-Tenant-Id': selectedTenantId } : {}),
+        },
+        body: JSON.stringify({
+          jobId: skipDialogJob.id,
+          confirmed: true,
+          ...(skipDialogJob.installer_sha256 ? { installerSha256: skipDialogJob.installer_sha256 } : {}),
+        }),
+      });
+      if (response.status === 401) {
+        setSessionExpired(true);
+        setSkipDialogJob(null);
+        return;
+      }
+      if (!response.ok) {
+        const contentType = response.headers.get('content-type');
+        if (contentType?.includes('application/json')) {
+          const errorData = await response.json();
+          throw new Error(errorData.error || 'Could not skip the security check.');
+        }
+        throw new Error(`Could not skip the security check (${response.status}).`);
+      }
+      setSkipDialogJob(null);
+      setSkipError(null);
+      await fetchJobs();
+    } catch (err) {
+      setSkipError(err instanceof Error ? err.message : 'Could not skip the security check.');
+    } finally {
+      setIsSkippingSecurity(false);
     }
   };
 
@@ -732,6 +787,10 @@ export default function UploadsPage() {
                 isCancelling={cancellingJobId === job.id}
                 onRedeploy={handleRedeploy}
                 isRedeploying={redeployingJobId === job.id}
+                onRequestSkipSecurity={(target) => {
+                  setSkipError(null);
+                  setSkipDialogJob(target);
+                }}
                 showOwner={viewScope === 'tenant'}
                 tenantLabel={managedTenants?.find(tenant => tenant.tenant_id === job.tenant_id)?.display_name || job.tenant_id || null}
                 waitOptionsContext={waitOptionsContext}
@@ -740,6 +799,23 @@ export default function UploadsPage() {
           </AnimatePresence>
         </motion.div>
       )}
+
+      <SkipSecurityCheckDialog
+        open={Boolean(skipDialogJob)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setSkipDialogJob(null);
+            setSkipError(null);
+          }
+        }}
+        displayName={skipDialogJob?.display_name ?? ''}
+        version={skipDialogJob?.version ?? ''}
+        architecture={skipDialogJob?.architecture}
+        findings={skipDialogJob?.qa_status?.installerFindings}
+        isSubmitting={isSkippingSecurity}
+        error={skipError}
+        onConfirm={handleSkipSecurityCheck}
+      />
     </div>
   );
 }
@@ -753,6 +829,7 @@ function UploadJobCard({
   isCancelling,
   onRedeploy,
   isRedeploying,
+  onRequestSkipSecurity,
   showOwner,
   waitOptionsContext,
   tenantLabel,
@@ -765,6 +842,7 @@ function UploadJobCard({
   isCancelling?: boolean;
   onRedeploy: (job: PackagingJob, forceCreate?: boolean) => void;
   isRedeploying?: boolean;
+  onRequestSkipSecurity?: (job: PackagingJob) => void;
   showOwner?: boolean;
   waitOptionsContext: CustomerJobSnapshot;
   tenantLabel: string | null;
@@ -772,6 +850,21 @@ function UploadJobCard({
   const prefersReducedMotion = useReducedMotion();
 
   const securityBlocked = job.status === 'qa_failed' && job.qa_status?.category === 'installer_security_hold';
+  const recordedScanMessage = job.status === 'qa_failed' && !job.qa_status
+    && job.error_code === 'QA_FAILED_EXECUTION_PROFILE' && job.error_message === installerSecurityReason(1)
+    ? 'This job recorded one VirusTotal engine flag for the installer.' : undefined;
+  const installerFindings = job.qa_status?.installerFindings;
+  const canSkipSecurityHold =
+    !job.security_hold_skip &&
+    !job.github_run_id &&
+    !job.intune_app_id &&
+    job.qa_status?.category === 'installer_security_hold' &&
+    (job.status === 'awaiting_qa' ||
+      (job.status === 'failed' && job.error_code === 'QA_SECURITY_FLAGGED_CURRENT_VERSION') ||
+      job.status === 'qa_failed');
+  const progressStatusMessage = ['blocked_upstream', 'awaiting_qa'].includes(job.status)
+    ? job.qa_status?.message || 'Validation status is temporarily unavailable. Next event: updated validation information.'
+    : (recordedScanMessage ?? job.status_message);
   const availabilityCode = job.status === 'qa_failed' && job.qa_status?.category === 'unavailable'
     && (job.qa_status.reasonCode === 'VERSION_UNAVAILABLE' || job.qa_status.reasonCode === 'PACKAGE_UNAVAILABLE' || job.qa_status.reasonCode === 'ARCHITECTURE_UNAVAILABLE')
     ? job.qa_status.reasonCode : null;
@@ -898,7 +991,8 @@ function UploadJobCard({
         <div
           className={cn(
             'w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0 shadow-sm relative',
-            config.bg
+            config.bg,
+            installerFindings && 'hidden sm:flex'
           )}
         >
           <StatusIcon className={cn('w-6 h-6', config.color)} />
@@ -919,7 +1013,7 @@ function UploadJobCard({
 
         {/* Content */}
         <div className="flex-1 min-w-0">
-          <div className="flex items-start justify-between gap-4">
+          <div className={cn('flex items-start justify-between gap-4', installerFindings && 'flex-col sm:flex-row')}>
             <div>
               <h3 className="text-text-primary text-[15px] font-semibold">{job.display_name}</h3>
               <p className="text-text-secondary text-sm mt-0.5">
@@ -964,7 +1058,7 @@ function UploadJobCard({
                 </div>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className={cn('flex items-center gap-2', installerFindings && 'flex-wrap')}>
               {canRemove && (
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
@@ -1047,25 +1141,117 @@ function UploadJobCard({
 
           {/* Progress Stepper for active and failed jobs */}
           {(isActive || job.status === 'failed' || job.status === 'qa_failed') && (
-            <ProgressStepper
-              progress={job.progress_percent}
-              status={job.status}
-              statusMessage={['blocked_upstream', 'awaiting_qa'].includes(job.status)
-                ? job.qa_status?.message || 'Validation status is temporarily unavailable. Next event: updated validation information.'
-                : job.status_message}
-              startTime={['blocked_upstream', 'awaiting_qa'].includes(job.status)
-                ? job.qa_requested_at || job.created_at
-                : job.packaging_started_at || job.qa_requested_at || job.created_at}
-              endTime={['failed', 'qa_failed'].includes(job.status) ? job.completed_at : null}
-              errorStage={job.error_stage}
-              qaRequired={Boolean(
-                job.qa_requested_at ||
-                job.qa_completed_at ||
-                job.qa_candidate_id ||
-                ['blocked_upstream', 'awaiting_qa', 'qa_failed'].includes(job.status)
-              )}
-              qaHref={job.qa_candidate_id ? '/qa' : undefined}
-            />
+            <div className={installerFindings ? 'hidden sm:block' : 'contents'}>
+              <ProgressStepper
+                progress={job.progress_percent}
+                status={job.status}
+                statusMessage={progressStatusMessage}
+                startTime={['blocked_upstream', 'awaiting_qa'].includes(job.status)
+                  ? job.qa_requested_at || job.created_at
+                  : job.packaging_started_at || job.qa_requested_at || job.created_at}
+                endTime={['failed', 'qa_failed'].includes(job.status) ? job.completed_at : null}
+                errorStage={job.error_stage}
+                qaRequired={Boolean(
+                  job.qa_requested_at ||
+                  job.qa_completed_at ||
+                  job.qa_candidate_id ||
+                  ['blocked_upstream', 'awaiting_qa', 'qa_failed'].includes(job.status)
+                )}
+                qaHref={job.qa_candidate_id ? '/qa' : undefined}
+              />
+            </div>
+          )}
+          {installerFindings && (
+            <>
+              <div className="mt-3 space-y-1 text-sm sm:hidden">
+                <p aria-live="polite">{job.qa_status?.message}</p>
+                {job.qa_candidate_id && (
+                  <Link href="/qa" className="inline-flex min-h-8 items-center gap-1 text-xs font-medium text-text-primary underline underline-offset-2">
+                    <T>View installation test</T><ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </Link>
+                )}
+              </div>
+              <section aria-label="VirusTotal findings" className="mt-3 rounded-lg border border-overlay/10 bg-overlay/5 p-3 text-sm">
+                <h4 className="font-medium text-text-primary"><T>VirusTotal findings</T></h4>
+                <dl className="mt-2 grid grid-cols-3 gap-2">
+                  <div>
+                    <dt className="text-xs text-text-muted"><T>Malicious</T></dt>
+                    <dd className="font-semibold tabular-nums text-text-primary">{installerFindings.malicious ?? <T>Unavailable</T>}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-text-muted"><T>Suspicious</T></dt>
+                    <dd className="font-semibold tabular-nums text-text-primary">{installerFindings.suspicious ?? <T>Unavailable</T>}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-text-muted"><T>Total engines</T></dt>
+                    <dd className="font-semibold tabular-nums text-text-primary">{installerFindings.totalEngines ?? <T>Unavailable</T>}</dd>
+                  </div>
+                </dl>
+                <div className="mt-1 flex flex-wrap items-center gap-x-4 text-xs">
+                  <span className="text-text-muted">
+                    {installerFindings.analyzedAt ? (
+                      <>
+                        <T>Analyzed on</T>{' '}
+                        <time dateTime={installerFindings.analyzedAt} translate="no">
+                          {new Date(installerFindings.analyzedAt).toLocaleDateString(undefined, { timeZone: 'UTC' })}
+                        </time>
+                      </>
+                    ) : <T>Analysis date unavailable</T>}
+                  </span>
+                  <a className="inline-flex min-h-8 items-center gap-1 font-medium text-text-primary underline underline-offset-2"
+                    href={installerFindings.reportUrl} target="_blank" rel="noopener noreferrer">
+                    <T>View VirusTotal report</T><ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                </div>
+                {canSkipSecurityHold && onRequestSkipSecurity && (
+                  <div className="mt-3 pt-3 border-t border-overlay/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                    <p className="text-xs text-text-muted">
+                      <T>You can override this security hold for this deployment in your tenant.</T>
+                    </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => onRequestSkipSecurity(job)}
+                      className="w-full sm:w-auto border-status-warning/40 text-status-warning bg-status-warning/10 hover:bg-status-warning/20 hover:border-status-warning/60 font-medium"
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+                      <T>Skip security check and continue</T>
+                    </Button>
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+          {!installerFindings && canSkipSecurityHold && onRequestSkipSecurity && (
+            <div className="mt-3 rounded-lg border border-status-warning/25 bg-status-warning/10 p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+              <p className="text-xs text-text-secondary">
+                <T>This deployment is waiting on a security check. You can override this hold for your tenant.</T>
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => onRequestSkipSecurity(job)}
+                className="w-full sm:w-auto border-status-warning/40 text-status-warning bg-status-warning/10 hover:bg-status-warning/20 hover:border-status-warning/60 font-medium"
+              >
+                <ShieldAlert className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+                <T>Skip security check and continue</T>
+              </Button>
+            </div>
+          )}
+          {job.security_hold_skip && (
+            <div className="mt-3 rounded-lg border border-status-warning/25 bg-status-warning/10 px-3 py-2 text-xs text-status-warning flex items-center gap-2">
+              <ShieldAlert className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />
+              <span>
+                <T>Security check skipped by</T>{' '}
+                <span className="font-semibold" translate="no">{job.security_hold_skip.actor}</span>{' '}
+                <T>on</T>{' '}
+                <time dateTime={job.security_hold_skip.skippedAt} translate="no">
+                  {new Date(job.security_hold_skip.skippedAt).toLocaleDateString(undefined, { timeZone: 'UTC' })}
+                </time>
+              </span>
+            </div>
           )}
           {['blocked_upstream', 'awaiting_qa'].includes(job.status) && job.qa_status?.nextEventAt && Number.isFinite(Date.parse(job.qa_status.nextEventAt)) && (
             <p className="mt-2 text-xs text-text-muted">
@@ -1087,7 +1273,7 @@ function UploadJobCard({
           {/* Error message */}
           {['failed', 'qa_failed'].includes(job.status) && (job.error_message || job.error_code || job.status_message) && (
             <ErrorDisplay
-              errorMessage={availabilityCode ? job.qa_status?.message : (job.error_message || job.status_message)}
+              errorMessage={availabilityCode ? job.qa_status?.message : (recordedScanMessage || job.error_message || job.status_message)}
               errorStage={job.error_stage}
               errorCategory={job.error_category}
               errorCode={availabilityCode || job.error_code}

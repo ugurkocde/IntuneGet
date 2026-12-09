@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildStoredJobWorkflowInputs } from './stored-job-workflow-inputs';
+import { buildStoredJobWorkflowInputs, resolveStoredJobInstallCommand } from './stored-job-workflow-inputs';
+import { extractSilentSwitches, isExplicitInstallCommandOverride } from '@/lib/msp/silent-switches';
 import type { Win32CartItem } from '@/types/upload';
 vi.mock('@/lib/db', () => ({ getDatabase: () => ({ jobs: { getById: vi.fn().mockResolvedValue(null) } }) }));
 
@@ -40,5 +41,75 @@ describe('same app stored dispatch binding', () => {
     const config = { ...item, updateMode: undefined, targetIntuneAppId: undefined };
     expect(buildStoredJobWorkflowInputs(job(config), config, options)).toMatchObject({ forceCreate: true });
     expect(buildStoredJobWorkflowInputs(job(config), config, options).updateMode).toBeUndefined();
+  });
+});
+
+describe('stored job install command override', () => {
+  const override = '"setup.exe" OMAHA=1';
+  const exeItem = (extra: Record<string, unknown> = {}) => ({
+    appSource: 'win32', wingetId: 'Contoso.App', sourceType: 'winget', installerType: 'exe',
+    psadtConfig: { installCommand: override }, ...extra,
+  }) as unknown as Win32CartItem;
+  const autoJob = (config: Win32CartItem, installCommand = '"setup.exe" /manifest') => ({
+    id: 'fixture-job', tenant_id: 'fixture-tenant', winget_id: 'Contoso.App', version: '2', is_auto_update: true,
+    installer_type: 'exe', install_command: installCommand, package_config: config,
+  }) as unknown as Parameters<typeof buildStoredJobWorkflowInputs>[0];
+
+  it('keeps a property only override from an auto update job stored in psadtConfig', () => {
+    const config = exeItem();
+    expect(buildStoredJobWorkflowInputs(autoJob(config), config, options).silentSwitches).toBe('OMAHA=1');
+  });
+
+  it('does not treat a manifest property tail as an override', () => {
+    const config = exeItem({ psadtConfig: undefined });
+    expect(buildStoredJobWorkflowInputs(autoJob(config, '"setup.exe" OMAHA=1'), config, options).silentSwitches).toBe('');
+  });
+
+  it('derives custom cart switches from item.installCommand like /api/package', () => {
+    const cartCommand = '"setup.exe" /VERYSILENT /NORESTART';
+    const config = exeItem({ sourceType: 'custom', installCommand: cartCommand });
+    const expected = extractSilentSwitches(cartCommand, 'exe', undefined, {
+      explicitOverride: isExplicitInstallCommandOverride(cartCommand, config.psadtConfig),
+    });
+    const actual = buildStoredJobWorkflowInputs(autoJob(config, '"setup.exe" /stored'), config, options).silentSwitches;
+    expect(actual).toBe(expected);
+    expect(actual).not.toBe('OMAHA=1');
+  });
+
+  it('returns item.installCommand exactly as /api/package uses it', () => {
+    const config = exeItem({ psadtConfig: undefined, installCommand: '  "setup.exe" /VERYSILENT  ' });
+    expect(resolveStoredJobInstallCommand(autoJob(config), config))
+      .toEqual({ command: '  "setup.exe" /VERYSILENT  ', explicitOverride: false });
+  });
+
+  it('gives a held custom job with an empty item command the same switches as initial dispatch', () => {
+    const config = exeItem({ sourceType: 'custom', installerType: 'msi', installCommand: '  ' });
+    const held = { ...autoJob(config, ''), is_auto_update: false } as ReturnType<typeof autoJob>;
+    const initial = extractSilentSwitches('  ', 'msi', undefined, {
+      explicitOverride: isExplicitInstallCommandOverride('  ', config.psadtConfig),
+    });
+    expect(initial).toBe('/qn /norestart');
+    expect(buildStoredJobWorkflowInputs(held, config, options).silentSwitches).toBe(initial);
+  });
+
+  it('agrees with /api/package for a leading whitespace command', () => {
+    const cartCommand = '   "setup.exe" /VERYSILENT /NORESTART';
+    const config = exeItem({ sourceType: 'custom', psadtConfig: undefined, installCommand: cartCommand });
+    const held = { ...autoJob(config, ''), is_auto_update: false } as ReturnType<typeof autoJob>;
+    const initial = extractSilentSwitches(cartCommand, 'exe', undefined, {
+      explicitOverride: isExplicitInstallCommandOverride(cartCommand, config.psadtConfig),
+    });
+    expect(initial).toBe('/VERYSILENT /NORESTART');
+    expect(buildStoredJobWorkflowInputs(held, config, options).silentSwitches).toBe(initial);
+  });
+
+  it('keeps an explicit OMAHA=1 override that has surrounding whitespace', () => {
+    const config = exeItem({ psadtConfig: { installCommand: '  "setup.exe" OMAHA=1  ' } });
+    expect(buildStoredJobWorkflowInputs(autoJob(config), config, options).silentSwitches).toBe('OMAHA=1');
+  });
+
+  it('never marks a curated command as an override', () => {
+    const config = exeItem({ sourceType: 'curated' });
+    expect(buildStoredJobWorkflowInputs(autoJob(config, '"setup.exe" OMAHA=1'), config, options).silentSwitches).toBe('');
   });
 });

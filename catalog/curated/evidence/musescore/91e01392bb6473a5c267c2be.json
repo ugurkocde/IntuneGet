@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "websiteCommit": "26df416054b933b05069beb98c4b257dd1420a5d",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+    "workflowCommit": "c6def0bf0480b45aca67ce4716844bc9f9b9528c",
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "runId": "47098894813",
+    "runAttempt": "1"
+  },
+  "candidate": {
+    "appId": "musescore",
+    "version": "4.7.8",
+    "installerUrl": "https://github.com/musescore/MuseScore/releases/download/v4.7.8/MuseScore-Studio-4.7.8.261202124-x86_64.msi",
+    "vendorSha256": "1c0e0b3d25c5ca67aaffef0e6930a04c52e1e2c75c94170902bcff8b33c12dad",
+    "releaseNotesUrl": "https://github.com/musescore/MuseScore/releases/tag/v4.7.8",
+    "discoveredAt": "2026-12-03T11:19:26.924Z",
+    "id": "91e01392bb6473a5c267c2be"
+  },
+  "previous": {
+    "appId": "musescore",
+    "version": "4.7.7",
+    "installerUrl": "https://github.com/musescore/MuseScore/releases/download/v4.7.7/MuseScore-Studio-4.7.7.261109195-x86_64.msi",
+    "vendorSha256": "1e54d88c63c20b348f12d23008b3533fd255e1bc88734a9496a46391c4b072a9",
+    "releaseNotesUrl": "https://github.com/musescore/MuseScore/releases/tag/v4.7.7",
+    "discoveredAt": "2026-11-12T10:15:21.665Z",
+    "id": "d10a91439119c870b4414640"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "91e01392bb6473a5c267c2be",
+      "installerSha256": "1c0e0b3d25c5ca67aaffef0e6930a04c52e1e2c75c94170902bcff8b33c12dad",
+      "sourceUrl": "https://github.com/musescore/MuseScore/releases/download/v4.7.8/MuseScore-Studio-4.7.8.261202124-x86_64.msi",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "publisher": "MUSECY SM LTD",
+        "status": "valid"
+      },
+      "security": {
+        "malicious": 0,
+        "engineVersion": "1.1.26100.4",
+        "status": "clean",
+        "suspicious": 0,
+        "signatureVersion": "1.463.584.0",
+        "scannedAt": "2026-12-03T11:52:57.6794684Z",
+        "scanner": "defender",
+        "installerSha256": "1c0e0b3d25c5ca67aaffef0e6930a04c52e1e2c75c94170902bcff8b33c12dad"
+      }
+    },
+    "previous": {
+      "candidateId": "d10a91439119c870b4414640",
+      "installerSha256": "1e54d88c63c20b348f12d23008b3533fd255e1bc88734a9496a46391c4b072a9",
+      "sourceUrl": "https://github.com/musescore/MuseScore/releases/download/v4.7.7/MuseScore-Studio-4.7.7.261109195-x86_64.msi",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "publisher": "MUSECY SM LTD",
+        "status": "valid"
+      },
+      "security": {
+        "malicious": 0,
+        "engineVersion": "1.1.26100.4",
+        "status": "clean",
+        "suspicious": 0,
+        "signatureVersion": "1.463.584.0",
+        "scannedAt": "2026-12-03T11:53:19.8351026Z",
+        "scanner": "defender",
+        "installerSha256": "1e54d88c63c20b348f12d23008b3533fd255e1bc88734a9496a46391c4b072a9"
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "91e01392bb6473a5c267c2be",
+    "packageId": "IntuneGet.Curated.MuseScore",
+    "installerUrl": "https://github.com/musescore/MuseScore/releases/download/v4.7.8/MuseScore-Studio-4.7.8.261202124-x86_64.msi",
+    "installerSha256": "1c0e0b3d25c5ca67aaffef0e6930a04c52e1e2c75c94170902bcff8b33c12dad",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.MuseScore",
+      "displayName": "MuseScore Studio",
+      "publisher": "MuseScore Limited",
+      "version": "4.7.8",
+      "architecture": "x64",
+      "installerSha256": "1c0e0b3d25c5ca67aaffef0e6930a04c52e1e2c75c94170902bcff8b33c12dad",
+      "installerType": "msi",
+      "installScope": "machine",
+      "silentSwitches": "/qn /norestart ALLUSERS=1",
+      "uninstallCommand": "REGISTRY_UNINSTALL:MuseScore Studio",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_MuseScore\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"4.7.8\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_MuseScore\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"4.7.8\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "A716032F5988F297E5A87D189E18F317BBE3C9FA691B4FA1DE5FEA27E0A88991",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.MuseScore\",\"publisher\":\"IntuneGet QA\",\"version\":\"4.7.8\",\"wingetId\":\"IntuneGet.Curated.MuseScore\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"4.7.8\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_MuseScore\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"956A10562BA957E4F0846CC300805CB6FD839F3A6088E0F5FB359394361C0C13\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"1C0E0B3D25C5CA67AAFFEF0E6930A04C52E1E2C75C94170902BCFF8B33C12DAD\",\"silentArgs\":\"/qn /norestart ALLUSERS=1\",\"sourceType\":\"msi\",\"uninstallCommand\":\"REGISTRY_UNINSTALL:MuseScore Studio\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"4.7.8\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_MuseScore\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"4B51A1B4A1DBBB765BC3AA4A3D6D0CF169D17D06F5C843E8C1CBDAEC43E55649\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "4b51a1b4a1dbbb765bc3aa4a3d6d0cf169d17d06f5c843e8c1cbdaec43e55649",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "previousInstallerSha256": "1e54d88c63c20b348f12d23008b3533fd255e1bc88734a9496a46391c4b072a9",
+    "candidateId": "91e01392bb6473a5c267c2be",
+    "executionProfileSha256": "A716032F5988F297E5A87D189E18F317BBE3C9FA691B4FA1DE5FEA27E0A88991",
+    "architecture": "x64",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "testedAt": "2026-12-03T11:56:09.2704838Z",
+    "phases": {
+      "install": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "cleanUninstallExitCode": 0,
+        "finalUninstallExitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "executionContext": "LocalSystem",
+    "upgradeFromVersion": "4.7.7",
+    "installerVersion": "4.7.8",
+    "testLevel": "psadt-package",
+    "installerSha256": "1c0e0b3d25c5ca67aaffef0e6930a04c52e1e2c75c94170902bcff8b33c12dad"
+  },
+  "verifiedAt": "2026-12-03T11:56:14.3093200Z",
+  "authenticatedArtifact": {
+    "id": 15714743952,
+    "sha256": "ffbc21cb8458431fb522d04f43039bb846a409e2cc8ea278acc682205591852b"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-04T04:42:09.246Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}

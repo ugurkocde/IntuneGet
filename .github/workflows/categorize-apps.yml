@@ -30,7 +30,7 @@ on:
       model:
         description: 'OpenAI model'
         required: false
-        default: 'gpt-5-nano'
+        default: 'gpt-6-luna'
 
 concurrency:
   group: curated-apps-pipeline
@@ -54,7 +54,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
@@ -67,7 +67,7 @@ jobs:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENAI_MODEL: ${{ github.event.inputs.model || 'gpt-5-nano' }}
+          OPENAI_MODEL: ${{ github.event.inputs.model || 'gpt-6-luna' }}
           CATEGORIZE_MODE: ${{ github.event.inputs.mode || 'uncategorized' }}
           CATEGORIZE_LIMIT: ${{ github.event.inputs.limit || '500' }}
           CATEGORIZE_BATCH_SIZE: ${{ github.event.inputs.batch_size || '20' }}
