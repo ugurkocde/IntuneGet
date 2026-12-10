@@ -68,7 +68,12 @@ function database(rows: Row[], candidateStatus = 'passed', candidates?: Record<s
       order: (key: string) => { orders.push(key); return builder; },
       limit: (n: number) => { cap = n; return builder; },
       update: (p: Record<string, unknown>) => { patch = p; return builder; },
-      maybeSingle: async () => { const result = execute(); return { ...result, data: result.data[0] || null }; },
+      maybeSingle: async () => {
+        const result = execute();
+        const row = result.data[0];
+        if (table === 'qa_candidates' && row && 'readError' in row) return { data: null, error: row.readError };
+        return { ...result, data: row || null };
+      },
       then: (resolve: (v: ReturnType<typeof execute>) => unknown) => Promise.resolve(execute()).then(resolve),
     };
     return builder;
@@ -172,6 +177,23 @@ describe('approval holds and fair QA release', () => {
     expect(await cycle()).toMatchObject({ resumed: 1, waiting: 0 });
     expect(rows[25].status).toBe('queued');
     expect(rows.slice(0, 25).every(row => row.status === 'awaiting_qa')).toBe(true);
+  });
+  it.each(['linked', 'rebuilt'])('isolates an unavailable %s candidate read from the next hosted job', async source => {
+    mocks.flags.mockReturnValue({ localPackager: false });
+    const waiting = job(1, { qa_candidate_id: source === 'linked' ? 'unavailable' : null });
+    const ready = job(2);
+    database([waiting, ready], 'passed', [
+      { id: 'unavailable', readError: { message: 'Synthetic candidate read failure' } },
+      { id: 'candidate', status: 'passed', package_profile_sha256: 'profile' },
+    ]);
+    mocks.reconcile.mockImplementation(async item => ({ item, trustedInstallers: [] }));
+    mocks.demand.mockResolvedValue({ state: 'waiting', candidateId: 'unavailable',
+      identity: { executionProfileSha256: 'profile', presentationProfileSha256: 'presentation' } });
+
+    expect(await cycle()).toMatchObject({ resumed: 1, waiting: 1, failed: 0 });
+    expect(waiting.status).toBe('awaiting_qa');
+    expect(waiting.qa_resume_due_at).toBe(new Date(epoch + 60_000).toISOString());
+    expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ jobId: ready.id }), undefined, undefined);
   });
   it.each([true, false])('holds every unresolved reason without releasing local=%s', async local => {
     mocks.flags.mockReturnValue({ localPackager: local });
