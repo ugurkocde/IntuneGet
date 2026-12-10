@@ -594,7 +594,12 @@ export async function setAppRules(
         Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ rules }),
+      // Graph needs the derived type to PATCH rules, which only exists on win32LobApp.
+      body: JSON.stringify({
+        '@odata.type': '#microsoft.graph.win32LobApp',
+        rules,
+      }),
+      signal: AbortSignal.timeout(10_000),
     }
   );
 
