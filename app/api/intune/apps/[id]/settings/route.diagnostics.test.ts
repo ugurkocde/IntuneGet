@@ -31,7 +31,7 @@ describe('settings failure phase diagnostics', () => {
     mocks.resolve.mockResolvedValue({ tenantId: 'private-fixture-tenant', errorResponse: null });
     mocks.single.mockResolvedValue({ data: true, error: null });
     mocks.token.mockResolvedValue('private-fixture-graph-token');
-    mocks.app.mockResolvedValue({ displayName: 'private-fixture-name', rules: [] });
+    mocks.app.mockResolvedValue({ '@odata.type': '#microsoft.graph.win32LobApp', displayName: 'private-fixture-name', rules: [] });
     mocks.requirements.mockReturnValue([{ ruleType: 'requirement' }]);
     mocks.job.mockResolvedValue({ data: { id: 'private-fixture-job', package_config: {} }, error: null });
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -83,7 +83,7 @@ describe('settings failure phase diagnostics', () => {
     expect(mocks.assign).toHaveBeenCalledOnce();
   });
 
-  for (const name of ['TypeError', 'SyntaxError', 'AbortError', 'private-error-name']) {
+  for (const name of ['TypeError', 'SyntaxError', 'AbortError', 'TimeoutError', 'private-error-name']) {
     it(`allowlists error kind ${name}`, async () => {
       const error = new Error('private-fixture-secret'); error.name = name;
       mocks.assign.mockRejectedValueOnce(error);
@@ -95,6 +95,20 @@ describe('settings failure phase diagnostics', () => {
       expect(output).not.toContain('private');
     });
   }
+  it('patches rules with the catalog app type for a win32CatalogApp (issue 1985)', async () => {
+    mocks.app.mockResolvedValueOnce({ '@odata.type': '#microsoft.graph.win32CatalogApp', displayName: 'private-fixture-name', rules: [] });
+    expect((await call()).status).toBe(200);
+    expect(mocks.rules).toHaveBeenCalledExactlyOnceWith('private-fixture-graph-token', 'private-fixture-app', '#microsoft.graph.win32CatalogApp', [{ ruleType: 'requirement' }]);
+  });
+  it('refuses a rules write for an app type without rules before any Intune write (issue 1985)', async () => {
+    mocks.app.mockResolvedValueOnce({ '@odata.type': '#microsoft.graph.winGetApp', displayName: 'private-fixture-name' });
+    const response = await call();
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Update only assignments are only supported for Win32 apps' });
+    expect(mocks.rules).not.toHaveBeenCalled();
+    expect(mocks.assign).not.toHaveBeenCalled();
+    expect(mocks.categories).not.toHaveBeenCalled();
+  });
   it('keeps success quiet and preserves existing behavior', async () => {
     expect((await call()).status).toBe(200);
     expect(mocks.assign).toHaveBeenCalledOnce();

@@ -18,6 +18,7 @@ import {
   setAppRules,
   updateWin32AllowAvailableUninstall,
 } from '@/lib/intune-api';
+import { isRulesCapableAppType } from '@/lib/intune-app-types';
 import { logAllowAvailableUninstallDecision } from '@/lib/allow-available-uninstall';
 import { buildCartItemRequirementRules } from '@/lib/requirement-rules';
 import { parseAccessToken } from '@/lib/auth-utils';
@@ -136,6 +137,31 @@ export async function PATCH(
     const validatedAllowAvailableUninstall: boolean | undefined =
       typeof allowAvailableUninstall === 'boolean' ? allowAvailableUninstall : undefined;
 
+    // Decide the requirement rules write before any Intune setting changes, so an
+    // app type without a rules collection is refused without a partial update.
+    phase = 'requirement-rules';
+    const productCode = existingApp.msiInformation?.productCode;
+    const requirementRules = assignments
+      ? buildCartItemRequirementRules(
+          existingApp.displayName,
+          productCode ? 'msi' : 'exe',
+          productCode,
+          assignments
+        )
+      : null;
+    // Skip when the app already carries requirement rules so repeated
+    // settings updates do not stack duplicates onto the rules array.
+    const existingRules = existingApp.rules ?? [];
+    const hasRequirementRule = existingRules.some((rule) => rule.ruleType === 'requirement');
+    const needsRulesWrite = Boolean(requirementRules && !hasRequirementRule);
+    const appType = existingApp['@odata.type'];
+    if (needsRulesWrite && !isRulesCapableAppType(appType)) {
+      return NextResponse.json(
+        { error: 'Update only assignments are only supported for Win32 apps' },
+        { status: 400 }
+      );
+    }
+
     phase = 'local-config';
     // Validate the exact local deployment before changing its Intune settings.
     const localDb = wingetId && !supabase ? getDatabase() : null;
@@ -195,22 +221,9 @@ export async function PATCH(
     // Apply assignments
     if (assignments) {
       phase = 'requirement-rules';
-      const productCode = existingApp.msiInformation?.productCode;
-      const requirementRules = buildCartItemRequirementRules(
-        existingApp.displayName,
-        productCode ? 'msi' : 'exe',
-        productCode,
-        assignments
-      );
-      // Skip when the app already carries requirement rules so repeated
-      // settings updates do not stack duplicates onto the rules array.
-      const existingRules = existingApp.rules ?? [];
-      const hasRequirementRule = existingRules.some(
-        (rule) => rule.ruleType === 'requirement'
-      );
-      if (requirementRules && !hasRequirementRule) {
+      if (needsRulesWrite && requirementRules && isRulesCapableAppType(appType)) {
         phase = 'set-rules';
-        await setAppRules(graphToken, intuneAppId, [
+        await setAppRules(graphToken, intuneAppId, appType, [
           ...existingRules,
           ...requirementRules,
         ]);
@@ -440,7 +453,7 @@ export async function PATCH(
       return NextResponse.json({ error: partialMessage, applied }, { status: 409 });
     }
     // Log only a fixed phase. Errors and request data may contain customer secrets.
-    const errorKind = err instanceof Error && ['Error', 'TypeError', 'SyntaxError', 'AbortError'].includes(err.name)
+    const errorKind = err instanceof Error && ['Error', 'TypeError', 'SyntaxError', 'AbortError', 'TimeoutError'].includes(err.name)
       ? err.name : 'other';
     console.error('[intune-app-settings] Update failed', { phase, errorKind });
     return NextResponse.json(
