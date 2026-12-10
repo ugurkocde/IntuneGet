@@ -15,8 +15,8 @@ const PUBLISH_WAIT_TIMEOUT_MS = 150_000;
 const PUBLISH_POLL_INTERVAL_MS = 3_000;
 const ASSIGN_RETRY_INTERVAL_MS = 5_000;
 const TOTAL_PUBLISH_BUDGET_MS = 200_000;
-/** Lower bound for one Graph call, so a final assign attempt is never aborted instantly. */
-const MIN_GRAPH_CALL_MS = 10_000;
+/** Time kept back from the publish wait so the first assign call still fits before the deadline. */
+const ASSIGN_CALL_RESERVE_MS = 10_000;
 
 // Graph rejects /assign with this message while the app is still publishing (#2231).
 const NOT_PUBLISHED_MESSAGE = /\bpublishingstate\s+is\s+not\s+['"]?published\b/i;
@@ -108,7 +108,11 @@ export async function deployStoreApp(
     options.deadline ?? Number.POSITIVE_INFINITY
   );
   if (needsWait) {
-    await waitForPublished(intuneAppId, accessToken, Math.min(deadline, Date.now() + PUBLISH_WAIT_TIMEOUT_MS));
+    await waitForPublished(
+      intuneAppId,
+      accessToken,
+      Math.min(deadline - ASSIGN_CALL_RESERVE_MS, Date.now() + PUBLISH_WAIT_TIMEOUT_MS)
+    );
   }
 
   // Step 3: Apply assignments (if any)
@@ -199,9 +203,14 @@ async function applyStoreAssignments(
 
   if (graphAssignments.length === 0) return;
 
-  // The first attempt always runs; retries only while the deadline leaves room for another call.
+  // Every attempt starts only before the deadline and is aborted at it.
+  let lastError = 'the publish deadline passed before the app could be assigned';
   while (true) {
-    const signal = AbortSignal.timeout(Math.max(remainingMs(deadline), MIN_GRAPH_CALL_MS));
+    const remaining = remainingMs(deadline);
+    if (remaining <= 0) {
+      throw new Error(`Failed to assign Store app: ${lastError}`);
+    }
+    const signal = AbortSignal.timeout(remaining);
     const response = await graphPost(
       `/deviceAppManagement/mobileApps/${appId}/assign`,
       { mobileAppAssignments: graphAssignments },
@@ -212,10 +221,11 @@ async function applyStoreAssignments(
     if (response.ok) return;
 
     const errorBody = await response.text().catch(() => '');
+    lastError = `(${response.status}): ${errorBody}`;
     // Graph can still report the app as unpublished after the wait; retry within the budget.
     if (
       !isNotPublishedError(response.status, errorBody) ||
-      remainingMs(deadline) < ASSIGN_RETRY_INTERVAL_MS + MIN_GRAPH_CALL_MS
+      remainingMs(deadline) < ASSIGN_RETRY_INTERVAL_MS + ASSIGN_CALL_RESERVE_MS
     ) {
       throw new Error(`Failed to assign Store app (${response.status}): ${errorBody}`);
     }

@@ -170,6 +170,75 @@ describe('deployStoreApp publishing wait (#2231)', () => {
   });
 });
 
+describe('deployStoreApp request deadline with a stalled Graph call (#2231)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // Native AbortSignal.timeout ignores fake timers; back it with the fake clock.
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
+      const c = new AbortController();
+      setTimeout(() => c.abort(new DOMException('timed out', 'TimeoutError')), ms);
+      return c.signal;
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('aborts a stalled assign call at the caller deadline and never starts another', async () => {
+    const assignStarts: number[] = [];
+    const start = Date.now();
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/assign')) {
+        assignStarts.push(Date.now() - start);
+        // Graph never answers; only the abort signal ends the call.
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        });
+      }
+      if (init?.method === 'GET') return jsonResponse({ id: 'app-1', publishingState: 'published' });
+      return jsonResponse({ id: 'app-1' });
+    }));
+
+    let rejectedAt = 0;
+    const promise = deployStoreApp(makeItem(), 'token', { deadline: start + 30_000 }).catch((e) => {
+      rejectedAt = Date.now() - start;
+      throw e;
+    });
+    const assertion = expect(promise).rejects.toThrow('timed out');
+    await vi.advanceTimersByTimeAsync(120_000);
+
+    await assertion;
+    expect(assignStarts).toEqual([0]);
+    expect(rejectedAt).toBeLessThanOrEqual(30_000);
+  });
+
+  it('does not start an assign call when app creation returns after the deadline', async () => {
+    let assignCalls = 0;
+    const start = Date.now();
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/assign')) {
+        assignCalls++;
+        return jsonResponse({});
+      }
+      if (init?.method === 'GET') return jsonResponse({ id: 'app-1', publishingState: 'published' });
+      // Slow app creation that finishes past the caller deadline.
+      await new Promise((resolve) => setTimeout(resolve, 20_000));
+      return jsonResponse({ id: 'app-1' });
+    }));
+
+    const promise = deployStoreApp(makeItem(), 'token', { deadline: start + 15_000 });
+    const assertion = expect(promise).rejects.toThrow('publish deadline passed');
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    await assertion;
+    expect(assignCalls).toBe(0);
+  });
+});
+
 describe('isNotPublishedError', () => {
   it('matches only the Graph not-published message on a 400', () => {
     expect(isNotPublishedError(400, PUBLISHING_STATE_400)).toBe(true);
