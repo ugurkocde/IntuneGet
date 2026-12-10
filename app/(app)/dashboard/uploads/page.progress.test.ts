@@ -7,7 +7,7 @@ vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ user: f.
 vi.mock('@/hooks/useMspOptional', () => ({ useMspOptional: () => ({ isMspUser: true, selectedTenantId: f.tenant, managedTenants: [{ tenant_id: 'customer-b', display_name: 'Customer B' }] }) }));
 vi.mock('next/navigation', () => ({ useSearchParams: () => ({ get: (key: string) => key === 'jobs' ? f.ids : null }), useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('gt-next', () => ({ T: ({ children }: { children: unknown }) => children, Var: ({ children }: { children: unknown }) => children, useGT: () => (text: string) => text, useLocale: () => 'en' }));
-vi.mock('@/components/ProgressStepper', () => ({ ProgressStepper: () => { if (f.suspend) throw new Promise(() => {}); return null; } }));
+vi.mock('@/components/ProgressStepper', () => ({ ProgressStepper: ({ statusMessage }: { statusMessage?: string }) => { if (f.suspend) throw new Promise(() => {}); return statusMessage; } }));
 vi.mock('framer-motion', async () => {
  const React = await import('react'); const cache = new Map();
  return { useReducedMotion: () => true, useInView: () => true, animate: () => ({ stop() {} }), AnimatePresence: ({ children }: { children: unknown }) => children,
@@ -250,10 +250,50 @@ it('shows the scanner verdict recorded by a failed job without promising another
   const reason = 'VirusTotal: 1 engine flagged, rechecking daily';
   f.fetch.mockResolvedValue(Response.json({ jobs: [{
     ...job(1), status: 'qa_failed', error_code: 'QA_FAILED_EXECUTION_PROFILE',
-    error_message: reason, status_message: reason, error_stage: 'validation',
+    error_message: reason, status_message: reason, error_stage: 'validation', error_category: 'installer',
   }] }));
   await render();
   expect(document.body.textContent).toContain('This job recorded one VirusTotal engine flag for the installer.');
   expect(document.body.textContent).not.toContain('rechecking daily');
   expect(document.body.textContent).not.toContain('before the installation test ran');
+  expect(document.body.textContent).not.toContain('QA_FAILED_EXECUTION_PROFILE');
+  expect(document.body.textContent).not.toContain('.intunewin');
+});
+
+it('omits QA_FAILED_EXECUTION_PROFILE for both live scanner holds and recorded pending coverage holds', async () => {
+  const pendingReason = 'VirusTotal: awaiting engine coverage, rechecking daily';
+  f.fetch.mockResolvedValue(Response.json({ jobs: [
+    {
+      ...job(1, 'TeamViewer Live Hold'), status: 'qa_failed', error_code: 'QA_FAILED_EXECUTION_PROFILE',
+      error_message: 'VirusTotal: 1 engine flagged, rechecking daily',
+      status_message: 'VirusTotal: 1 engine flagged, rechecking daily',
+      error_stage: 'validation', error_category: 'installer',
+      qa_status: {
+        category: 'installer_security_hold',
+        message: 'A security check stopped this deployment before the installation test ran.',
+        nextEventAt: null,
+      },
+    },
+    {
+      ...job(2, 'Recorded Coverage Wait'), status: 'qa_failed', error_code: 'QA_FAILED_EXECUTION_PROFILE',
+      error_message: pendingReason, status_message: pendingReason,
+      error_stage: 'validation', error_category: 'installer',
+    },
+  ] }));
+  await render();
+  expect(document.body.textContent).toContain('Security check blocked deployment');
+  expect(document.body.textContent).toContain('This job recorded a pending VirusTotal scan for the installer.');
+  expect(document.body.textContent).not.toContain('QA_FAILED_EXECUTION_PROFILE');
+  expect(document.body.textContent).not.toContain('rechecking daily');
+  expect(document.body.textContent).not.toContain('.intunewin');
+});
+
+it('keeps the QA failure code and diagnostic for an installation failure', async () => {
+  f.fetch.mockResolvedValue(Response.json({ jobs: [{
+    ...job(1), status: 'qa_failed', error_code: 'QA_FAILED_EXECUTION_PROFILE',
+    error_message: 'Installer exited with code 1603', error_stage: 'validation', error_category: 'installer',
+  }] }));
+  await render();
+  expect(document.body.textContent).toContain('QA_FAILED_EXECUTION_PROFILE');
+  expect(document.body.textContent).toContain('Installer exited with code 1603');
 });
