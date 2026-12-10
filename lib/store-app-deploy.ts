@@ -11,6 +11,11 @@ import { fetchIconAsBase64 } from '@/lib/intune-icon';
 
 const GRAPH_BETA = 'https://graph.microsoft.com/beta';
 
+const PUBLISH_WAIT_TIMEOUT_MS = 150_000;
+const PUBLISH_POLL_INTERVAL_MS = 3_000;
+const ASSIGN_RETRY_INTERVAL_MS = 5_000;
+const TOTAL_PUBLISH_BUDGET_MS = 200_000;
+
 export interface StoreDeployResult {
   intuneAppId: string;
   intuneAppUrl: string;
@@ -63,13 +68,15 @@ export async function deployStoreApp(
   const needsWait = (item.assignments && item.assignments.length > 0) ||
                     (item.categories && item.categories.length > 0) ||
                     (item.espProfiles && item.espProfiles.length > 0);
+  // The route allows 300 s; publish wait plus assign retries share one ~200 s budget.
+  const deadline = Date.now() + TOTAL_PUBLISH_BUDGET_MS;
   if (needsWait) {
     await waitForPublished(intuneAppId, accessToken);
   }
 
   // Step 3: Apply assignments (if any)
   if (item.assignments && item.assignments.length > 0) {
-    await applyStoreAssignments(intuneAppId, item.assignments, accessToken);
+    await applyStoreAssignments(intuneAppId, item.assignments, accessToken, deadline);
   }
 
   // Step 4: Apply categories (if any)
@@ -95,7 +102,8 @@ export async function deployStoreApp(
 async function applyStoreAssignments(
   appId: string,
   assignments: PackageAssignment[],
-  accessToken: string
+  accessToken: string,
+  deadline: number
 ): Promise<void> {
   const graphAssignments = assignments
     .map((assignment) => {
@@ -154,15 +162,23 @@ async function applyStoreAssignments(
 
   if (graphAssignments.length === 0) return;
 
-  const response = await graphPost(
-    `/deviceAppManagement/mobileApps/${appId}/assign`,
-    { mobileAppAssignments: graphAssignments },
-    accessToken
-  );
+  while (true) {
+    const response = await graphPost(
+      `/deviceAppManagement/mobileApps/${appId}/assign`,
+      { mobileAppAssignments: graphAssignments },
+      accessToken
+    );
 
-  if (!response.ok) {
+    if (response.ok) return;
+
     const errorBody = await response.text().catch(() => '');
-    throw new Error(`Failed to assign Store app (${response.status}): ${errorBody}`);
+    const notPublishedYet =
+      response.status === 400 && /publishingstate.*published/i.test(errorBody);
+    // Graph can still report the app as unpublished after the wait; retry within the overall budget.
+    if (!notPublishedYet || Date.now() + ASSIGN_RETRY_INTERVAL_MS > deadline) {
+      throw new Error(`Failed to assign Store app (${response.status}): ${errorBody}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, ASSIGN_RETRY_INTERVAL_MS));
   }
 }
 
@@ -197,10 +213,11 @@ async function applyStoreCategories(
 async function waitForPublished(
   appId: string,
   accessToken: string,
-  maxAttempts: number = 15,
-  intervalMs: number = 2000
+  timeoutMs: number = PUBLISH_WAIT_TIMEOUT_MS,
+  intervalMs: number = PUBLISH_POLL_INTERVAL_MS
 ): Promise<void> {
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
     const response = await graphGet(
       `/deviceAppManagement/mobileApps/${appId}?$select=id,publishingState`,
       accessToken
@@ -213,11 +230,12 @@ async function waitForPublished(
       }
     }
 
+    if (Date.now() + intervalMs > deadline) break;
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
 
-  // Continue anyway after timeout - assignment might still work or fail with a clear error
-  console.warn(`Store app ${appId} did not reach 'published' state after ${maxAttempts} attempts`);
+  // Continue anyway after timeout - assignment is retried if Graph still reports it unpublished
+  console.warn(`Store app ${appId} did not reach 'published' state within ${timeoutMs} ms`);
 }
 
 /**
