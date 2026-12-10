@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "runAttempt": "1",
+    "workflowCommit": "186f68eebeb41d67343cbfa98b49d0869d49862d",
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "runId": "48563037203",
+    "websiteCommit": "bbc7e5481a4b039b5bd5098b1a6e9b3dc10ba2a6",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml"
+  },
+  "candidate": {
+    "appId": "winscp",
+    "version": "6.7.2",
+    "installerUrl": "https://downloads.sourceforge.net/project/winscp/WinSCP/6.7.2/WinSCP-6.7.2-Setup.exe",
+    "vendorSha256": "28bfceab73c0f1e3707e683c6264ef8fabe77183c2700027f35e0ba8dae25aaf",
+    "releaseNotesUrl": "https://winscp.net/",
+    "discoveredAt": "2026-12-10T13:19:14.275Z",
+    "id": "2788c8e1bc5d17560e723471"
+  },
+  "previous": {
+    "appId": "winscp",
+    "version": "6.7.1",
+    "installerUrl": "https://downloads.sourceforge.net/project/winscp/WinSCP/6.7.1/WinSCP-6.7.1-Setup.exe",
+    "vendorSha256": "95ea85587c30ac6dd0c4b8148e16971f7854a6eee9e68298bf007566ebbe7603",
+    "releaseNotesUrl": "https://winscp.net/",
+    "discoveredAt": "2026-11-11T14:40:17.996Z",
+    "id": "1418cbae1430219b1706dd76"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "2788c8e1bc5d17560e723471",
+      "installerSha256": "28bfceab73c0f1e3707e683c6264ef8fabe77183c2700027f35e0ba8dae25aaf",
+      "sourceUrl": "https://downloads.sourceforge.net/project/winscp/WinSCP/6.7.2/WinSCP-6.7.2-Setup.exe",
+      "finalOrigin": "https://deac-ams.dl.sourceforge.net",
+      "signature": {
+        "status": "valid",
+        "publisher": "Martin Přikryl"
+      },
+      "security": {
+        "installerSha256": "28bfceab73c0f1e3707e683c6264ef8fabe77183c2700027f35e0ba8dae25aaf",
+        "suspicious": 0,
+        "scannedAt": "2026-12-10T14:16:35.5912594Z",
+        "signatureVersion": "1.465.33.0",
+        "scanner": "defender",
+        "engineVersion": "1.1.26110.6",
+        "status": "clean",
+        "malicious": 0
+      }
+    },
+    "previous": {
+      "candidateId": "1418cbae1430219b1706dd76",
+      "installerSha256": "95ea85587c30ac6dd0c4b8148e16971f7854a6eee9e68298bf007566ebbe7603",
+      "sourceUrl": "https://downloads.sourceforge.net/project/winscp/WinSCP/6.7.1/WinSCP-6.7.1-Setup.exe",
+      "finalOrigin": "https://altushost-bul.dl.sourceforge.net",
+      "signature": {
+        "status": "valid",
+        "publisher": "Martin Přikryl"
+      },
+      "security": {
+        "installerSha256": "95ea85587c30ac6dd0c4b8148e16971f7854a6eee9e68298bf007566ebbe7603",
+        "suspicious": 0,
+        "scannedAt": "2026-12-10T14:17:27.7217457Z",
+        "signatureVersion": "1.465.33.0",
+        "scanner": "defender",
+        "engineVersion": "1.1.26110.6",
+        "status": "clean",
+        "malicious": 0
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "2788c8e1bc5d17560e723471",
+    "packageId": "IntuneGet.Curated.WinSCP",
+    "installerUrl": "https://downloads.sourceforge.net/project/winscp/WinSCP/6.7.2/WinSCP-6.7.2-Setup.exe",
+    "installerSha256": "28bfceab73c0f1e3707e683c6264ef8fabe77183c2700027f35e0ba8dae25aaf",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.WinSCP",
+      "displayName": "WinSCP",
+      "publisher": "Martin Prikryl",
+      "version": "6.7.2",
+      "architecture": "x86",
+      "installerSha256": "28bfceab73c0f1e3707e683c6264ef8fabe77183c2700027f35e0ba8dae25aaf",
+      "installerType": "inno",
+      "installScope": "machine",
+      "silentSwitches": "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /ALLUSERS",
+      "uninstallCommand": "REGISTRY_UNINSTALL_KEY:winscp3_is1:WinSCP",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_WinSCP\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"6.7.2\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_WinSCP\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"6.7.2\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "0B325854EDE94F15C052D64018154A36E12B74DA4B99BF3F08D7E6814BAF460F",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x86\",\"displayName\":\"IntuneGet.Curated.WinSCP\",\"publisher\":\"IntuneGet QA\",\"version\":\"6.7.2\",\"wingetId\":\"IntuneGet.Curated.WinSCP\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"6.7.2\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_WinSCP\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"FBC28CF36AAEDD5696DA47317600FF2F4A843E52C296F6DCAE0C8D651186B945\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"28BFCEAB73C0F1E3707E683C6264EF8FABE77183C2700027F35E0BA8DAE25AAF\",\"silentArgs\":\"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /ALLUSERS\",\"sourceType\":\"inno\",\"uninstallCommand\":\"REGISTRY_UNINSTALL_KEY:winscp3_is1:WinSCP\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"6.7.2\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_WinSCP\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"7161C7FF95A409444043037C98168196BBD898F2158886C99E26BAB02A5596AD\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "7161c7ff95a409444043037c98168196bbd898f2158886c99e26bab02a5596ad",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "previousInstallerSha256": "95ea85587c30ac6dd0c4b8148e16971f7854a6eee9e68298bf007566ebbe7603",
+    "installerSha256": "28bfceab73c0f1e3707e683c6264ef8fabe77183c2700027f35e0ba8dae25aaf",
+    "phases": {
+      "install": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "passed": true,
+        "cleanUninstallExitCode": 0,
+        "finalUninstallExitCode": 0
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "testedAt": "2026-12-10T14:18:44.7518452Z",
+    "executionContext": "LocalSystem",
+    "candidateId": "2788c8e1bc5d17560e723471",
+    "installerVersion": "6.7.2",
+    "upgradeFromVersion": "6.7.1",
+    "architecture": "x86",
+    "testLevel": "psadt-package",
+    "executionProfileSha256": "0B325854EDE94F15C052D64018154A36E12B74DA4B99BF3F08D7E6814BAF460F"
+  },
+  "verifiedAt": "2026-12-10T14:18:50.2654554Z",
+  "authenticatedArtifact": {
+    "id": 16416220224,
+    "sha256": "0e6553be8f01caf326b13623d525660c29ebb677a35c7c52a28833c4d5bf9115"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-10T14:21:49.325Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}

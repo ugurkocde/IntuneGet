@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "runId": "48388710736",
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "websiteCommit": "785d8933a52452aa0cc46c5c48258e0ff5d37a0c",
+    "runAttempt": "1",
+    "workflowCommit": "26cd1c87ca0089b76e3b7915f26cc65606b1d0d6",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml"
+  },
+  "candidate": {
+    "appId": "acrobat-reader",
+    "version": "26.003.22210",
+    "installerUrl": "https://ardownload2.adobe.com/pub/adobe/acrobat/win/AcrobatDC/2600322210/AcroRdrDCx642600322210_en_US.exe",
+    "vendorSha256": null,
+    "releaseNotesUrl": "https://www.adobe.com/acrobat/pdf-reader/volume-distribution.html",
+    "discoveredAt": "2026-12-09T11:41:14.25Z",
+    "id": "ef506490e72a553364309643"
+  },
+  "previous": {
+    "appId": "acrobat-reader",
+    "version": "26.003.22110",
+    "installerUrl": "https://ardownload2.adobe.com/pub/adobe/acrobat/win/AcrobatDC/2600322110/AcroRdrDCx642600322110_en_US.exe",
+    "vendorSha256": null,
+    "releaseNotesUrl": "https://www.adobe.com/acrobat/pdf-reader/volume-distribution.html",
+    "discoveredAt": "2026-11-18T10:15:06.859Z",
+    "id": "83ca4ba09d999076cd608624"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "ef506490e72a553364309643",
+      "installerSha256": "10565a86df869c4f6f5071d8d198d6a322a23acf0aa443966c07104b2e97b209",
+      "sourceUrl": "https://ardownload2.adobe.com/pub/adobe/acrobat/win/AcrobatDC/2600322210/AcroRdrDCx642600322210_en_US.exe",
+      "finalOrigin": "https://ardownload2.adobe.com",
+      "signature": {
+        "publisher": "Adobe Inc.",
+        "status": "valid"
+      },
+      "security": {
+        "signatureVersion": "1.465.20.0",
+        "installerSha256": "10565a86df869c4f6f5071d8d198d6a322a23acf0aa443966c07104b2e97b209",
+        "status": "clean",
+        "malicious": 0,
+        "suspicious": 0,
+        "engineVersion": "1.1.26110.6",
+        "scanner": "defender",
+        "scannedAt": "2026-12-09T20:12:00.5406738Z"
+      }
+    },
+    "previous": {
+      "candidateId": "83ca4ba09d999076cd608624",
+      "installerSha256": "a7149f099dba2f868b65c2e4d62149fe411490fbb622192725fcc9ecfaa03852",
+      "sourceUrl": "https://ardownload2.adobe.com/pub/adobe/acrobat/win/AcrobatDC/2600322110/AcroRdrDCx642600322110_en_US.exe",
+      "finalOrigin": "https://ardownload2.adobe.com",
+      "signature": {
+        "publisher": "Adobe Inc.",
+        "status": "valid"
+      },
+      "security": {
+        "signatureVersion": "1.465.20.0",
+        "installerSha256": "a7149f099dba2f868b65c2e4d62149fe411490fbb622192725fcc9ecfaa03852",
+        "status": "clean",
+        "malicious": 0,
+        "suspicious": 0,
+        "engineVersion": "1.1.26110.6",
+        "scanner": "defender",
+        "scannedAt": "2026-12-09T20:24:26.1890552Z"
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "ef506490e72a553364309643",
+    "packageId": "IntuneGet.Curated.AcrobatReader",
+    "installerUrl": "https://ardownload2.adobe.com/pub/adobe/acrobat/win/AcrobatDC/2600322210/AcroRdrDCx642600322210_en_US.exe",
+    "installerSha256": "10565a86df869c4f6f5071d8d198d6a322a23acf0aa443966c07104b2e97b209",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.AcrobatReader",
+      "displayName": "Adobe Acrobat Reader",
+      "publisher": "Adobe Inc.",
+      "version": "26.003.22210",
+      "architecture": "x64",
+      "installerSha256": "10565a86df869c4f6f5071d8d198d6a322a23acf0aa443966c07104b2e97b209",
+      "installerType": "exe",
+      "installScope": "machine",
+      "silentSwitches": "/sAll /rs /rps /msi EULA_ACCEPT=YES",
+      "uninstallCommand": "REGISTRY_UNINSTALL_PRODUCT:{AC76BA86-1033-FF00-7760-BC15014EA700}:Adobe Acrobat (64-bit)",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_AcrobatReader\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"26.003.22210\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_AcrobatReader\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"26.003.22210\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "1486405A85E0861599F7700243F201D6E8EAA09DBF9421CFB269E9326990AA6F",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.AcrobatReader\",\"publisher\":\"IntuneGet QA\",\"version\":\"26.003.22210\",\"wingetId\":\"IntuneGet.Curated.AcrobatReader\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"26.003.22210\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_AcrobatReader\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"EE3E804D37785C45850C6E157EA7E00A8D064606DCF3236170A4705B686FC6B0\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"10565A86DF869C4F6F5071D8D198D6A322A23ACF0AA443966C07104B2E97B209\",\"silentArgs\":\"/sAll /rs /rps /msi EULA_ACCEPT=YES\",\"sourceType\":\"exe\",\"uninstallCommand\":\"REGISTRY_UNINSTALL_PRODUCT:{AC76BA86-1033-FF00-7760-BC15014EA700}:Adobe Acrobat (64-bit)\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"26.003.22210\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_AcrobatReader\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"CE4C5443B102EE1237A25C4E6F453D8188A3DC0AB58B78B82D2F3D5B3E583C42\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "ce4c5443b102ee1237a25c4e6f453d8188a3dc0ab58b78b82d2f3d5b3e583c42",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "previousInstallerSha256": "a7149f099dba2f868b65c2e4d62149fe411490fbb622192725fcc9ecfaa03852",
+    "phases": {
+      "install": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "finalUninstallExitCode": 0,
+        "cleanUninstallExitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "executionProfileSha256": "1486405A85E0861599F7700243F201D6E8EAA09DBF9421CFB269E9326990AA6F",
+    "installerSha256": "10565a86df869c4f6f5071d8d198d6a322a23acf0aa443966c07104b2e97b209",
+    "installerVersion": "26.003.22210",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "architecture": "x64",
+    "candidateId": "ef506490e72a553364309643",
+    "upgradeFromVersion": "26.003.22110",
+    "testedAt": "2026-12-09T20:36:57.4440348Z",
+    "testLevel": "psadt-package",
+    "executionContext": "LocalSystem"
+  },
+  "verifiedAt": "2026-12-09T20:37:03.0547110Z",
+  "authenticatedArtifact": {
+    "id": 16333283317,
+    "sha256": "1e2354077cdb3511ab1a1dc106fdf3418201b84f5e9518b47657a6220c61ed75"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-10T14:21:49.325Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}

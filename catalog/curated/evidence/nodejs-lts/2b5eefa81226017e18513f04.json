@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "workflowCommit": "92723175d15a340e151977cf01d5b97c91f6abb5",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+    "runAttempt": "1",
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "websiteCommit": "785d8933a52452aa0cc46c5c48258e0ff5d37a0c",
+    "runId": "48372202004"
+  },
+  "candidate": {
+    "appId": "nodejs-lts",
+    "version": "24.24.0",
+    "installerUrl": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-x64.msi",
+    "vendorSha256": "50f26ad6f4edf20c2e85800d344addc9c8173b174c2920cb926d4514282622c6",
+    "releaseNotesUrl": "https://nodejs.org/en/blog/release/v24.24.0",
+    "discoveredAt": "2026-12-09T09:20:38.851Z",
+    "id": "2b5eefa81226017e18513f04"
+  },
+  "previous": {
+    "appId": "nodejs-lts",
+    "version": "24.23.0",
+    "installerUrl": "https://nodejs.org/dist/v24.23.0/node-v24.23.0-x64.msi",
+    "vendorSha256": "5e6c7258bab9ddd24238a9382baefc29367aa08ed95667e5221a0436f30489ad",
+    "releaseNotesUrl": "https://nodejs.org/en/blog/release/v24.23.0",
+    "discoveredAt": "2026-11-30T23:14:43.161Z",
+    "id": "1123ff9d2d3282faa97fa35e"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "2b5eefa81226017e18513f04",
+      "installerSha256": "50f26ad6f4edf20c2e85800d344addc9c8173b174c2920cb926d4514282622c6",
+      "sourceUrl": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-x64.msi",
+      "finalOrigin": "https://nodejs.org",
+      "signature": {
+        "status": "valid",
+        "publisher": "OpenJS Foundation"
+      },
+      "security": {
+        "scannedAt": "2026-12-09T18:29:48.1109022Z",
+        "status": "clean",
+        "suspicious": 0,
+        "installerSha256": "50f26ad6f4edf20c2e85800d344addc9c8173b174c2920cb926d4514282622c6",
+        "engineVersion": "1.1.26110.6",
+        "scanner": "defender",
+        "malicious": 0,
+        "signatureVersion": "1.465.20.0"
+      }
+    },
+    "previous": {
+      "candidateId": "1123ff9d2d3282faa97fa35e",
+      "installerSha256": "5e6c7258bab9ddd24238a9382baefc29367aa08ed95667e5221a0436f30489ad",
+      "sourceUrl": "https://nodejs.org/dist/v24.23.0/node-v24.23.0-x64.msi",
+      "finalOrigin": "https://nodejs.org",
+      "signature": {
+        "status": "valid",
+        "publisher": "OpenJS Foundation"
+      },
+      "security": {
+        "scannedAt": "2026-12-09T18:30:03.6911329Z",
+        "status": "clean",
+        "suspicious": 0,
+        "installerSha256": "5e6c7258bab9ddd24238a9382baefc29367aa08ed95667e5221a0436f30489ad",
+        "engineVersion": "1.1.26110.6",
+        "scanner": "defender",
+        "malicious": 0,
+        "signatureVersion": "1.465.20.0"
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "2b5eefa81226017e18513f04",
+    "packageId": "IntuneGet.Curated.NodeJSLTS",
+    "installerUrl": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-x64.msi",
+    "installerSha256": "50f26ad6f4edf20c2e85800d344addc9c8173b174c2920cb926d4514282622c6",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.NodeJSLTS",
+      "displayName": "Node.js LTS",
+      "publisher": "OpenJS Foundation",
+      "version": "24.24.0",
+      "architecture": "x64",
+      "installerSha256": "50f26ad6f4edf20c2e85800d344addc9c8173b174c2920cb926d4514282622c6",
+      "installerType": "msi",
+      "installScope": "machine",
+      "silentSwitches": "/qn /norestart ALLUSERS=1",
+      "uninstallCommand": "REGISTRY_UNINSTALL:Node.js LTS",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_NodeJSLTS\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"24.24.0\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_NodeJSLTS\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"24.24.0\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "538CC03E7779B946D45B9220B282D213706E77A00276D6B5654470C31E40881E",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.NodeJSLTS\",\"publisher\":\"IntuneGet QA\",\"version\":\"24.24.0\",\"wingetId\":\"IntuneGet.Curated.NodeJSLTS\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"24.24.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_NodeJSLTS\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"2CF632AD6555AB23FDB8322F94FCF0F5B553957C86404A475FAD406F45E0DEC9\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"50F26AD6F4EDF20C2E85800D344ADDC9C8173B174C2920CB926D4514282622C6\",\"silentArgs\":\"/qn /norestart ALLUSERS=1\",\"sourceType\":\"msi\",\"uninstallCommand\":\"REGISTRY_UNINSTALL:Node.js LTS\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"24.24.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_NodeJSLTS\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"1FA014C3E511EAACACBB198179CFE1584C066C510E461993A715BBCCD6CC6845\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "1fa014c3e511eaacacbb198179cfe1584c066c510e461993a715bbccd6cc6845",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "upgradeFromVersion": "24.23.0",
+    "previousInstallerSha256": "5e6c7258bab9ddd24238a9382baefc29367aa08ed95667e5221a0436f30489ad",
+    "testedAt": "2026-12-09T18:32:50.1470722Z",
+    "phases": {
+      "install": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "passed": true,
+        "finalUninstallExitCode": 0,
+        "cleanUninstallExitCode": 0
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "executionProfileSha256": "538CC03E7779B946D45B9220B282D213706E77A00276D6B5654470C31E40881E",
+    "executionContext": "LocalSystem",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "installerSha256": "50f26ad6f4edf20c2e85800d344addc9c8173b174c2920cb926d4514282622c6",
+    "testLevel": "psadt-package",
+    "installerVersion": "24.24.0",
+    "candidateId": "2b5eefa81226017e18513f04",
+    "architecture": "x64"
+  },
+  "verifiedAt": "2026-12-09T18:32:59.6936918Z",
+  "authenticatedArtifact": {
+    "id": 16320660992,
+    "sha256": "a31aba4e568a078a370be9add19172d6965db7cee9f404cb572978f1e95c20a8"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-10T14:21:49.325Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}
