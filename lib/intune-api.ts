@@ -15,6 +15,7 @@ import type {
   GraphApiResponse,
   Win32LobAppRule,
 } from '@/types/intune';
+import type { RulesCapableAppType } from '@/lib/intune-app-types';
 import type { PackageAssignment } from '@/types/upload';
 
 const GRAPH_API_BASE = 'https://graph.microsoft.com/beta';
@@ -584,6 +585,7 @@ export async function getApp(
 export async function setAppRules(
   accessToken: string,
   appId: string,
+  appType: RulesCapableAppType,
   rules: Win32LobAppRule[]
 ): Promise<void> {
   const response = await fetch(
@@ -594,9 +596,9 @@ export async function setAppRules(
         Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
       },
-      // Graph needs the derived type to PATCH rules, which only exists on win32LobApp.
+      // Graph needs the app's own derived type to PATCH rules.
       body: JSON.stringify({
-        '@odata.type': '#microsoft.graph.win32LobApp',
+        '@odata.type': appType,
         rules,
       }),
       signal: AbortSignal.timeout(10_000),
