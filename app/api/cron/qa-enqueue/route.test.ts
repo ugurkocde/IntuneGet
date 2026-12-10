@@ -750,6 +750,37 @@ describe('GET /api/cron/qa-enqueue', () => {
     expect(pollRunUpdates[0]).toMatchObject({ status: 'partial', error_count: 1 });
   });
 
+  it('reports a transient WinGet feed outage as a partial poll and keeps the cursor', async () => {
+    const message = 'WinGet GitHub change feed unavailable (503); cursor kept for the next poll';
+    detectWingetChangesMock.mockResolvedValue({
+      baseSha: 'a'.repeat(40),
+      headSha: 'a'.repeat(40),
+      changedFiles: 0,
+      changedPackageIds: [],
+      initialized: false,
+      etag: '"current"',
+      rateLimitedUntil: null,
+      upstreamUnavailable: message,
+    });
+    const { client, cursorUpdates, pollRunUpdates } = createSupabaseStub({
+      pollState: {
+        head_sha: 'a'.repeat(40),
+        last_checked_at: null,
+        github_etag: '"current"',
+        github_rate_limited_until: null,
+      },
+    });
+    createServerClientMock.mockReturnValue(client);
+
+    const response = await GET(cronRequest());
+    const body = await response.json();
+
+    expect(response.status).toBe(207);
+    expect(body).toMatchObject({ success: false, errorCount: 1, errors: [`system: ${message}`] });
+    expect(cursorUpdates).toEqual([]);
+    expect(pollRunUpdates[0]).toMatchObject({ status: 'partial', error_count: 1 });
+  });
+
   it.each(['exact_conflict', 'active_conflict'])('retains a known candidate on %s without inserting another lifecycle', async outcome => {
     const { client, candidateInserts, candidateUpdates } = createSupabaseStub({
       demandBackfillApps: ['Missing.App'],
