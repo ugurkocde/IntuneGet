@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "runAttempt": "1",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+    "runId": "48190178775",
+    "workflowCommit": "22861b046bdff6e1466f452af66ffdc0ef9339a8",
+    "websiteCommit": "60045800a82185867ffb2ee95bcd495908e2e7a5",
+    "repository": "ugurkocde/IntuneGet-Workflows"
+  },
+  "candidate": {
+    "appId": "thunderbird",
+    "version": "162.0",
+    "installerUrl": "https://archive.mozilla.org/pub/thunderbird/releases/162.0/win64/en-US/Thunderbird%20Setup%20162.0.msi",
+    "vendorSha256": "d28130e43e2b37f4d867126146c1185ef430d564ccb75186470c71bcb3e73534",
+    "releaseNotesUrl": "https://www.thunderbird.net/",
+    "discoveredAt": "2026-12-08T19:13:04.079Z",
+    "id": "41cba0053e1968e8894505e5"
+  },
+  "previous": {
+    "appId": "thunderbird",
+    "version": "161.0",
+    "installerUrl": "https://archive.mozilla.org/pub/thunderbird/releases/161.0/win64/en-US/Thunderbird%20Setup%20161.0.msi",
+    "vendorSha256": "f56decdcde25468d7dd6bab5d317011a57e69a798c0b1688e353dc32153cc65f",
+    "releaseNotesUrl": "https://www.thunderbird.net/",
+    "discoveredAt": "2026-12-02T15:18:24.799Z",
+    "id": "15e07dff9077347d00e7cc31"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "41cba0053e1968e8894505e5",
+      "installerSha256": "d28130e43e2b37f4d867126146c1185ef430d564ccb75186470c71bcb3e73534",
+      "sourceUrl": "https://archive.mozilla.org/pub/thunderbird/releases/162.0/win64/en-US/Thunderbird%20Setup%20162.0.msi",
+      "finalOrigin": "https://archive.mozilla.org",
+      "signature": {
+        "publisher": "Mozilla Corporation",
+        "status": "valid"
+      },
+      "security": {
+        "scannedAt": "2026-12-08T23:56:46.3464804Z",
+        "installerSha256": "d28130e43e2b37f4d867126146c1185ef430d564ccb75186470c71bcb3e73534",
+        "malicious": 0,
+        "suspicious": 0,
+        "status": "clean",
+        "signatureVersion": "1.465.8.0",
+        "engineVersion": "1.1.26110.6",
+        "scanner": "defender"
+      }
+    },
+    "previous": {
+      "candidateId": "15e07dff9077347d00e7cc31",
+      "installerSha256": "f56decdcde25468d7dd6bab5d317011a57e69a798c0b1688e353dc32153cc65f",
+      "sourceUrl": "https://archive.mozilla.org/pub/thunderbird/releases/161.0/win64/en-US/Thunderbird%20Setup%20161.0.msi",
+      "finalOrigin": "https://archive.mozilla.org",
+      "signature": {
+        "publisher": "Mozilla Corporation",
+        "status": "valid"
+      },
+      "security": {
+        "scannedAt": "2026-12-08T23:56:52.3655492Z",
+        "installerSha256": "f56decdcde25468d7dd6bab5d317011a57e69a798c0b1688e353dc32153cc65f",
+        "malicious": 0,
+        "suspicious": 0,
+        "status": "clean",
+        "signatureVersion": "1.465.8.0",
+        "engineVersion": "1.1.26110.6",
+        "scanner": "defender"
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "41cba0053e1968e8894505e5",
+    "packageId": "IntuneGet.Curated.Thunderbird",
+    "installerUrl": "https://archive.mozilla.org/pub/thunderbird/releases/162.0/win64/en-US/Thunderbird%20Setup%20162.0.msi",
+    "installerSha256": "d28130e43e2b37f4d867126146c1185ef430d564ccb75186470c71bcb3e73534",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.Thunderbird",
+      "displayName": "Mozilla Thunderbird",
+      "publisher": "Mozilla Corporation",
+      "version": "162.0",
+      "architecture": "x64",
+      "installerSha256": "d28130e43e2b37f4d867126146c1185ef430d564ccb75186470c71bcb3e73534",
+      "installerType": "msi",
+      "installScope": "machine",
+      "silentSwitches": "/qn /norestart ALLUSERS=1",
+      "uninstallCommand": "REGISTRY_UNINSTALL:Mozilla Thunderbird",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Thunderbird\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"162.0\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[\"/S\"],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Thunderbird\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"162.0\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "229F73A05E9D9DF732BC110DFDA9383203442BF39BF301D38282C9E6201A6B64",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.Thunderbird\",\"publisher\":\"IntuneGet QA\",\"version\":\"162.0\",\"wingetId\":\"IntuneGet.Curated.Thunderbird\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"162.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Thunderbird\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"DC32899B5BBF2C4738D7FDDAC723BA872FBE577D9494EC5283C8A478E5454665\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"D28130E43E2B37F4D867126146C1185EF430D564CCB75186470C71BCB3E73534\",\"silentArgs\":\"/qn /norestart ALLUSERS=1\",\"sourceType\":\"msi\",\"uninstallCommand\":\"REGISTRY_UNINSTALL:Mozilla Thunderbird\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"162.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Thunderbird\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[\"/S\"],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"5B34F6BA57B7BBF9BB95CAC3003D3BA977E01AF5CB2FDB41C37CD03D31CA23F2\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "5b34f6ba57b7bbf9bb95cac3003d3ba977e01af5cb2fdb41c37cd03d31ca23f2",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "installerSha256": "d28130e43e2b37f4d867126146c1185ef430d564ccb75186470c71bcb3e73534",
+    "phases": {
+      "install": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "finalUninstallExitCode": 0,
+        "cleanUninstallExitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "candidateId": "41cba0053e1968e8894505e5",
+    "architecture": "x64",
+    "executionContext": "LocalSystem",
+    "upgradeFromVersion": "161.0",
+    "installerVersion": "162.0",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "testedAt": "2026-12-08T23:59:41.2557715Z",
+    "previousInstallerSha256": "f56decdcde25468d7dd6bab5d317011a57e69a798c0b1688e353dc32153cc65f",
+    "testLevel": "psadt-package",
+    "executionProfileSha256": "229F73A05E9D9DF732BC110DFDA9383203442BF39BF301D38282C9E6201A6B64"
+  },
+  "verifiedAt": "2026-12-08T23:59:50.2214104Z",
+  "authenticatedArtifact": {
+    "id": 16230109356,
+    "sha256": "1efd15a8a46563680aec6f488d120ecb071190790b312cd437419acfa15bd439"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-10T14:21:49.325Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}
