@@ -114,7 +114,11 @@ export async function GET(request: Request) {
         .select('id, status, phase, github_run_id, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
         .eq('id', job.qa_candidate_id)
         .maybeSingle();
-      if (candidateError) throw candidateError;
+      if (candidateError) {
+        waitingIds.push(job.id);
+        waiting++;
+        continue;
+      }
       candidate = data;
     }
 
@@ -277,13 +281,12 @@ export async function GET(request: Request) {
           .select('id, status, phase, github_run_id, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
           .eq('id', demand.candidateId)
           .maybeSingle();
-        if (candidateError) throw candidateError;
-        candidate = data;
-        if (!candidate) {
+        if (candidateError || !data) {
           waitingIds.push(job.id);
           waiting++;
           continue;
         }
+        candidate = data;
         candidateStatus = candidate.status;
         candidateFailureSummary = candidate.failure_summary;
       }
