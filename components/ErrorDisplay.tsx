@@ -40,6 +40,7 @@ interface ErrorDisplayProps {
   errorCode?: string | null;
   errorDetails?: ErrorDetails | null;
   securityBlocked?: boolean;
+  recordedScannerWait?: boolean;
 }
 
 const stageConfig: Record<string, { icon: typeof Download; label: string }> = {
@@ -125,6 +126,7 @@ export function ErrorDisplay({
   errorCode,
   errorDetails,
   securityBlocked = false,
+  recordedScannerWait = false,
 }: ErrorDisplayProps) {
   // Fallback to basic display if no structured error data
   if (!errorCode && !errorStage && !errorCategory) {
@@ -157,6 +159,7 @@ export function ErrorDisplay({
 
   const qaFailed = errorCode === 'QA_FAILED_EXECUTION_PROFILE';
   const blockedBeforeTest = qaFailed && securityBlocked;
+  const scannerWait = blockedBeforeTest || (qaFailed && recordedScannerWait);
   const displayErrorMessage = blockedBeforeTest
     ? 'A security check stopped this deployment before the installation test ran.' : errorMessage;
   const architectureUnavailable = errorCode === 'ARCHITECTURE_UNAVAILABLE';
@@ -164,14 +167,12 @@ export function ErrorDisplay({
   const unsupportedDependency = errorCode === 'DEPENDENCY_NOT_SUPPORTED';
   const terminalManifestFailure = ['MANIFEST_UNAVAILABLE', 'INSTALLER_TYPE_UNAVAILABLE', 'INSTALL_SCOPE_UNAVAILABLE', 'SILENT_INSTALL_UNAVAILABLE'].includes(errorCode || '');
   const stage = unavailable ? { ...stageConfig.validation, label: architectureUnavailable ? <T>Architecture not available</T> : 'Not available' } : unsupportedDependency ? { ...stageConfig.validation, label: 'Not supported yet' }
-    : qaFailed ? { ...stageConfig.validation, label: blockedBeforeTest ? 'Security check' : <T>Deployment validation</T> } : stageConfig[errorStage || 'unknown'] || stageConfig.unknown;
+    : qaFailed ? { ...stageConfig.validation, label: <T>Deployment validation</T> } : stageConfig[errorStage || 'unknown'] || stageConfig.unknown;
   const StageIcon = stage.icon;
   // Older QA failures were stored with the installer category, whose hint
   // describes package creation. The QA code alone does not prove a test ran.
   const hint = qaFailed ? {
-    message: blockedBeforeTest
-      ? 'A security check stopped this deployment before the installation test ran.'
-      : errorMessage?.includes('MANIFEST_CHANGED')
+    message: errorMessage?.includes('MANIFEST_CHANGED')
       ? 'Refresh the app catalog and select the current version. The selected installer no longer matches the trusted manifest, so it was blocked before testing or packaging.'
       : <T>Deployment stopped during validation. Review the details above before trying again.</T>,
     showReVerify: false,
@@ -204,11 +205,11 @@ export function ErrorDisplay({
           </div>
           <div>
             <span className="text-status-error font-medium">
-              Failed at: {stage.label}
+              {scannerWait ? <T>Security check</T> : <>Failed at: {stage.label}</>}
             </span>
           </div>
         </div>
-        {errorCode && (
+        {errorCode && !scannerWait && (
           <span className="px-2 py-1 bg-status-error/20 border border-status-error/10 text-status-error text-xs font-mono rounded">
             {errorCode}
           </span>
@@ -255,7 +256,7 @@ export function ErrorDisplay({
       )}
 
       {/* Category-specific hint */}
-      {hint && (
+      {hint && !scannerWait && (
         <div className={cn(
           'text-sm p-3 rounded-lg border flex items-start gap-2',
           hint.showReVerify

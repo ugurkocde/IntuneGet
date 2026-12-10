@@ -59,6 +59,11 @@ import {
   TERMINAL_DEPLOYMENT_STATUSES,
 } from '@/lib/deployment-status-groups';
 
+const recordedScannerMessages = new Map([
+  [installerSecurityReason(0), 'This job recorded a pending VirusTotal scan for the installer.'],
+  [installerSecurityReason(1), 'This job recorded one VirusTotal engine flag for the installer.'],
+]);
+
 interface PackagingJob {
   qa_status?: CustomerQaStatus;
   security_hold_skip?: CustomerSecurityHoldSkip;
@@ -851,8 +856,8 @@ function UploadJobCard({
 
   const securityBlocked = job.status === 'qa_failed' && job.qa_status?.category === 'installer_security_hold';
   const recordedScanMessage = job.status === 'qa_failed' && !job.qa_status
-    && job.error_code === 'QA_FAILED_EXECUTION_PROFILE' && job.error_message === installerSecurityReason(1)
-    ? 'This job recorded one VirusTotal engine flag for the installer.' : undefined;
+    && job.error_code === 'QA_FAILED_EXECUTION_PROFILE'
+    ? recordedScannerMessages.get(job.error_message ?? '') : undefined;
   const installerFindings = job.qa_status?.installerFindings;
   const canSkipSecurityHold =
     !job.security_hold_skip &&
@@ -864,7 +869,7 @@ function UploadJobCard({
       job.status === 'qa_failed');
   const progressStatusMessage = ['blocked_upstream', 'awaiting_qa'].includes(job.status)
     ? job.qa_status?.message || 'Validation status is temporarily unavailable. Next event: updated validation information.'
-    : (recordedScanMessage ?? job.status_message);
+    : (securityBlocked ? job.qa_status?.message : recordedScanMessage) ?? job.status_message;
   const availabilityCode = job.status === 'qa_failed' && job.qa_status?.category === 'unavailable'
     && (job.qa_status.reasonCode === 'VERSION_UNAVAILABLE' || job.qa_status.reasonCode === 'PACKAGE_UNAVAILABLE' || job.qa_status.reasonCode === 'ARCHITECTURE_UNAVAILABLE')
     ? job.qa_status.reasonCode : null;
@@ -1279,6 +1284,7 @@ function UploadJobCard({
               errorCode={availabilityCode || job.error_code}
               errorDetails={job.error_details}
               securityBlocked={securityBlocked}
+              recordedScannerWait={Boolean(recordedScanMessage)}
             />
           )}
 

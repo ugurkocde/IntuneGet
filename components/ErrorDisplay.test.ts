@@ -166,6 +166,9 @@ it('does not offer another version when the whole app is unavailable', () => {
 it('uses truthful pretest wording only for an annotated QA failure',()=>{
  const html=renderToStaticMarkup(createElement(ErrorDisplay,{errorCode:'QA_FAILED_EXECUTION_PROFILE',errorStage:'validation',errorMessage:'VirusTotal: awaiting engine coverage, rechecking daily',securityBlocked:true}));
  expect(html).toContain('Security check');expect(html).toContain('A security check stopped this deployment before the installation test ran.');expect(html).not.toContain('did not pass the installation check');expect(html).not.toContain('VirusTotal');
+ expect(html).not.toContain('QA_FAILED_EXECUTION_PROFILE');
+ const realFailure=renderToStaticMarkup(createElement(ErrorDisplay,{errorCode:'QA_FAILED_EXECUTION_PROFILE',errorStage:'validation',errorMessage:'Exit code 1603'}));
+ expect(realFailure).toContain('QA_FAILED_EXECUTION_PROFILE');
 });
 it('ignores the display flag for other error codes',()=>{
  const props={errorCode:'HASH_MISMATCH',errorStage:'validation',errorMessage:'SHA mismatch'};
