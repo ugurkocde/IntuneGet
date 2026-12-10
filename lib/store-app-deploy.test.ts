@@ -7,7 +7,7 @@ vi.mock('@/lib/esp-api', () => ({
   addAppToEspProfile: vi.fn(),
 }));
 
-import { deployStoreApp } from './store-app-deploy';
+import { deployStoreApp, isNotPublishedError } from './store-app-deploy';
 import type { StoreCartItem } from '@/types/upload';
 
 const PUBLISHING_STATE_400 =
@@ -31,11 +31,14 @@ function jsonResponse(body: unknown, status = 200): Response {
 describe('deployStoreApp publishing wait (#2231)', () => {
   const fetchMock = vi.fn();
   let assignCalls: number;
+  let callTimes: number[];
 
   function setup(opts: { publishedAfterMs: number; assign: () => Response }) {
     const start = Date.now();
     assignCalls = 0;
+    callTimes = [];
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      callTimes.push(Date.now());
       if (url.endsWith('/assign')) {
         assignCalls++;
         // Like Graph: assigning before the app is published is a 400.
@@ -107,12 +110,73 @@ describe('deployStoreApp publishing wait (#2231)', () => {
     setup({ publishedAfterMs: 0, assign: () => new Response(PUBLISHING_STATE_400, { status: 400 }) });
 
     const start = Date.now();
-    const promise = deployStoreApp(makeItem(), 'token');
+    let rejectedAt = 0;
+    const promise = deployStoreApp(makeItem(), 'token').catch((e) => {
+      rejectedAt = Date.now();
+      throw e;
+    });
     const assertion = expect(promise).rejects.toThrow('Failed to assign Store app (400)');
-    await vi.advanceTimersByTimeAsync(210_000);
+    await vi.advanceTimersByTimeAsync(260_000);
 
     await assertion;
     expect(assignCalls).toBeGreaterThan(2);
-    expect(Date.now() - start).toBeLessThanOrEqual(210_000);
+    expect(rejectedAt - start).toBeLessThanOrEqual(200_000);
+  });
+
+  it('hands off from a publish wait that never completes to assign retries, then succeeds', async () => {
+    // Stays 'processing' through the whole 150 s poll window; assign works from 170 s.
+    setup({ publishedAfterMs: 170_000, assign: () => jsonResponse({}) });
+    const gets = () => fetchMock.mock.calls.filter(([, init]) => init?.method === 'GET').length;
+
+    const promise = deployStoreApp(makeItem(), 'token');
+    await vi.advanceTimersByTimeAsync(155_000);
+    const pollsAtHandoff = gets();
+    await vi.advanceTimersByTimeAsync(40_000);
+
+    await expect(promise).resolves.toMatchObject({ intuneAppId: 'app-1' });
+    expect(pollsAtHandoff).toBeGreaterThan(40);
+    expect(gets()).toBe(pollsAtHandoff);
+    expect(assignCalls).toBeGreaterThan(1);
+  });
+
+  it('stops the publish wait and retries at the caller request deadline', async () => {
+    setup({ publishedAfterMs: 10_000_000, assign: () => jsonResponse({}) });
+
+    const start = Date.now();
+    let rejectedAt = 0;
+    const promise = deployStoreApp(makeItem(), 'token', { deadline: start + 60_000 }).catch((e) => {
+      rejectedAt = Date.now();
+      throw e;
+    });
+    const assertion = expect(promise).rejects.toThrow('Failed to assign Store app (400)');
+    await vi.advanceTimersByTimeAsync(120_000);
+
+    await assertion;
+    expect(rejectedAt - start).toBeLessThanOrEqual(60_000);
+    const lastCallAt = Math.max(...callTimes) - start;
+    expect(lastCallAt).toBeLessThan(60_000);
+  });
+
+  it('does not retry a different 400 that mentions PublishingState and Published', async () => {
+    const otherError = '{"error":{"code":"BadRequest","message":"PublishingState cannot be set to \'Published\' by the client."}}';
+    setup({ publishedAfterMs: 0, assign: () => new Response(otherError, { status: 400 }) });
+
+    const promise = deployStoreApp(makeItem(), 'token');
+    const assertion = expect(promise).rejects.toThrow('Failed to assign Store app (400)');
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    await assertion;
+    expect(assignCalls).toBe(1);
+  });
+});
+
+describe('isNotPublishedError', () => {
+  it('matches only the Graph not-published message on a 400', () => {
+    expect(isNotPublishedError(400, PUBLISHING_STATE_400)).toBe(true);
+    expect(isNotPublishedError(400, '{"error":{"message":"The app PublishingState is not Published"}}')).toBe(true);
+    expect(isNotPublishedError(409, PUBLISHING_STATE_400)).toBe(false);
+    expect(isNotPublishedError(400, '{"error":{"message":"PublishingState cannot be set to Published"}}')).toBe(false);
+    expect(isNotPublishedError(400, 'PublishingState is not Published')).toBe(false);
+    expect(isNotPublishedError(400, '{"error":{"message":"ok","details":"PublishingState is not Published"}}')).toBe(false);
   });
 });

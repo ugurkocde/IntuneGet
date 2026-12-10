@@ -15,6 +15,39 @@ const PUBLISH_WAIT_TIMEOUT_MS = 150_000;
 const PUBLISH_POLL_INTERVAL_MS = 3_000;
 const ASSIGN_RETRY_INTERVAL_MS = 5_000;
 const TOTAL_PUBLISH_BUDGET_MS = 200_000;
+/** Lower bound for one Graph call, so a final assign attempt is never aborted instantly. */
+const MIN_GRAPH_CALL_MS = 10_000;
+
+// Graph rejects /assign with this message while the app is still publishing (#2231).
+const NOT_PUBLISHED_MESSAGE = /\bpublishingstate\s+is\s+not\s+['"]?published\b/i;
+
+export interface StoreDeployOptions {
+  /**
+   * Absolute epoch ms by which the publish wait and assign retries must stop.
+   * The caller sets it from its own request start so the whole invocation fits its time limit.
+   */
+  deadline?: number;
+}
+
+/** True only for Graph's "PublishingState is not Published" 400, read from error.message. */
+export function isNotPublishedError(status: number, body: string): boolean {
+  if (status !== 400) return false;
+  let message: unknown;
+  try {
+    message = JSON.parse(body)?.error?.message;
+  } catch {
+    return false;
+  }
+  return typeof message === 'string' && NOT_PUBLISHED_MESSAGE.test(message);
+}
+
+function remainingMs(deadline: number): number {
+  return deadline - Date.now();
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export interface StoreDeployResult {
   intuneAppId: string;
@@ -27,7 +60,8 @@ export interface StoreDeployResult {
  */
 export async function deployStoreApp(
   item: StoreCartItem,
-  accessToken: string
+  accessToken: string,
+  options: StoreDeployOptions = {}
 ): Promise<StoreDeployResult> {
   // Fetch icon as base64 if we have a Store CDN URL
   const largeIcon = await fetchIconAsBase64(item.iconPath);
@@ -68,10 +102,13 @@ export async function deployStoreApp(
   const needsWait = (item.assignments && item.assignments.length > 0) ||
                     (item.categories && item.categories.length > 0) ||
                     (item.espProfiles && item.espProfiles.length > 0);
-  // The route allows 300 s; publish wait plus assign retries share one ~200 s budget.
-  const deadline = Date.now() + TOTAL_PUBLISH_BUDGET_MS;
+  // Publish wait plus assign retries share one budget, capped by the caller's request deadline.
+  const deadline = Math.min(
+    Date.now() + TOTAL_PUBLISH_BUDGET_MS,
+    options.deadline ?? Number.POSITIVE_INFINITY
+  );
   if (needsWait) {
-    await waitForPublished(intuneAppId, accessToken);
+    await waitForPublished(intuneAppId, accessToken, Math.min(deadline, Date.now() + PUBLISH_WAIT_TIMEOUT_MS));
   }
 
   // Step 3: Apply assignments (if any)
@@ -162,23 +199,27 @@ async function applyStoreAssignments(
 
   if (graphAssignments.length === 0) return;
 
+  // The first attempt always runs; retries only while the deadline leaves room for another call.
   while (true) {
+    const signal = AbortSignal.timeout(Math.max(remainingMs(deadline), MIN_GRAPH_CALL_MS));
     const response = await graphPost(
       `/deviceAppManagement/mobileApps/${appId}/assign`,
       { mobileAppAssignments: graphAssignments },
-      accessToken
+      accessToken,
+      signal
     );
 
     if (response.ok) return;
 
     const errorBody = await response.text().catch(() => '');
-    const notPublishedYet =
-      response.status === 400 && /publishingstate.*published/i.test(errorBody);
-    // Graph can still report the app as unpublished after the wait; retry within the overall budget.
-    if (!notPublishedYet || Date.now() + ASSIGN_RETRY_INTERVAL_MS > deadline) {
+    // Graph can still report the app as unpublished after the wait; retry within the budget.
+    if (
+      !isNotPublishedError(response.status, errorBody) ||
+      remainingMs(deadline) < ASSIGN_RETRY_INTERVAL_MS + MIN_GRAPH_CALL_MS
+    ) {
       throw new Error(`Failed to assign Store app (${response.status}): ${errorBody}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, ASSIGN_RETRY_INTERVAL_MS));
+    await sleep(ASSIGN_RETRY_INTERVAL_MS);
   }
 }
 
@@ -213,29 +254,35 @@ async function applyStoreCategories(
 async function waitForPublished(
   appId: string,
   accessToken: string,
-  timeoutMs: number = PUBLISH_WAIT_TIMEOUT_MS,
+  deadline: number,
   intervalMs: number = PUBLISH_POLL_INTERVAL_MS
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (true) {
-    const response = await graphGet(
-      `/deviceAppManagement/mobileApps/${appId}?$select=id,publishingState`,
-      accessToken
-    );
+  // Each poll starts only before the deadline and is aborted at it, including the body read.
+  while (remainingMs(deadline) > 0) {
+    try {
+      const response = await graphGet(
+        `/deviceAppManagement/mobileApps/${appId}?$select=id,publishingState`,
+        accessToken,
+        AbortSignal.timeout(Math.max(remainingMs(deadline), 1))
+      );
 
-    if (response.ok) {
-      const data = await response.json();
-      if (data.publishingState === 'published') {
-        return;
+      if (response.ok) {
+        const data = await response.json();
+        if (data.publishingState === 'published') {
+          return;
+        }
       }
+    } catch (err) {
+      // A poll cut off at the deadline or a network blip is not fatal; assignment decides.
+      console.warn(`Store app ${appId} publishing poll failed:`, err instanceof Error ? err.message : err);
     }
 
-    if (Date.now() + intervalMs > deadline) break;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    if (remainingMs(deadline) <= intervalMs) break;
+    await sleep(intervalMs);
   }
 
   // Continue anyway after timeout - assignment is retried if Graph still reports it unpublished
-  console.warn(`Store app ${appId} did not reach 'published' state within ${timeoutMs} ms`);
+  console.warn(`Store app ${appId} did not reach 'published' state before the publish deadline`);
 }
 
 /**
@@ -253,20 +300,23 @@ async function applyEspProfiles(
 
 async function graphGet(
   path: string,
-  accessToken: string
+  accessToken: string,
+  signal?: AbortSignal
 ): Promise<Response> {
   return fetch(`${GRAPH_BETA}${path}`, {
     method: 'GET',
     headers: {
       'Authorization': `Bearer ${accessToken}`,
     },
+    signal,
   });
 }
 
 async function graphPost(
   path: string,
   body: Record<string, unknown>,
-  accessToken: string
+  accessToken: string,
+  signal?: AbortSignal
 ): Promise<Response> {
   return fetch(`${GRAPH_BETA}${path}`, {
     method: 'POST',
@@ -275,5 +325,6 @@ async function graphPost(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(body),
+    signal,
   });
 }

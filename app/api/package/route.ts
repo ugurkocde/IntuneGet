@@ -91,7 +91,14 @@ interface PackagingJobRecord {
   created_at: string;
 }
 
+/**
+ * Store publish waits and assign retries must stop this long before maxDuration,
+ * leaving time for categories, ESP profiles, job finalization and Win32 dispatch (#2231).
+ */
+const STORE_DEPLOY_RESERVE_MS = 60_000;
+
 export async function POST(request: NextRequest) {
+  const requestStartedAt = Date.now();
   try {
     const user = await parseAccessToken(request.headers.get('Authorization'));
     if (!user) {
@@ -610,7 +617,9 @@ export async function POST(request: NextRequest) {
 
             try {
               // Deploy via Graph API
-              const result = await deployStoreApp(item, accessToken!);
+              const result = await deployStoreApp(item, accessToken!, {
+                deadline: requestStartedAt + maxDuration * 1000 - STORE_DEPLOY_RESERVE_MS,
+              });
 
               // Mark as deployed
               await db.jobs.update(jobId, {
