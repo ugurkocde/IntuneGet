@@ -80,6 +80,9 @@ it('does not let cache refreshes postpone a weekly provider check forever', asyn
   try {
     await pg.exec("update qa_vt_requests set reserved_at=now()-interval '8 days';update qa_installer_security_holds set checked_at=now()");
     expect((await claim(pg)).map(x => x.sha256)).toEqual([hash]);
+    // This fixture intentionally loads only the customer cadence migration, whose claim still
+    // leases for a day. The later 2 hour abandoned lease retry is covered in
+    // vt-abandoned-lease-retry.test.ts, which loads the full chain.
     expect((await pg.query<{daily:boolean}>("select next_check_at between now()+interval '23 hours' and now()+interval '25 hours' daily from qa_installer_security_holds")).rows[0].daily).toBe(true);
   } finally { await pg.close(); }
 }, 30000);
