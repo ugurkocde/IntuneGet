@@ -23,7 +23,7 @@ begin
   if not claimed @> jsonb_build_array(jsonb_build_object('sha256',hash)) then
     raise exception 'Demand did not restore daily on next pass';end if;
   if exists(select 1 from public.qa_installer_security_holds where sha256=hash
-    and (released_at is not null or next_check_at<>now()+interval '2 hours')) then
+    and (released_at is not null or next_check_at<>now()+interval '24 hours')) then
     raise exception 'Claim changed hold or stored a weekly floor';end if;
 end;
 $$;
