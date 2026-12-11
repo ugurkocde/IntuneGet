@@ -70,8 +70,14 @@ describe('cart item custom Intune app name (#2162)', () => {
     expect(useCartStore.getState().items[0].intuneDisplayName).toBeUndefined();
   });
 
-  it('is not offered for Win32 packages', async () => {
+  it('offers the same field for Win32 packages and saves the name separately', async () => {
     await render(win32Item());
-    expect(nameField()).toBeNull();
+    expect(nameField()!.placeholder).toBe('Mozilla Firefox');
+    await type(nameField()!, '  Update Only - Mozilla Firefox  ');
+    await save();
+    expect(useCartStore.getState().items[0]).toMatchObject({
+      displayName: 'Mozilla Firefox',
+      intuneDisplayName: 'Update Only - Mozilla Firefox',
+    });
   });
 });

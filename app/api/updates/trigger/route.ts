@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { DISPATCH_IDENTITY_KEY, UNCONFIRMED_AT_KEY, dispatchRateLimitHold, WorkflowDispatchUnconfirmedError, WorkflowDispatchRateLimitError, WorkflowDispatchRetryStopped } from '@/lib/workflow-dispatch-rate-limit';
 import { buildStoredJobWorkflowInputs, storedJobItem } from '@/lib/auto-update/stored-job-workflow-inputs';
+import { getLatestSupabaseUpload } from '@/lib/db/supabase-upload-history';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getCatalogSource } from '@/lib/catalog';
 import { parseAccessToken } from '@/lib/auth-utils';
@@ -286,22 +287,22 @@ export async function POST(request: NextRequest) {
         }
         const installerInfo = installerResolution.info;
 
-        installerInfo.currentVersion = updateResult.current_version;
-
-        // Look up the most recent upload_history record to get the current
-        // Intune app ID. The update_check_results.intune_app_id can be stale
-        // if the app was redeployed (forceCreate) since the last update check.
-        const { data: latestUpload } = await supabase
-          .from('upload_history')
-          .select('intune_app_id')
-          .eq('user_id', user.userId)
-          .eq('intune_tenant_id', req.tenant_id)
-          .eq('winget_id', req.winget_id)
-          .order('deployed_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        installerInfo.currentIntuneAppId =
-          latestUpload?.intune_app_id || updateResult.intune_app_id;
+        const source = await getLatestSupabaseUpload(supabase, user.userId, req.tenant_id, req.winget_id, {
+          intuneDisplayName: deploymentConfig?.intuneDisplayName ?? null,
+        });
+        if (!source && deploymentConfig?.intuneDisplayName) {
+          response.failed++;
+          response.results.push({
+            winget_id: req.winget_id,
+            tenant_id: req.tenant_id,
+            success: false,
+            error: 'Could not find the named Intune deployment for this update',
+          });
+          continue;
+        }
+        installerInfo.currentVersion = source && source.intune_app_id !== updateResult.intune_app_id
+          ? source.version : updateResult.current_version;
+        installerInfo.currentIntuneAppId = source?.intune_app_id || updateResult.intune_app_id;
 
         // Trigger the update (creates packaging job + history record in DB)
         // Manual triggers skip rate limits since the user explicitly confirmed

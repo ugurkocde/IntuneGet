@@ -1034,6 +1034,36 @@ describe('POST /api/package (workflow dispatch)', () => {
           expect.objectContaining({ updateMode: 'sameApp', x64Only: true }), undefined, expect.anything());
       });
 
+      it('keeps the saved custom name and the x64-only restriction together on a same-app replacement', async () => {
+        withPrevious({ x64Only: true, architecture: 'x64', intuneDisplayName: 'Contoso Firefox x64' });
+        const expected = { updateMode: 'sameApp', x64Only: true, intuneDisplayName: 'Contoso Firefox x64' };
+
+        expect((await post(sameApp())).status).toBe(200);
+        expect(createMock).toHaveBeenCalledWith(expect.objectContaining({
+          package_config: expect.objectContaining(expected),
+        }));
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(
+          expect.objectContaining(expected), undefined, expect.anything());
+      });
+
+      it('lets a new custom name replace the saved one while keeping x64-only', async () => {
+        withPrevious({ x64Only: true, architecture: 'x64', intuneDisplayName: 'Old Name' });
+
+        expect((await post(sameApp({ intuneDisplayName: 'New Name' }))).status).toBe(200);
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(
+          expect.objectContaining({ x64Only: true, intuneDisplayName: 'New Name' }), undefined, expect.anything());
+      });
+
+      it('still refuses a non-x64 replacement when a custom name was saved', async () => {
+        withPrevious({ x64Only: true, architecture: 'x64', intuneDisplayName: 'Contoso Firefox x64' });
+
+        const response = await post(sameApp({ architecture: 'arm64' }));
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ code: 'X64_ONLY_ARCHITECTURE_MISMATCH' });
+        expect(createMock).not.toHaveBeenCalled();
+        expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      });
+
       it('refuses an explicit false that the workflow cannot apply and creates nothing', async () => {
         withPrevious({ x64Only: true, architecture: 'x64' });
         const response = await post(sameApp({ x64Only: false }));
@@ -1132,6 +1162,23 @@ describe('POST /api/package (workflow dispatch)', () => {
       body: JSON.stringify({ items: [makeWin32Item(overrides)] }),
     }));
   }
+
+  it.each(['  Update Only - Test App  ', '   ', undefined])(
+    'keeps Win32 custom naming separate from package identity (%j)', async (intuneDisplayName) => {
+      const expected = intuneDisplayName?.trim() || undefined;
+      const response = await postSingleItem({ intuneDisplayName });
+      expect(response.status).toBe(200);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledOnce();
+      const stored = createMock.mock.calls[0][0];
+      const inputs = triggerPackagingWorkflowMock.mock.calls[0][0];
+      expect(stored.display_name).toBe('Test App');
+      expect(inputs.displayName).toBe('Test App');
+      for (const data of [stored.package_config, inputs]) {
+        if (expected) expect(data.intuneDisplayName).toBe(expected);
+        else expect(data).not.toHaveProperty('intuneDisplayName');
+      }
+    },
+  );
 
   it('preserves exact hook text in stored configuration and workflow inputs', async () => {
     const hooks = { postInstallPowerShell: "  Write-ADTLogEntry -Message 'synthetic'\r\n", postUninstallPowerShell: "Write-ADTLogEntry -Message 'removed'" };

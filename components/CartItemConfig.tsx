@@ -107,7 +107,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
     isStore ? (item as StoreCartItem).installExperience : 'user'
   );
   // Optional Intune app name (#2162). Empty uses the catalog name.
-  const [intuneDisplayName, setIntuneDisplayName] = useState(isStore ? item.intuneDisplayName ?? '' : '');
+  const [intuneDisplayName, setIntuneDisplayName] = useState(item.intuneDisplayName ?? '');
   const [intuneDisplayNameError, setIntuneDisplayNameError] = useState<string | null>(null);
 
   // Local state for editing (win32-specific fields use safe defaults for store items)
@@ -272,6 +272,12 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
   };
 
   const handleSave = async () => {
+    const customName = normalizeIntuneDisplayName(intuneDisplayName);
+    if (!customName.ok) {
+      setIntuneDisplayNameError(INTUNE_DISPLAY_NAME_RULE_MESSAGE);
+      return;
+    }
+
     if (isCurated) {
       // PSADT behaviour may be customised; the server verifies a changed
       // execution configuration in the QA VM before its first deployment.
@@ -287,6 +293,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
       }
       updateItem(item.id, {
         curatedSettingsMode,
+        intuneDisplayName: customName.value,
         psadtConfig: { ...savedConfig, registryMarkerPath: item.psadtConfig.registryMarkerPath, processesToClose: curatedProcesses.processes },
         assignments: assignments.length ? assignments : undefined,
         categories: categories.length ? categories : undefined,
@@ -320,11 +327,6 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
     setIsSaving(true);
     try {
       if (isStore) {
-        const customName = normalizeIntuneDisplayName(intuneDisplayName);
-        if (!customName.ok) {
-          setIntuneDisplayNameError(INTUNE_DISPLAY_NAME_RULE_MESSAGE);
-          return;
-        }
         // Store apps: only update install experience, Intune name, assignments, categories, ESP
         updateItem(item.id, {
           installExperience: storeInstallExperience,
@@ -350,6 +352,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
 
         updateItem(item.id, {
           installScope: selectedScope,
+          intuneDisplayName: customName.value,
           psadtConfig: sanitizedProcesses
             ? { ...config, processesToClose: sanitizedProcesses.processes }
             : config,
@@ -472,8 +475,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
               </div>
             )}
 
-            {/* Store app: optional Intune app name (#2162) */}
-            {isStore && (
+            {(isStore || isWin32) && (
               <div>
                 <label htmlFor="cart-intune-display-name" className="block text-sm font-medium text-text-muted mb-2">
                   Intune app name (optional)
@@ -493,7 +495,9 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                   className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
                 />
                 <p id="cart-intune-display-name-help" className={cn('text-xs mt-1', intuneDisplayNameError ? 'text-red-400' : 'text-text-muted')}>
-                  {intuneDisplayNameError ?? 'Name shown in Intune and the Company Portal. Leave empty to use the catalog name. Use a different name to deploy the same app twice, for example with different assignments.'}
+                  {intuneDisplayNameError ?? (sameApp
+                    ? 'Name shown in Intune and the Company Portal. Leave empty to keep the name saved with the deployment.'
+                    : 'Name shown in Intune and the Company Portal. Leave empty to use the catalog name. Use a different name to deploy the same app twice, for example with different assignments.')}
                 </p>
               </div>
             )}

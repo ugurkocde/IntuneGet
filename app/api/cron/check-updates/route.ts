@@ -10,6 +10,7 @@ import { isAuthorizedCronRequest } from '@/lib/cron-auth';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { getDatabase, isSqliteMode } from '@/lib/db';
 import { runSqliteUpdateCheck } from '@/lib/auto-update/sqlite';
+import { getLatestSupabaseUpload } from '@/lib/db/supabase-upload-history';
 import { parseVersion, compareVersions } from '@/lib/version-compare';
 import {
   AutoUpdateTrigger,
@@ -204,12 +205,13 @@ async function processAutoUpdates(
     })
   );
 
-  // Process each update that has an auto-update policy
+  const processedPolicies = new Set<string>();
+  // Process each policy once, even when several Intune apps share a Winget ID.
   for (const update of updates) {
     const policyKey = `${update.user_id}:${update.tenant_id}:${update.winget_id}`;
     const policy = policyMap.get(policyKey);
 
-    if (!policy) {
+    if (!policy || processedPolicies.has(policy.id)) {
       // No auto-update policy for this app
       continue;
     }
@@ -220,12 +222,20 @@ async function processAutoUpdates(
       continue;
     }
 
-    if (autoUpdateScopeReason(policy.auto_update_scope, update.current_version, update.latest_version)) {
-      result.skipped++;
-      continue;
-    }
-
     try {
+      const source = await getLatestSupabaseUpload(supabase, update.user_id, update.tenant_id, update.winget_id, {
+        intuneDisplayName: policy.deployment_config?.intuneDisplayName ?? null,
+      });
+      if (!source && (policy.deployment_config?.intuneDisplayName || update.is_managed)) continue;
+      const currentVersion = source && source.intune_app_id !== update.intune_app_id
+        ? source.version : update.current_version;
+      processedPolicies.add(policy.id);
+      if (compareVersions(currentVersion, update.latest_version) >= 0 ||
+          autoUpdateScopeReason(policy.auto_update_scope, currentVersion, update.latest_version)) {
+        result.skipped++;
+        continue;
+      }
+
       // Get installer info for the new version
       const installerResolution = await getLatestInstallerInfo(
         supabase,
@@ -243,22 +253,8 @@ async function processAutoUpdates(
       }
       const installerInfo = installerResolution.info;
 
-      // Add current version to installer info.
-      // Look up the most recent upload_history record to get the current
-      // Intune app ID, since update_check_results.intune_app_id can be stale
-      // if the app was redeployed since the last update check.
-      installerInfo.currentVersion = update.current_version;
-      const { data: latestUploadForCron } = await supabase
-        .from('upload_history')
-        .select('intune_app_id')
-        .eq('user_id', update.user_id)
-        .eq('intune_tenant_id', update.tenant_id)
-        .eq('winget_id', update.winget_id)
-        .order('deployed_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      installerInfo.currentIntuneAppId =
-        latestUploadForCron?.intune_app_id || update.intune_app_id;
+      installerInfo.currentVersion = currentVersion;
+      installerInfo.currentIntuneAppId = source?.intune_app_id || update.intune_app_id;
 
       // Scheduled work enters the normal guarded resume path. The manual
       // trigger keeps its existing inline dispatch and default queue state.

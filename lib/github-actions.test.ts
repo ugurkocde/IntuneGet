@@ -303,6 +303,19 @@ describe('triggerPackagingWorkflow hash validation payload', () => {
     expect(payload.client_payload.config.psadtConfig).not.toContain('brandingCompanyNameFromTenant');
     expect(JSON.parse(payload.client_payload.config.psadtConfig)).toMatchObject({ brandingCompanyName: 'Contoso Ltd' });
   });
+
+  it.each(["  Update Only - O'Brien  ", '   ', undefined])(
+    'sends a separate Win32 Intune name only when set (%j)', async (intuneDisplayName) => {
+      const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+      vi.stubGlobal('fetch', fetchMock);
+      const inputs = workflowInputs({ sourceType: 'winget', intuneDisplayName });
+      await triggerPackagingWorkflow(inputs, config, { skipRunCapture: true });
+      const { app } = JSON.parse(String(fetchMock.mock.calls[0][1].body)).client_payload;
+      expect(app.displayName).toBe(inputs.displayName);
+      if (intuneDisplayName?.trim()) expect(app.intuneDisplayName).toBe(intuneDisplayName.trim());
+      else expect(app).not.toHaveProperty('intuneDisplayName');
+    },
+  );
   it.each(['MSIX_UNINSTALL:{PACKAGE_NAME}', ' MSIX_UNINSTALL:{PACKAGE_NAME} '])(
     'replaces the generated MSIX identity placeholder %s with trusted manifest identity',
     async (uninstallCommand) => {

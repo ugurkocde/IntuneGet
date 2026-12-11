@@ -335,6 +335,11 @@ export class IntuneUploader {
     this.logger = createLogger('IntuneUploader');
   }
 
+  private getIntuneDisplayName(job: PackagingJob): string {
+    const name = this.asRecord(job.package_config)?.intuneDisplayName;
+    return (typeof name === 'string' && name.trim()) || job.display_name;
+  }
+
   /**
    * Upload .intunewin package to Intune
    */
@@ -351,7 +356,7 @@ export class IntuneUploader {
     // Step 0: Tenant-wide duplicate guard. Fail closed on Graph errors so an
     // unavailable check cannot create an unintended second app.
     if (!extractForceCreate(job.package_config)) {
-      const duplicate = await findDuplicateIntuneApp(graphClient, job);
+      const duplicate = await findDuplicateIntuneApp(graphClient, job, this.getIntuneDisplayName(job));
       if (duplicate) {
         throw new DuplicateAppError(duplicate);
       }
@@ -515,7 +520,7 @@ export class IntuneUploader {
     const largeIcon = await this.fetchLargeIcon(job);
     const appBody: Record<string, unknown> = {
       '@odata.type': '#microsoft.graph.win32LobApp',
-      displayName: job.display_name,
+      displayName: this.getIntuneDisplayName(job),
       description,
       publisher: job.publisher,
       displayVersion: job.version,
