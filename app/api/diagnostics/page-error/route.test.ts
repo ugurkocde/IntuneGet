@@ -10,7 +10,12 @@ afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 describe('minimal page diagnostic', () => {
   it('accepts fixed data only and logs no request data', async () => {
     const response = await POST(request()); expect(response.status).toBe(204); expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(console.error).toHaveBeenCalledWith('[page-error] area=dashboard digest=12345');
+    expect(console.error).toHaveBeenCalledWith('[page-error] area=dashboard digest=12345 kind=none');
+  });
+  it('logs the allowlisted kind for reports without a digest', async () => {
+    const response = await POST(request({ event: 'page_error', area: 'root', kind: 'chunk_load' }));
+    expect(response.status).toBe(204);
+    expect(console.error).toHaveBeenCalledWith('[page-error] area=root digest=none kind=chunk_load');
   });
   it.each([{ event: 'page_error', area: 'root' }, body])('accepts with or without a digest', async value => { expect((await POST(request(value))).status).toBe(204); });
   it.each([{ ...body, path: '/private' }, { ...body, digest: 'secret' }, { ...body, area: 'tenant' }, { event: 'other', area: 'root' }, null, []])('rejects invalid data %s', async value => {
