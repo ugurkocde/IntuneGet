@@ -76,6 +76,7 @@ export function buildStoredJobWorkflowInputs(
     tenantId: job.tenant_id || '',
     wingetId: job.winget_id,
     displayName: item.displayName || job.display_name,
+    ...(stored?.intuneDisplayName ? { intuneDisplayName: stored.intuneDisplayName } : {}),
     description: buildIntuneAppDescription({
       description: item.description,
       fallback: `Deployed via IntuneGet from Winget: ${job.winget_id}`,

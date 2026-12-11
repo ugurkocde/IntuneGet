@@ -24,6 +24,20 @@ const job = {
 };
 
 describe('findDuplicateIntuneApp', () => {
+  it('only considers the custom name when another deployment has the catalog name', async () => {
+    const graph = graphMock(
+      { value: [
+        { id: 'default-app', displayName: job.display_name, description: 'Winget: JGraph.Draw' },
+        { id: 'named-app', displayName: 'Update Only - draw.io', description: 'Winget: JGraph.Draw' },
+      ] },
+      { id: 'named-app', publishingState: 'published', committedContentVersion: '1' },
+    );
+
+    await expect(findDuplicateIntuneApp(graph.client, job, 'Update Only - draw.io'))
+      .resolves.toMatchObject({ existingAppId: 'named-app' });
+    expect(graph.get.mock.calls[1][0]).toBe('/deviceAppManagement/mobileApps/named-app');
+  });
+
   it('uses only base mobileApp fields in the collection query, then reads Win32 details', async () => {
     const graph = graphMock(
       {

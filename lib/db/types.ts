@@ -23,6 +23,12 @@ export interface AutoUpdateHistoryQuery {
   offset: number;
 }
 
+export interface UploadHistoryFilter {
+  /** null selects catalog-name deployments. Omit to include all names. */
+  intuneDisplayName?: string | null;
+  packagingJobId?: string;
+}
+
 /**
  * A detected available update for a deployed app.
  */
@@ -298,7 +304,12 @@ export interface DatabaseAdapter {
      * Get the newest deployment of one app for a user in a tenant, filtered in
      * the query rather than a fixed window so old deployments are found.
      */
-    getLatest(userId: string, tenantId: string, wingetId: string): Promise<UploadHistoryRecord | null>;
+    getLatest(
+      userId: string,
+      tenantId: string,
+      wingetId: string,
+      filter?: UploadHistoryFilter,
+    ): Promise<UploadHistoryRecord | null>;
 
     /**
      * Every recorded deployment, newest first. Used by the update check to scan

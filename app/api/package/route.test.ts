@@ -935,6 +935,23 @@ describe('POST /api/package (workflow dispatch)', () => {
     }));
   }
 
+  it.each(['  Update Only - Test App  ', '   ', undefined])(
+    'keeps Win32 custom naming separate from package identity (%j)', async (intuneDisplayName) => {
+      const expected = intuneDisplayName?.trim() || undefined;
+      const response = await postSingleItem({ intuneDisplayName });
+      expect(response.status).toBe(200);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledOnce();
+      const stored = createMock.mock.calls[0][0];
+      const inputs = triggerPackagingWorkflowMock.mock.calls[0][0];
+      expect(stored.display_name).toBe('Test App');
+      expect(inputs.displayName).toBe('Test App');
+      for (const data of [stored.package_config, inputs]) {
+        if (expected) expect(data.intuneDisplayName).toBe(expected);
+        else expect(data).not.toHaveProperty('intuneDisplayName');
+      }
+    },
+  );
+
   it('preserves exact hook text in stored configuration and workflow inputs', async () => {
     const hooks = { postInstallPowerShell: "  Write-ADTLogEntry -Message 'synthetic'\r\n", postUninstallPowerShell: "Write-ADTLogEntry -Message 'removed'" };
     const response = await postSingleItem({ psadtConfig: hooks });

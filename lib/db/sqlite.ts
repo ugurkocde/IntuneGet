@@ -642,16 +642,32 @@ export const sqliteDb: DatabaseAdapter = {
       return stmt.all(userId, limit) as UploadHistoryRecord[];
     },
 
-    async getLatest(userId: string, tenantId: string, wingetId: string): Promise<UploadHistoryRecord | null> {
+    async getLatest(userId, tenantId, wingetId, filter): Promise<UploadHistoryRecord | null> {
       const database = getDb();
+      const filters = ['history.user_id = ?', 'history.intune_tenant_id = ?', 'history.winget_id = ?'];
+      const params = [userId, tenantId, wingetId];
+      if (filter?.packagingJobId !== undefined) {
+        filters.push('history.packaging_job_id = ?');
+        params.push(filter.packagingJobId);
+      }
+      if (filter?.intuneDisplayName !== undefined) {
+        const name = "json_extract(job.package_config, '$.intuneDisplayName')";
+        if (filter.intuneDisplayName === null) {
+          filters.push(`${name} IS NULL`);
+        } else {
+          filters.push(`${name} = ?`);
+          params.push(filter.intuneDisplayName);
+        }
+      }
       const row = database
         .prepare(
-          `SELECT * FROM upload_history
-           WHERE user_id = ? AND intune_tenant_id = ? AND winget_id = ?
-           ORDER BY deployed_at DESC
+          `SELECT history.* FROM upload_history AS history
+           LEFT JOIN packaging_jobs AS job ON job.id = history.packaging_job_id
+           WHERE ${filters.join(' AND ')}
+           ORDER BY history.deployed_at DESC
            LIMIT 1`
         )
-        .get(userId, tenantId, wingetId) as UploadHistoryRecord | undefined;
+        .get(...params) as UploadHistoryRecord | undefined;
       return row ?? null;
     },
 

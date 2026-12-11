@@ -8,6 +8,7 @@
  */
 
 import { createServerClient } from '@/lib/supabase';
+import { isValidIntuneDisplayName } from '@/lib/intune-display-name';
 import type { DatabaseAdapter } from '@/lib/db/types';
 import { getCatalogSource } from '@/lib/catalog';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
@@ -416,9 +417,11 @@ function assembleDeploymentConfigFromJob(job: {
   // user's current global carryOverAssignments setting at update time.
   const assignmentMigration = parseAssignmentMigration(packageConfig);
   const allowAvailableUninstall = parseAllowAvailableUninstall(packageConfig);
+  const intuneDisplayName = isObject(packageConfig) ? packageConfig.intuneDisplayName : undefined;
 
   return {
     displayName: job.display_name,
+    ...(isValidIntuneDisplayName(intuneDisplayName) ? { intuneDisplayName } : {}),
     sourceType: isObject(packageConfig) && packageConfig.sourceType === 'curated' ? 'curated' : undefined,
     curatedReleaseId: isObject(packageConfig) && typeof packageConfig.curatedReleaseId === 'string' ? packageConfig.curatedReleaseId : undefined,
     curatedSettingsMode: isObject(packageConfig) && ['tested-defaults', 'custom'].includes(String(packageConfig.curatedSettingsMode))
@@ -452,17 +455,20 @@ export async function buildDeploymentConfigForApp(
     tenantId: string;
     wingetId: string;
     latestVersion: string;
+    packagingJobId?: string;
   }
 ): Promise<BuildDeploymentConfigResult> {
-  const { userId, tenantId, wingetId, latestVersion } = args;
+  const { userId, tenantId, wingetId, latestVersion, packagingJobId } = args;
 
   // Get the original deployment config from upload_history
-  const { data: uploadHistory } = await supabase
+  const uploadQuery = supabase
     .from('upload_history')
     .select('id, packaging_job_id')
     .eq('user_id', userId)
     .eq('intune_tenant_id', tenantId)
-    .eq('winget_id', wingetId)
+    .eq('winget_id', wingetId);
+  if (packagingJobId) uploadQuery.eq('packaging_job_id', packagingJobId);
+  const { data: uploadHistory } = await uploadQuery
     .order('deployed_at', { ascending: false })
     .limit(1)
     .maybeSingle();
@@ -484,6 +490,8 @@ export async function buildDeploymentConfigForApp(
 
     return { status: 'ok', deploymentConfig, originalUploadHistoryId: uploadHistory.id };
   }
+
+  if (packagingJobId) return { status: 'unavailable' };
 
   // No prior deployment: build config from curated catalog data
   const defaultConfig = await buildDefaultDeploymentConfig(
@@ -511,12 +519,15 @@ export async function buildDeploymentConfigFromAdapter(
     tenantId: string;
     wingetId: string;
     latestVersion: string;
+    packagingJobId?: string;
   }
 ): Promise<BuildDeploymentConfigResult> {
-  const { userId, tenantId, wingetId, latestVersion } = args;
+  const { userId, tenantId, wingetId, latestVersion, packagingJobId } = args;
 
   // Filtered in the query so a deployment older than a fixed window is still found.
-  const uploadHistory = await db.uploadHistory.getLatest(userId, tenantId, wingetId);
+  const uploadHistory = packagingJobId
+    ? await db.uploadHistory.getLatest(userId, tenantId, wingetId, { packagingJobId })
+    : await db.uploadHistory.getLatest(userId, tenantId, wingetId);
 
   if (uploadHistory?.packaging_job_id) {
     const packagingJob = await db.jobs.getById(uploadHistory.packaging_job_id);
@@ -529,6 +540,8 @@ export async function buildDeploymentConfigFromAdapter(
       originalUploadHistoryId: uploadHistory.id,
     };
   }
+
+  if (packagingJobId) return { status: 'unavailable' };
 
   const defaultConfig = await buildDefaultDeploymentConfig(
     null as unknown as ReturnType<typeof createServerClient>,

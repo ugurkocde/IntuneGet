@@ -299,6 +299,7 @@ export async function PATCH(request: NextRequest) {
           wingetId: job.winget_id,
           policyType: chosenPolicy,
           deployedVersion: job.version,
+          packagingJobId: job.id,
         });
         if (policyResult.status !== 'saved') {
           console.warn(`[Packager Jobs API] Update policy not saved for job ${job.id}:`, policyResult);

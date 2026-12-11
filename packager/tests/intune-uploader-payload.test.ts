@@ -89,6 +89,7 @@ describe('IntuneUploader Win32 app payload', () => {
     const body = graph.post.mock.calls[0][1] as Record<string, unknown>;
     const rules = body.rules as Array<Record<string, unknown>>;
     expect(body).toMatchObject({
+      displayName: 'Contoso Example',
       fileName: 'Invoke-AppDeployToolkit.intunewin',
       setupFilePath: 'Invoke-AppDeployToolkit.exe',
       minimumSupportedWindowsRelease: '1903',
@@ -113,6 +114,18 @@ describe('IntuneUploader Win32 app payload', () => {
     expect(rules[3].scriptContent).toBe(
       Buffer.from('Write-Output installed').toString('base64'),
     );
+  });
+
+  it('uses the custom name in Graph and preserves the catalog package metadata', async () => {
+    const graph = graphMock();
+    const uploader = new IntuneUploader(config) as unknown as TestableUploader;
+    const job = packagingJob({ package_config: { intuneDisplayName: "Update Only - O'Brien" } });
+    await uploader.createWin32App(graph, job, 'Contoso Example.intunewin');
+    expect(graph.post.mock.calls[0][1]).toMatchObject({
+      displayName: "Update Only - O'Brien",
+      description: expect.stringContaining('Contoso Example 1.2.3'),
+      fileName: 'Contoso Example.intunewin',
+    });
   });
 
   it('uses a unified fallback detection rule when none are configured', async () => {

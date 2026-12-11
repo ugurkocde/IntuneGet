@@ -24,6 +24,7 @@ jobs:
       CALLBACK_URL: ${{ github.event.client_payload.job.callbackUrl }}
       WINGET_ID: ${{ github.event.client_payload.app.wingetId }}
       DISPLAY_NAME: ${{ github.event.client_payload.app.displayName }}
+      INTUNE_DISPLAY_NAME: ${{ github.event.client_payload.app.intuneDisplayName }}
       DESCRIPTION: ${{ github.event.client_payload.app.description }}
       PUBLISHER: ${{ github.event.client_payload.app.publisher }}
       VERSION: ${{ github.event.client_payload.app.version }}
@@ -1344,7 +1345,7 @@ jobs:
         env:
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          INPUT_DISPLAY_NAME: ${{ github.event.client_payload.app.displayName }}
+          INPUT_DISPLAY_NAME: ${{ github.event.client_payload.app.intuneDisplayName || github.event.client_payload.app.displayName }}
           INPUT_WINGET_ID: ${{ github.event.client_payload.app.wingetId }}
           INPUT_FORCE_CREATE: ${{ github.event.client_payload.config.forceCreate }}
         run: |
@@ -1680,9 +1681,10 @@ jobs:
           }
 
           # 1. Create the Win32 app in Intune
+          $intuneDisplayName = if ($env:INTUNE_DISPLAY_NAME) { $env:INTUNE_DISPLAY_NAME } else { $env:DISPLAY_NAME }
           $appBodyHash = @{
             "@odata.type" = "#microsoft.graph.win32LobApp"
-            displayName = $env:DISPLAY_NAME
+            displayName = $intuneDisplayName
             displayVersion = $env:VERSION
             publisher = $env:PUBLISHER
             notes = "IntuneGet deployment job: $env:JOB_ID"
@@ -1721,7 +1723,7 @@ jobs:
           $jobMarker = "IntuneGet deployment job: $env:JOB_ID"
           function Find-IntuneAppForJob {
             try {
-              $escapedDisplayName = $env:DISPLAY_NAME.Replace("'", "''")
+              $escapedDisplayName = $intuneDisplayName.Replace("'", "''")
               $filter = [System.Uri]::EscapeDataString("displayName eq '$escapedDisplayName'")
               # The collection is typed as mobileApp, so selecting a property
               # declared only on mobileLobApp/win32LobApp makes Graph reject the

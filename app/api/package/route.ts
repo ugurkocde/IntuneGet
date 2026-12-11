@@ -217,8 +217,8 @@ export async function POST(request: NextRequest) {
       const binding = item as unknown as Record<string, unknown>;
       // Custom Intune app name (#2162). Blank keeps the catalog name. It is stored
       // in package_config for the owner's retries; the tenant-wide job list
-      // omits it on other users' jobs (withoutCustomIntuneName). Win32 packaging also uses displayName for PSADT,
-      // uninstall identity, QA identity and duplicate checks, so it stays Store only.
+      // omits it on other users' jobs (withoutCustomIntuneName). Win32 packaging
+      // keeps the catalog displayName for PSADT, detection and QA identity.
       if ('intuneDisplayName' in binding) {
         const intuneDisplayName = normalizeIntuneDisplayName(binding.intuneDisplayName);
         if (!intuneDisplayName.ok) {
@@ -226,8 +226,6 @@ export async function POST(request: NextRequest) {
         }
         if (intuneDisplayName.value === undefined) {
           delete binding.intuneDisplayName;
-        } else if (!isStoreCartItem(item)) {
-          return NextResponse.json({ error: 'Custom Intune app names are currently available for Microsoft Store apps only' }, { status: 400 });
         } else {
           binding.intuneDisplayName = intuneDisplayName.value;
         }
@@ -354,6 +352,11 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ error: 'Update target is not the expected Win32 app', code: 'SAME_APP_TARGET_MISSING' }, { status: 409 });
         }
         item.targetIntuneAppId = deployed.intune_app_id!.toLowerCase();
+        const previousName = (deployed.package_config as Partial<Win32CartItem> | null)?.intuneDisplayName;
+        const inheritedName = normalizeIntuneDisplayName(previousName);
+        if (!item.intuneDisplayName && inheritedName.ok && inheritedName.value) {
+          item.intuneDisplayName = inheritedName.value;
+        }
       } catch {
         return NextResponse.json({ error: 'Could not verify the update target',
           code: 'SAME_APP_TARGET_UNAVAILABLE', retryable: true }, { status: 503 });
@@ -979,6 +982,7 @@ export async function POST(request: NextRequest) {
               tenantId,
               wingetId: item.wingetId,
               displayName: item.displayName,
+              ...(item.intuneDisplayName ? { intuneDisplayName: item.intuneDisplayName } : {}),
               description: buildIntuneAppDescription({
                 description: item.description,
                 fallback: `Deployed via IntuneGet from Winget: ${item.wingetId}`,

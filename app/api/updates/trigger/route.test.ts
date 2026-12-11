@@ -137,11 +137,13 @@ function createTriggerSupabaseMocks(
         const uploadChain: Record<string, ReturnType<typeof vi.fn>> = {
           select: vi.fn(),
           eq: vi.fn(),
+          filter: vi.fn(),
+          not: vi.fn(),
           order: vi.fn(),
           limit: vi.fn(),
           maybeSingle: vi.fn().mockResolvedValue({
             data: options?.latestUploadIntuneAppId
-              ? { intune_app_id: options.latestUploadIntuneAppId }
+              ? { intune_app_id: options.latestUploadIntuneAppId, version: '1.0.0' }
               : null,
             error: null,
           }),
