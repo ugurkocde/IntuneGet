@@ -4,10 +4,10 @@ import { DECIDED_CANDIDATE_STATUSES, DECIDED_LANE_SIZE, RESUME_BATCH_SIZE, loadD
 const rows = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => ({ id: `${prefix}-${index}` }));
 
 describe('mergeResumeLanes', () => {
-  it('puts decided jobs first, deduplicates and caps the batch', () => {
+  it('interleaves the passed lane with due order, deduplicates and caps the batch', () => {
     const due = rows('due', 30);
     const { jobs, decidedSelected } = mergeResumeLanes([{ id: 'due-3' }, { id: 'late' }], due);
-    expect(jobs.map(job => job.id).slice(0, 3)).toEqual(['due-3', 'late', 'due-0']);
+    expect(jobs.map(job => job.id).slice(0, 4)).toEqual(['due-0', 'due-3', 'due-1', 'late']);
     expect(jobs).toHaveLength(RESUME_BATCH_SIZE);
     expect(new Set(jobs.map(job => job.id)).size).toBe(RESUME_BATCH_SIZE);
     expect(decidedSelected).toBe(2);
@@ -24,8 +24,8 @@ describe('loadDecidedResumeJobs', () => {
   function client(result: unknown) {
     const calls: Array<[string, unknown[]]> = [];
     const builder: Record<string, unknown> = {};
-    for (const name of ['select', 'eq', 'lte', 'in', 'order']) builder[name] = (...args: unknown[]) => { calls.push([name, args]); return builder; };
-    builder.limit = (...args: unknown[]) => { calls.push(['limit', args]); return Promise.resolve(result); };
+    for (const name of ['select', 'eq', 'lte', 'in', 'order', 'limit']) builder[name] = (...args: unknown[]) => { calls.push([name, args]); return builder; };
+    builder.abortSignal = () => Promise.resolve(result);
     return { supabase: { from: vi.fn(() => builder) } as never, calls };
   }
 

@@ -52,6 +52,7 @@ export async function GET(request: Request) {
   const waitingIds: string[] = [];
   const supabase = createServerClient();
   const dueBefore = new Date(startedAt).toISOString();
+  const decidedRead = loadDecidedResumeJobs(supabase, dueBefore);
   const { data: dueJobs, error: jobsError } = await supabase
     .from('packaging_jobs')
     .select('*')
@@ -62,7 +63,7 @@ export async function GET(request: Request) {
     .limit(RESUME_BATCH_SIZE);
   if (jobsError) throw new Error(`Could not read QA-waiting jobs: ${jobsError.message}`);
   // Issue 2239: decided candidates first so they never wait a full due-order rotation.
-  const decidedLane = await loadDecidedResumeJobs(supabase, dueBefore);
+  const decidedLane = await decidedRead;
   const { jobs, decidedSelected } = mergeResumeLanes(decidedLane.rows as unknown as NonNullable<typeof dueJobs>, dueJobs || []);
 
   const features = getFeatureFlags();

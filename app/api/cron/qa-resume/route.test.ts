@@ -283,7 +283,7 @@ describe('GET /api/cron/qa-resume', () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ scanned: 25, held: 25, decidedSelected: 1 });
       const visited = vi.mocked(holdCustomerUpstreamJob).mock.calls.map(call => (call[1] as { id: string }).id);
-      expect(visited[0]).toBe('decided-job');
+      expect(visited.slice(0, 2)).toEqual(['queued-0', 'decided-job']);
       expect(visited).toHaveLength(25);
       expect(visited).not.toContain('queued-24');
     } finally {

@@ -1,10 +1,13 @@
 import type { createServerClient } from '@/lib/supabase';
 
 export const RESUME_BATCH_SIZE = 25;
-// Up to this many slots go to jobs whose QA candidate has reached a decision;
-// the rest keep the due-order rotation for everything else.
-export const DECIDED_LANE_SIZE = 20;
-export const DECIDED_CANDIDATE_STATUSES = ['passed', 'failed', 'error', 'superseded'];
+// Up to this many slots go to jobs whose QA candidate passed. They are
+// interleaved with the due-order rotation so both lanes share the approval
+// probe and time budgets. Other decided states keep the due-order path until
+// their retry and relink paths are isolated per job.
+export const DECIDED_LANE_SIZE = 10;
+export const DECIDED_CANDIDATE_STATUSES = ['passed'];
+export const DECIDED_READ_TIMEOUT_MS = 5_000;
 
 type Row = { id: string };
 
@@ -28,7 +31,8 @@ export async function loadDecidedResumeJobs(
       .in('qa_candidates.status', DECIDED_CANDIDATE_STATUSES)
       .order('qa_resume_due_at', { ascending: true })
       .order('id', { ascending: true })
-      .limit(DECIDED_LANE_SIZE);
+      .limit(DECIDED_LANE_SIZE)
+      .abortSignal(AbortSignal.timeout(DECIDED_READ_TIMEOUT_MS));
     if (error || !Array.isArray(data)) return { rows: [], deferred: true };
     return {
       rows: (data as unknown as Array<Row & Record<string, unknown>>).map(row => {
@@ -43,22 +47,21 @@ export async function loadDecidedResumeJobs(
   }
 }
 
-/** Decided lane first (capped), then due order, deduplicated, capped at the batch size. */
+/** Interleaves due order and the passed lane (due first), deduplicated, capped at the batch size. */
 export function mergeResumeLanes<T extends Row>(decided: T[], due: T[]): { jobs: T[]; decidedSelected: number } {
   const jobs: T[] = [];
   const seen = new Set<string>();
-  for (const row of decided) {
-    if (jobs.length >= DECIDED_LANE_SIZE) break;
-    if (seen.has(row.id)) continue;
+  const priority = decided.slice(0, DECIDED_LANE_SIZE);
+  let decidedSelected = 0;
+  const add = (row: T, fromPriority: boolean) => {
+    if (jobs.length >= RESUME_BATCH_SIZE || seen.has(row.id)) return;
     seen.add(row.id);
     jobs.push(row);
-  }
-  const decidedSelected = jobs.length;
-  for (const row of due) {
-    if (jobs.length >= RESUME_BATCH_SIZE) break;
-    if (seen.has(row.id)) continue;
-    seen.add(row.id);
-    jobs.push(row);
+    if (fromPriority) decidedSelected++;
+  };
+  for (let index = 0; index < Math.max(priority.length, due.length); index++) {
+    if (due[index]) add(due[index], false);
+    if (priority[index]) add(priority[index], true);
   }
   return { jobs, decidedSelected };
 }
