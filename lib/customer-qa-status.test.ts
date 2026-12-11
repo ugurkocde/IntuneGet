@@ -6,7 +6,10 @@ const { state, from, holds, retries } = vi.hoisted(() => ({
   from: vi.fn(), holds: vi.fn(), retries: vi.fn(),
 }));
 vi.mock('@/lib/supabase', () => ({ isSupabaseServerConfigured: () => state.configured, createServerClient: () => ({ from }) }));
-vi.mock('@/lib/qa/installer-security-holds', () => ({ loadInstallerSecurityHolds: holds, installerSecurityReason: (n: number) => n === 0 ? 'VirusTotal: awaiting engine coverage, rechecking daily' : n === 1 ? 'VirusTotal: 1 engine flagged, rechecking daily' : 'VirusTotal refused execution for this installer hash.' }));
+vi.mock('@/lib/qa/installer-security-holds', async original => ({
+  ...(await original<typeof import('@/lib/qa/installer-security-holds')>()),
+  loadInstallerSecurityHolds: holds,
+}));
 vi.mock('@/lib/qa/source-backoff', () => ({ qaSourceKey: (row: { id: string }) => row.id, qaSourceRetryAtMany: retries }));
 const id = '10000000-0000-4000-8000-000000000001';
 const other = '10000000-0000-4000-8000-000000000002';
@@ -37,6 +40,13 @@ it('shows a real security hold and next check without returning internal evidenc
   expect(Object.keys(actual.qa_status!).sort()).toEqual(['category', 'message', 'nextEventAt']);
   expect(JSON.stringify(actual.qa_status)).not.toMatch(/RawEngine|[ab]{64}|private\.test|\u2013|\u2014/);
 });
+it('displays a stored security review as waiting while scanner evidence is unavailable', async () => {
+  state.candidates = [candidate({ status: 'error' })];
+  const message = 'Installer security review is required. Packaging remains on hold.';
+  const [actual] = await enrichCustomerQaStatus([job({ status_message: message, error_code: null })]);
+  expect(actual.qa_status).toEqual({ category: 'reputation_unknown', message, nextEventAt: null });
+});
+
 it('binds only authorized candidate ids and keeps similar jobs separate', async () => {
   state.candidates = [candidate(), candidate({ id: other, installer_sha256: 'c'.repeat(64) })];
   holds.mockResolvedValue(new Map([[hash, { reason: 'VirusTotal: awaiting engine coverage, rechecking daily', nextCheckAt: '2030-01-01' }]]));

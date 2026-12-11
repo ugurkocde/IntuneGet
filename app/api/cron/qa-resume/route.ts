@@ -4,7 +4,12 @@ import { buildQaPackageIdentityFromWorkflowInput } from '@/lib/qa/package-profil
 import { resolveWingetPackageDependencies, WingetDependencyCompatibilityError } from '@/lib/winget-dependencies';
 import { storedJobItem, buildStoredJobWorkflowInputs, resolveStoredJobInstallCommand } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
-import { loadInstallerSecurityHolds, installerSecurityReason } from '@/lib/qa/installer-security-holds';
+import {
+  INSTALLER_SECURITY_REVIEW_MESSAGE,
+  installerSecurityReason,
+  isInstallerSecurityHoldSummary,
+  loadInstallerSecurityHolds,
+} from '@/lib/qa/installer-security-holds';
 import { loadVerifiedSecurityHoldSkip } from '@/lib/qa/security-hold-skip';
 import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
 import { reopenSupersededQaFailures } from '@/lib/qa/customer-failure-recovery';
@@ -526,6 +531,18 @@ export async function GET(request: Request) {
           failed++;
           await handleAutoUpdateJobCompletion(job.id, 'failed', pretestSecurityRefusal);
         }
+        continue;
+      }
+
+      if (!skipCandidateQa && candidateStatus === 'error' && isInstallerSecurityHoldSummary(candidateFailureSummary)) {
+        // Older candidates can record a scanner stop without the pretest
+        // metadata above. Keep the existing security gates and retry schedule.
+        const { data: heldJob, error: holdError } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
+          status_message: INSTALLER_SECURITY_REVIEW_MESSAGE,
+          qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),
+        }).eq('id', job.id).eq('status', 'awaiting_qa'), true).select('id').maybeSingle();
+        if (holdError) throw new Error('Could not preserve the customer installer security hold');
+        if (heldJob) held++;
         continue;
       }
 

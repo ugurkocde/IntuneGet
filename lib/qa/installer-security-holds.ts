@@ -8,6 +8,19 @@ export function installerSecurityReason(malicious: number): string {
   return malicious === 1 ? 'VirusTotal: 1 engine flagged, rechecking daily' : 'VirusTotal refused execution for this installer hash.';
 }
 
+export const INSTALLER_SECURITY_REVIEW_MESSAGE = 'Installer security review is required. Packaging remains on hold.';
+
+export function isInstallerSecurityHoldSummary(summary: string | null | undefined): boolean {
+  const message = summary?.trim();
+  if (!message) return false;
+  return [installerSecurityReason(0), installerSecurityReason(1), installerSecurityReason(2),
+    'VirusTotal blocked the published exact installer.'].includes(message) ||
+    /^VirusTotal flagged this exact installer hash \([1-9][0-9]{0,3} malicious verdicts\); QA execution refused\.$/.test(message) ||
+    /^(?:VirusTotal|(?:(?:Microsoft|Windows) )?Defender) (?:installer )?security hold\b/i.test(message) ||
+    /^(?:(?:Microsoft|Windows) )?Defender (?:blocked|flagged|quarantined) (?:the |this )?installer\b/i.test(message) ||
+    /^(?:(?:Microsoft|Windows) )?Defender detected (?:a )?(?:threat|malware)\b/i.test(message);
+}
+
 // Only the server loads these records. The public queue receives wording and
 // the next check time, never the installer hash or internal refusal evidence.
 export async function loadInstallerSecurityHolds(client: SupabaseClient<Database>, hashes: string[]): Promise<InstallerSecurityHolds> {

@@ -2787,6 +2787,46 @@ describe('GET /api/cron/qa-resume', () => {
     expect(from.mock.calls.some(([name]) => name === 'qa_installer_security_holds')).toBe(false);
   });
 
+  it.each([
+    { summary: 'VirusTotal: 1 engine flagged, rechecking daily', held: true },
+    { summary: 'Microsoft Defender blocked the installer', held: true },
+    { summary: 'Installer remained interactive.', held: false },
+    { summary: 'Installer returned an error while configuring Microsoft Defender.', held: false },
+  ])('classifies a linked candidate error for the customer: $summary', async ({ summary, held }) => {
+    const job = {
+      id: 'legacy-candidate-error', status: 'awaiting_qa', winget_id: 'Example.App', version: '1.0',
+      architecture: 'x64', qa_candidate_id: 'candidate-error', error_code: null,
+      package_config: { sourceType: 'winget', architecture: 'x64' },
+    };
+    const store = jobStore(job);
+    let reads = 0;
+    createServerClientMock.mockReturnValue({ from: vi.fn((table: string) => {
+      if (table === 'packaging_jobs') {
+        return ++reads === 1 ? chain({ data: [structuredClone(store.row)], error: null }) : store.updateQuery();
+      }
+      if (table === 'qa_candidates') {
+        return candidateQuery([{ id: job.qa_candidate_id, status: 'error', phase: null, failure_summary: summary }]);
+      }
+      throw new Error('Unexpected table ' + table);
+    }) });
+
+    const response = await GET(new Request('https://example.test/api/cron/qa-resume', {
+      headers: { authorization: 'Bearer secret' },
+    }));
+
+    expect(await response.json()).toMatchObject({ resumed: 0, failed: held ? 0 : 1, held: held ? 1 : 0 });
+    expect(store.row.status).toBe(held ? 'awaiting_qa' : 'qa_failed');
+    expect(store.row.error_code).toBe(held ? null : 'QA_FAILED_EXECUTION_PROFILE');
+    if (held) {
+      expect(store.row.status_message).toMatch(/installer security review/i);
+      expect(store.row).not.toHaveProperty('completed_at');
+      expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+    } else {
+      expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledWith(job.id, 'failed', summary);
+    }
+    expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+  });
+
   it('fails closed when resuming a hosted job with allowAvailableUninstall=true while hosted support is disabled', async () => {
     const prevHostedFlag = process.env.HOSTED_ALLOW_AVAILABLE_UNINSTALL_ENABLED;
     const prevPublicFlag = process.env.NEXT_PUBLIC_HOSTED_ALLOW_AVAILABLE_UNINSTALL;
