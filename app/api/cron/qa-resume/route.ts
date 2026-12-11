@@ -64,7 +64,7 @@ export async function GET(request: Request) {
     .order('id', { ascending: true })
     .limit(RESUME_BATCH_SIZE);
   if (jobsError) throw new Error(`Could not read QA-waiting jobs: ${jobsError.message}`);
-  // Issue 2239: decided candidates first so they never wait a full due-order rotation.
+  // Issue 2239: interleave decided candidates with due order so they never wait a full rotation.
   const decidedLane = await decidedRead;
   const { jobs, decidedSelected, priorityIds } = mergeResumeLanes(decidedLane.rows as unknown as NonNullable<typeof dueJobs>, dueJobs || []);
   let approvalWriteFailed = false;
@@ -738,9 +738,18 @@ export async function GET(request: Request) {
         probesSpent[lane] += spent;
         if (laneBudget.exhausted && !approvalSignal.aborted) {
           // Running out of probes only defers this job. It is neither held nor
-          // cached, so it keeps its due time and leads the next cycle.
+          // cached. A partial budget keeps its due time so it leads the next cycle.
           budgetExhausted = true;
           deferred++;
+          if (probesBefore >= RESUME_PROBE_LIMIT) {
+            // The full limit was not enough, so this job would block every later
+            // passed job on each tick. Move it past the next cron slot only; its
+            // status and message stay unchanged.
+            const { error: rotateError } = await supabase.from('packaging_jobs').update({
+              qa_resume_due_at: new Date(Date.now() + 600_000).toISOString(),
+            }).eq('id', job.id).eq('status', 'awaiting_qa');
+            if (rotateError) approvalWriteFailed = true;
+          }
           continue;
         }
         if (approvalSignal.aborted || probeBudget.remaining <= 0) budgetExhausted = true;

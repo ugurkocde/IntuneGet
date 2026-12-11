@@ -438,6 +438,28 @@ describe('GET /api/cron/qa-resume', () => {
     beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); });
     afterEach(() => { vi.useRealTimers(); });
 
+    it('rotates a passed job that exhausts the full probe limit past the next slot so a later passed job advances', async () => {
+      const heavy = passedJob('passed-21', 'tenant-heavy', 'Vendor.TwentyOne');
+      const light = passedJob('passed-1', 'tenant-light', 'Vendor.One');
+      findPendingApprovalBlocksMock.mockImplementation(guard({ 'Vendor.TwentyOne': 21, 'Vendor.One': 1 }));
+      decidedLaneMock.mockResolvedValueOnce({ rows: [heavy, light], deferred: false });
+      vi.setSystemTime(new Date(BASE));
+      const first = client([], [heavy, light]);
+      createServerClientMock.mockReturnValue(first.client);
+      await GET(request());
+      const rotated = first.updates.find(entry => entry.id === 'passed-21');
+      const patch = (rotated as { patch?: Record<string, unknown> } | undefined)?.patch;
+      expect(patch && Object.keys(patch)).toEqual(['qa_resume_due_at']);
+      expect(Date.parse(String(patch?.qa_resume_due_at))).toBeGreaterThan(BASE + 300_000);
+      // Next tick: the heavy job is no longer due, so the one-probe job advances.
+      decidedLaneMock.mockResolvedValueOnce({ rows: [light], deferred: false });
+      vi.setSystemTime(new Date(BASE + 300_000));
+      const second = client([], [heavy, light]);
+      createServerClientMock.mockReturnValue(second.client);
+      await GET(request());
+      expect(resumedIds(second.updates)).toEqual(['passed-1']);
+    });
+
     it('resumes a passed job with 11 absent retained apps within two ticks while a due backlog spends probes', async () => {
       const heavy = passedJob('passed-11', 'tenant-heavy', 'Vendor.Eleven');
       const backlog = Array.from({ length: 12 }, (_, index) => passedJob(`due-${index}`, `tenant-${index}`, `Vendor.Due${index}`));
@@ -471,7 +493,8 @@ describe('GET /api/cron/qa-resume', () => {
       expect(body).toMatchObject({ held: 0, resumed: 0, deferred: 2, budgetExhausted: true });
       // The sibling must not inherit a cached block from budget exhaustion: it asks the guard itself.
       expect(findPendingApprovalBlocksMock).toHaveBeenCalledTimes(2);
-      expect(updates).toEqual([]);
+      // Only the job that had the full limit is rotated past the next slot; nothing is held.
+      expect(updates.map(entry => [entry.id, Object.keys((entry as { patch?: object }).patch || {})])).toEqual([['passed-heavy', ['qa_resume_due_at']]]);
     });
 
     it('still runs the guard for a passed job that needs no probe after the due lane spent the whole probe limit', async () => {
@@ -676,7 +699,7 @@ describe('GET /api/cron/qa-resume', () => {
       const body = await (await GET(request())).json();
       expect(probe).toHaveBeenCalledTimes(20);
       expect(body).toMatchObject({ held: 0, resumed: 0, deferred: 1, budgetExhausted: true });
-      expect(updates).toEqual([]);
+      expect(updates.map(entry => [entry.id, Object.keys((entry as { patch?: object }).patch || {})])).toEqual([['passed-many', ['qa_resume_due_at']]]);
     });
 
     it('reports a failed reschedule together with the loop error that ended the tick', async () => {
