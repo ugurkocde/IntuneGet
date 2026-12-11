@@ -34,8 +34,8 @@ import { CuratedCatalogError, CuratedEvidenceMismatchError } from '@/lib/curated
 import type { Win32CartItem } from '@/types/upload';
 import type { Json } from '@/types/database';
 import { holdCustomerUpstreamJob, reopenCustomerUpstreamJobs } from '@/lib/customer-upstream-recovery';
+import { RESUME_BATCH_SIZE, loadDecidedResumeJobs, mergeResumeLanes } from '@/lib/qa/resume-lanes';
 
-const RESUME_BATCH_SIZE = 25;
 const MANIFEST_FAILURE_MESSAGE = 'The selected package could not be validated. Review your selection before trying again.';
 const TERMINAL_MANIFEST_CODES = new Set(['MANIFEST_UNAVAILABLE', 'INSTALLER_TYPE_UNAVAILABLE', 'INSTALL_SCOPE_UNAVAILABLE', 'SILENT_INSTALL_UNAVAILABLE']);
 export const maxDuration = 60;
@@ -51,15 +51,19 @@ export async function GET(request: Request) {
   const approvalCache = new Map<string, IntuneApprovalBlock[]>();
   const waitingIds: string[] = [];
   const supabase = createServerClient();
-  const { data: jobs, error: jobsError } = await supabase
+  const dueBefore = new Date(startedAt).toISOString();
+  const { data: dueJobs, error: jobsError } = await supabase
     .from('packaging_jobs')
     .select('*')
     .eq('status', 'awaiting_qa')
-    .lte('qa_resume_due_at', new Date(startedAt).toISOString())
+    .lte('qa_resume_due_at', dueBefore)
     .order('qa_resume_due_at', { ascending: true })
     .order('id', { ascending: true })
     .limit(RESUME_BATCH_SIZE);
   if (jobsError) throw new Error(`Could not read QA-waiting jobs: ${jobsError.message}`);
+  // Issue 2239: decided candidates first so they never wait a full due-order rotation.
+  const decidedLane = await loadDecidedResumeJobs(supabase, dueBefore);
+  const { jobs, decidedSelected } = mergeResumeLanes(decidedLane.rows as unknown as NonNullable<typeof dueJobs>, dueJobs || []);
 
   const features = getFeatureFlags();
   const config = getAppConfig();
@@ -1004,5 +1008,6 @@ export async function GET(request: Request) {
     recoveryDeferred = true;
   }
   return NextResponse.json({ success: true, scanned: jobs?.length || 0, resumed, failed, waiting,
-    held, deferred, budgetExhausted, reopened: reopened + upstreamReopened, recoveryDeferred });
+    held, deferred, budgetExhausted, reopened: reopened + upstreamReopened, recoveryDeferred,
+    ...(decidedSelected ? { decidedSelected } : {}), ...(decidedLane.deferred ? { decidedLaneDeferred: true } : {}) });
 }

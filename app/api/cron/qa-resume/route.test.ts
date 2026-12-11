@@ -8,6 +8,8 @@ import { NextRequest } from 'next/server';
 const securityHoldsMock = vi.hoisted(() => vi.fn().mockResolvedValue(new Map()));
 vi.mock('@/lib/qa/installer-security-holds', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/qa/installer-security-holds')>()), loadInstallerSecurityHolds: securityHoldsMock }));
 vi.mock('@/lib/customer-upstream-recovery', () => ({ holdCustomerUpstreamJob: vi.fn(async () => false), reopenCustomerUpstreamJobs: vi.fn(async () => 0) }));
+const decidedLaneMock = vi.hoisted(() => vi.fn(async () => ({ rows: [] as Array<{ id: string }>, deferred: false })));
+vi.mock('@/lib/qa/resume-lanes', async original => ({ ...(await original<typeof import('@/lib/qa/resume-lanes')>()), loadDecidedResumeJobs: decidedLaneMock }));
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -267,6 +269,25 @@ describe('GET /api/cron/qa-resume', () => {
       if (['retryable', 'unknown', 'metadata mismatch', 'unrecognized preflight', 'write error'].includes(kind)) {
         expect(store.writes.some(write => vi.mocked(write.update).mock.calls.some(([patch]) => 'qa_resume_due_at' in patch))).toBe(true);
       }
+    }
+  });
+
+  it('visits a decided candidate first when more than a batch of queued jobs is due ahead of it (issue 2239)', async () => {
+    const queued = Array.from({ length: 25 }, (_, index) => ({ id: `queued-${index}`, status: 'awaiting_qa', winget_id: 'Vendor.Queued', version: '1.0', qa_candidate_id: `queued-candidate-${index}` }));
+    const decided = { id: 'decided-job', status: 'awaiting_qa', winget_id: 'Vendor.Passed', version: '1.0', qa_candidate_id: 'passed-candidate' };
+    decidedLaneMock.mockResolvedValueOnce({ rows: [decided], deferred: false });
+    vi.mocked(holdCustomerUpstreamJob).mockResolvedValue(true);
+    createServerClientMock.mockReturnValue({ from: vi.fn(() => chain({ data: queued, error: null })) });
+    try {
+      const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ scanned: 25, held: 25, decidedSelected: 1 });
+      const visited = vi.mocked(holdCustomerUpstreamJob).mock.calls.map(call => (call[1] as { id: string }).id);
+      expect(visited[0]).toBe('decided-job');
+      expect(visited).toHaveLength(25);
+      expect(visited).not.toContain('queued-24');
+    } finally {
+      vi.mocked(holdCustomerUpstreamJob).mockResolvedValue(false);
     }
   });
 
