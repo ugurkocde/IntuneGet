@@ -12,6 +12,7 @@
  */
 
 import { getCatalogSource } from '@/lib/catalog';
+import { withWingetMarker } from '@/lib/intune-description';
 
 /**
  * Total time a batch of catalog lookups may take before the deploy continues
@@ -36,8 +37,20 @@ function logFailure(category: (typeof FAILURE_CATEGORY)[keyof typeof FAILURE_CAT
 export interface CatalogDescriptionSubject {
   /** Custom apps have no catalog entry. */
   sourceType?: string;
+  /** Custom packages are also recognised by their "Custom." id prefix. */
+  wingetId?: string;
   /** Same-app updates keep the payload of the app they update. */
   updateMode?: string;
+}
+
+/**
+ * True for a user-supplied package: an explicit custom source type, or the
+ * "Custom." id prefix the cart gives them. One rule for the package route and
+ * the description lookup, so a custom id never reaches the catalog.
+ */
+export function isCustomPackage(item: { sourceType?: string; wingetId?: string }): boolean {
+  return item.sourceType === 'custom'
+    || (typeof item.wingetId === 'string' && item.wingetId.startsWith('Custom.'));
 }
 
 /** True when the description is missing and the item may have a catalog entry. */
@@ -46,14 +59,15 @@ export function needsCatalogDescription(
   subject: CatalogDescriptionSubject = {}
 ): boolean {
   if (typeof description === 'string' && description.trim()) return false;
-  return subject.sourceType !== 'custom' && subject.updateMode !== 'sameApp';
+  return !isCustomPackage(subject) && subject.updateMode !== 'sameApp';
 }
 
 /**
- * Catalog description for a Winget id, or undefined when the app has none or
- * the lookup fails. Never throws. A genuine miss is quiet; a failed query is
- * logged by category only (and not at all once the batch deadline has aborted
- * it, since the timeout is already logged).
+ * Catalog description for a Winget id (with the authoritative Winget marker
+ * appended), or undefined when the app has none or the lookup fails. Never
+ * throws. A genuine miss is quiet; a failed query is logged by category only
+ * (and not at all once the batch deadline has aborted it, since the timeout is
+ * already logged).
  */
 export async function lookupCatalogDescription(
   wingetId: string,
@@ -61,7 +75,9 @@ export async function lookupCatalogDescription(
 ): Promise<string | undefined> {
   try {
     const description = await getCatalogSource().getAppDescription(wingetId, { strict: true, signal });
-    return typeof description === 'string' && description.trim() ? description : undefined;
+    return typeof description === 'string' && description.trim()
+      ? withWingetMarker(description, wingetId)
+      : undefined;
   } catch {
     if (!signal?.aborted) logFailure(FAILURE_CATEGORY.failed);
     return undefined;
@@ -108,13 +124,19 @@ export async function resolveCatalogDescriptions(
  * Keep an explicit non-empty description unchanged; otherwise fall back to the
  * catalog description (undefined if there is none, the item is not eligible, or
  * the lookup fails or times out).
+ *
+ * A caller that resolved a whole batch up front (the cron pass) hands the map
+ * in as `prefetched`; its answer, including a miss, is final and no further
+ * lookup (and no further deadline) is started for this item.
  */
 export async function resolveDescription(
   wingetId: string,
   description: string | undefined,
-  subject: CatalogDescriptionSubject = {}
+  subject: CatalogDescriptionSubject = {},
+  prefetched?: ReadonlyMap<string, string>
 ): Promise<string | undefined> {
   if (typeof description === 'string' && description.trim()) return description;
-  if (!needsCatalogDescription(description, subject)) return undefined;
+  if (!needsCatalogDescription(description, { ...subject, wingetId })) return undefined;
+  if (prefetched) return prefetched.get(wingetId);
   return (await resolveCatalogDescriptions([wingetId])).get(wingetId);
 }

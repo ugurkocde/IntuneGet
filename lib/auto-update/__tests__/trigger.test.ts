@@ -1390,7 +1390,11 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
         detectionRules: [],
       } as Partial<DeploymentConfig>;
 
-      async function createJob(config: Partial<DeploymentConfig>) {
+      async function createJob(
+        config: Partial<DeploymentConfig>,
+        updateInfo: typeof UPDATE_INFO = UPDATE_INFO,
+        catalogDescriptions?: ReadonlyMap<string, string>
+      ) {
         const insertSpy = vi.fn();
         const supabase = createSupabaseMock({
           user_profiles: { singleResult: { data: { email: 'user@example.com' }, error: null } },
@@ -1399,8 +1403,21 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
         });
         const trigger = makeTrigger(supabase);
         await (trigger as unknown as {
-          createPackagingJob: (p: AppUpdatePolicy, u: typeof UPDATE_INFO, h: string) => Promise<{ id: string }>;
-        }).createPackagingJob(makePolicy(config), UPDATE_INFO, 'history-desc');
+          createPackagingJob: (
+            p: AppUpdatePolicy,
+            u: typeof UPDATE_INFO,
+            h: string,
+            qa?: undefined,
+            admit?: boolean,
+            migration?: undefined,
+            allow?: undefined,
+            allowSource?: undefined,
+            catalogDescriptions?: ReadonlyMap<string, string>
+          ) => Promise<{ id: string }>;
+        }).createPackagingJob(
+          makePolicy(config), updateInfo, 'history-desc',
+          undefined, false, undefined, undefined, undefined, catalogDescriptions
+        );
         expect(insertSpy).toHaveBeenCalledTimes(1);
         const jobData = insertSpy.mock.calls[0][0] as { package_config: Record<string, unknown> };
         // Same row shape the cron and manual dispatchers read back and send to the workflow.
@@ -1420,8 +1437,26 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
         const { jobData, dispatched } = await createJob(baseConfig);
 
         expect(getAppDescriptionMock).toHaveBeenCalledWith('Test.App', expect.anything());
-        expect(jobData.package_config.description).toBe('A real catalog description.');
-        expect(dispatched.description).toBe('A real catalog description.\nSource: IntuneGet.com');
+        expect(jobData.package_config.description).toBe('A real catalog description.\nWinget: Test.App');
+        expect(dispatched.description).toBe('A real catalog description.\nWinget: Test.App\nSource: IntuneGet.com');
+      });
+
+      it('never looks up a Custom. id that has no sourceType', async () => {
+        getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+        const { jobData } = await createJob(baseConfig, { ...UPDATE_INFO, wingetId: 'Custom.Test.App' });
+        expect(getAppDescriptionMock).not.toHaveBeenCalled();
+        expect(jobData.package_config.description).toBeUndefined();
+      });
+
+      it('uses a prefetched map without starting its own lookup, and falls back to the generic text on a miss', async () => {
+        getAppDescriptionMock.mockResolvedValue('Fetched on its own.');
+        const prefetched = await createJob(baseConfig, UPDATE_INFO, new Map([['Test.App', 'Prefetched text.\nWinget: Test.App']]));
+        expect(prefetched.jobData.package_config.description).toBe('Prefetched text.\nWinget: Test.App');
+
+        const missed = await createJob(baseConfig, UPDATE_INFO, new Map());
+        expect(missed.jobData.package_config.description).toBeUndefined();
+        expect(missed.dispatched.description).toBe(GENERIC);
+        expect(getAppDescriptionMock).not.toHaveBeenCalled();
       });
 
       it('keeps an explicit policy description unchanged and skips the lookup', async () => {

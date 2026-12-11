@@ -17,6 +17,7 @@ import {
 } from '@/lib/auto-update/trigger';
 import { AppUpdatePolicy, autoUpdateScopeReason, shouldSkipUpdate } from '@/types/update-policies';
 import { getCatalogSource } from '@/lib/catalog';
+import { needsCatalogDescription, resolveCatalogDescriptions } from '@/lib/catalog-description';
 import { logValue } from '@/lib/server-log';
 import { filterPoliciesByCurrentAccess } from '@/lib/msp/revocation';
 
@@ -178,6 +179,31 @@ async function processAutoUpdates(
     policyMap.set(key, policy);
   });
 
+  // Missing descriptions are filled from the catalog (#2163). Resolve every
+  // distinct eligible id once, in parallel under one shared deadline, instead of
+  // letting each job wait out its own: a stalled catalog then costs the pass one
+  // deadline in total, not one per job. Ids that have not answered keep the
+  // generic text.
+  const catalogDescriptions = await resolveCatalogDescriptions(
+    updates.flatMap((update) => {
+      const policy = policyMap.get(`${update.user_id}:${update.tenant_id}:${update.winget_id}`);
+      if (
+        !policy ||
+        shouldSkipUpdate(policy, update.latest_version) ||
+        autoUpdateScopeReason(policy.auto_update_scope, update.current_version, update.latest_version)
+      ) {
+        return [];
+      }
+      const config = policy.deployment_config;
+      return needsCatalogDescription(config?.description, {
+        sourceType: config?.sourceType,
+        wingetId: update.winget_id,
+      })
+        ? [update.winget_id]
+        : [];
+    })
+  );
+
   // Process each update that has an auto-update policy
   for (const update of updates) {
     const policyKey = `${update.user_id}:${update.tenant_id}:${update.winget_id}`;
@@ -239,7 +265,7 @@ async function processAutoUpdates(
       const triggerResult = await autoUpdateTrigger.triggerAutoUpdate(
         policy,
         installerInfo,
-        { admitViaQaResume: true }
+        { admitViaQaResume: true, catalogDescriptions }
       );
 
       if (triggerResult.success) {

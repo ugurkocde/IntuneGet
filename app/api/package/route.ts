@@ -29,7 +29,7 @@ import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { checkStoredConsent } from '@/lib/msp/consent-cache';
 import { extractSilentSwitches, isExplicitInstallCommandOverride } from '@/lib/msp/silent-switches';
 import { buildIntuneAppDescription } from '@/lib/intune-description';
-import { needsCatalogDescription, resolveCatalogDescriptions } from '@/lib/catalog-description';
+import { isCustomPackage, needsCatalogDescription, resolveCatalogDescriptions } from '@/lib/catalog-description';
 import { INTUNE_DISPLAY_NAME_RULE_MESSAGE, normalizeIntuneDisplayName } from '@/lib/intune-display-name';
 import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
 import { acquireGraphToken } from '@/lib/graph-token';
@@ -420,7 +420,7 @@ export async function POST(request: NextRequest) {
     // require HTTPS. Preserve HTTP support for trusted catalog sources, whose
     // manifest and hash are verified separately before dispatch.
     for (const item of win32Items) {
-      const isCustom = item.sourceType === 'custom' || (typeof item.wingetId === 'string' && item.wingetId.startsWith('Custom.'));
+      const isCustom = isCustomPackage(item);
       if (!isValidInstallerUrl(item.installerUrl, { allowHttp: !isCustom })) {
         return NextResponse.json(
           {

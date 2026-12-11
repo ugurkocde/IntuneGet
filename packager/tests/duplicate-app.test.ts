@@ -119,6 +119,20 @@ describe('findDuplicateIntuneApp', () => {
     expect(graph.get).toHaveBeenCalledTimes(1);
   });
 
+  it('tells catalog-enriched descriptions apart by their Winget marker', async () => {
+    const description = 'A real catalog description.\nWinget: Vendor.Other\nSource: IntuneGet.com';
+    const different = graphMock({ value: [{ id: 'other-app', displayName: 'draw.io', description }] });
+
+    await expect(findDuplicateIntuneApp(different.client, job)).resolves.toBeNull();
+    expect(different.get).toHaveBeenCalledTimes(1);
+
+    const same = graphMock(
+      { value: [{ id: 'same-app', displayName: 'draw.io', description: description.replace('Vendor.Other', 'JGraph.Draw') }] },
+      { id: 'same-app', publishingState: 'published', committedContentVersion: '1' },
+    );
+    await expect(findDuplicateIntuneApp(same.client, job)).resolves.toMatchObject({ existingAppId: 'same-app' });
+  });
+
   it('propagates Graph errors so duplicate protection fails closed', async () => {
     const get = vi.fn().mockRejectedValue(new Error('Graph unavailable'));
 

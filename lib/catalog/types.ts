@@ -19,9 +19,6 @@ import type { CuratedAppMatch } from '@/lib/app-mappings';
 import type { InstallationSnapshot } from '@/lib/winget-api';
 import type { QaCandidateStatusRow, QaResultRow, QaStatusRow } from '@/types/qa';
 
-/**
- * Raw row returned by the search_curated_apps / get_popular_curated_apps RPCs.
- */
 /** Optional behaviour for CatalogSource.getAppDescription; omitted for existing callers. */
 export interface CatalogDescriptionOptions {
   /** Throw (with a fixed message) when the lookup itself fails instead of returning undefined. */
@@ -30,6 +27,9 @@ export interface CatalogDescriptionOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * Raw row returned by the search_curated_apps / get_popular_curated_apps RPCs.
+ */
 export interface CuratedAppRpcRow {
   id: number;
   winget_id: string;

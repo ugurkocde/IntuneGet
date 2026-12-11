@@ -246,6 +246,11 @@ export class AutoUpdateTrigger {
       admitViaQaResume?: boolean;
       assignmentMigrationOverride?: DeploymentConfig['assignmentMigration'];
       allowAvailableUninstallOverride?: boolean;
+      /**
+       * Catalog descriptions already resolved for this pass (the cron run does
+       * one lookup under one deadline). Without it the job looks its own up.
+       */
+      catalogDescriptions?: ReadonlyMap<string, string>;
     }
   ): Promise<TriggerResult> {
     let historyId: string | undefined;
@@ -510,7 +515,8 @@ export class AutoUpdateTrigger {
         options?.admitViaQaResume === true,
         options?.assignmentMigrationOverride,
         hostedAllowAvailableUninstallSupported ? allowAvailableUninstallResolution.value : undefined,
-        hostedAllowAvailableUninstallSupported ? allowAvailableUninstallResolution.source : undefined
+        hostedAllowAvailableUninstallSupported ? allowAvailableUninstallResolution.source : undefined,
+        options?.catalogDescriptions
       );
 
       // Update history with job reference
@@ -1025,7 +1031,8 @@ export class AutoUpdateTrigger {
     admitViaQaResume = false,
     assignmentMigrationOverride?: DeploymentConfig['assignmentMigration'],
     resolvedAllowAvailableUninstall?: boolean,
-    resolvedAllowAvailableUninstallSource?: AllowAvailableUninstallSource
+    resolvedAllowAvailableUninstallSource?: AllowAvailableUninstallSource,
+    catalogDescriptions?: ReadonlyMap<string, string>
   ): Promise<{ id: string }> {
     const config = policy.deployment_config as DeploymentConfig;
     const assignments = normalizeAssignments(config);
@@ -1108,7 +1115,7 @@ export class AutoUpdateTrigger {
         // Stored here so every dispatch path and retry sends the same text.
         description: await resolveDescription(updateInfo.wingetId, config.description, {
           sourceType: updateInfo.sourceType || config.sourceType,
-        }),
+        }, catalogDescriptions),
         notes: config.notes,
         autoUpdateHistoryId: historyId,
       },

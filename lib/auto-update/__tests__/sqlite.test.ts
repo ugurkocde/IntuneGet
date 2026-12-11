@@ -151,7 +151,21 @@ describe('sqlite auto-update check', () => {
       getAppDescriptionMock.mockResolvedValue('A real catalog description.');
       const stored = await queueWith(deploymentConfig);
       expect(getAppDescriptionMock).toHaveBeenCalledWith('Vendor.App', expect.anything());
-      expect(stored.description).toBe('A real catalog description.');
+      expect(stored.description).toBe('A real catalog description.\nWinget: Vendor.App');
+    });
+
+    it('never looks up a Custom. id that has no sourceType', async () => {
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      const { db, triggerSqliteAutoUpdate } = await load();
+      const original = await seedDeployment(db);
+      const policy = await db.updatePolicies.upsert({ ...original, deployment_config: deploymentConfig });
+      const result = await triggerSqliteAutoUpdate(db, policy, {
+        ...installerResolution().info,
+        wingetId: 'Custom.Vendor.App',
+        currentIntuneAppId: 'app-1',
+      });
+      expect(result.success).toBe(true);
+      expect(getAppDescriptionMock).not.toHaveBeenCalled();
     });
 
     it('keeps an explicit policy description and skips the lookup', async () => {

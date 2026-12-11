@@ -954,9 +954,29 @@ describe('POST /api/package (workflow dispatch)', () => {
       expect(response.status).toBe(200);
       expect(getAppDescriptionMock).toHaveBeenCalledWith('Test.App', expect.anything());
       expect(triggerPackagingWorkflowMock.mock.calls[0][0].description)
-        .toBe('A real catalog description.\nSource: IntuneGet.com');
+        .toBe('A real catalog description.\nWinget: Test.App\nSource: IntuneGet.com');
       // Stored so held jobs and retries re-dispatch the identical text.
-      expect(createMock.mock.calls[0][0].package_config.description).toBe('A real catalog description.');
+      expect(createMock.mock.calls[0][0].package_config.description).toBe('A real catalog description.\nWinget: Test.App');
+    });
+
+    it('keeps the Winget marker the duplicate checks read in what it sends, even when the catalog text mentions one', async () => {
+      getAppDescriptionMock.mockResolvedValue('Installs via Winget: Other.App quietly.');
+      const response = await postSingleItem();
+      expect(response.status).toBe(200);
+      const sent = triggerPackagingWorkflowMock.mock.calls[0][0].description as string;
+      expect(sent.match(/Winget:\s*(\S+)/)?.[1]).toBe('Test.App');
+      expect(sent.endsWith('\nSource: IntuneGet.com')).toBe(true);
+    });
+
+    it.each([
+      ['a Custom. id with no sourceType', { wingetId: 'Custom.MyTool' }],
+      ['an explicit custom sourceType', { sourceType: 'custom' }],
+    ])('never sends %s to the catalog', async (_label, overrides) => {
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      const response = await postSingleItem(overrides);
+      expect(response.status).toBe(200);
+      expect(getAppDescriptionMock).not.toHaveBeenCalled();
+      expect(createMock.mock.calls[0][0].package_config.description).toBeUndefined();
     });
 
     it('sends an explicit description unchanged and skips the lookup', async () => {
@@ -1043,17 +1063,17 @@ describe('POST /api/package (workflow dispatch)', () => {
         triggerPackagingWorkflowMock.mock.calls.map(([input]) => [input.wingetId, input.description])
       );
       expect(sent).toEqual({
-        'First.App': 'Description of First.App\nSource: IntuneGet.com',
+        'First.App': 'Description of First.App\nWinget: First.App\nSource: IntuneGet.com',
         'Stalled.App': 'Deployed via IntuneGet from Winget: Stalled.App\nSource: IntuneGet.com',
-        'Third.App': 'Description of Third.App\nSource: IntuneGet.com',
+        'Third.App': 'Description of Third.App\nWinget: Third.App\nSource: IntuneGet.com',
       });
       const stored = Object.fromEntries(
         createMock.mock.calls.map(([job]) => [job.winget_id, job.package_config.description])
       );
       expect(stored).toEqual({
-        'First.App': 'Description of First.App',
+        'First.App': 'Description of First.App\nWinget: First.App',
         'Stalled.App': undefined,
-        'Third.App': 'Description of Third.App',
+        'Third.App': 'Description of Third.App\nWinget: Third.App',
       });
     }, 15_000);
 
@@ -1069,13 +1089,13 @@ describe('POST /api/package (workflow dispatch)', () => {
       });
       await postSingleItem();
       const held = { ...createMock.mock.calls[0][0], ...updateMock.mock.calls[0][1] };
-      expect(held.package_config.description).toBe('Text at admission.');
+      expect(held.package_config.description).toBe('Text at admission.\nWinget: Test.App');
 
       // The catalog changes after admission; the retry must not look it up again.
       getAppDescriptionMock.mockResolvedValue('Text after the catalog changed.');
       const rebuilt = buildStoredJobWorkflowInputs(held, held.package_config, sent!);
       expect(getAppDescriptionMock).toHaveBeenCalledTimes(1);
-      expect(rebuilt.description).toBe('Text at admission.\nSource: IntuneGet.com');
+      expect(rebuilt.description).toBe('Text at admission.\nWinget: Test.App\nSource: IntuneGet.com');
       // The dispatch identity is a hash of the workflow payload built from these
       // inputs, so every field the first dispatch sent (including the description)
       // must come back unchanged. qaOverride is normalised to false on rebuild and
