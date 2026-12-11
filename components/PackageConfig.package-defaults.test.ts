@@ -21,6 +21,8 @@ vi.mock('@/hooks/use-packages', () => ({
 }));
 const settingsState = vi.hoisted(() => ({ packageDefaults: null as unknown, packageDefaultsStatus: 'loaded', accountScope: 0, save: vi.fn(async () => undefined) }));
 vi.mock('@/components/providers/UserSettingsProvider', () => ({ useUserSettings: () => ({ settings: { carryOverAssignments: false }, packageDefaults: settingsState.packageDefaults, packageDefaultsStatus: settingsState.packageDefaultsStatus, packageDefaultsAccountScope: settingsState.accountScope, savePackageDefaults: settingsState.save }) }));
+const mspState = vi.hoisted(() => ({ selectedTenant: null as null | { display_name?: string | null; tenant_name?: string | null } }));
+vi.mock('@/contexts/MspContext', () => ({ useMspOptional: () => (mspState.selectedTenant ? { selectedTenant: mspState.selectedTenant } : null) }));
 vi.mock('@/hooks/use-update-app-settings', () => ({ useUpdateAppSettings: () => ({ isUpdating: false }) }));
 vi.mock('@/components/AppIcon', () => ({ AppIcon: () => null }));
 vi.mock('@/components/AssignmentConfig', () => ({ AssignmentConfig: () => null }));
@@ -54,6 +56,7 @@ beforeEach(() => {
   settingsState.packageDefaultsStatus = 'loaded';
   settingsState.packageDefaults = null;
   settingsState.save.mockClear();
+  mspState.selectedTenant = null;
   useCartStore.setState({ items: [] });
   const container = document.createElement('div');
   document.body.append(container);
@@ -228,4 +231,44 @@ it('saves an explicitly cleared company without resurrecting the personal defaul
   });
   await act(async () => button('Save as my defaults').click());
   expect(settingsState.save).toHaveBeenCalledWith(expect.objectContaining({ brandingCompanyName: '' }));
+});
+
+describe('use tenant name button', () => {
+  const openBranding = async () => {
+    await act(async () => button('Advanced').click());
+    await act(async () => button('Branding').click());
+  };
+  const companyInput = () => document.querySelector('input[placeholder="PSAppDeployToolkit (default)"]') as HTMLInputElement;
+  const tenantButton = () => [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Use tenant name');
+
+  it('hides the button when no tenant name is known', async () => {
+    await render();
+    await openBranding();
+    expect(tenantButton()).toBeUndefined();
+  });
+
+  it('copies the selected tenant display name into the field only on click, without saving', async () => {
+    mspState.selectedTenant = { display_name: 'Contoso Ltd', tenant_name: 'contoso.onmicrosoft.com' };
+    await render();
+    await openBranding();
+    expect(companyInput().value).toBe('');
+    expect(tenantButton()).toBeDefined();
+    await act(async () => tenantButton()!.click());
+    expect(companyInput().value).toBe('Contoso Ltd');
+    expect(settingsState.save).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the tenant name and keeps the field editable', async () => {
+    mspState.selectedTenant = { display_name: null, tenant_name: 'Fabrikam' };
+    await render();
+    await openBranding();
+    await act(async () => tenantButton()!.click());
+    expect(companyInput().value).toBe('Fabrikam');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(companyInput(), 'Fabrikam Inc');
+      companyInput().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(companyInput().value).toBe('Fabrikam Inc');
+    expect(settingsState.save).not.toHaveBeenCalled();
+  });
 });

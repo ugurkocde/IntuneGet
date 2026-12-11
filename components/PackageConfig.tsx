@@ -68,6 +68,7 @@ import { DEFAULT_PSADT_CONFIG, getDefaultProcessesToClose, sanitizeProcessesToCl
 import { useCartStore, createStoreCartItem } from '@/stores/cart-store';
 import { useUserSettings } from '@/components/providers/UserSettingsProvider';
 import { useUpdateAppSettings } from '@/hooks/use-update-app-settings';
+import { useMspOptional } from '@/contexts/MspContext';
 import { useFocusTrap } from '@/hooks/use-focus-trap';
 import type { ReactNode } from 'react';
 import { generateDetectionRules, generateInstallCommand, generateUninstallCommand } from '@/lib/detection-rules';
@@ -223,6 +224,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   // Saved defaults (#2085) only seed brand new Win32 packages. Deployed
   // configs, replaced cart items and Store apps keep their own settings.
   const { packageDefaults: savedPackageDefaults, packageDefaultsStatus, savePackageDefaults } = useUserSettings();
+  const mspSelectedTenant = useMspOptional()?.selectedTenant;
+  const selectedTenantName = (mspSelectedTenant?.display_name || mspSelectedTenant?.tenant_name || '').trim();
   const canSeedDefaults = !isDeployed && !deployedConfig && !replaceCartItemId && !isStoreApp;
   const seedDefaults = canSeedDefaults ? savedPackageDefaults ?? null : null;
   const defaultsPending = canSeedDefaults && packageDefaultsStatus === 'loading';
@@ -2120,14 +2123,26 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                     <label className="block text-sm font-medium text-text-secondary mb-2">
                       Company name
                     </label>
-                    <input
-                      type="text"
-                      maxLength={128}
-                      value={config.brandingCompanyName || ''}
-                      onChange={(e) => updateConfig({ brandingCompanyName: e.target.value })}
-                      placeholder="PSAppDeployToolkit (default)"
-                      className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
-                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        maxLength={128}
+                        value={config.brandingCompanyName || ''}
+                        onChange={(e) => updateConfig({ brandingCompanyName: e.target.value })}
+                        placeholder="PSAppDeployToolkit (default)"
+                        className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
+                      />
+                      {selectedTenantName && (
+                        <button
+                          type="button"
+                          onClick={() => updateConfig({ brandingCompanyName: selectedTenantName.slice(0, 128) })}
+                          title={`Copy "${selectedTenantName}" into the company name`}
+                          className="shrink-0 px-3 py-2 rounded-lg border border-overlay/15 text-sm text-text-secondary hover:text-text-primary hover:border-overlay/25 transition-colors"
+                        >
+                          Use tenant name
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div>
