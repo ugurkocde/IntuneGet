@@ -23,7 +23,10 @@ import { getAppConfig } from '@/lib/config';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { getFeatureFlags } from '@/lib/features';
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
-import { parseX64OnlyFromRecord, validateX64Only, X64_ONLY_SAME_APP_REVERT_MESSAGE } from '@/lib/x64-only';
+import {
+  hasStoredX64OnlyOptIn, isX64Architecture, validateX64Only,
+  X64_ONLY_ARCHITECTURE_MISMATCH_MESSAGE, X64_ONLY_SAME_APP_REVERT_MESSAGE,
+} from '@/lib/x64-only';
 import { isValidInstallerUrl, isValidSha256 } from '@/lib/custom-app';
 import { verifyTenantConsent } from '@/lib/msp/consent-verification';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
@@ -371,8 +374,13 @@ export async function POST(request: NextRequest) {
         // The workflow only ever adds the x64-only restriction to an existing
         // app (#2164); it cannot lift it. Keep the stored record equal to the
         // restriction Intune keeps: carry the previous opt-in forward when the
-        // request is silent, and refuse an explicit opt-out it cannot apply.
-        if (parseX64OnlyFromRecord(deployed.package_config, item.architecture)) {
+        // request is silent, and refuse an explicit opt-out or a non-x64 installer
+        // it cannot apply.
+        if (hasStoredX64OnlyOptIn(deployed.package_config)) {
+          if (!isX64Architecture(item.architecture)) {
+            return NextResponse.json({ error: X64_ONLY_ARCHITECTURE_MISMATCH_MESSAGE,
+              code: 'X64_ONLY_ARCHITECTURE_MISMATCH' }, { status: 400 });
+          }
           if (item.x64Only === false) {
             return NextResponse.json({ error: X64_ONLY_SAME_APP_REVERT_MESSAGE,
               code: 'X64_ONLY_CANNOT_BE_REVERTED' }, { status: 400 });
@@ -383,6 +391,10 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Could not verify the update target',
           code: 'SAME_APP_TARGET_UNAVAILABLE', retryable: true }, { status: 503 });
       }
+    }
+    // Persist the opt-in only when it is on, so apps that never opted in carry no key.
+    for (const item of win32Items) {
+      if (item.x64Only !== true) delete item.x64Only;
     }
     if (win32Items.some(item => item.updateMode === 'sameApp') && getFeatureFlags().localPackager) {
       return NextResponse.json({ error: 'Content replacement requires GitHub Actions packaging' }, { status: 400 });

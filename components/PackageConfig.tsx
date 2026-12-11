@@ -298,6 +298,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const deployedX64Only = Boolean(deployedConfig && isWin32CartItem(deployedConfig) && deployedConfig.x64Only === true);
   const [x64Only, setX64Only] = useState<boolean>(deployedX64Only);
   const showX64OnlyToggle = !isStoreApp && isX64Architecture(selectedArch);
+  // A same-app update keeps the restriction Intune keeps, so it stays on and cannot be removed here.
+  const x64OnlyLocked = sameApp && deployedX64Only;
   const [categories, setCategories] = useState<IntuneAppCategorySelection[]>(
     deployedConfig?.categories || []
   );
@@ -390,14 +392,14 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     // so a change to it requires a redeploy rather than a Graph settings patch.
     const deployedDescription = stripSourceMarker(deployedConfig.description ?? pkg.description ?? '');
     const hasDescriptionChange = description.trim() !== deployedDescription.trim();
-    const hasX64OnlyChange = showX64OnlyToggle && x64Only !== deployedX64Only;
+    const hasX64OnlyChange = showX64OnlyToggle && !x64OnlyLocked && x64Only !== deployedX64Only;
     const hasRedeployChanges =
       hasVersionChange || hasArchChange || hasScopeChange || hasLocaleChange || hasPsadtChange || hasDescriptionChange || hasX64OnlyChange;
 
     return { hasGraphChanges, hasRedeployChanges };
   }, [isDeployed, isStoreApp, deployedConfig, assignments, categories, espProfiles, allowAvailableUninstall, deployedAllowAvailableUninstall,
       selectedVersion, selectedArch, selectedScope, selectedLocale, config, description, pkg.description, relationships, baselineRelationships,
-      showX64OnlyToggle, x64Only, deployedX64Only]);
+      showX64OnlyToggle, x64OnlyLocked, x64Only, deployedX64Only]);
 
   // Installers always arrive for the package's default (latest) version. When the
   // user selects a different version we must re-fetch so the installer URL/SHA
@@ -678,7 +680,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
             assignmentMigration: updatePolicy === 'auto_update' ? { carryOverAssignments, removeAssignmentsFromPreviousApp: false } : undefined,
             ...(isDeployed ? { forceCreate: true } : {}),
           } : { updateMode: 'sameApp' as const, targetIntuneAppId: contentTarget!, forceCreate: undefined, assignments: undefined, categories: undefined, espProfiles: undefined, relationships: undefined, allowAvailableUninstall: undefined, assignmentMigration: undefined }),
-          x64Only: showX64OnlyToggle && x64Only ? true : undefined,
+          x64Only: showX64OnlyToggle && (x64OnlyLocked || x64Only) ? true : undefined,
           localeCode: selectedLocale || undefined,
           iconPath: pkg.iconPath,
         });
@@ -1002,9 +1004,12 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                   <div className="mt-3">
                     <ToggleOption
                       label="Only install on x64 devices"
-                      description="Do not offer this app to ARM64 devices that run x64 apps through emulation. Intune cannot switch this back in place for an existing app, so undoing it later needs a new app."
-                      checked={x64Only}
+                      description={x64OnlyLocked
+                        ? 'This app is already limited to x64 devices. Removing that needs a new app.'
+                        : 'Do not offer this app to ARM64 devices that run x64 apps through emulation. Intune cannot switch this back in place for an existing app, so undoing it later needs a new app.'}
+                      checked={x64OnlyLocked || x64Only}
                       onChange={setX64Only}
+                      disabled={x64OnlyLocked}
                     />
                   </div>
                 )}
@@ -2565,9 +2570,10 @@ interface ToggleOptionProps {
   description: string;
   checked: boolean;
   onChange: (checked: boolean) => void;
+  disabled?: boolean;
 }
 
-function ToggleOption({ label, description, checked, onChange }: ToggleOptionProps) {
+function ToggleOption({ label, description, checked, onChange, disabled }: ToggleOptionProps) {
   const toggleId = useId();
 
   return (
@@ -2579,9 +2585,11 @@ function ToggleOption({ label, description, checked, onChange }: ToggleOptionPro
           aria-checked={checked}
           aria-labelledby={label ? `${toggleId}-label` : undefined}
           aria-describedby={description ? `${toggleId}-desc` : undefined}
-          onClick={() => onChange(!checked)}
+          disabled={disabled}
+          onClick={() => { if (!disabled) onChange(!checked); }}
           className={cn(
-            'w-10 h-6 rounded-full transition-colors relative cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-cyan focus-visible:ring-offset-2 focus-visible:ring-offset-bg-surface',
+            disabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer',
+            'w-10 h-6 rounded-full transition-colors relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-cyan focus-visible:ring-offset-2 focus-visible:ring-offset-bg-surface',
             checked ? 'bg-accent-cyan' : 'bg-overlay/15'
           )}
         >
@@ -2593,7 +2601,7 @@ function ToggleOption({ label, description, checked, onChange }: ToggleOptionPro
           />
         </button>
       </div>
-      <div className="cursor-pointer" onClick={() => onChange(!checked)}>
+      <div className={disabled ? undefined : 'cursor-pointer'} onClick={() => { if (!disabled) onChange(!checked); }}>
         {label && <span id={`${toggleId}-label`} className="text-text-primary text-sm font-medium">{label}</span>}
         {description && <p id={`${toggleId}-desc`} className="text-text-muted text-xs">{description}</p>}
       </div>

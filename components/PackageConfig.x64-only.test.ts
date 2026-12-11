@@ -98,6 +98,32 @@ describe('PackageConfig x64 devices only (#2164)', () => {
     expect(x64Switch()!.getAttribute('aria-checked')).toBe('true');
   });
 
+  describe('same-app content update', () => {
+    const target = '11111111-1111-4111-8111-111111111111';
+    const sameApp = (x64Only?: boolean) => ({
+      isDeployed: true, intuneAppId: target, replaceCartItemId: 'cart-1',
+      deployedConfig: { ...deployedWin32, updateMode: 'sameApp', targetIntuneAppId: target, ...(x64Only ? { x64Only } : {}) },
+    });
+
+    it('shows the option on and disabled with a note when the target app already has it', async () => {
+      await render(sameApp(true));
+      const sw = x64Switch()!;
+      expect(sw.getAttribute('aria-checked')).toBe('true');
+      expect(sw.disabled).toBe(true);
+      await act(async () => sw.click());
+      expect(sw.getAttribute('aria-checked')).toBe('true');
+      const note = document.getElementById(sw.getAttribute('aria-describedby')!)!.textContent!;
+      expect(note).toContain('needs a new app');
+      expect(note).not.toMatch(new RegExp(`[${String.fromCharCode(0x2013)}${String.fromCharCode(0x2014)}]`));
+    });
+
+    it('keeps the option switchable when the target app does not have it', async () => {
+      await render(sameApp());
+      expect(x64Switch()!.disabled).toBe(false);
+      expect(x64Switch()!.getAttribute('aria-checked')).toBe('false');
+    });
+  });
+
   it.each(['x86', 'arm64'] as const)('is not offered when the only installer is %s', async (architecture) => {
     await render({ installers: [installer(architecture)] });
     expect(x64Switch()).toBeUndefined();

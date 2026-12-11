@@ -12,6 +12,9 @@ export const X64_ONLY_ARCHITECTURE_MESSAGE = 'x64Only is only supported for x64 
 export const X64_ONLY_SAME_APP_REVERT_MESSAGE =
   'This app is already limited to x64 devices. Intune cannot lift that in place, so a content update keeps it. Create a new app to remove the restriction.';
 
+export const X64_ONLY_ARCHITECTURE_MISMATCH_MESSAGE =
+  'This app is already limited to x64 devices, so a content update must use the x64 installer. Choose the x64 installer or create a new app.';
+
 /** Same comparison the workflow makes: the architecture lower-cased, then exactly "x64". */
 export function isX64Architecture(architecture: unknown): boolean {
   return typeof architecture === 'string' && architecture.toLowerCase() === 'x64';
@@ -31,6 +34,12 @@ export function validateDeploymentConfigX64Only(config: unknown): string | null 
   const record = config as Record<string, unknown>;
   const error = validateX64Only(record.x64Only, record.architecture);
   return error ? `deployment_config.${error}` : null;
+}
+
+/** True when a stored config record carries the opt-in, whatever architecture a later request uses. */
+export function hasStoredX64OnlyOptIn(record: unknown): boolean {
+  return Boolean(record) && typeof record === 'object' && !Array.isArray(record)
+    && (record as Record<string, unknown>).x64Only === true;
 }
 
 /** Reads x64Only from a stored config record. Only an explicit boolean true on an x64 app opts in. */

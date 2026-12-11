@@ -956,6 +956,7 @@ describe('POST /api/package (workflow dispatch)', () => {
       triggerPackagingWorkflowMock.mockClear();
       expect((await post(makeWin32Item({ x64Only: false }))).status).toBe(200);
       expect(triggerPackagingWorkflowMock.mock.calls[0][0].x64Only).toBeUndefined();
+      expect(createMock.mock.calls.at(-1)![0].package_config).not.toHaveProperty('x64Only');
 
       triggerPackagingWorkflowMock.mockClear();
       expect((await post(makeWin32Item())).status).toBe(200);
@@ -1015,8 +1016,21 @@ describe('POST /api/package (workflow dispatch)', () => {
       ])('adds nothing when the previous record has %s', async (_label, previous) => {
         withPrevious(previous);
         expect((await post(sameApp({ x64Only: false }))).status).toBe(200);
-        expect(createMock.mock.calls[0][0].package_config).not.toHaveProperty('x64Only', true);
+        expect(createMock.mock.calls[0][0].package_config).not.toHaveProperty('x64Only');
         expect(triggerPackagingWorkflowMock.mock.calls[0][0].x64Only).toBeUndefined();
+      });
+
+      it.each(['x86', 'arm64'])('refuses a %s replacement for an app that opted in and creates nothing', async (architecture) => {
+        for (const extra of [{}, { x64Only: false }]) {
+          withPrevious({ x64Only: true, architecture: 'x64' });
+          const response = await post(sameApp({ architecture, ...extra }));
+          expect(response.status).toBe(400);
+          expect(await response.json()).toMatchObject({
+            code: 'X64_ONLY_ARCHITECTURE_MISMATCH', error: expect.stringContaining('create a new app'),
+          });
+        }
+        expect(createMock).not.toHaveBeenCalled();
+        expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
       });
 
       it('still honours a new opt-in on an app that did not have one', async () => {

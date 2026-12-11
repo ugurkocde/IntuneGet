@@ -30,7 +30,7 @@ afterEach(async () => {
   rmSync(tempDir, { recursive: true, force: true });
 });
 
-async function seed(sameAppPackageConfig: Record<string, unknown>) {
+async function seed(sameAppPackageConfig: Record<string, unknown>, policyConfig: Record<string, unknown> = {}) {
   // getDatabase() loads the adapter with a CommonJS require, which vitest cannot
   // resolve for TypeScript; hand the route the same real sqlite adapter directly.
   const { sqliteDb: db } = await import('@/lib/db/sqlite');
@@ -41,6 +41,7 @@ async function seed(sameAppPackageConfig: Record<string, unknown>) {
       displayName: 'Contoso App', publisher: 'Contoso', architecture: 'x64', installerType: 'exe',
       installCommand: 'setup.exe /S', uninstallCommand: 'uninstall.exe /S', installScope: 'machine',
       detectionRules: [], psadtConfig: {}, assignments: [{ type: 'allUsers' }],
+      ...policyConfig,
     } as never,
     is_enabled: true,
   });
@@ -98,5 +99,65 @@ describe('same-app x64Only opt-in reaches the existing auto-update policy (#2164
     const { job, inputs } = await nextAutomaticDeployment(db);
     expect(job.package_config).not.toHaveProperty('x64Only');
     expect(inputs.x64Only).toBeUndefined();
+  });
+
+  it('does not write x64Only onto a policy whose architecture is not x64', async () => {
+    const { db, policy } = await seed({ x64Only: true }, { architecture: 'x86' });
+    expect((await deployed()).status).toBe(200);
+    expect((await db.updatePolicies.getByKey('user-1', 'tenant-1', 'Contoso.App'))!.deployment_config).toEqual(policy.deployment_config);
+  });
+
+  it('writes x64Only onto a policy that has no architecture saved', async () => {
+    const { db } = await seed({ x64Only: true }, { architecture: undefined });
+    expect((await deployed()).status).toBe(200);
+    expect((await db.updatePolicies.getByKey('user-1', 'tenant-1', 'Contoso.App'))!.deployment_config).toMatchObject({ x64Only: true });
+  });
+
+  it('re-attempts the opt-in when a deployed callback is replayed after the first attempt failed', async () => {
+    const { db } = await seed({ x64Only: true });
+    const update = vi.spyOn(db.updatePolicies, 'update').mockRejectedValueOnce(new Error('synthetic failure'));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect((await deployed()).status).toBe(200);
+      expect((await db.updatePolicies.getByKey('user-1', 'tenant-1', 'Contoso.App'))!.deployment_config).not.toHaveProperty('x64Only');
+
+      expect((await deployed()).status).toBe(200);
+      expect((await db.updatePolicies.getByKey('user-1', 'tenant-1', 'Contoso.App'))!.deployment_config).toMatchObject({ x64Only: true });
+      expect(update).toHaveBeenCalledTimes(2);
+    } finally { error.mockRestore(); update.mockRestore(); }
+  });
+
+  it('keeps the opt-in and a concurrent edit when another writer replaces the whole config just after ours', async () => {
+    const { db } = await seed({ x64Only: true });
+    const real = db.updatePolicies.update.bind(db.updatePolicies);
+    let raced = false;
+    const update = vi.spyOn(db.updatePolicies, 'update').mockImplementation(async (id, userId, data) => {
+      const written = await real(id, userId, data);
+      if (!raced) {
+        raced = true;
+        // A writer that read the policy before our write saves its own full config.
+        const { x64Only: _ours, ...stale } = data.deployment_config as Record<string, unknown>;
+        await real(id, userId, { deployment_config: { ...stale, assignments: [{ type: 'allDevices' }] } as never });
+      }
+      return written;
+    });
+    try {
+      expect((await deployed()).status).toBe(200);
+      expect((await db.updatePolicies.getByKey('user-1', 'tenant-1', 'Contoso.App'))!.deployment_config)
+        .toMatchObject({ x64Only: true, assignments: [{ type: 'allDevices' }] });
+    } finally { update.mockRestore(); }
+  });
+
+  it('logs only a fixed category when the policy update fails, never the raw error or the job id', async () => {
+    const { db } = await seed({ x64Only: true });
+    const update = vi.spyOn(db.updatePolicies, 'update').mockRejectedValue(new Error('synthetic secret db detail'));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect((await deployed()).status).toBe(200);
+      const logged = JSON.stringify(error.mock.calls.map((call) => call.map(String)));
+      expect(error).toHaveBeenCalled();
+      expect(logged).not.toContain('synthetic secret db detail');
+      expect(logged).not.toContain(jobId);
+    } finally { error.mockRestore(); update.mockRestore(); }
   });
 });
