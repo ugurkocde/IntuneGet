@@ -7,7 +7,7 @@
 
 import { isAutoUpdateScope } from '@/types/update-policies';
 import { hasInvalidAllowAvailableUninstall } from '@/lib/allow-available-uninstall';
-import { validateDeploymentConfigX64Only } from '@/lib/x64-only';
+import { sanitizePolicyDeploymentConfig } from '@/lib/x64-only';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getDatabase, isSqliteMode } from '@/lib/db';
@@ -54,6 +54,11 @@ async function patchPolicySqlite(id: string, userId: string, body: PolicyPatchBo
 
   // Validate the state that will exist after the update, not only the fields in
   // the request, so clearing pinned_version or deployment_config is rejected.
+  // A request never introduces or changes x64Only (#2164); the stored value stays.
+  if (body.deployment_config) {
+    body.deployment_config = sanitizePolicyDeploymentConfig(body.deployment_config, existing.deployment_config);
+  }
+
   const nextPolicyType = body.policy_type ?? existing.policy_type;
   const nextPinnedVersion =
     body.pinned_version !== undefined ? body.pinned_version : existing.pinned_version;
@@ -178,10 +183,6 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     if (hasInvalidAllowAvailableUninstall(body.deployment_config)) {
       return NextResponse.json({ error: 'deployment_config.allowAvailableUninstall must be a boolean' }, { status: 400 });
     }
-    const x64OnlyError = validateDeploymentConfigX64Only(body.deployment_config);
-    if (x64OnlyError) {
-      return NextResponse.json({ error: x64OnlyError }, { status: 400 });
-    }
 
     if (isSqliteMode()) {
       return patchPolicySqlite(id, user.userId, body);
@@ -241,6 +242,11 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
           { status: 400 }
         );
       }
+    }
+
+    // A request never introduces or changes x64Only (#2164); the stored value stays.
+    if (body.deployment_config) {
+      body.deployment_config = sanitizePolicyDeploymentConfig(body.deployment_config, existingPolicy.deployment_config);
     }
 
     const nextPolicyType = body.policy_type ?? existingPolicy.policy_type;

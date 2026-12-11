@@ -28,12 +28,24 @@ export function validateX64Only(value: unknown, architecture: unknown, isWin32 =
   return null;
 }
 
-/** Validates x64Only inside an update policy deployment_config; null when it is absent or acceptable. */
-export function validateDeploymentConfigX64Only(config: unknown): string | null {
-  if (!config || typeof config !== 'object' || Array.isArray(config)) return null;
-  const record = config as Record<string, unknown>;
-  const error = validateX64Only(record.x64Only, record.architecture);
-  return error ? `deployment_config.${error}` : null;
+/**
+ * Update policy routes never take x64Only from a request: automatic updates do
+ * not carry the restriction yet. Returns the incoming config without x64Only,
+ * then restores the stored value when the policy already has one, so an
+ * existing policy keeps forwarding what it had.
+ */
+export function sanitizePolicyDeploymentConfig<T extends object>(
+  incoming: T | null | undefined,
+  stored?: unknown,
+): T | null | undefined {
+  if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return incoming;
+  const { x64Only: _ignored, ...rest } = incoming as T & { x64Only?: unknown };
+  void _ignored;
+  if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+    const storedValue = (stored as Record<string, unknown>).x64Only;
+    if (storedValue !== undefined) return { ...rest, x64Only: storedValue } as unknown as T;
+  }
+  return rest as unknown as T;
 }
 
 /** True when a stored config record carries the opt-in, whatever architecture a later request uses. */

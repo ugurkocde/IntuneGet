@@ -117,6 +117,8 @@ interface PackageConfigProps {
   intuneAppId?: string | null;
   storeManifest?: StoreManifestResponse;
   configurationRefreshNotice?: ReactNode;
+  /** Queued cart item opt-in that is not deployed yet. Starts the switch on without locking it. */
+  pendingX64Only?: boolean;
 }
 
 type ConfigSection =
@@ -140,7 +142,7 @@ export function PackageConfig(props: PackageConfigProps) {
   return <AccountPackageConfig key={packageDefaultsAccountScope ?? 0} {...props} />;
 }
 
-function AccountPackageConfig({ package: pkg, installers, versions = [], onClose, replaceCartItemId, onAddedToCart, isDeployed = false, deployedConfig, intuneAppId, storeManifest, configurationRefreshNotice }: PackageConfigProps) {
+function AccountPackageConfig({ package: pkg, installers, versions = [], onClose, replaceCartItemId, onAddedToCart, isDeployed = false, deployedConfig, intuneAppId, storeManifest, configurationRefreshNotice, pendingX64Only }: PackageConfigProps) {
   const isStoreApp = pkg.appSource === 'store';
   const canReplaceContent = Boolean(isDeployed && intuneAppId && !isStoreApp && deployedConfig && isWin32CartItem(deployedConfig) && deployedConfig.sourceType !== 'custom');
   const [updateMode, setUpdateMode] = useState<'create' | 'sameApp'>('create');
@@ -296,7 +298,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   // x64 devices only (#2164): offered for x64 Win32 apps, default off. Intune cannot
   // switch it back in place, so a change is a redeploy change, never a Graph patch.
   const deployedX64Only = Boolean(deployedConfig && isWin32CartItem(deployedConfig) && deployedConfig.x64Only === true);
-  const [x64Only, setX64Only] = useState<boolean>(deployedX64Only);
+  const [x64Only, setX64Only] = useState<boolean>(pendingX64Only ?? deployedX64Only);
   const showX64OnlyToggle = !isStoreApp && isX64Architecture(selectedArch);
   // A same-app update keeps the restriction Intune keeps, so it stays on and cannot be removed here.
   const x64OnlyLocked = sameApp && deployedX64Only;

@@ -4,7 +4,7 @@ import {
   X64_ONLY_BOOLEAN_MESSAGE,
   isX64Architecture,
   parseX64OnlyFromRecord,
-  validateDeploymentConfigX64Only,
+  sanitizePolicyDeploymentConfig,
   validateX64Only,
 } from './x64-only';
 
@@ -25,11 +25,13 @@ describe('x64Only helpers (#2164)', () => {
     expect(validateX64Only(true, 'x64', false)).toBe(X64_ONLY_ARCHITECTURE_MESSAGE);
   });
 
-  it('validates an update policy deployment_config', () => {
-    expect(validateDeploymentConfigX64Only(undefined)).toBeNull();
-    expect(validateDeploymentConfigX64Only({ architecture: 'x64', x64Only: true })).toBeNull();
-    expect(validateDeploymentConfigX64Only({ architecture: 'x64', x64Only: 1 })).toBe(`deployment_config.${X64_ONLY_BOOLEAN_MESSAGE}`);
-    expect(validateDeploymentConfigX64Only({ architecture: 'arm64', x64Only: true })).toBe(`deployment_config.${X64_ONLY_ARCHITECTURE_MESSAGE}`);
+  it('drops a requested x64Only from a policy deployment_config and keeps the stored one', () => {
+    expect(sanitizePolicyDeploymentConfig(undefined)).toBeUndefined();
+    expect(sanitizePolicyDeploymentConfig(null, { x64Only: true })).toBeNull();
+    expect(sanitizePolicyDeploymentConfig({ architecture: 'x64', x64Only: true })).toEqual({ architecture: 'x64' });
+    expect(sanitizePolicyDeploymentConfig({ architecture: 'x64', x64Only: true }, { architecture: 'x64' })).toEqual({ architecture: 'x64' });
+    expect(sanitizePolicyDeploymentConfig({ architecture: 'x64' }, { x64Only: true })).toEqual({ architecture: 'x64', x64Only: true });
+    expect(sanitizePolicyDeploymentConfig({ architecture: 'x64', x64Only: false }, { x64Only: true })).toEqual({ architecture: 'x64', x64Only: true });
   });
 
   it('opts in only for an explicit true on an x64 record', () => {

@@ -770,7 +770,14 @@ export function UploadCart() {
               }}
               installers={recovery.manifest.installers}
               versions={recovery.manifest.versions}
-              deployedConfig={{ ...recovery.item, version: recovery.manifest.manifest.version }}
+              deployedConfig={{
+                ...recovery.item,
+                version: recovery.manifest.manifest.version,
+                // A queued item's x64Only is a pending choice, not what the target app has.
+                // Only the item's own target lock marks an existing restriction (#2164).
+                x64Only: recovery.item.x64OnlyTargetLocked === true ? true : undefined,
+              }}
+              pendingX64Only={recovery.item.x64Only === true}
               replaceCartItemId={recovery.item.id}
               onAddedToCart={() => setError(null)}
               onClose={() => setRecovery(null)}
