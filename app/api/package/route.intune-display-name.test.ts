@@ -147,10 +147,10 @@ describe('POST /api/package custom Intune app name (#2162)', () => {
     expect(graphFetch).not.toHaveBeenCalled();
   });
 
-  it('rejects a custom name for Win32 packages, whose display name is also the packaging identity', async () => {
-    const response = await post([win32Item({ intuneDisplayName: 'Update Only - Mozilla Firefox' })]);
+  it('rejects an invalid Win32 name before creating the job', async () => {
+    const response = await post([win32Item({ intuneDisplayName: 'Update\u200B Only' })]);
     expect(response.status).toBe(400);
-    expect((await response.json()).error).toBe('Custom Intune app names are currently available for Microsoft Store apps only');
+    expect((await response.json()).error).toBe('Invalid custom Intune app name');
     expect(mocks.getDatabase).not.toHaveBeenCalled();
     expect(graphFetch).not.toHaveBeenCalled();
   });

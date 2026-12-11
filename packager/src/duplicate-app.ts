@@ -58,8 +58,9 @@ function graphPathFromNextLink(nextLink: string): string {
 export async function findDuplicateIntuneApp(
   graphClient: GraphReader,
   job: DuplicateLookupJob,
+  intuneDisplayName = job.display_name,
 ): Promise<DuplicateAppInfo | null> {
-  const displayNameLower = job.display_name.toLowerCase();
+  const displayNameLower = intuneDisplayName.toLowerCase();
   let nextPath: string | null =
     `/deviceAppManagement/mobileApps?$filter=isof('microsoft.graph.win32LobApp')` +
     `&$select=id,displayName,description`;

@@ -28,6 +28,7 @@ export interface DeploymentConfig {
   curatedSettingsMode?: 'tested-defaults' | 'custom';
   // App information
   displayName: string;
+  intuneDisplayName?: string;
   publisher: string;
   architecture: string;
   installerType: string;

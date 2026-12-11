@@ -276,6 +276,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
         install_scope: resolvedScope,
         detection_rules: (config.detectionRules ?? []) as unknown as Json,
         package_config: {
+          ...(config.intuneDisplayName ? { intuneDisplayName: config.intuneDisplayName } : {}),
           sourceType: updateInfo.sourceType || config.sourceType,
           curatedReleaseId: updateInfo.curatedReleaseId,
           curatedLicenceAcceptance: curatedLicenceAcceptance ?? undefined,
@@ -447,7 +448,9 @@ export async function runSqliteUpdateCheck(
     if (policy.last_auto_update_version === latestVersion) continue;
     if (shouldSkipUpdate(policy, latestVersion)) continue;
 
-    const deployment = await db.uploadHistory.getLatest(policy.user_id, policy.tenant_id, policy.winget_id);
+    const deployment = await db.uploadHistory.getLatest(policy.user_id, policy.tenant_id, policy.winget_id, {
+      intuneDisplayName: policy.deployment_config?.intuneDisplayName ?? null,
+    });
     if (!deployment) continue;
     if (autoUpdateScopeReason(policy.auto_update_scope, deployment.version, latestVersion)) {
       skipped += 1;
