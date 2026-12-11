@@ -376,7 +376,9 @@ export async function POST(request: NextRequest) {
         // restriction Intune keeps: carry the previous opt-in forward when the
         // request is silent, and refuse an explicit opt-out or a non-x64 installer
         // it cannot apply.
-        if (hasStoredX64OnlyOptIn(deployed.package_config)) {
+        // Dismissal archives the opt-in job, so a record that survives only as an
+        // archived row still counts.
+        if (hasStoredX64OnlyOptIn(deployed.package_config) || await db.jobs.hasX64OnlyDeployment(tenantId, target)) {
           if (!isX64Architecture(item.architecture)) {
             return NextResponse.json({ error: X64_ONLY_ARCHITECTURE_MISMATCH_MESSAGE,
               code: 'X64_ONLY_ARCHITECTURE_MISMATCH' }, { status: 400 });

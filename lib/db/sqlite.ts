@@ -272,6 +272,14 @@ export const sqliteDb: DatabaseAdapter = {
       return row ? parseJobRow(row) : null;
     },
 
+    async hasX64OnlyDeployment(tenantId, intuneAppId) {
+      return Boolean(getDb().prepare(`
+        SELECT 1 FROM packaging_jobs
+        WHERE tenant_id = ? AND intune_app_id = ? AND status = 'deployed'
+          AND json_extract(package_config, '$.x64Only') = 1 LIMIT 1
+      `).get(tenantId, intuneAppId));
+    },
+
     async getByUserId(userId: string, limit: number = 50): Promise<PackagingJob[]> {
       const database = getDb();
       // Return the most recent jobs for the user with no age cutoff, so the

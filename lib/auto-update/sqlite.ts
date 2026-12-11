@@ -280,7 +280,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
           ...(explicitAllowAvailableUninstall !== undefined
             ? { allowAvailableUninstall: explicitAllowAvailableUninstall }
             : {}),
-          ...(parseX64OnlyFromRecord(config, config.architecture) ? { x64Only: true } : {}),
+          ...(parseX64OnlyFromRecord(config, config.architecture ?? 'x64') ? { x64Only: true } : {}),
           forceCreate: config.forceCreateNewApp !== false,
           sourceIntuneAppId,
           autoSupersede,

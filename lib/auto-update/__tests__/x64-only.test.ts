@@ -109,6 +109,21 @@ describe('automatic updates keep x64Only (#2164)', () => {
     expect(await runHosted(makePolicy({ x64Only: value }))).not.toHaveProperty('x64Only');
   });
 
+  it('keeps x64Only in the hosted and self-hosted job when the policy architecture is unset', async () => {
+    const { architecture: _unset, ...config } = makePolicy({ x64Only: true }).deployment_config;
+    const policy = { ...makePolicy(), deployment_config: config as DeploymentConfig };
+    expect((await runHosted(policy)).x64Only).toBe(true);
+
+    const created: Array<Record<string, unknown>> = [];
+    const db = {
+      jobs: { getApprovalFailures: async () => [], create: async (job: Record<string, unknown>) => { created.push(job); return { id: 'sqlite-job' }; } },
+      autoUpdateHistory: { create: async () => ({ id: 'sqlite-hist' }), update: async () => undefined },
+      updatePolicies: { update: async () => undefined },
+    };
+    await triggerSqliteAutoUpdate(db as never, policy, { ...makeUpdateInfo(), installCommand: '/S', uninstallCommand: '/U' }, { skipRateLimits: true });
+    expect(sentConfig(created[0]).x64Only).toBe(true);
+  });
+
   it('does not write x64Only for a non x64 policy', async () => {
     expect(await runHosted(makePolicy({ architecture: 'arm64', x64Only: true }))).not.toHaveProperty('x64Only');
   });

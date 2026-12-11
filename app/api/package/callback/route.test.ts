@@ -165,12 +165,18 @@ describe('retired customer run callback fences', () => {
     it.each([
       ['a same app update without the opt-in', { updateMode: 'sameApp', targetIntuneAppId: target, architecture: 'x64' }],
       ['an opt-in on a non-x64 job', { updateMode: 'sameApp', targetIntuneAppId: target, architecture: 'arm64', x64Only: true }],
-    ])('does not touch the policy for %s', async (_label, packageConfig) => {
+    ])('does not change a policy without the opt-in for %s', async (_label, packageConfig) => {
       state.job.package_config = packageConfig;
       state.job.architecture = packageConfig.architecture;
       await send('43', '43-1', 'deployed', { intuneAppId: target });
-      expect(state.getPolicy).not.toHaveBeenCalled();
       expect(state.updatePolicy).not.toHaveBeenCalled();
+    });
+    it('removes the key from a policy that has it when the deployment did not opt in', async () => {
+      state.job.package_config = { updateMode: 'sameApp', targetIntuneAppId: target, architecture: 'x64' };
+      state.getPolicy.mockResolvedValue({ ...policy, deployment_config: { ...policy.deployment_config, x64Only: true } });
+      await send('43', '43-1', 'deployed', { intuneAppId: target });
+      expect(state.updatePolicy).toHaveBeenCalledWith('policy-1', 'fixture-user',
+        { deployment_config: { architecture: 'x64', installScope: 'machine' } });
     });
     it('does not touch the policy when the same app update failed', async () => {
       await send('43', '43-1', 'failed', { message: 'Upload failed' });

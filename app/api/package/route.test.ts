@@ -7,6 +7,7 @@ import { WorkflowDispatchRateLimitError, WorkflowDispatchUnconfirmedError } from
 const {
   getDatabaseMock,
   getLatestDeployedMock,
+  hasX64OnlyDeploymentMock,
   getByUserIdMock,
   enrichQaMock,
   getByTenantIdMock,
@@ -37,6 +38,7 @@ const {
   curatedState: { envelope: {} as Record<string, unknown> },
   getDatabaseMock: vi.fn(),
   getLatestDeployedMock: vi.fn(),
+  hasX64OnlyDeploymentMock: vi.fn(),
   getByUserIdMock: vi.fn(),
   enrichQaMock: vi.fn(async (jobs: PackagingJob[]) => jobs),
   getByTenantIdMock: vi.fn(),
@@ -402,11 +404,13 @@ describe('POST /api/package (workflow dispatch)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     getLatestDeployedMock.mockResolvedValue(null);
+    hasX64OnlyDeploymentMock.mockResolvedValue(false);
     delete process.env.QA_MAINTENANCE_MODE;
     delete process.env.QA_DEFERRED_CUSTOMER_UPLOADS_UNTIL;
     getDatabaseMock.mockReturnValue({
       jobs: {
         getLatestDeployed: getLatestDeployedMock,
+        hasX64OnlyDeployment: hasX64OnlyDeploymentMock,
         create: createMock,
         update: updateMock,
         getApprovalFailures: getApprovalFailuresMock,
@@ -1031,6 +1035,21 @@ describe('POST /api/package (workflow dispatch)', () => {
         }
         expect(createMock).not.toHaveBeenCalled();
         expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      });
+
+      it('still enforces an opt-in that survives only on an archived job', async () => {
+        withPrevious({ architecture: 'x64' });
+        hasX64OnlyDeploymentMock.mockResolvedValue(true);
+        const refused = await post(sameApp({ architecture: 'arm64' }));
+        expect(refused.status).toBe(400);
+        expect(await refused.json()).toMatchObject({ code: 'X64_ONLY_ARCHITECTURE_MISMATCH' });
+        expect(createMock).not.toHaveBeenCalled();
+
+        withPrevious({ architecture: 'x64' });
+        expect((await post(sameApp())).status).toBe(200);
+        expect(hasX64OnlyDeploymentMock).toHaveBeenCalledWith('tenant-1', target);
+        expect(createMock.mock.calls[0][0].package_config).toMatchObject({ x64Only: true });
+        expect(triggerPackagingWorkflowMock.mock.calls[0][0].x64Only).toBe(true);
       });
 
       it('still honours a new opt-in on an app that did not have one', async () => {

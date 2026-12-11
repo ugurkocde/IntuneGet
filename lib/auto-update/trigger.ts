@@ -1097,7 +1097,7 @@ export class AutoUpdateTrigger {
             }
           : {}),
         // Automatic updates keep the x64-only opt-in (#2164) of the original deployment.
-        ...(parseX64OnlyFromRecord(config, config.architecture) ? { x64Only: true } : {}),
+        ...(parseX64OnlyFromRecord(config, config.architecture ?? 'x64') ? { x64Only: true } : {}),
         forceCreate: config.forceCreateNewApp !== false,
         sourceIntuneAppId,
         autoSupersede,

@@ -113,6 +113,27 @@ describe('same-app x64Only opt-in reaches the existing auto-update policy (#2164
     expect((await db.updatePolicies.getByKey('user-1', 'tenant-1', 'Contoso.App'))!.deployment_config).toMatchObject({ x64Only: true });
   });
 
+  it('removes the key when a new app lifts the restriction, so later automatic updates are unrestricted', async () => {
+    const { db } = await seed({ updateMode: 'newApp', targetIntuneAppId: undefined }, { x64Only: true });
+    expect((await deployed()).status).toBe(200);
+    expect((await db.updatePolicies.getByKey('user-1', 'tenant-1', 'Contoso.App'))!.deployment_config).not.toHaveProperty('x64Only');
+
+    const { job, inputs } = await nextAutomaticDeployment(db);
+    expect(job.package_config).not.toHaveProperty('x64Only');
+    expect(inputs.x64Only).toBeUndefined();
+  });
+
+  it('records the opt-in when a new app opts in, and leaves another package policy alone', async () => {
+    const { db } = await seed({ updateMode: 'newApp', targetIntuneAppId: undefined, x64Only: true });
+    const other = await db.updatePolicies.upsert({
+      user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Other.App', policy_type: 'auto_update',
+      deployment_config: { displayName: 'Other', architecture: 'x64', x64Only: true } as never, is_enabled: true,
+    });
+    expect((await deployed()).status).toBe(200);
+    expect((await db.updatePolicies.getByKey('user-1', 'tenant-1', 'Contoso.App'))!.deployment_config).toMatchObject({ x64Only: true });
+    expect((await db.updatePolicies.getByKey('user-1', 'tenant-1', 'Other.App'))!.deployment_config).toEqual(other.deployment_config);
+  });
+
   it('re-attempts the opt-in when a deployed callback is replayed after the first attempt failed', async () => {
     const { db } = await seed({ x64Only: true });
     const update = vi.spyOn(db.updatePolicies, 'update').mockRejectedValueOnce(new Error('synthetic failure'));
