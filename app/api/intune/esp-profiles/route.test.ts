@@ -156,6 +156,32 @@ describe('ESP Graph listing retries', () => {
     expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toMatch(/private response body|fixture-token|fixture-tenant/);
   });
 
+  it('returns a retryable 503 when the first Graph request times out', async () => {
+    const fetch = vi.fn().mockRejectedValueOnce(new DOMException('Request timed out', 'TimeoutError'));
+    vi.stubGlobal('fetch', fetch);
+
+    const response = await GET(request());
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('3');
+  });
+
+  it('returns a retryable 503 when the Graph retry after a 504 times out', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 504 }))
+      .mockRejectedValueOnce(new DOMException('Request timed out', 'AbortError'));
+    vi.stubGlobal('fetch', fetch);
+
+    const pending = GET(request());
+    await vi.runAllTimersAsync();
+    const response = await pending;
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('3');
+  });
+
   it.each([
     ['2', 2000],
     ['120', 3000],

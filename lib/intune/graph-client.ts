@@ -37,6 +37,7 @@ function retryAfterDelayMs(header: string | null, now: number): number | undefin
 
 /**
  * Fetch with retry logic for Graph API rate limiting (429) and transient errors (5xx).
+ * Use only for idempotent GET requests.
  * Respects Retry-After and falls back to exponential backoff. Delays default
  * to a 30s cap, and callers can set a lower cap for latency-sensitive requests.
  *
