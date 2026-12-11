@@ -23,6 +23,7 @@ import { getAppConfig } from '@/lib/config';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { getFeatureFlags } from '@/lib/features';
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
+import { validateX64Only } from '@/lib/x64-only';
 import { isValidInstallerUrl, isValidSha256 } from '@/lib/custom-app';
 import { verifyTenantConsent } from '@/lib/msp/consent-verification';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
@@ -251,6 +252,16 @@ export async function POST(request: NextRequest) {
             { status: 400 }
           );
         }
+      }
+      // x64 devices only (#2164): a boolean, and true only for x64 Win32 apps.
+      // Allowed on same-app updates too; the workflow applies it to the PATCH.
+      const x64OnlyError = validateX64Only(
+        binding.x64Only,
+        binding.sourceType === 'custom' ? binding.architecture || 'x64' : binding.architecture,
+        !isStoreCartItem(item)
+      );
+      if (x64OnlyError) {
+        return NextResponse.json({ error: x64OnlyError }, { status: 400 });
       }
       const psadtConfig = (item as unknown as { psadtConfig?: unknown }).psadtConfig;
       if (psadtConfig !== undefined && (psadtConfig === null || typeof psadtConfig !== 'object' || Array.isArray(psadtConfig))) {
@@ -984,6 +995,7 @@ export async function POST(request: NextRequest) {
               allowAvailableUninstall: item.updateMode !== 'sameApp' && typeof item.allowAvailableUninstall === 'boolean'
                 ? item.allowAvailableUninstall
                 : undefined,
+              x64Only: item.x64Only === true ? true : undefined,
               forceCreate: item.forceCreate || forceCreate,
               qaOverride: item.sourceType === 'curated' ? false : isQaMaintenanceMode() || item.qaOverride,
               sourceType: item.sourceType,

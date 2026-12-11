@@ -7,6 +7,7 @@
 
 import { isAutoUpdateScope } from '@/types/update-policies';
 import { hasInvalidAllowAvailableUninstall } from '@/lib/allow-available-uninstall';
+import { validateDeploymentConfigX64Only } from '@/lib/x64-only';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getDatabase, isSqliteMode } from '@/lib/db';
@@ -176,6 +177,10 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     }
     if (hasInvalidAllowAvailableUninstall(body.deployment_config)) {
       return NextResponse.json({ error: 'deployment_config.allowAvailableUninstall must be a boolean' }, { status: 400 });
+    }
+    const x64OnlyError = validateDeploymentConfigX64Only(body.deployment_config);
+    if (x64OnlyError) {
+      return NextResponse.json({ error: x64OnlyError }, { status: 400 });
     }
 
     if (isSqliteMode()) {

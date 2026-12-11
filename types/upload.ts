@@ -195,6 +195,9 @@ export interface Win32CartItem extends CartItemBase {
   // Win32-only Intune setting: allow users to uninstall an Available app from Company Portal.
   // Tri-state: undefined = omitted (Intune defaults to false on create; eligible for inheritance on auto-update).
   allowAvailableUninstall?: boolean;
+  // Opt-in: target x64 devices only, not ARM64 devices running x64 emulation (#2164).
+  // Only valid for x64 apps. Omitted = unchanged behaviour. Intune cannot switch this back in place.
+  x64Only?: boolean;
   curatedReleaseId?: string;
   curatedSettingsMode?: 'tested-defaults' | 'custom';
   // Server-set audit snapshot of the tenant's licence acceptance (curated apps)

@@ -4,6 +4,7 @@ import type { WorkflowInputs } from '@/lib/github-actions';
 import { buildIntuneAppDescription } from '@/lib/intune-description';
 import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
 import { extractSilentSwitches, isExplicitInstallCommandOverride } from '@/lib/msp/silent-switches';
+import { parseX64OnlyFromRecord } from '@/lib/x64-only';
 
 type StoredPackagingJob = Database['public']['Tables']['packaging_jobs']['Row'];
 
@@ -110,6 +111,8 @@ export function buildStoredJobWorkflowInputs(
     allowAvailableUninstall: !sameApp && typeof item.allowAvailableUninstall === 'boolean'
       ? item.allowAvailableUninstall
       : undefined,
+    // Kept on same-app updates too: the workflow applies it to the PATCH.
+    x64Only: parseX64OnlyFromRecord(item, item.architecture || job.architecture || 'x64'),
     forceCreate: sameApp ? false : item.forceCreate,
     sourceIntuneAppId: sameApp ? undefined : autoUpdate?.sourceIntuneAppId,
     carryOverAssignments: sameApp ? false : autoUpdate?.assignmentMigration?.carryOverAssignments,

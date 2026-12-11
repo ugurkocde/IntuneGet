@@ -66,6 +66,7 @@ import type { WingetScope } from '@/types/winget';
 import { useCartStore } from '@/stores/cart-store';
 import { useUserSettings } from '@/components/providers/UserSettingsProvider';
 import { buildCartItemRequirementRules } from '@/lib/requirement-rules';
+import { isX64Architecture } from '@/lib/x64-only';
 import { useFocusTrap } from '@/hooks/use-focus-trap';
 
 interface CartItemConfigProps {
@@ -137,6 +138,9 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
     isWin32 &&
     !sameApp &&
     canSetAllowAvailableUninstallOnCreate;
+  // x64 devices only (#2164): offered for x64 Win32 apps, default off.
+  const showX64OnlyToggle = isWin32 && isX64Architecture(item.architecture);
+  const [x64Only, setX64Only] = useState<boolean>(isWin32 && item.x64Only === true);
   const [categories, setCategories] = useState<IntuneAppCategorySelection[]>(
     item.categories || []
   );
@@ -174,6 +178,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
   const configSnapshot = JSON.stringify({
     storeInstallExperience, intuneDisplayName, selectedScope, config, assignments, categories,
     espProfiles, relationships, allowAvailableUninstall: allowAvailableUninstall ?? null,
+    x64Only,
     installCommand, uninstallCommand, description,
     updatePolicy: updatePolicy ?? null,
     carryOverAssignments,
@@ -288,6 +293,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
           !sameApp && canSetAllowAvailableUninstallOnCreate && typeof allowAvailableUninstall === 'boolean'
             ? allowAvailableUninstall
             : undefined,
+        x64Only: showX64OnlyToggle && x64Only ? true : undefined,
         updatePolicy,
         assignmentMigration: updatePolicy === 'auto_update'
           ? { carryOverAssignments, removeAssignmentsFromPreviousApp: false } : undefined,
@@ -353,6 +359,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
           !sameApp && canSetAllowAvailableUninstallOnCreate && typeof allowAvailableUninstall === 'boolean'
             ? allowAvailableUninstall
             : undefined,
+          x64Only: showX64OnlyToggle && x64Only ? true : undefined,
           requirementRules,
           installCommand,
           uninstallCommand,
@@ -533,6 +540,17 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                 <Settings className="w-5 h-5 text-blue-400" />
                 Deployment Configuration
               </h3>}
+
+              {showX64OnlyToggle && (
+                <div className="mb-4">
+                  <ToggleOption
+                    label="Only install on x64 devices"
+                    description="Do not offer this app to ARM64 devices that run x64 apps through emulation. Intune cannot switch this back in place for an existing app, so undoing it later needs a new app."
+                    checked={x64Only}
+                    onChange={setX64Only}
+                  />
+                </div>
+              )}
 
               {isCurated && !canEditExecution && <ConfigSection
                 title="Dialog appearance"

@@ -74,6 +74,7 @@ import { generateDetectionRules, generateInstallCommand, generateUninstallComman
 import { getClientFeatureFlags } from '@/lib/features';
 import { INTUNE_APP_SOURCE_MARKER } from '@/lib/intune-description';
 import { buildCartItemRequirementRules } from '@/lib/requirement-rules';
+import { isX64Architecture } from '@/lib/x64-only';
 import { canUseCustomDetection, validateCustomDetectionRules } from '@/lib/custom-detection';
 import { CustomDetectionEditor, createEmptyDetectionRule } from '@/components/CustomDetectionEditor';
 
@@ -292,6 +293,11 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       setAllowAvailableUninstall(deployedAllowAvailableUninstall === true ? false : undefined);
     }
   };
+  // x64 devices only (#2164): offered for x64 Win32 apps, default off. Intune cannot
+  // switch it back in place, so a change is a redeploy change, never a Graph patch.
+  const deployedX64Only = Boolean(deployedConfig && isWin32CartItem(deployedConfig) && deployedConfig.x64Only === true);
+  const [x64Only, setX64Only] = useState<boolean>(deployedX64Only);
+  const showX64OnlyToggle = !isStoreApp && isX64Architecture(selectedArch);
   const [categories, setCategories] = useState<IntuneAppCategorySelection[]>(
     deployedConfig?.categories || []
   );
@@ -384,12 +390,14 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     // so a change to it requires a redeploy rather than a Graph settings patch.
     const deployedDescription = stripSourceMarker(deployedConfig.description ?? pkg.description ?? '');
     const hasDescriptionChange = description.trim() !== deployedDescription.trim();
+    const hasX64OnlyChange = showX64OnlyToggle && x64Only !== deployedX64Only;
     const hasRedeployChanges =
-      hasVersionChange || hasArchChange || hasScopeChange || hasLocaleChange || hasPsadtChange || hasDescriptionChange;
+      hasVersionChange || hasArchChange || hasScopeChange || hasLocaleChange || hasPsadtChange || hasDescriptionChange || hasX64OnlyChange;
 
     return { hasGraphChanges, hasRedeployChanges };
   }, [isDeployed, isStoreApp, deployedConfig, assignments, categories, espProfiles, allowAvailableUninstall, deployedAllowAvailableUninstall,
-      selectedVersion, selectedArch, selectedScope, selectedLocale, config, description, pkg.description, relationships, baselineRelationships]);
+      selectedVersion, selectedArch, selectedScope, selectedLocale, config, description, pkg.description, relationships, baselineRelationships,
+      showX64OnlyToggle, x64Only, deployedX64Only]);
 
   // Installers always arrive for the package's default (latest) version. When the
   // user selects a different version we must re-fetch so the installer URL/SHA
@@ -460,7 +468,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const configSnapshot = JSON.stringify({
     storeInstallExperience, selectedVersion, selectedArch, selectedScope,
-    selectedLocale, config, description, assignments, allowAvailableUninstall, categories,
+    selectedLocale, config, description, assignments, allowAvailableUninstall, x64Only, categories,
     espProfiles, relationships,
   });
   const latestSnapshotRef = useRef(configSnapshot);
@@ -670,6 +678,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
             assignmentMigration: updatePolicy === 'auto_update' ? { carryOverAssignments, removeAssignmentsFromPreviousApp: false } : undefined,
             ...(isDeployed ? { forceCreate: true } : {}),
           } : { updateMode: 'sameApp' as const, targetIntuneAppId: contentTarget!, forceCreate: undefined, assignments: undefined, categories: undefined, espProfiles: undefined, relationships: undefined, allowAvailableUninstall: undefined, assignmentMigration: undefined }),
+          x64Only: showX64OnlyToggle && x64Only ? true : undefined,
           localeCode: selectedLocale || undefined,
           iconPath: pkg.iconPath,
         });
@@ -988,6 +997,16 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                   <p className="mt-2 text-sm text-text-muted" role="status">
                     Hosted testing runs on x64 and x86 only, so {selectedInstaller?.architecture} builds cannot be deployed yet.
                   </p>
+                )}
+                {showX64OnlyToggle && (
+                  <div className="mt-3">
+                    <ToggleOption
+                      label="Only install on x64 devices"
+                      description="Do not offer this app to ARM64 devices that run x64 apps through emulation. Intune cannot switch this back in place for an existing app, so undoing it later needs a new app."
+                      checked={x64Only}
+                      onChange={setX64Only}
+                    />
+                  </div>
                 )}
               </div>
             </div>

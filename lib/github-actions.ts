@@ -8,6 +8,7 @@ import { isExactPackagingRun } from './runner-loss';
 
 import { createHash, createHmac } from 'node:crypto';
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
+import { isX64Architecture } from '@/lib/x64-only';
 import { dispatchRateLimitError, WorkflowDispatchUnconfirmedError } from './workflow-dispatch-rate-limit';
 import { CuratedCatalogError, isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { authorizeCuratedWorkflow } from '@/lib/curated-catalog/server';
@@ -70,6 +71,7 @@ export interface WorkflowInputs {
   relationships?: string; // JSON-serialized AppRelationship[]
   installScope?: 'machine' | 'user'; // Install scope for per-user vs per-machine
   allowAvailableUninstall?: boolean; // Win32-only; omitted when undefined or sameApp
+  x64Only?: boolean; // x64 apps only; emitted as config.x64Only 'true' when true, never otherwise
   forceCreate?: boolean; // Skip duplicate check and force create new app
   qaOverride?: boolean; // Server-side QA acknowledgement; never forwarded to GitHub
   sourceIntuneAppId?: string; // Previous app ID for assignment carry-over
@@ -464,6 +466,8 @@ export async function triggerPackagingWorkflow(
             (inputs.allowAvailableUninstall === true || isHostedAllowAvailableUninstallEnabled())
             ? { allowAvailableUninstall: inputs.allowAvailableUninstall ? 'true' : 'false' }
             : {}),
+          // Absent unless true, so packages without the flag keep a byte-identical payload and dispatch identity.
+          ...(inputs.x64Only === true && isX64Architecture(inputs.architecture) ? { x64Only: 'true' } : {}),
           forceCreate: inputs.updateMode !== 'sameApp' && inputs.forceCreate ? 'true' : 'false',
           sourceIntuneAppId: inputs.updateMode === 'sameApp' ? '' : inputs.sourceIntuneAppId || '',
           carryOverAssignments: inputs.updateMode !== 'sameApp' && inputs.carryOverAssignments ? 'true' : 'false',

@@ -916,6 +916,76 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(triggerPackagingWorkflowMock.mock.calls[0][0].relationships).toBeUndefined();
   });
 
+  describe('x64Only (#2164)', () => {
+    const post = (item: Record<string, unknown>) => POST(new NextRequest('http://localhost:3000/api/package', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [item] }),
+    }));
+    const storeItem = {
+      appSource: 'store', wingetId: '9WZDNCRFJ3PZ', packageIdentifier: '9WZDNCRFJ3PZ', displayName: 'Store App',
+      publisher: 'Contoso', version: '1.0.0', installExperience: 'user',
+    };
+
+    it.each([['a string', 'true'], ['a number', 1], ['null', null], ['an object', {}]])('rejects x64Only that is %s', async (_label, value) => {
+      const response = await post(makeWin32Item({ x64Only: value }));
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toMatch(/x64Only must be a boolean/);
+      expect(createMock).not.toHaveBeenCalled();
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['x86', 'arm64'])('rejects x64Only true for a %s app', async (architecture) => {
+      const response = await post(makeWin32Item({ architecture, x64Only: true }));
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toMatch(/only supported for x64/);
+      expect(createMock).not.toHaveBeenCalled();
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    });
+
+    it('rejects x64Only true for a Store app', async () => {
+      const response = await post({ ...storeItem, x64Only: true });
+      expect(response.status).toBe(400);
+      expect(createMock).not.toHaveBeenCalled();
+    });
+
+    it('forwards x64Only true for an x64 app and leaves it undefined otherwise', async () => {
+      expect((await post(makeWin32Item({ x64Only: true }))).status).toBe(200);
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0].x64Only).toBe(true);
+
+      triggerPackagingWorkflowMock.mockClear();
+      expect((await post(makeWin32Item({ x64Only: false }))).status).toBe(200);
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0].x64Only).toBeUndefined();
+
+      triggerPackagingWorkflowMock.mockClear();
+      expect((await post(makeWin32Item())).status).toBe(200);
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0].x64Only).toBeUndefined();
+    });
+
+    it('forwards x64Only true on a same-app update', async () => {
+      const target = '11111111-1111-4111-8111-111111111111';
+      getLatestDeployedMock.mockResolvedValue(makeJob({ user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Test.App', intune_app_id: target, status: 'deployed', archived_at: null }));
+      vi.mocked(acquireGraphToken).mockResolvedValue({ accessToken: 'fake-token' } as Awaited<ReturnType<typeof acquireGraphToken>>);
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: target, '@odata.type': '#microsoft.graph.win32LobApp' }), { status: 200 })));
+      try {
+        const response = await post(makeWin32Item({ updateMode: 'sameApp', targetIntuneAppId: target, x64Only: true }));
+        expect(response.status).toBe(200);
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(
+          expect.objectContaining({ updateMode: 'sameApp', targetIntuneAppId: target, x64Only: true }), undefined, expect.anything());
+      } finally { vi.unstubAllGlobals(); }
+    });
+
+    it('keeps x64Only in the queued job for the self-hosted packager', async () => {
+      isSupabaseServerConfiguredMock.mockReturnValue(false);
+      getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: true });
+      expect((await post(makeWin32Item({ x64Only: true }))).status).toBe(200);
+      expect(createMock).toHaveBeenCalledWith(expect.objectContaining({
+        status: 'queued', package_config: expect.objectContaining({ x64Only: true }),
+      }));
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    });
+  });
+
   function postSingleItem(overrides: Record<string, unknown> = {}) {
     return POST(new NextRequest('http://localhost:3000/api/package', {
       method: 'POST',
