@@ -672,6 +672,19 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
     reviewedInstallArguments: ['MY_SPECIAL_MODE=2'],
   },
   {
+    // Google Earth Pro is a plain EXE whose winget manifest declares
+    // InstallerSwitches.Silent as OMAHA=1 (Google's only unattended property).
+    // The generic parser drops a leading NAME=value tail for EXE installers, so
+    // the catalog default carried no arguments and the packaging contract
+    // rejected every deployment. Supply the manifest-declared property here for
+    // both QA and customer packages; the installer still passes the hash and
+    // reputation checks. Reviewed install arguments are honored by the hosted
+    // PowerShell generator only; the self-hosted packager keeps the generic
+    // switch handling (known gap, issue 2240).
+    wingetId: 'Google.EarthPro',
+    reviewedInstallArguments: ['OMAHA=1'],
+  },
+  {
     // Egnyte Desktop App 4.2.1 and newer requires this documented property
     // whenever an MDM package suppresses the installer-requested reboot.
     // PSADT adds REBOOT=ReallySuppress for managed installs, so keep the
@@ -2379,6 +2392,31 @@ function normalizeReviewedDisplayNamePrefix(
     throw new Error(`Invalid reviewed install display-name prefix for ${wingetId}`);
   }
   return normalized;
+}
+
+/**
+ * Reviewed install arguments are trusted adapter data, never caller input. The
+ * package API calls this on every submitted PSADT config before an adapter is
+ * applied, so the only reviewed install fields that reach a stored job or a
+ * hosted dispatch are the ones the adapter table writes afterwards. A custom
+ * job has no adapter at all, so it ends up with neither field.
+ */
+export function stripCallerReviewedInstallFields<T extends object>(config: T): T {
+  if (
+    !('reviewedInstallArguments' in config) &&
+    !('reviewedInstallArgumentsOverride' in config)
+  ) {
+    return config;
+  }
+  const {
+    reviewedInstallArguments: _arguments,
+    reviewedInstallArgumentsOverride: _override,
+    ...rest
+  } = config as T & {
+    reviewedInstallArguments?: unknown;
+    reviewedInstallArgumentsOverride?: unknown;
+  };
+  return rest as T;
 }
 
 export function applyApplicationPackagingAdapter(

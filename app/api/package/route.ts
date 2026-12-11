@@ -34,7 +34,8 @@ import { INTUNE_DISPLAY_NAME_RULE_MESSAGE, normalizeIntuneDisplayName } from '@/
 import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
 import { acquireGraphToken } from '@/lib/graph-token';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
-import { deployStoreApp } from '@/lib/store-app-deploy';
+import { deployStoreApp, StoreDeployError, storeDeployErrorCode, storeDeployFailureFields } from '@/lib/store-app-deploy';
+import { STORE_TOKEN_FAILURE_MESSAGE, storeDeployUserMessage } from '@/lib/store-deploy-recovery';
 import {
   STALE_JOB_TIMEOUT_MINUTES,
   INTERMEDIATE_STATES,
@@ -54,6 +55,7 @@ import { QaGateNotPassedError, describeQaGateError, isQaGateError } from '@/lib/
 import { isDeferredCustomerQaEnabled } from '@/lib/qa/continuity';
 import {
   applyApplicationPackagingAdapter,
+  stripCallerReviewedInstallFields,
   resolveApplicationInstallScope,
 } from '@/lib/packaging-adapters';
 import { normalizeCatalogDetectionRules } from '@/lib/catalog-detection';
@@ -256,6 +258,13 @@ export async function POST(request: NextRequest) {
       if (psadtConfig !== undefined && (psadtConfig === null || typeof psadtConfig !== 'object' || Array.isArray(psadtConfig))) {
         return NextResponse.json({ error: 'Invalid PSADT settings' }, { status: 400 });
       }
+      if (psadtConfig !== undefined) {
+        // Reviewed install arguments come only from the adapter table. Drop any
+        // caller-supplied value before the config is adapted, stored or
+        // dispatched; only the adapter table may write them afterwards.
+        (item as unknown as { psadtConfig: object }).psadtConfig =
+          stripCallerReviewedInstallFields(psadtConfig as object);
+      }
       for (const field of ['postInstallPowerShell', 'postUninstallPowerShell'] as const) {
         const value = (psadtConfig as Record<string, unknown> | undefined)?.[field];
         if (value !== undefined && (typeof value !== 'string' || value.length > 8192)) {
@@ -451,6 +460,7 @@ export async function POST(request: NextRequest) {
       if (item.sourceType === 'custom') {
         const packagingContract = evaluatePackagingContract({
           wingetId: item.wingetId,
+          sourceType: item.sourceType,
           installerType: item.installerType,
           silentArgs: extractSilentSwitches(
             item.installCommand,
@@ -591,7 +601,7 @@ export async function POST(request: NextRequest) {
     }
 
     const jobs: PackagingJobRecord[] = [];
-    const errors: { wingetId: string; error: string; code?: string }[] = [];
+    const errors: { wingetId: string; itemId?: string; error: string; code?: string; jobId?: string }[] = [];
 
     // ========================================================================
     // Handle Store apps - deploy synchronously via Graph API (no packaging)
@@ -602,18 +612,24 @@ export async function POST(request: NextRequest) {
         const tokenResult = await acquireGraphToken(tenantId);
         accessToken = tokenResult.accessToken;
       } catch (error) {
-        // If token fails, mark all store items as errors
+        // The upstream failure text can carry tenant details, so only its type is logged.
+        console.error('[Package] Store token acquisition failed:', error instanceof Error ? error.name : typeof error);
+        // If token fails, mark all store items as errors with a fixed message
         for (const item of storeItems) {
           errors.push({
             wingetId: item.wingetId,
-            error: `Token acquisition failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
+            itemId: item.id,
+            error: STORE_TOKEN_FAILURE_MESSAGE,
           });
         }
       }
 
       if (accessToken) {
+        // Item index -> job id for Store deployments that failed after their job was recorded.
+        // Such a failure may have left an Intune app behind, so the response names the job.
+        const failedStoreJobIds = new Map<number, string>();
         const storeResults = await Promise.allSettled(
-          storeItems.map(async (item) => {
+          storeItems.map(async (item, itemIndex) => {
             const jobId = crypto.randomUUID();
 
             // Create job record (store apps have no installer fields)
@@ -646,6 +662,7 @@ export async function POST(request: NextRequest) {
                 progress_percent: 100,
                 intune_app_id: result.intuneAppId,
                 intune_app_url: result.intuneAppUrl,
+                ...(result.warnings?.length ? { warnings: result.warnings } : {}),
                 completed_at: new Date().toISOString(),
               });
 
@@ -669,11 +686,12 @@ export async function POST(request: NextRequest) {
                 createdAt: jobRecord.created_at || new Date().toISOString(),
               };
             } catch (deployError) {
+              failedStoreJobIds.set(itemIndex, jobId);
               // Mark job as failed so it doesn't stay stuck in 'uploading'
               await db.jobs.update(jobId, {
                 status: 'failed',
                 progress_percent: 0,
-                error_message: deployError instanceof Error ? deployError.message : 'Deployment failed',
+                ...storeDeployFailureFields(deployError),
                 completed_at: new Date().toISOString(),
               }).catch(() => {}); // Best-effort cleanup
               throw deployError;
@@ -698,9 +716,18 @@ export async function POST(request: NextRequest) {
               created_at: createdAt,
             });
           } else {
+            const failedJobId = failedStoreJobIds.get(i);
+            const failedCode = storeDeployErrorCode(result.reason);
+            // Only the code and Graph status are logged. The response body is never read into the error.
+            console.error('[Package] Store deploy failed:', failedCode, result.reason instanceof StoreDeployError ? result.reason.graphStatus ?? null : null);
             errors.push({
               wingetId: storeItems[i]?.wingetId || 'unknown',
-              error: result.reason instanceof Error ? result.reason.message : 'Unknown error',
+              // The cart marks only this item, since user and system variants share a wingetId.
+              itemId: storeItems[i]?.id,
+              // A fixed message per code, never the upstream detail.
+              error: failedJobId ? storeDeployUserMessage(failedCode) : 'The Microsoft Store deployment could not be started. Try again.',
+              // The stored code tells the cart whether the Intune app may already exist.
+              ...(failedJobId ? { code: failedCode, jobId: failedJobId } : {}),
             });
           }
         }

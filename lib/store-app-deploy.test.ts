@@ -7,7 +7,7 @@ vi.mock('@/lib/esp-api', () => ({
   addAppToEspProfile: vi.fn(),
 }));
 
-import { deployStoreApp, isNotPublishedError } from './store-app-deploy';
+import { deployStoreApp, isNotPublishedError, StoreDeployError, storeDeployErrorCode } from './store-app-deploy';
 import type { StoreCartItem } from '@/types/upload';
 
 const PUBLISHING_STATE_400 =
@@ -99,7 +99,9 @@ describe('deployStoreApp publishing wait (#2231)', () => {
     });
 
     const promise = deployStoreApp(makeItem(), 'token');
-    const assertion = expect(promise).rejects.toThrow('Failed to assign Store app (400): {"error":{"message":"Bad group id"}}');
+    // The thrown message carries the status only, never the Graph response body.
+    const assertion = expect(promise).rejects.toSatisfy((e: Error) =>
+      e.message === 'Failed to assign Store app (400)' && !e.message.includes('Bad group id'));
     await vi.advanceTimersByTimeAsync(1_000);
 
     await assertion;
@@ -208,7 +210,7 @@ describe('deployStoreApp request deadline with a stalled Graph call (#2231)', ()
       rejectedAt = Date.now() - start;
       throw e;
     });
-    const assertion = expect(promise).rejects.toThrow('timed out');
+    const assertion = expect(promise).rejects.toThrow('the deadline passed during the assign call');
     await vi.advanceTimersByTimeAsync(120_000);
 
     await assertion;
@@ -247,5 +249,133 @@ describe('isNotPublishedError', () => {
     expect(isNotPublishedError(400, '{"error":{"message":"PublishingState cannot be set to Published"}}')).toBe(false);
     expect(isNotPublishedError(400, 'PublishingState is not Published')).toBe(false);
     expect(isNotPublishedError(400, '{"error":{"message":"ok","details":"PublishingState is not Published"}}')).toBe(false);
+  });
+});
+
+describe('deployStoreApp error codes (#2237)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function stubGraph(handlers: { create?: () => Response | Promise<Response>; assign?: () => Response; category?: () => Response }) {
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/assign')) return (handlers.assign ?? (() => jsonResponse({})))();
+      if (url.includes('/categories/$ref')) return (handlers.category ?? (() => jsonResponse({})))();
+      if (init?.method === 'GET') return jsonResponse({ id: 'app-1', publishingState: 'published' });
+      return (handlers.create ?? (() => jsonResponse({ id: 'app-1' })))();
+    }));
+  }
+
+  async function codeOf(promise: Promise<unknown>, advanceMs = 260_000): Promise<string> {
+    const settled = promise.then(() => 'resolved', (e) => storeDeployErrorCode(e));
+    await vi.advanceTimersByTimeAsync(advanceMs);
+    return settled;
+  }
+
+  it('records STORE_APP_CREATE_FAILED when Graph rejects app creation', async () => {
+    stubGraph({ create: () => new Response('{"error":{"message":"nope"}}', { status: 403 }) });
+    const err = await deployStoreApp(makeItem(), 'token').catch((e) => e);
+    expect(err).toBeInstanceOf(StoreDeployError);
+    expect(err.code).toBe('STORE_APP_CREATE_FAILED');
+  });
+
+  it('records STORE_APP_CREATE_FAILED when the create call throws', async () => {
+    stubGraph({ create: () => Promise.reject(new TypeError('fetch failed')) });
+    expect(await codeOf(deployStoreApp(makeItem(), 'token'))).toBe('STORE_APP_CREATE_FAILED');
+  });
+
+  it('records STORE_APP_NOT_PUBLISHED when the PublishingState 400 persists', async () => {
+    stubGraph({ assign: () => new Response(PUBLISHING_STATE_400, { status: 400 }) });
+    expect(await codeOf(deployStoreApp(makeItem(), 'token'))).toBe('STORE_APP_NOT_PUBLISHED');
+  });
+
+  it('records STORE_APP_ASSIGN_FAILED for any other assign rejection', async () => {
+    stubGraph({ assign: () => new Response('{"error":{"message":"Bad group id"}}', { status: 400 }) });
+    expect(await codeOf(deployStoreApp(makeItem(), 'token'))).toBe('STORE_APP_ASSIGN_FAILED');
+  });
+
+  it('records STORE_APP_CATEGORY_FAILED when a category is rejected', async () => {
+    stubGraph({ category: () => new Response('{}', { status: 404 }) });
+    const item = { ...makeItem(), assignments: [], categories: [{ id: 'cat-1', displayName: 'Cat' }] } as unknown as StoreCartItem;
+    expect(await codeOf(deployStoreApp(item, 'token'))).toBe('STORE_APP_CATEGORY_FAILED');
+  });
+
+  it('records STORE_APP_CATEGORY_FAILED when a category request throws', async () => {
+    stubGraph({ category: () => { throw new TypeError('fetch failed'); } });
+    const item = { ...makeItem(), assignments: [], categories: [{ id: 'cat-1', displayName: 'Cat' }] } as unknown as StoreCartItem;
+    expect(await codeOf(deployStoreApp(item, 'token'))).toBe('STORE_APP_CATEGORY_FAILED');
+  });
+
+  it('records STORE_APP_CREATE_FAILED when the created app cannot be read', async () => {
+    stubGraph({ create: () => new Response('not json', { status: 201 }) });
+    expect(await codeOf(deployStoreApp(makeItem(), 'token'))).toBe('STORE_APP_CREATE_FAILED');
+  });
+
+  it('records STORE_APP_DEADLINE_EXCEEDED, not NOT_PUBLISHED, when the deadline passes before any assign call', async () => {
+    const start = Date.now();
+    stubGraph({ create: async () => { await new Promise((r) => setTimeout(r, 20_000)); return jsonResponse({ id: 'app-1' }); } });
+    expect(await codeOf(deployStoreApp(makeItem(), 'token', { deadline: start + 15_000 }), 30_000)).toBe('STORE_APP_DEADLINE_EXCEEDED');
+  });
+
+  it('records STORE_APP_CREATE_FAILED, not success, when the create response has no app id', async () => {
+    for (const body of [{}, { id: '' }, { id: '   ' }, { id: 42 }]) {
+      stubGraph({ create: () => jsonResponse(body, 201) });
+      const err = await deployStoreApp({ ...makeItem(), assignments: [] } as unknown as StoreCartItem, 'token').catch((e) => e);
+      expect(err).toBeInstanceOf(StoreDeployError);
+      expect(err.code).toBe('STORE_APP_CREATE_FAILED');
+    }
+  });
+
+  it('records STORE_APP_DEADLINE_EXCEEDED when the deadline aborts an in-flight assign call', async () => {
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
+      const c = new AbortController();
+      setTimeout(() => c.abort(new DOMException('timed out', 'TimeoutError')), ms);
+      return c.signal;
+    });
+    const start = Date.now();
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/assign')) {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        });
+      }
+      if (init?.method === 'GET') return jsonResponse({ id: 'app-1', publishingState: 'published' });
+      return jsonResponse({ id: 'app-1' });
+    }));
+    const settled = deployStoreApp(makeItem(), 'token', { deadline: start + 30_000 }).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const err = await settled;
+    expect(err.code).toBe('STORE_APP_DEADLINE_EXCEEDED');
+    expect(err.message).toContain('could not be confirmed');
+  });
+
+  it('keeps STORE_APP_ASSIGN_FAILED for a network failure before the deadline', async () => {
+    stubGraph({ assign: () => { throw new TypeError('fetch failed'); } });
+    expect(await codeOf(deployStoreApp(makeItem(), 'token'))).toBe('STORE_APP_ASSIGN_FAILED');
+  });
+
+  it('keeps the deployed app but returns a warning when an ESP profile update fails', async () => {
+    const { addAppToEspProfile } = await import('@/lib/esp-api');
+    vi.mocked(addAppToEspProfile).mockRejectedValueOnce(new Error('403'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    stubGraph({});
+    const item = { ...makeItem(), assignments: [], espProfiles: [{ id: 'esp-1', displayName: 'Autopilot ESP' }] } as unknown as StoreCartItem;
+    const settled = deployStoreApp(item, 'token');
+    await vi.advanceTimersByTimeAsync(10_000);
+    const result = await settled;
+    expect(result.intuneAppId).toBe('app-1');
+    expect(result.warnings).toEqual([expect.stringContaining('Enrollment Status Page')]);
+  });
+
+  it('falls back to STORE_DEPLOY_FAILED for an unexpected error', () => {
+    expect(storeDeployErrorCode(new Error('boom'))).toBe('STORE_DEPLOY_FAILED');
+    expect(storeDeployErrorCode('boom')).toBe('STORE_DEPLOY_FAILED');
   });
 });
