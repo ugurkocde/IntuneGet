@@ -50,6 +50,29 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Error codes recorded on a failed Store job, one per deploy step (#2237). */
+export type StoreDeployErrorCode =
+  | 'STORE_APP_CREATE_FAILED'
+  | 'STORE_APP_NOT_PUBLISHED'
+  | 'STORE_APP_ASSIGN_FAILED'
+  | 'STORE_APP_CATEGORY_FAILED'
+  | 'STORE_DEPLOY_FAILED';
+
+export class StoreDeployError extends Error {
+  readonly code: StoreDeployErrorCode;
+
+  constructor(code: StoreDeployErrorCode, message: string) {
+    super(message);
+    this.name = 'StoreDeployError';
+    this.code = code;
+  }
+}
+
+/** The error code to store for any error thrown by deployStoreApp. */
+export function storeDeployErrorCode(error: unknown): StoreDeployErrorCode {
+  return error instanceof StoreDeployError ? error.code : 'STORE_DEPLOY_FAILED';
+}
+
 export interface StoreDeployResult {
   intuneAppId: string;
   intuneAppUrl: string;
@@ -83,15 +106,26 @@ export async function deployStoreApp(
     appBody.largeIcon = largeIcon;
   }
 
-  const createResponse = await graphPost(
-    '/deviceAppManagement/mobileApps',
-    appBody,
-    accessToken
-  );
+  let createResponse: Response;
+  try {
+    createResponse = await graphPost(
+      '/deviceAppManagement/mobileApps',
+      appBody,
+      accessToken
+    );
+  } catch (err) {
+    throw new StoreDeployError(
+      'STORE_APP_CREATE_FAILED',
+      `Failed to create Store app: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
 
   if (!createResponse.ok) {
     const errorBody = await createResponse.text().catch(() => '');
-    throw new Error(`Failed to create Store app (${createResponse.status}): ${errorBody}`);
+    throw new StoreDeployError(
+      'STORE_APP_CREATE_FAILED',
+      `Failed to create Store app (${createResponse.status}): ${errorBody}`
+    );
   }
 
   const appData = await createResponse.json();
@@ -206,29 +240,41 @@ async function applyStoreAssignments(
 
   // Every attempt starts only before the deadline and is aborted at it.
   let lastError = 'the publish deadline passed before the app could be assigned';
+  // Graph has not confirmed the app as published until an assign call says otherwise.
+  let lastCode: StoreDeployErrorCode = 'STORE_APP_NOT_PUBLISHED';
   while (true) {
     const remaining = remainingMs(deadline);
     if (remaining <= 0) {
-      throw new Error(`Failed to assign Store app: ${lastError}`);
+      throw new StoreDeployError(lastCode, `Failed to assign Store app: ${lastError}`);
     }
     const signal = AbortSignal.timeout(remaining);
-    const response = await graphPost(
-      `/deviceAppManagement/mobileApps/${appId}/assign`,
-      { mobileAppAssignments: graphAssignments },
-      accessToken,
-      signal
-    );
+    let response: Response;
+    try {
+      response = await graphPost(
+        `/deviceAppManagement/mobileApps/${appId}/assign`,
+        { mobileAppAssignments: graphAssignments },
+        accessToken,
+        signal
+      );
+    } catch (err) {
+      throw new StoreDeployError(
+        'STORE_APP_ASSIGN_FAILED',
+        `Failed to assign Store app: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
 
     if (response.ok) return;
 
     const errorBody = await response.text().catch(() => '');
     lastError = `(${response.status}): ${errorBody}`;
+    const notPublished = isNotPublishedError(response.status, errorBody);
+    lastCode = notPublished ? 'STORE_APP_NOT_PUBLISHED' : 'STORE_APP_ASSIGN_FAILED';
     // Graph can still report the app as unpublished after the wait; retry within the budget.
     if (
-      !isNotPublishedError(response.status, errorBody) ||
+      !notPublished ||
       remainingMs(deadline) < ASSIGN_RETRY_INTERVAL_MS + ASSIGN_CALL_RESERVE_MS
     ) {
-      throw new Error(`Failed to assign Store app (${response.status}): ${errorBody}`);
+      throw new StoreDeployError(lastCode, `Failed to assign Store app (${response.status}): ${errorBody}`);
     }
     await sleep(ASSIGN_RETRY_INTERVAL_MS);
   }
@@ -253,7 +299,10 @@ async function applyStoreCategories(
 
     if (!response.ok) {
       const errorBody = await response.text().catch(() => '');
-      throw new Error(`Failed to apply category ${category.id} (${response.status}): ${errorBody}`);
+      throw new StoreDeployError(
+        'STORE_APP_CATEGORY_FAILED',
+        `Failed to apply category ${category.id} (${response.status}): ${errorBody}`
+      );
     }
   }
 }

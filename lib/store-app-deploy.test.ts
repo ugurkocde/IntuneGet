@@ -7,7 +7,7 @@ vi.mock('@/lib/esp-api', () => ({
   addAppToEspProfile: vi.fn(),
 }));
 
-import { deployStoreApp, isNotPublishedError } from './store-app-deploy';
+import { deployStoreApp, isNotPublishedError, StoreDeployError, storeDeployErrorCode } from './store-app-deploy';
 import type { StoreCartItem } from '@/types/upload';
 
 const PUBLISHING_STATE_400 =
@@ -247,5 +247,66 @@ describe('isNotPublishedError', () => {
     expect(isNotPublishedError(400, '{"error":{"message":"PublishingState cannot be set to Published"}}')).toBe(false);
     expect(isNotPublishedError(400, 'PublishingState is not Published')).toBe(false);
     expect(isNotPublishedError(400, '{"error":{"message":"ok","details":"PublishingState is not Published"}}')).toBe(false);
+  });
+});
+
+describe('deployStoreApp error codes (#2237)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function stubGraph(handlers: { create?: () => Response | Promise<Response>; assign?: () => Response; category?: () => Response }) {
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/assign')) return (handlers.assign ?? (() => jsonResponse({})))();
+      if (url.includes('/categories/$ref')) return (handlers.category ?? (() => jsonResponse({})))();
+      if (init?.method === 'GET') return jsonResponse({ id: 'app-1', publishingState: 'published' });
+      return (handlers.create ?? (() => jsonResponse({ id: 'app-1' })))();
+    }));
+  }
+
+  async function codeOf(promise: Promise<unknown>, advanceMs = 260_000): Promise<string> {
+    const settled = promise.then(() => 'resolved', (e) => storeDeployErrorCode(e));
+    await vi.advanceTimersByTimeAsync(advanceMs);
+    return settled;
+  }
+
+  it('records STORE_APP_CREATE_FAILED when Graph rejects app creation', async () => {
+    stubGraph({ create: () => new Response('{"error":{"message":"nope"}}', { status: 403 }) });
+    const err = await deployStoreApp(makeItem(), 'token').catch((e) => e);
+    expect(err).toBeInstanceOf(StoreDeployError);
+    expect(err.code).toBe('STORE_APP_CREATE_FAILED');
+  });
+
+  it('records STORE_APP_CREATE_FAILED when the create call throws', async () => {
+    stubGraph({ create: () => Promise.reject(new TypeError('fetch failed')) });
+    expect(await codeOf(deployStoreApp(makeItem(), 'token'))).toBe('STORE_APP_CREATE_FAILED');
+  });
+
+  it('records STORE_APP_NOT_PUBLISHED when the PublishingState 400 persists', async () => {
+    stubGraph({ assign: () => new Response(PUBLISHING_STATE_400, { status: 400 }) });
+    expect(await codeOf(deployStoreApp(makeItem(), 'token'))).toBe('STORE_APP_NOT_PUBLISHED');
+  });
+
+  it('records STORE_APP_ASSIGN_FAILED for any other assign rejection', async () => {
+    stubGraph({ assign: () => new Response('{"error":{"message":"Bad group id"}}', { status: 400 }) });
+    expect(await codeOf(deployStoreApp(makeItem(), 'token'))).toBe('STORE_APP_ASSIGN_FAILED');
+  });
+
+  it('records STORE_APP_CATEGORY_FAILED when a category is rejected', async () => {
+    stubGraph({ category: () => new Response('{}', { status: 404 }) });
+    const item = { ...makeItem(), assignments: [], categories: [{ id: 'cat-1', displayName: 'Cat' }] } as unknown as StoreCartItem;
+    expect(await codeOf(deployStoreApp(item, 'token'))).toBe('STORE_APP_CATEGORY_FAILED');
+  });
+
+  it('falls back to STORE_DEPLOY_FAILED for an unexpected error', () => {
+    expect(storeDeployErrorCode(new Error('boom'))).toBe('STORE_DEPLOY_FAILED');
+    expect(storeDeployErrorCode('boom')).toBe('STORE_DEPLOY_FAILED');
   });
 });

@@ -116,6 +116,11 @@ const errorCodeMessages: Record<string, string> = {
   WORKFLOW_DISPATCH_FAILED: 'The packaging workflow could not be started. No upload was performed.',
   DUPLICATE_CHECK_FAILED: 'Intune could not confirm whether this app already exists. Retry when Microsoft Graph is available.',
   TENANT_NOT_INTUNE_PROVISIONED: 'This tenant rejected Intune API requests as not applicable. Intune is likely unlicensed here or the MDM authority is not set.',
+  STORE_APP_CREATE_FAILED: 'Intune could not create the Microsoft Store app.',
+  STORE_APP_NOT_PUBLISHED: 'Intune created the Microsoft Store app but had not finished publishing it in time, so the assignments were not applied. Retry the deployment or assign the app in Intune.',
+  STORE_APP_ASSIGN_FAILED: 'Intune created the Microsoft Store app but rejected the assignments.',
+  STORE_APP_CATEGORY_FAILED: 'Intune created the Microsoft Store app but rejected a category.',
+  STORE_DEPLOY_FAILED: 'The Microsoft Store deployment failed before it finished.',
   UNEXPECTED_ERROR: 'An unexpected error occurred during the pipeline',
 };
 
