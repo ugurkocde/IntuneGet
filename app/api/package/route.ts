@@ -35,7 +35,16 @@ import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
 import { acquireGraphToken } from '@/lib/graph-token';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import { deployStoreApp, StoreDeployError, storeDeployErrorCode, storeDeployFailureFields } from '@/lib/store-app-deploy';
-import { STORE_TOKEN_FAILURE_MESSAGE, storeDeployUserMessage } from '@/lib/store-deploy-recovery';
+import {
+  STORE_ID_MISMATCH_MESSAGE,
+  STORE_REPEAT_BLOCKED_CODE,
+  STORE_REPEAT_CHECK_UNAVAILABLE_CODE,
+  STORE_REPEAT_BLOCKED_MESSAGE,
+  STORE_TOKEN_FAILURE_MESSAGE,
+  canonicalStoreId,
+  storeDeployUserMessage,
+  storeStaleJobFailureFields,
+} from '@/lib/store-deploy-recovery';
 import {
   STALE_JOB_TIMEOUT_MINUTES,
   INTERMEDIATE_STATES,
@@ -117,6 +126,23 @@ export async function POST(request: NextRequest) {
     const userEmail = user.userEmail;
     const tokenTenantId = user.tenantId;
 
+    // One canonical Store id (#2245). The repeat guard, the job record and the Graph payload
+    // all read it, so a Store item whose wingetId and packageIdentifier differ is refused first,
+    // before any tenant, consent or database read, job write or Graph call.
+    const rawBody: unknown = await request.json();
+    const rawItems = rawBody && typeof rawBody === 'object' ? (rawBody as PackageRequestBody).items : undefined;
+    if (Array.isArray(rawItems)) {
+      for (const item of rawItems) {
+        if (!item || typeof item !== 'object' || Array.isArray(item) || !isStoreCartItem(item)) continue;
+        const storeId = canonicalStoreId(item.wingetId, item.packageIdentifier);
+        if (!storeId) {
+          return NextResponse.json({ error: 'Invalid Microsoft Store app', message: STORE_ID_MISMATCH_MESSAGE }, { status: 400 });
+        }
+        item.wingetId = storeId;
+        item.packageIdentifier = storeId;
+      }
+    }
+
     // Check for MSP tenant override header and enforce tenant access checks
     // (membership, managed tenant consent, and customer-only access mode)
     const supabaseServerConfigured = isSupabaseServerConfigured();
@@ -191,8 +217,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Parse request body
-    const body: unknown = await request.json();
-    const { items, forceCreate } = (body && typeof body === 'object' ? body : {}) as PackageRequestBody;
+    const { items, forceCreate } = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as PackageRequestBody;
 
     if (!Array.isArray(items) || items.length === 0) {
       return NextResponse.json(
@@ -327,6 +352,39 @@ export async function POST(request: NextRequest) {
         // Treat missing appSource as win32 for backward compatibility
         win32Items.push(item as Win32CartItem);
       }
+    }
+
+    // Repeat guard (#2245), independent of browser state. An earlier Store job for this tenant and
+    // Store app id that is still running, or failed after the create step, may have left the app
+    // in Intune, so a second deployment is refused before any job row or Graph write.
+    // The lookup is tenant scoped, indexed and limited to one row. Neither forceCreate nor a
+    // missing browser block bypasses it. A pre-create failure is not matched and stays retryable.
+    for (const wingetId of new Set(storeItems.map(item => item.wingetId))) {
+      let earlier: Awaited<ReturnType<typeof db.jobs.getUnresolvedStoreJob>>;
+      try {
+        earlier = await db.jobs.getUnresolvedStoreJob(tenantId, wingetId);
+      } catch {
+        // Nothing has been created yet, so this is a retryable refusal before dispatch, and only a
+        // fixed line is logged.
+        console.warn(`[Package] Store repeat check unavailable for ${logValue(wingetId, 64)} (status: 503, code: ${STORE_REPEAT_CHECK_UNAVAILABLE_CODE})`);
+        return NextResponse.json({
+          error: 'Microsoft Store deployment check unavailable',
+          code: STORE_REPEAT_CHECK_UNAVAILABLE_CODE,
+          message: 'The deployment could not be checked right now. Nothing was sent to Intune. Please try again in a moment.',
+          retryable: true,
+        }, { status: 503 });
+      }
+      if (!earlier) continue;
+      const blocked = storeItems.find(item => item.wingetId === wingetId)!;
+      console.warn(`[Package] Store repeat refused for ${logValue(wingetId, 64)} (status: 409, code: ${STORE_REPEAT_BLOCKED_CODE})`);
+      return NextResponse.json({
+        error: 'Microsoft Store deployment already attempted',
+        code: STORE_REPEAT_BLOCKED_CODE,
+        message: STORE_REPEAT_BLOCKED_MESSAGE,
+        jobId: earlier.id,
+        package: { wingetId, displayName: blocked.displayName, version: blocked.version },
+        retryable: false,
+      }, { status: 409 });
     }
 
     // Retry safely re-posts the stored item here, so history and Graph must be
@@ -603,6 +661,9 @@ export async function POST(request: NextRequest) {
 
     const jobs: PackagingJobRecord[] = [];
     const errors: { wingetId: string; itemId?: string; error: string; code?: string; jobId?: string }[] = [];
+    // Store results already have their own redacted log line (#2245). The generic loop below
+    // would add the job id, version, status or the customer message, so it skips these entries.
+    const storeLogged = new Set<object>();
 
     // ========================================================================
     // Handle Store apps - deploy synchronously via Graph API (no packaging)
@@ -613,15 +674,17 @@ export async function POST(request: NextRequest) {
         const tokenResult = await acquireGraphToken(tenantId);
         accessToken = tokenResult.accessToken;
       } catch (error) {
-        // The upstream failure text can carry tenant details, so only its type is logged.
-        console.error('[Package] Store token acquisition failed:', error instanceof Error ? error.name : typeof error);
+        // The upstream failure text can carry tenant details, so nothing from it is logged.
+        console.error(`[Package] Store token acquisition failed for ${storeItems.map(item => logValue(item.wingetId, 64)).join(', ')} (code: STORE_TOKEN_FAILED)`);
         // If token fails, mark all store items as errors with a fixed message
         for (const item of storeItems) {
-          errors.push({
+          const tokenError = {
             wingetId: item.wingetId,
             itemId: item.id,
             error: STORE_TOKEN_FAILURE_MESSAGE,
-          });
+          };
+          storeLogged.add(tokenError);
+          errors.push(tokenError);
         }
       }
 
@@ -704,7 +767,7 @@ export async function POST(request: NextRequest) {
           const result = storeResults[i];
           if (result.status === 'fulfilled') {
             const { jobId, item, createdAt } = result.value;
-            jobs.push({
+            const deployedJob: PackagingJobRecord = {
               id: jobId,
               user_id: userId,
               tenant_id: tenantId,
@@ -715,13 +778,18 @@ export async function POST(request: NextRequest) {
               status: 'deployed',
               package_config: item,
               created_at: createdAt,
-            });
+            };
+            storeLogged.add(deployedJob);
+            jobs.push(deployedJob);
+            // Only the Store app id and the HTTP status. No job id, version or internal status.
+            console.info(`[Package] Store deploy succeeded for ${logValue(item.wingetId, 64)} (status: 200)`);
           } else {
             const failedJobId = failedStoreJobIds.get(i);
             const failedCode = storeDeployErrorCode(result.reason);
-            // Only the code and Graph status are logged. The response body is never read into the error.
-            console.error('[Package] Store deploy failed:', failedCode, result.reason instanceof StoreDeployError ? result.reason.graphStatus ?? null : null);
-            errors.push({
+            // Only the Store app id, code and Graph status are logged. No body, tenant or user detail.
+            const failedStatus = result.reason instanceof StoreDeployError ? result.reason.graphStatus : undefined;
+            console.error(`[Package] Store deploy failed for ${logValue(storeItems[i]?.wingetId ?? 'unknown', 64)} (code: ${failedCode}, status: ${failedStatus ?? 'none'})`);
+            const storeError = {
               wingetId: storeItems[i]?.wingetId || 'unknown',
               // The cart marks only this item, since user and system variants share a wingetId.
               itemId: storeItems[i]?.id,
@@ -729,7 +797,9 @@ export async function POST(request: NextRequest) {
               error: failedJobId ? storeDeployUserMessage(failedCode) : 'The Microsoft Store deployment could not be started. Try again.',
               // The stored code tells the cart whether the Intune app may already exist.
               ...(failedJobId ? { code: failedCode, jobId: failedJobId } : {}),
-            });
+            };
+            storeLogged.add(storeError);
+            errors.push(storeError);
           }
         }
       }
@@ -1151,11 +1221,13 @@ export async function POST(request: NextRequest) {
     // Record each deployment start and failure in the server log so operators
     // can trace actions that change Intune without opening the web UI.
     for (const job of jobs) {
+      if (storeLogged.has(job)) continue;
       console.info(
         `[Package] Deployment job ${logValue(job.id)} created for ${logValue(job.winget_id)} ${logValue(job.version)} (status: ${logValue(job.status)})`
       );
     }
     for (const failure of errors) {
+      if (storeLogged.has(failure)) continue;
       console.error(`[Package] Deployment of ${logValue(failure.wingetId)} failed: ${logValue(failure.error)}`);
     }
 
@@ -1223,6 +1295,8 @@ async function healStaleJobs(
         .update(job.id, {
           status: 'failed',
           error_message: STALE_JOB_ERROR_MESSAGE,
+          // A Store request may have ended after Graph created the app, so its outcome is unknown.
+          ...storeStaleJobFailureFields(job),
           completed_at: now,
           updated_at: now,
         }, { status: job.status, updated_at: job.updated_at, callback_run_id: job.callback_run_id ?? null })
@@ -1247,6 +1321,7 @@ async function healStaleJobs(
           ...job,
           status: 'failed',
           error_message: STALE_JOB_ERROR_MESSAGE,
+          ...storeStaleJobFailureFields(job),
           completed_at: now,
           updated_at: now,
         }
