@@ -66,6 +66,7 @@ import type { WingetScope } from '@/types/winget';
 import { useCartStore } from '@/stores/cart-store';
 import { useUserSettings } from '@/components/providers/UserSettingsProvider';
 import { buildCartItemRequirementRules } from '@/lib/requirement-rules';
+import { isX64Architecture } from '@/lib/x64-only';
 import { useFocusTrap } from '@/hooks/use-focus-trap';
 
 interface CartItemConfigProps {
@@ -137,6 +138,11 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
     isWin32 &&
     !sameApp &&
     canSetAllowAvailableUninstallOnCreate;
+  // x64 devices only (#2164): offered for x64 Win32 apps, default off.
+  const showX64OnlyToggle = isWin32 && isX64Architecture(item.architecture);
+  const [x64Only, setX64Only] = useState<boolean>(isWin32 && item.x64Only === true);
+  // A same-app update to a target that already has the restriction keeps it on, as in PackageConfig.
+  const x64OnlyLocked = sameApp && isWin32 && item.x64OnlyTargetLocked === true;
   const [categories, setCategories] = useState<IntuneAppCategorySelection[]>(
     item.categories || []
   );
@@ -174,6 +180,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
   const configSnapshot = JSON.stringify({
     storeInstallExperience, intuneDisplayName, selectedScope, config, assignments, categories,
     espProfiles, relationships, allowAvailableUninstall: allowAvailableUninstall ?? null,
+    x64Only,
     installCommand, uninstallCommand, description,
     updatePolicy: updatePolicy ?? null,
     carryOverAssignments,
@@ -288,6 +295,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
           !sameApp && canSetAllowAvailableUninstallOnCreate && typeof allowAvailableUninstall === 'boolean'
             ? allowAvailableUninstall
             : undefined,
+        x64Only: showX64OnlyToggle && (x64OnlyLocked || x64Only) ? true : undefined,
         updatePolicy,
         assignmentMigration: updatePolicy === 'auto_update'
           ? { carryOverAssignments, removeAssignmentsFromPreviousApp: false } : undefined,
@@ -353,6 +361,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
           !sameApp && canSetAllowAvailableUninstallOnCreate && typeof allowAvailableUninstall === 'boolean'
             ? allowAvailableUninstall
             : undefined,
+          x64Only: showX64OnlyToggle && (x64OnlyLocked || x64Only) ? true : undefined,
           requirementRules,
           installCommand,
           uninstallCommand,
@@ -533,6 +542,23 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                 <Settings className="w-5 h-5 text-blue-400" />
                 Deployment Configuration
               </h3>}
+
+              {showX64OnlyToggle && (
+                <div className="mb-4">
+                  <ToggleOption
+                    label="Only install on x64 devices"
+                    description={x64OnlyLocked
+                      ? 'This app is already limited to x64 devices. Removing that needs a new app.'
+                      : 'Do not offer this app to ARM64 devices that run x64 apps through emulation. Intune cannot switch this back in place for an existing app, so undoing it later needs a new app.'}
+                    checked={x64OnlyLocked || x64Only}
+                    onChange={setX64Only}
+                    disabled={x64OnlyLocked}
+                  />
+                  <p className="mt-2 text-sm text-text-muted" data-testid="x64-only-auto-update-note">
+                    Automatic updates do not keep this restriction yet.
+                  </p>
+                </div>
+              )}
 
               {isCurated && !canEditExecution && <ConfigSection
                 title="Dialog appearance"
@@ -1762,9 +1788,10 @@ interface ToggleOptionProps {
   description: string;
   checked: boolean;
   onChange: (checked: boolean) => void;
+  disabled?: boolean;
 }
 
-function ToggleOption({ label, description, checked, onChange }: ToggleOptionProps) {
+function ToggleOption({ label, description, checked, onChange, disabled }: ToggleOptionProps) {
   const switchId = useId();
   const labelId = `${switchId}-label`;
   const descriptionId = `${switchId}-description`;
@@ -1778,9 +1805,11 @@ function ToggleOption({ label, description, checked, onChange }: ToggleOptionPro
           aria-checked={checked}
           aria-labelledby={labelId}
           aria-describedby={descriptionId}
-          onClick={() => onChange(!checked)}
+          disabled={disabled}
+          onClick={() => { if (!disabled) onChange(!checked); }}
           className={cn(
-            'w-10 h-6 rounded-full transition-colors relative cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70',
+            disabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer',
+            'w-10 h-6 rounded-full transition-colors relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70',
             checked ? 'bg-blue-600' : 'bg-overlay/15'
           )}
         >
@@ -1794,7 +1823,7 @@ function ToggleOption({ label, description, checked, onChange }: ToggleOptionPro
         </button>
       </div>
       <div>
-        <label htmlFor={switchId} id={labelId} className="text-text-primary text-sm font-medium cursor-pointer">
+        <label htmlFor={switchId} id={labelId} className={cn('text-text-primary text-sm font-medium', disabled ? 'cursor-not-allowed' : 'cursor-pointer')}>
           {label}
         </label>
         <p id={descriptionId} className="text-text-muted text-xs">{description}</p>

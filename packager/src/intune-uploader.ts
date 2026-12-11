@@ -185,6 +185,22 @@ export function extractAllowAvailableUninstall(packageConfig: unknown): boolean 
   return undefined;
 }
 
+/**
+ * Opt-in x64-only targeting (#2164): only an explicit boolean true on an x64 app.
+ * Intune then gets applicableArchitectures "none" plus allowedArchitectures "x64",
+ * which keeps ARM64 devices that run x64 emulation out of scope.
+ */
+export function extractX64Only(packageConfig: unknown, architecture: string | undefined): boolean {
+  return (
+    typeof packageConfig === 'object' &&
+    packageConfig !== null &&
+    !Array.isArray(packageConfig) &&
+    (packageConfig as Record<string, unknown>).x64Only === true &&
+    typeof architecture === 'string' &&
+    architecture.toLowerCase() === 'x64'
+  );
+}
+
 function extractSourceIntuneAppId(packageConfig: unknown): string | undefined {
   if (typeof packageConfig === 'object' && packageConfig !== null && !Array.isArray(packageConfig)) {
     const value = (packageConfig as Record<string, unknown>).sourceIntuneAppId;
@@ -526,6 +542,13 @@ export class IntuneUploader {
 
     if (largeIcon) {
       appBody.largeIcon = largeIcon;
+    }
+
+    // A custom job can be stored without an architecture; mapArchitecture above
+    // already treats that as x64, so the opt-in must too.
+    if (extractX64Only(job.package_config, job.architecture || 'x64')) {
+      appBody.applicableArchitectures = 'none';
+      appBody.allowedArchitectures = 'x64';
     }
 
     const allowAvailableUninstall = await this.resolveAllowAvailableUninstall(graphClient, job);

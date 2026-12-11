@@ -25,6 +25,7 @@ import type { DetectionRule } from '@/types/intune';
 import { reconcileManagedMarkerDetectionRules } from '@/lib/registry-marker';
 import { parseAssignmentMigration } from '@/lib/update-policies/build-deployment-config';
 import { logAllowAvailableUninstallDecision } from '@/lib/allow-available-uninstall';
+import { parseX64OnlyFromRecord } from '@/lib/x64-only';
 import { getCatalogSource } from '@/lib/catalog';
 import { needsCatalogDescription, resolveCatalogDescriptions, resolveDescription } from '@/lib/catalog-description';
 import { compareVersions } from '@/lib/version-compare';
@@ -290,6 +291,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
           ...(explicitAllowAvailableUninstall !== undefined
             ? { allowAvailableUninstall: explicitAllowAvailableUninstall }
             : {}),
+          ...(parseX64OnlyFromRecord(config, config.architecture ?? 'x64') ? { x64Only: true } : {}),
           forceCreate: config.forceCreateNewApp !== false,
           sourceIntuneAppId,
           autoSupersede,

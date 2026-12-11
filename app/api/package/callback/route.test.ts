@@ -2,8 +2,8 @@ import { createHmac } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
-const state = vi.hoisted(() => ({ job: {} as Record<string, unknown>, update: vi.fn(), get: vi.fn(), history: vi.fn(), completed: vi.fn(), cleanup: vi.fn(), policy: vi.fn(), chosenPolicy: vi.fn() }));
-vi.mock('@/lib/db', () => ({ getDatabase: () => ({ jobs: { getById: state.get, update: state.update }, uploadHistory: { create: state.history } }) }));
+const state = vi.hoisted(() => ({ job: {} as Record<string, unknown>, update: vi.fn(), get: vi.fn(), history: vi.fn(), completed: vi.fn(), cleanup: vi.fn(), policy: vi.fn(), chosenPolicy: vi.fn(), getPolicy: vi.fn(), updatePolicy: vi.fn() }));
+vi.mock('@/lib/db', () => ({ getDatabase: () => ({ jobs: { getById: state.get, update: state.update }, uploadHistory: { create: state.history }, updatePolicies: { getByKey: state.getPolicy, update: state.updatePolicy } }) }));
 vi.mock('@/lib/msp/batch-orchestrator', () => ({ onJobCompleted: state.completed }));
 vi.mock('@/lib/auto-update/cleanup', () => ({ handleAutoUpdateJobCompletion: state.cleanup }));
 vi.mock('@/lib/update-policies/ensure-policy', () => ({ ensureUpdatePolicy: state.policy, parseCartUpdatePolicy: state.chosenPolicy }));
@@ -28,6 +28,8 @@ describe('retired customer run callback fences', () => {
     state.cleanup.mockReset().mockResolvedValue(undefined);
     state.policy.mockReset().mockResolvedValue({ status: 'saved' });
     state.chosenPolicy.mockReset().mockReturnValue(null);
+    state.getPolicy.mockReset().mockResolvedValue(null);
+    state.updatePolicy.mockReset().mockResolvedValue(null);
     state.update.mockReset().mockImplementation(async (_id, patch) => ({ ...state.job, ...patch }));
   });
   it('ignores a late callback while fresh QA admission is pending', async () => {
@@ -135,6 +137,22 @@ describe('retired customer run callback fences', () => {
       .toMatchObject({ job: { status: 'deployed', intune_app_id: '11111111-1111-4111-8111-111111111111' } });
     expect(state.history).toHaveBeenCalledTimes(1);
     expect(state.policy).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['a same app update', { updateMode: 'sameApp', targetIntuneAppId: '11111111-1111-4111-8111-111111111111', architecture: 'x64', x64Only: true }],
+    ['a new app', { architecture: 'x64', x64Only: true }],
+  ])('never reads or writes an auto-update policy for an opted-in x64 only deployment of %s (#2164)', async (_label, packageConfig) => {
+    state.job.package_config = packageConfig;
+    state.job.architecture = 'x64';
+    state.job.user_id = 'fixture-user';
+    state.job.tenant_id = 'fixture-tenant';
+    state.job.winget_id = 'Vendor.App';
+    state.getPolicy.mockResolvedValue({ id: 'policy-1', user_id: 'fixture-user', tenant_id: 'fixture-tenant', winget_id: 'Vendor.App',
+      deployment_config: { architecture: 'x64' } });
+    expect((await send('43', '43-1', 'deployed', { intuneAppId: '11111111-1111-4111-8111-111111111111' })).status).toBe(200);
+    expect(state.history).toHaveBeenCalledTimes(1);
+    expect(state.getPolicy).not.toHaveBeenCalled();
+    expect(state.updatePolicy).not.toHaveBeenCalled();
   });
   it('makes content activation explicit after a failed same app update', async () => {
     state.job.package_config = { updateMode: 'sameApp', targetIntuneAppId: '11111111-1111-4111-8111-111111111111' };
