@@ -18,6 +18,7 @@ import {
 } from '@/types/update-policies';
 import type { IntuneAppCategorySelection, PackageAssignment } from '@/types/upload';
 import { getCatalogSource } from '@/lib/catalog';
+import { resolveDescription } from '@/lib/catalog-description';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { findCuratedApp } from '@/lib/curated-catalog/definitions';
 import { assertCuratedInstaller, authorizeCuratedWorkflow, getApprovedCuratedRelease } from '@/lib/curated-catalog/server';
@@ -1104,7 +1105,8 @@ export class AutoUpdateTrigger {
           // Older copy policies derived removal from the copy checkbox.
           removeAssignmentsFromPreviousApp: false,
         },
-        description: config.description,
+        // Stored here so every dispatch path and retry sends the same text.
+        description: await resolveDescription(updateInfo.wingetId, config.description),
         notes: config.notes,
         autoUpdateHistoryId: historyId,
       },

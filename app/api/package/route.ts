@@ -29,6 +29,7 @@ import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { checkStoredConsent } from '@/lib/msp/consent-cache';
 import { extractSilentSwitches, isExplicitInstallCommandOverride } from '@/lib/msp/silent-switches';
 import { buildIntuneAppDescription } from '@/lib/intune-description';
+import { resolveDescription } from '@/lib/catalog-description';
 import { INTUNE_DISPLAY_NAME_RULE_MESSAGE, normalizeIntuneDisplayName } from '@/lib/intune-display-name';
 import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
 import { acquireGraphToken } from '@/lib/graph-token';
@@ -777,6 +778,14 @@ export async function POST(request: NextRequest) {
                 item.wingetId,
                 { ...effectivePsadtConfig, detectionRules }
               );
+            }
+            // Items built without a description (e.g. from a search result) get the
+            // catalog one, stored on the job so held jobs and retries send the same
+            // text. Same-app updates keep their current payload; custom apps have no
+            // catalog entry.
+            if (item.updateMode !== 'sameApp' && item.sourceType !== 'custom') {
+              const description = await resolveDescription(item.wingetId, item.description);
+              if (description !== undefined) item.description = description;
             }
             const jobId = crypto.randomUUID();
             const installerSha256 = item.installerSha256?.trim() || '';

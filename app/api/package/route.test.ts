@@ -28,10 +28,12 @@ const {
   getPackageEligibilityBlocksMock,
   getPackageCompatibilityBlockMock,
   isSupabaseServerConfiguredMock,
+  getAppDescriptionMock,
   curatedState,
   actualDispatch,
   reputationFetch,
 } = vi.hoisted(() => ({
+  getAppDescriptionMock: vi.fn(),
   actualDispatch: { realSupabase: false, run: null as typeof import('@/lib/github-actions').triggerPackagingWorkflow | null },
   reputationFetch: vi.fn(),
   curatedState: { envelope: {} as Record<string, unknown> },
@@ -75,6 +77,10 @@ vi.mock('@/lib/db', () => ({
   getDatabase: getDatabaseMock,
 }));
 vi.mock('@/lib/customer-qa-status', () => ({ enrichCustomerQaStatus: enrichQaMock }));
+
+vi.mock('@/lib/catalog', () => ({
+  getCatalogSource: () => ({ getAppDescription: getAppDescriptionMock }),
+}));
 
 vi.mock('@/lib/auth-utils', () => ({
   parseAccessToken: parseAccessTokenMock,
@@ -934,6 +940,63 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(JSON.parse(triggerPackagingWorkflowMock.mock.calls[0][0].psadtConfig)).toMatchObject(hooks);
     const stored = createMock.mock.calls[0][0];
     expect(stored.package_config.psadtConfig).toMatchObject(hooks);
+  });
+
+  describe('catalog description (#2163)', () => {
+    const GENERIC = 'Deployed via IntuneGet from Winget: Test.App\nSource: IntuneGet.com';
+
+    beforeEach(() => { getAppDescriptionMock.mockReset(); });
+
+    it.each([undefined, '', '   '])('sends the catalog description when the cart item description is %j', async (description) => {
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      const response = await postSingleItem(description === undefined ? {} : { description });
+      expect(response.status).toBe(200);
+      expect(getAppDescriptionMock).toHaveBeenCalledWith('Test.App');
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0].description)
+        .toBe('A real catalog description.\nSource: IntuneGet.com');
+      // Stored so held jobs and retries re-dispatch the identical text.
+      expect(createMock.mock.calls[0][0].package_config.description).toBe('A real catalog description.');
+    });
+
+    it('sends an explicit description unchanged and skips the lookup', async () => {
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      const response = await postSingleItem({ description: 'Our own description' });
+      expect(response.status).toBe(200);
+      expect(getAppDescriptionMock).not.toHaveBeenCalled();
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0].description).toBe('Our own description\nSource: IntuneGet.com');
+      expect(createMock.mock.calls[0][0].package_config.description).toBe('Our own description');
+    });
+
+    it.each([
+      ['a lookup error', () => getAppDescriptionMock.mockImplementation(async () => { throw new Error('catalog unavailable'); })],
+      ['an empty result', () => getAppDescriptionMock.mockResolvedValue('')],
+      ['no catalog entry', () => getAppDescriptionMock.mockResolvedValue(undefined)],
+    ])('falls back to the generic text and still deploys on %s', async (_label, arrange) => {
+      arrange();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const response = await postSingleItem();
+      expect(response.status).toBe(200);
+      expect(getAppDescriptionMock).toHaveBeenCalledWith('Test.App');
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(1);
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0].description).toBe(GENERIC);
+      expect(createMock.mock.calls[0][0].package_config.description).toBeUndefined();
+      warn.mockRestore();
+    });
+
+    it('keeps same-app updates unchanged: no lookup and the generic text', async () => {
+      const target = '11111111-1111-4111-8111-111111111111';
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      getLatestDeployedMock.mockResolvedValue(makeJob({ user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Test.App',
+        intune_app_id: target, status: 'deployed', archived_at: null }));
+      vi.mocked(acquireGraphToken).mockResolvedValue({ accessToken: 'fake-token' } as Awaited<ReturnType<typeof acquireGraphToken>>);
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: target, '@odata.type': '#microsoft.graph.win32LobApp' }), { status: 200 })));
+      try {
+        const response = await postSingleItem({ updateMode: 'sameApp', targetIntuneAppId: target });
+        expect(response.status).toBe(200);
+        expect(getAppDescriptionMock).not.toHaveBeenCalled();
+        expect(triggerPackagingWorkflowMock.mock.calls[0][0]).toMatchObject({ updateMode: 'sameApp', description: GENERIC });
+      } finally { vi.unstubAllGlobals(); }
+    });
   });
 
   it.each([42, {}, 'x'.repeat(8193)])('rejects malformed PowerShell hooks before jobs or dispatch', async (value) => {
