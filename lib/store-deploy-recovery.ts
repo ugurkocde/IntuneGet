@@ -69,6 +69,10 @@ export const STORE_REPEAT_BLOCKED_CODE = 'STORE_REPEAT_BLOCKED';
 export const STORE_REPEAT_BLOCKED_MESSAGE =
   'An earlier Microsoft Store deployment of this app for your tenant is unresolved, so the app may already exist in Intune. Check it in Deployments and dismiss the earlier attempt there before deploying it again.';
 
+/** Fixed text when someone tries to cancel a Store deployment that is still running. */
+export const STORE_CANCEL_IN_PROGRESS_MESSAGE =
+  'A Microsoft Store deployment in progress cannot be cancelled. Wait for it to finish, then check Deployments.';
+
 /** Job status while a Store deployment is still running. */
 export const STORE_JOB_IN_PROGRESS_STATUS = 'uploading';
 
@@ -103,13 +107,15 @@ export function storeStaleJobFailureFields(job: { app_source?: string | null; er
 
 /**
  * The single Store app id for a cart item, or null when the submitted wingetId and
- * packageIdentifier are missing or are not the same id after trimming and upper casing.
- * The repeat guard, the job record and the Graph payload all use this one value.
+ * packageIdentifier are missing, are not the same id after trimming and upper casing, or are not
+ * alphanumeric. The repeat guard, the job record and the Graph payload all use this one value.
  */
+export const STORE_ID_PATTERN = /^[A-Z0-9]+$/;
+
 export function canonicalStoreId(wingetId: unknown, packageIdentifier: unknown): string | null {
   if (typeof wingetId !== 'string' || typeof packageIdentifier !== 'string') return null;
   const id = wingetId.trim().toUpperCase();
-  return id.length > 0 && id === packageIdentifier.trim().toUpperCase() ? id : null;
+  return STORE_ID_PATTERN.test(id) && id === packageIdentifier.trim().toUpperCase() ? id : null;
 }
 
 /** Fixed customer text when a Store item does not name one consistent Store app id. */

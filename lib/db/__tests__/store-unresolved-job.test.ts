@@ -76,6 +76,13 @@ describe('sqlite jobs.getUnresolvedStoreJob', () => {
     expect(found?.id ?? null).toBe(storeJobBlocksRepeat(fields) ? job.id : null);
   });
 
+  it.each(['9nzvdkpmr9rd', ' 9NzVdkPmr9Rd '])('blocks on a legacy row stored as %j', async (stored) => {
+    const job = await seed({ winget_id: stored, status: 'uploading' });
+    expect((await adapter.jobs.getUnresolvedStoreJob('tenant-1', '9NZVDKPMR9RD'))?.id).toBe(job.id);
+    expect((await adapter.jobs.getUnresolvedStoreJob('tenant-1', '9nzvdkpmr9rd'))?.id).toBe(job.id);
+    expect(await adapter.jobs.getUnresolvedStoreJob('tenant-2', '9NZVDKPMR9RD')).toBeNull();
+  });
+
   it('never returns another tenant, another app, a win32 job or an archived job', async () => {
     const base = { status: 'failed', error_code: 'STORE_APP_ASSIGN_FAILED', error_category: 'intune_api' };
     await seed({ ...base, tenant_id: 'tenant-2' });

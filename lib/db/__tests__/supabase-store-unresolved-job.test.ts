@@ -18,7 +18,7 @@ describe('Supabase unresolved Store job wire query (#2245)', () => {
     const url = new URL(String(fetchMock.mock.calls[0][0]));
     expect(url.pathname).toBe('/rest/v1/packaging_jobs');
     expect(url.searchParams.get('tenant_id')).toBe('eq.tenant-fixture');
-    expect(url.searchParams.get('winget_id')).toBe('eq.9NZVDKPMR9RD');
+    expect(url.searchParams.get('winget_id')).toBe('ilike.9NZVDKPMR9RD');
     expect(url.searchParams.get('app_source')).toBe('eq.store');
     expect(url.searchParams.get('archived_at')).toBe('is.null');
     expect(url.searchParams.get('limit')).toBe('1');
@@ -30,6 +30,37 @@ describe('Supabase unresolved Store job wire query (#2245)', () => {
     // A create call rejected as a permission failure wrote nothing and is released.
     expect(filter).toContain('and(status.eq.failed,error_code.eq.STORE_APP_CREATE_FAILED,or(error_category.is.null,error_category.neq.permission))');
     expect(job).toMatchObject({ id: 'earlier-job' });
+  });
+
+  it('matches a legacy row stored in lowercase by asking for a case-insensitive id match', async () => {
+    fetchMock.mockResolvedValue(new Response('null', { status: 200, headers: { 'content-type': 'application/json' } }));
+    await supabaseDb.jobs.getUnresolvedStoreJob('tenant-fixture', ' 9nzvdkpmr9rd ');
+    const url = new URL(String(fetchMock.mock.calls[0][0]));
+    expect(url.searchParams.get('winget_id')).toBe('ilike.9NZVDKPMR9RD');
+  });
+
+  it.each(['9NZ%', '9NZ_DKPMR9RD', '', '9NZ,DKPMR9RD'])('refuses the id %j without sending a query', async (id) => {
+    await expect(supabaseDb.jobs.getUnresolvedStoreJob('tenant-fixture', id)).rejects.toThrow('Invalid Store app id');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('logs only the error code when a job insert fails', async () => {
+    const tenant = '11111111-2222-3333-4444-555555555555';
+    const email = 'admin@contoso-fixture.example';
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({
+      code: '23505', message: `duplicate key for tenant ${tenant}`, details: `Key (user_email)=(${email}) already exists.`, hint: null,
+    }), { status: 409, headers: { 'content-type': 'application/json' } }));
+    const spies = (['error', 'warn', 'info', 'log', 'debug'] as const).map(level => vi.spyOn(console, level).mockImplementation(() => {}));
+    try {
+      await expect(supabaseDb.jobs.create({ tenant_id: tenant, user_email: email, winget_id: '9NZVDKPMR9RD' })).rejects.toBeDefined();
+      const output = spies.flatMap(spy => spy.mock.calls.map(call => call.map(String).join(' '))).join('\n');
+      expect(output).toContain('23505');
+      expect(output).not.toContain(tenant);
+      expect(output).not.toContain('contoso-fixture');
+      expect(output).not.toContain('duplicate key');
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('returns null when no earlier job matches', async () => {

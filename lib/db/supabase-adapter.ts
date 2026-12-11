@@ -6,7 +6,7 @@
 import { createServerClient } from '@/lib/supabase';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { INTUNE_APPROVAL_CHECKPOINT_STATUSES } from '@/lib/intune-approval';
-import { STORE_JOB_IN_PROGRESS_STATUS, STORE_POST_CREATE_FAILURE_CODES } from '@/lib/store-deploy-recovery';
+import { STORE_ID_PATTERN, STORE_JOB_IN_PROGRESS_STATUS, STORE_POST_CREATE_FAILURE_CODES } from '@/lib/store-deploy-recovery';
 import type { DatabaseAdapter, PackagingJob, UploadHistoryRecord, JobStats, AnalyticsJob, AnalyticsJobScope } from './types';
 import { collectAnalyticsJobs } from '@/lib/analytics/complete-job-pages';
 import type {
@@ -278,8 +278,12 @@ export const supabaseDb: DatabaseAdapter = {
         `and(status.eq.failed,error_code.in.(${STORE_POST_CREATE_FAILURE_CODES.join(',')}))`,
         'and(status.eq.failed,error_code.eq.STORE_APP_CREATE_FAILED,or(error_category.is.null,error_category.neq.permission))',
       ].join(',');
+      // Earlier rows may hold the id in lowercase. Store ids are alphanumeric, so ilike has no
+      // wildcard characters to match; anything else is refused rather than sent as a pattern.
+      const storeId = wingetId.trim().toUpperCase();
+      if (!STORE_ID_PATTERN.test(storeId)) throw new Error('Invalid Store app id');
       const { data, error } = await createServerClient().from('packaging_jobs').select('*')
-        .eq('tenant_id', tenantId).eq('winget_id', wingetId).eq('app_source', 'store')
+        .eq('tenant_id', tenantId).ilike('winget_id', storeId).eq('app_source', 'store')
         .is('archived_at', null)
         .or(blocking)
         .order('created_at', { ascending: false }).order('id', { ascending: false })
@@ -358,7 +362,8 @@ export const supabaseDb: DatabaseAdapter = {
         .single();
 
       if (isError(error)) {
-        console.error('Error creating job:', error);
+        // The insert error can carry the tenant id and user email, so log only its code.
+        console.error(`Error creating job (code: ${typeof error.code === 'string' ? error.code.slice(0, 16) : 'unknown'})`);
         throw error;
       }
 

@@ -2,29 +2,31 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { STORE_ID_MISMATCH_MESSAGE, STORE_REPEAT_BLOCKED_MESSAGE, storeJobBlocksRepeat } from '@/lib/store-deploy-recovery';
 
-const state = vi.hoisted(() => ({ tenantId: 'tenant-1' }));
+const state = vi.hoisted(() => ({ tenantId: 'tenant-1', supabaseConfigured: false }));
 const mocks = vi.hoisted(() => ({
   getDatabase: vi.fn(),
   acquireGraphToken: vi.fn(),
   addAppToEspProfile: vi.fn(),
+  resolveTargetTenantId: vi.fn(),
+  checkStoredConsent: vi.fn(),
+  verifyTenantConsent: vi.fn(),
+  createServerClient: vi.fn(),
 }));
 
 vi.mock('@/lib/auth-utils', () => ({
   parseAccessToken: async () => ({ userId: 'user-1', tenantId: state.tenantId, userEmail: 'admin@contoso-fixture.example' }),
 }));
-vi.mock('@/lib/msp/tenant-resolution', () => ({
-  resolveTargetTenantId: async () => ({ tenantId: state.tenantId, errorResponse: null }),
-}));
-vi.mock('@/lib/msp/consent-cache', () => ({ checkStoredConsent: async () => true }));
-vi.mock('@/lib/msp/consent-verification', () => ({ verifyTenantConsent: async () => ({ verified: true }) }));
+vi.mock('@/lib/msp/tenant-resolution', () => ({ resolveTargetTenantId: mocks.resolveTargetTenantId }));
+vi.mock('@/lib/msp/consent-cache', () => ({ checkStoredConsent: mocks.checkStoredConsent }));
+vi.mock('@/lib/msp/consent-verification', () => ({ verifyTenantConsent: mocks.verifyTenantConsent }));
 vi.mock('@/lib/intune-approval-guard', () => ({ findPendingApprovalBlocks: async () => [] }));
 vi.mock('@/lib/graph-token', () => ({ acquireGraphToken: mocks.acquireGraphToken }));
 vi.mock('@/lib/esp-api', () => ({ addAppToEspProfile: mocks.addAppToEspProfile }));
 vi.mock('@/lib/intune-icon', () => ({ fetchIconAsBase64: async () => undefined }));
 vi.mock('@/lib/db', () => ({ getDatabase: mocks.getDatabase, isSqliteMode: () => false }));
 vi.mock('@/lib/supabase', () => ({
-  createServerClient: () => undefined,
-  isSupabaseServerConfigured: () => false,
+  createServerClient: mocks.createServerClient,
+  isSupabaseServerConfigured: () => state.supabaseConfigured,
   getServerClientOrNull: () => null,
 }));
 
@@ -75,6 +77,10 @@ describe('POST /api/package Store repeat guard (#2245)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     state.tenantId = 'tenant-1';
+    state.supabaseConfigured = false;
+    mocks.resolveTargetTenantId.mockImplementation(async () => ({ tenantId: state.tenantId, errorResponse: null }));
+    mocks.checkStoredConsent.mockResolvedValue(true);
+    mocks.verifyTenantConsent.mockResolvedValue({ verified: true });
     rows = [];
     created = [];
     mocks.getDatabase.mockReturnValue({
@@ -204,6 +210,22 @@ describe('POST /api/package Store repeat guard (#2245)', () => {
       expect(await response.json()).toMatchObject({ error: 'Invalid Microsoft Store app', message: STORE_ID_MISMATCH_MESSAGE });
       expect(created).toHaveLength(0);
       expect(graphFetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['wingetId differs from packageIdentifier', { wingetId: '9OTHERAPP000' }],
+      ['wingetId is blank', { wingetId: '  ' }],
+      ['the id is not alphanumeric', { wingetId: '9NZ%', packageIdentifier: '9NZ%' }],
+    ])('reads no tenant, consent or database state before refusing: %s', async (_name, overrides) => {
+      state.supabaseConfigured = true;
+      graph('ok');
+      const response = await post([storeItem(overrides)]);
+      expect(response.status).toBe(400);
+      expect(mocks.resolveTargetTenantId).not.toHaveBeenCalled();
+      expect(mocks.createServerClient).not.toHaveBeenCalled();
+      expect(mocks.checkStoredConsent).not.toHaveBeenCalled();
+      expect(mocks.verifyTenantConsent).not.toHaveBeenCalled();
+      expect(mocks.getDatabase).not.toHaveBeenCalled();
     });
 
     it('cannot dodge the guard for one app by submitting a different wingetId', async () => {

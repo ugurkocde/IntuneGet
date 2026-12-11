@@ -123,6 +123,23 @@ export async function POST(request: NextRequest) {
     const userEmail = user.userEmail;
     const tokenTenantId = user.tenantId;
 
+    // One canonical Store id (#2245). The repeat guard, the job record and the Graph payload
+    // all read it, so a Store item whose wingetId and packageIdentifier differ is refused first,
+    // before any tenant, consent or database read, job write or Graph call.
+    const rawBody: unknown = await request.json();
+    const rawItems = rawBody && typeof rawBody === 'object' ? (rawBody as PackageRequestBody).items : undefined;
+    if (Array.isArray(rawItems)) {
+      for (const item of rawItems) {
+        if (!item || typeof item !== 'object' || Array.isArray(item) || !isStoreCartItem(item)) continue;
+        const storeId = canonicalStoreId(item.wingetId, item.packageIdentifier);
+        if (!storeId) {
+          return NextResponse.json({ error: 'Invalid Microsoft Store app', message: STORE_ID_MISMATCH_MESSAGE }, { status: 400 });
+        }
+        item.wingetId = storeId;
+        item.packageIdentifier = storeId;
+      }
+    }
+
     // Check for MSP tenant override header and enforce tenant access checks
     // (membership, managed tenant consent, and customer-only access mode)
     const supabaseServerConfigured = isSupabaseServerConfigured();
@@ -197,8 +214,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Parse request body
-    const body: unknown = await request.json();
-    const { items, forceCreate } = (body && typeof body === 'object' ? body : {}) as PackageRequestBody;
+    const { items, forceCreate } = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as PackageRequestBody;
 
     if (!Array.isArray(items) || items.length === 0) {
       return NextResponse.json(
@@ -221,17 +237,6 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Invalid package item' }, { status: 400 });
       }
       const binding = item as unknown as Record<string, unknown>;
-      // One canonical Store id (#2245). The repeat guard, the job record and the Graph payload
-      // all read it, so a request whose wingetId and packageIdentifier differ is refused here,
-      // before any job write or Graph call.
-      if (isStoreCartItem(item)) {
-        const storeId = canonicalStoreId(item.wingetId, item.packageIdentifier);
-        if (!storeId) {
-          return NextResponse.json({ error: 'Invalid Microsoft Store app', message: STORE_ID_MISMATCH_MESSAGE }, { status: 400 });
-        }
-        item.wingetId = storeId;
-        item.packageIdentifier = storeId;
-      }
       // Custom Intune app name (#2162). Blank keeps the catalog name. It is stored
       // in package_config for the owner's retries; the tenant-wide job list
       // omits it on other users' jobs (withoutCustomIntuneName). Win32 packaging also uses displayName for PSADT,
