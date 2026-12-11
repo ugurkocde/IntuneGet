@@ -59,3 +59,38 @@ export function storeFailureAllowsRetry(errorCode: string | null | undefined, ap
 export function isStoreDeployErrorCode(errorCode: string | null | undefined): boolean {
   return Boolean(errorCode) && STORE_CODES.has(errorCode as string);
 }
+
+/** Response code when the server refuses a repeat Store deployment (#2245). */
+export const STORE_REPEAT_BLOCKED_CODE = 'STORE_REPEAT_BLOCKED';
+
+/** Fixed customer text for a refused repeat. It never carries job, tenant or Graph detail. */
+export const STORE_REPEAT_BLOCKED_MESSAGE =
+  'An earlier Microsoft Store deployment of this app for your tenant is unresolved, so the app may already exist in Intune. Check it in Deployments and dismiss the earlier attempt there before deploying it again.';
+
+/** Job status while a Store deployment is still running. */
+export const STORE_JOB_IN_PROGRESS_STATUS = 'uploading';
+
+/** Failure codes raised after the create call may have written the app, or whose outcome is unknown. */
+export const STORE_POST_CREATE_FAILURE_CODES: readonly StoreDeployErrorCode[] = [
+  'STORE_APP_NOT_PUBLISHED',
+  'STORE_APP_ASSIGN_FAILED',
+  'STORE_APP_CATEGORY_FAILED',
+  'STORE_APP_DEADLINE_EXCEEDED',
+  'STORE_DEPLOY_FAILED',
+];
+
+/**
+ * True when an earlier Store job leaves the Intune app possibly present: it is still running,
+ * or it failed after the create step or with an unknown outcome. A create call that Graph
+ * rejected with 401 or 403 is stored as category permission and wrote nothing, so it stays retryable.
+ */
+export function storeJobBlocksRepeat(job: {
+  status?: string | null;
+  error_code?: string | null;
+  error_category?: string | null;
+}): boolean {
+  if (job.status === STORE_JOB_IN_PROGRESS_STATUS) return true;
+  if (job.status !== 'failed') return false;
+  if ((STORE_POST_CREATE_FAILURE_CODES as readonly string[]).includes(job.error_code ?? '')) return true;
+  return job.error_code === 'STORE_APP_CREATE_FAILED' && job.error_category !== 'permission';
+}

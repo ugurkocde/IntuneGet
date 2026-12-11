@@ -35,6 +35,7 @@ import type {
 } from '@/types/update-policies';
 import { runSqliteMigrations } from './sqlite-migrations';
 import { INTUNE_APPROVAL_CHECKPOINT_STATUSES } from '@/lib/intune-approval';
+import { STORE_JOB_IN_PROGRESS_STATUS, STORE_POST_CREATE_FAILURE_CODES } from '@/lib/store-deploy-recovery';
 
 // Singleton database instance
 let db: Database.Database | null = null;
@@ -310,6 +311,21 @@ export const sqliteDb: DatabaseAdapter = {
       `);
       const rows = stmt.all(tenantId, limit) as Record<string, unknown>[];
       return rows.map(parseJobRow);
+    },
+
+    async getUnresolvedStoreJob(tenantId, wingetId) {
+      // Mirrors storeJobBlocksRepeat. Indexed tenant_id and winget_id, limit 1.
+      const row = getDb().prepare(`
+        SELECT * FROM packaging_jobs
+        WHERE tenant_id = ? AND winget_id = ? AND app_source = 'store' AND archived_at IS NULL
+          AND (status = ?
+            OR (status = 'failed' AND (
+              error_code IN (${STORE_POST_CREATE_FAILURE_CODES.map(() => '?').join(',')})
+              OR (error_code = 'STORE_APP_CREATE_FAILED' AND (error_category IS NULL OR error_category <> 'permission'))
+            )))
+        ORDER BY created_at DESC, id DESC LIMIT 1
+      `).get(tenantId, wingetId, STORE_JOB_IN_PROGRESS_STATUS, ...STORE_POST_CREATE_FAILURE_CODES) as Record<string, unknown> | undefined;
+      return row ? parseJobRow(row) : null;
     },
 
     async getApprovalFailures(tenantId, wingetId, cursor) {

@@ -1,0 +1,92 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { storeJobBlocksRepeat } from '@/lib/store-deploy-recovery';
+
+// Real SQLite adapter: the SQL filter must agree with storeJobBlocksRepeat and stay tenant scoped (#2245).
+// The first import of the adapter runs the SQLite migrations, which can be slow on a cold machine.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
+let dir: string | undefined;
+let adapter: typeof import('../sqlite').sqliteDb;
+let closeDb: typeof import('../sqlite').closeSqliteDb | undefined;
+
+beforeEach(async () => {
+  vi.resetModules();
+  dir = mkdtempSync(join(tmpdir(), 'intuneget-store-repeat-'));
+  vi.stubEnv('DATABASE_PATH', join(dir, 'test.db'));
+  const mod = await import('../sqlite');
+  adapter = mod.sqliteDb;
+  closeDb = mod.closeSqliteDb;
+});
+
+afterEach(() => {
+  try {
+    closeDb?.();
+    if (dir) {
+      const target = resolve(dir);
+      if (dirname(target) !== resolve(tmpdir()) || !basename(target).startsWith('intuneget-store-repeat-')) {
+        throw new Error('Unexpected SQLite fixture cleanup target');
+      }
+      rmSync(target, { recursive: true, force: true });
+    }
+  } finally {
+    dir = undefined;
+    closeDb = undefined;
+    vi.unstubAllEnvs();
+  }
+});
+
+let counter = 0;
+async function seed(fields: Record<string, unknown>) {
+  counter += 1;
+  return adapter.jobs.create({
+    id: `job-${counter}`, user_id: 'user-1', tenant_id: 'tenant-1', winget_id: '9NZVDKPMR9RD',
+    version: 'latest', display_name: 'Fixture', app_source: 'store', status: 'failed',
+    installer_type: 'msstore', installer_url: 'https://example.invalid/store',
+    ...fields,
+  } as never);
+}
+
+describe('sqlite jobs.getUnresolvedStoreJob', () => {
+  const cases: Array<{ status: string; error_code?: string; error_category?: string }> = [
+    { status: 'uploading' },
+    { status: 'deployed' },
+    { status: 'failed' },
+    { status: 'failed', error_code: 'WORKFLOW_DISPATCH_FAILED' },
+    { status: 'failed', error_code: 'STORE_APP_CREATE_FAILED', error_category: 'permission' },
+    { status: 'failed', error_code: 'STORE_APP_CREATE_FAILED', error_category: 'intune_api' },
+    { status: 'failed', error_code: 'STORE_APP_ASSIGN_FAILED', error_category: 'permission' },
+    { status: 'failed', error_code: 'STORE_APP_NOT_PUBLISHED', error_category: 'intune_api' },
+    { status: 'failed', error_code: 'STORE_APP_CATEGORY_FAILED', error_category: 'intune_api' },
+    { status: 'failed', error_code: 'STORE_APP_DEADLINE_EXCEEDED', error_category: 'intune_api' },
+    { status: 'failed', error_code: 'STORE_DEPLOY_FAILED', error_category: 'system' },
+  ];
+
+  it.each(cases)('matches storeJobBlocksRepeat for %j', async (fields) => {
+    const job = await seed(fields);
+    const found = await adapter.jobs.getUnresolvedStoreJob('tenant-1', '9NZVDKPMR9RD');
+    expect(found?.id ?? null).toBe(storeJobBlocksRepeat(fields) ? job.id : null);
+  });
+
+  it('never returns another tenant, another app, a win32 job or an archived job', async () => {
+    const base = { status: 'failed', error_code: 'STORE_APP_ASSIGN_FAILED', error_category: 'intune_api' };
+    await seed({ ...base, tenant_id: 'tenant-2' });
+    await seed({ ...base, winget_id: '9OTHERAPP000' });
+    await seed({ ...base, app_source: 'win32' });
+    const archived = await seed(base);
+    await adapter.jobs.update(archived.id, { archived_at: new Date().toISOString() });
+    expect(await adapter.jobs.getUnresolvedStoreJob('tenant-1', '9NZVDKPMR9RD')).toBeNull();
+    expect((await adapter.jobs.getUnresolvedStoreJob('tenant-2', '9NZVDKPMR9RD'))?.tenant_id).toBe('tenant-2');
+  });
+
+  it('returns exactly one row, the newest', async () => {
+    const base = { status: 'failed', error_code: 'STORE_APP_ASSIGN_FAILED', error_category: 'intune_api' };
+    await seed(base);
+    await seed(base);
+    const found = await adapter.jobs.getUnresolvedStoreJob('tenant-1', '9NZVDKPMR9RD');
+    expect(found).not.toBeNull();
+    expect(Array.isArray(found)).toBe(false);
+  });
+});

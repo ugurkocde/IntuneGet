@@ -34,7 +34,12 @@ import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
 import { acquireGraphToken } from '@/lib/graph-token';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import { deployStoreApp, StoreDeployError, storeDeployErrorCode, storeDeployFailureFields } from '@/lib/store-app-deploy';
-import { STORE_TOKEN_FAILURE_MESSAGE, storeDeployUserMessage } from '@/lib/store-deploy-recovery';
+import {
+  STORE_REPEAT_BLOCKED_CODE,
+  STORE_REPEAT_BLOCKED_MESSAGE,
+  STORE_TOKEN_FAILURE_MESSAGE,
+  storeDeployUserMessage,
+} from '@/lib/store-deploy-recovery';
 import {
   STALE_JOB_TIMEOUT_MINUTES,
   INTERMEDIATE_STATES,
@@ -327,6 +332,26 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Repeat guard (#2245), independent of browser state. An earlier Store job for this tenant and
+    // Store app id that is still running, or failed after the create step, may have left the app
+    // in Intune, so a second deployment is refused before any job row or Graph write.
+    // The lookup is tenant scoped, indexed and limited to one row. Neither forceCreate nor a
+    // missing browser block bypasses it. A pre-create failure is not matched and stays retryable.
+    for (const wingetId of new Set(storeItems.map(item => item.wingetId))) {
+      const earlier = await db.jobs.getUnresolvedStoreJob(tenantId, wingetId);
+      if (!earlier) continue;
+      const blocked = storeItems.find(item => item.wingetId === wingetId)!;
+      console.warn(`[Package] Store repeat refused for ${logValue(wingetId, 64)} (status: 409, code: ${STORE_REPEAT_BLOCKED_CODE})`);
+      return NextResponse.json({
+        error: 'Microsoft Store deployment already attempted',
+        code: STORE_REPEAT_BLOCKED_CODE,
+        message: STORE_REPEAT_BLOCKED_MESSAGE,
+        jobId: earlier.id,
+        package: { wingetId, displayName: blocked.displayName, version: blocked.version },
+        retryable: false,
+      }, { status: 409 });
+    }
+
     // Retry safely re-posts the stored item here, so history and Graph must be
     // checked anew for the current authenticated user and resolved tenant.
     for (const item of win32Items) {
@@ -611,8 +636,8 @@ export async function POST(request: NextRequest) {
         const tokenResult = await acquireGraphToken(tenantId);
         accessToken = tokenResult.accessToken;
       } catch (error) {
-        // The upstream failure text can carry tenant details, so only its type is logged.
-        console.error('[Package] Store token acquisition failed:', error instanceof Error ? error.name : typeof error);
+        // The upstream failure text can carry tenant details, so nothing from it is logged.
+        console.error(`[Package] Store token acquisition failed for ${storeItems.map(item => logValue(item.wingetId, 64)).join(', ')} (code: STORE_TOKEN_FAILED)`);
         // If token fails, mark all store items as errors with a fixed message
         for (const item of storeItems) {
           errors.push({
@@ -717,8 +742,9 @@ export async function POST(request: NextRequest) {
           } else {
             const failedJobId = failedStoreJobIds.get(i);
             const failedCode = storeDeployErrorCode(result.reason);
-            // Only the code and Graph status are logged. The response body is never read into the error.
-            console.error('[Package] Store deploy failed:', failedCode, result.reason instanceof StoreDeployError ? result.reason.graphStatus ?? null : null);
+            // Only the Store app id, code and Graph status are logged. No body, tenant or user detail.
+            const failedStatus = result.reason instanceof StoreDeployError ? result.reason.graphStatus : undefined;
+            console.error(`[Package] Store deploy failed for ${logValue(storeItems[i]?.wingetId ?? 'unknown', 64)} (code: ${failedCode}, status: ${failedStatus ?? 'none'})`);
             errors.push({
               wingetId: storeItems[i]?.wingetId || 'unknown',
               // The cart marks only this item, since user and system variants share a wingetId.

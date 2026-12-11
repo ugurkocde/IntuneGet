@@ -226,6 +226,12 @@ export interface DatabaseAdapter {
      */
     getByTenantId(tenantId: string, limit?: number): Promise<PackagingJob[]>;
 
+    /**
+     * One earlier Store job in this exact tenant for this Store app id that may have left the
+     * Intune app behind (in progress, or failed after the create step). Bounded: limit 1.
+     */
+    getUnresolvedStoreJob(tenantId: string, wingetId: string): Promise<PackagingJob | null>;
+
     /** Failed and cancelled approval checkpoints include dismissed jobs and every user/version in the tenant. */
     getApprovalFailures(tenantId: string, wingetId: string,
       cursor?: { createdAt: string; id: string }): Promise<PackagingJob[]>;

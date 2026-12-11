@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  isStoreDeployErrorCode, STORE_DEPLOY_ERROR_CODES, storeDeployErrorCategory, storeDeployUserMessage, storeFailureAllowsRetry,
+  isStoreDeployErrorCode, STORE_DEPLOY_ERROR_CODES, STORE_REPEAT_BLOCKED_MESSAGE, storeDeployErrorCategory,
+  storeDeployUserMessage, storeFailureAllowsRetry, storeJobBlocksRepeat,
 } from './store-deploy-recovery';
 import { StoreDeployError, storeDeployFailureFields } from './store-app-deploy';
 
@@ -60,5 +61,32 @@ describe('Store deploy failure recovery (#2237)', () => {
     expect(isStoreDeployErrorCode(null)).toBe(false);
     expect(storeFailureAllowsRetry(null)).toBe(true);
     expect(storeFailureAllowsRetry(undefined)).toBe(true);
+  });
+});
+
+describe('Store repeat guard classification (#2245)', () => {
+  it.each([
+    [{ status: 'uploading' }, true],
+    [{ status: 'failed', error_code: 'STORE_APP_ASSIGN_FAILED', error_category: 'intune_api' }, true],
+    // A 403 on the assign call happens after the app was created, so the permission category does not release it.
+    [{ status: 'failed', error_code: 'STORE_APP_ASSIGN_FAILED', error_category: 'permission' }, true],
+    [{ status: 'failed', error_code: 'STORE_APP_NOT_PUBLISHED', error_category: 'intune_api' }, true],
+    [{ status: 'failed', error_code: 'STORE_APP_CATEGORY_FAILED', error_category: 'intune_api' }, true],
+    [{ status: 'failed', error_code: 'STORE_APP_DEADLINE_EXCEEDED', error_category: 'intune_api' }, true],
+    [{ status: 'failed', error_code: 'STORE_DEPLOY_FAILED', error_category: 'system' }, true],
+    [{ status: 'failed', error_code: 'STORE_APP_CREATE_FAILED', error_category: 'intune_api' }, true],
+    [{ status: 'failed', error_code: 'STORE_APP_CREATE_FAILED', error_category: null }, true],
+    // Graph rejected the create call with 401 or 403: nothing was written.
+    [{ status: 'failed', error_code: 'STORE_APP_CREATE_FAILED', error_category: 'permission' }, false],
+    [{ status: 'deployed' }, false],
+    [{ status: 'failed', error_code: 'WORKFLOW_DISPATCH_FAILED' }, false],
+    [{ status: 'failed', error_code: null }, false],
+  ])('classifies %j as blocking=%s', (job, blocks) => {
+    expect(storeJobBlocksRepeat(job)).toBe(blocks);
+  });
+
+  it('uses a fixed message without dashes or job detail', () => {
+    expect(STORE_REPEAT_BLOCKED_MESSAGE).toContain('Intune');
+    expect(STORE_REPEAT_BLOCKED_MESSAGE).not.toMatch(new RegExp('[\\u2013\\u2014]'));
   });
 });

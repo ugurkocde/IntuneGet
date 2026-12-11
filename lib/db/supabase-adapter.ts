@@ -6,6 +6,7 @@
 import { createServerClient } from '@/lib/supabase';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { INTUNE_APPROVAL_CHECKPOINT_STATUSES } from '@/lib/intune-approval';
+import { STORE_JOB_IN_PROGRESS_STATUS, STORE_POST_CREATE_FAILURE_CODES } from '@/lib/store-deploy-recovery';
 import type { DatabaseAdapter, PackagingJob, UploadHistoryRecord, JobStats, AnalyticsJob, AnalyticsJobScope } from './types';
 import { collectAnalyticsJobs } from '@/lib/analytics/complete-job-pages';
 import type {
@@ -268,6 +269,23 @@ export const supabaseDb: DatabaseAdapter = {
       }
 
       return ((data as unknown as PackagingJob[]) || []).filter((job) => !job.archived_at);
+    },
+
+    async getUnresolvedStoreJob(tenantId, wingetId) {
+      // Mirrors storeJobBlocksRepeat. Indexed tenant_id and winget_id, limit 1.
+      const blocking = [
+        `status.eq.${STORE_JOB_IN_PROGRESS_STATUS}`,
+        `and(status.eq.failed,error_code.in.(${STORE_POST_CREATE_FAILURE_CODES.join(',')}))`,
+        'and(status.eq.failed,error_code.eq.STORE_APP_CREATE_FAILED,or(error_category.is.null,error_category.neq.permission))',
+      ].join(',');
+      const { data, error } = await createServerClient().from('packaging_jobs').select('*')
+        .eq('tenant_id', tenantId).eq('winget_id', wingetId).eq('app_source', 'store')
+        .is('archived_at', null)
+        .or(blocking)
+        .order('created_at', { ascending: false }).order('id', { ascending: false })
+        .limit(1).maybeSingle();
+      if (error) throw error;
+      return data as PackagingJob | null;
     },
 
     async getApprovalFailures(tenantId, wingetId, cursor) {
