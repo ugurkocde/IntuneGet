@@ -128,7 +128,7 @@ describe('deployment result presentation', () => {
     });
 
   it('keeps a Store item retryable when no Intune app was created (no error code)', async () => {
-    await deploy(Response.json({ success: false, jobs: [], errors: [{ wingetId: storeItem.wingetId, error: 'Token acquisition failed: no token' }] }), [storeItem]);
+    await deploy(Response.json({ success: false, jobs: [], errors: [{ wingetId: storeItem.wingetId, itemId: storeItem.id, error: 'Token acquisition failed: no token' }] }), [storeItem]);
     expect(useCartStore.getState().items).toEqual([storeItem]);
     expect(document.body.textContent).toContain('Retry deployment');
     expect(document.querySelector('[role="alert"]')?.textContent).toContain('Some deployments did not start');
@@ -273,6 +273,15 @@ describe('deployment result presentation', () => {
     it('keeps the pending block when the server response is an unreadable 5xx', async () => {
       await deploy(new Response('Unavailable', { status: 500, headers: { 'content-type': 'text/plain' } }), [storeItem]);
       expect(useCartStore.getState().items[0]).toMatchObject({ storeBlock: { pending: true } });
+    });
+
+    it('keeps the pending block when only a same-id Win32 item reports a definitive failure', async () => {
+      const win32Same: Win32CartItem = { ...item, id: 'win32-same', wingetId: storeItem.wingetId, displayName: 'Win32 Same' };
+      await deploy(Response.json({ success: false, jobs: [], errors: [
+        { wingetId: storeItem.wingetId, error: 'Packaging pipeline not configured' },
+      ] }), [storeItem, win32Same]);
+      expect(useCartStore.getState().items.find(value => value.id === storeItem.id)).toMatchObject({ storeBlock: { pending: true } });
+      expect(savedItems().find(value => value.id === storeItem.id)).toMatchObject({ storeBlock: { pending: true } });
     });
 
     it('removes a confirmed Store item from the cart', async () => {

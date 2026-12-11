@@ -393,8 +393,10 @@ export function UploadCart() {
         for (const id of Object.keys(storeFailed)) failures[id] = STORE_MAY_EXIST_NOTICE;
         let unknown = (data.jobs ?? []).some(job => !job.id || !job.package_config?.id || !batchById.has(job.package_config.id));
         // One per-item match feeds both the rows and the banner. A blocked Store error never counts for another item.
+        // A Store item only takes errors addressed to its own cart item id: a same-id Win32 error says
+        // nothing about whether the Store app was created, so it must not clear a pending Store block.
         const errorsFor = (item: CartItem) => data.errors?.filter(error => !isStoreDeployErrorCode(error.code)
-          && (error.itemId ? error.itemId === item.id : error.wingetId === item.wingetId)) ?? [];
+          && (error.itemId ? error.itemId === item.id : !isStoreCartItem(item) && error.wingetId === item.wingetId)) ?? [];
         const createdNothing: string[] = [];
         for (const item of remaining) {
           const errors = errorsFor(item);
@@ -713,7 +715,7 @@ export function UploadCart() {
                     <div className="text-sm">
                       <p className="text-status-error font-medium">Microsoft Store deployment needs checking</p>
                       <p className="text-status-error/70 mt-1 break-words">
-                        A Microsoft Store app may already exist in Intune. Check the failed deployment before deploying it again, then remove it from the cart to continue.
+                        A Microsoft Store app may already exist in Intune. Check Deployments before deploying it again, then remove it from the cart to continue.
                       </p>
                       <ul className="mt-2 space-y-1">
                         {blockedStoreItems.map(blocked => (
