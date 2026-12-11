@@ -63,6 +63,43 @@ describe('Supabase unresolved Store job wire query (#2245)', () => {
     }
   });
 
+  it('only looks at jobs created inside the 24 hour block window', async () => {
+    fetchMock.mockResolvedValue(new Response('null', { status: 200, headers: { 'content-type': 'application/json' } }));
+    const before = Date.now();
+    await supabaseDb.jobs.getUnresolvedStoreJob('tenant-fixture', '9NZVDKPMR9RD');
+    const cutoff = new URL(String(fetchMock.mock.calls[0][0])).searchParams.get('created_at')!;
+    expect(cutoff.startsWith('gte.')).toBe(true);
+    const cutoffMs = new Date(cutoff.slice(4)).getTime();
+    expect(cutoffMs).toBeGreaterThanOrEqual(before - 24 * 60 * 60 * 1000);
+    expect(cutoffMs).toBeLessThanOrEqual(Date.now() - 24 * 60 * 60 * 1000);
+  });
+
+  async function loggedOutputFor(run: () => Promise<unknown>, status: number, error: Record<string, unknown>) {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(error), { status, headers: { 'content-type': 'application/json' } }));
+    const spies = (['error', 'warn', 'info', 'log', 'debug'] as const).map(level => vi.spyOn(console, level).mockImplementation(() => {}));
+    try {
+      await expect(run()).rejects.toBeDefined();
+      return spies.flatMap(spy => spy.mock.calls.map(call => call.map(String).join(' '))).join('\n');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  }
+
+  it.each([
+    ['job update', () => supabaseDb.jobs.update('job-1', { status: 'failed' })],
+    ['upload history insert', () => supabaseDb.uploadHistory.create({ user_id: 'user-1', winget_id: '9NZVDKPMR9RD', intune_tenant_id: 'tenant-fixture' })],
+  ])('logs only the error code and a fixed message when the %s fails', async (_name, run) => {
+    const tenant = '11111111-2222-3333-4444-555555555555';
+    const email = 'admin@contoso-fixture.example';
+    const output = await loggedOutputFor(run, 400, {
+      code: '23514', message: `check violation for tenant ${tenant}`, details: `Failing row contains (${email}, ${tenant}).`, hint: null,
+    });
+    expect(output).toContain('23514');
+    expect(output).not.toContain(tenant);
+    expect(output).not.toContain('contoso-fixture');
+    expect(output).not.toContain('check violation');
+  });
+
   it('returns null when no earlier job matches', async () => {
     fetchMock.mockResolvedValue(new Response('null', { status: 200, headers: { 'content-type': 'application/json' } }));
     expect(await supabaseDb.jobs.getUnresolvedStoreJob('tenant-fixture', '9NZVDKPMR9RD')).toBeNull();

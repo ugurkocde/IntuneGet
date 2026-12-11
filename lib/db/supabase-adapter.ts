@@ -6,7 +6,7 @@
 import { createServerClient } from '@/lib/supabase';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { INTUNE_APPROVAL_CHECKPOINT_STATUSES } from '@/lib/intune-approval';
-import { STORE_ID_PATTERN, STORE_JOB_IN_PROGRESS_STATUS, STORE_POST_CREATE_FAILURE_CODES } from '@/lib/store-deploy-recovery';
+import { STORE_ID_PATTERN, STORE_JOB_IN_PROGRESS_STATUS, STORE_POST_CREATE_FAILURE_CODES, storeRepeatBlockCutoff } from '@/lib/store-deploy-recovery';
 import type { DatabaseAdapter, PackagingJob, UploadHistoryRecord, JobStats, AnalyticsJob, AnalyticsJobScope } from './types';
 import { collectAnalyticsJobs } from '@/lib/analytics/complete-job-pages';
 import type {
@@ -285,6 +285,7 @@ export const supabaseDb: DatabaseAdapter = {
       const { data, error } = await createServerClient().from('packaging_jobs').select('*')
         .eq('tenant_id', tenantId).ilike('winget_id', storeId).eq('app_source', 'store')
         .is('archived_at', null)
+        .gte('created_at', storeRepeatBlockCutoff())
         .or(blocking)
         .order('created_at', { ascending: false }).order('id', { ascending: false })
         .limit(1).maybeSingle();
@@ -402,7 +403,7 @@ export const supabaseDb: DatabaseAdapter = {
         if (error.code === 'PGRST116') {
           return null;
         }
-        console.error('Error updating job:', error);
+        console.error(`Error updating job (code: ${typeof error.code === 'string' ? error.code.slice(0, 16) : 'unknown'})`);
         throw error;
       }
 
@@ -607,7 +608,7 @@ export const supabaseDb: DatabaseAdapter = {
         .single();
 
       if (isError(error)) {
-        console.error('Error creating upload history:', error);
+        console.error(`Error creating upload history (code: ${typeof error.code === 'string' ? error.code.slice(0, 16) : 'unknown'})`);
         throw error;
       }
 

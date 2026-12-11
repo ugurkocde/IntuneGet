@@ -94,6 +94,27 @@ describe('sqlite jobs.getUnresolvedStoreJob', () => {
     expect((await adapter.jobs.getUnresolvedStoreJob('tenant-2', '9NZVDKPMR9RD'))?.tenant_id).toBe('tenant-2');
   });
 
+  describe('24 hour block window', () => {
+    const HOUR = 60 * 60 * 1000;
+    const base = { status: 'failed', error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN', error_category: 'intune_api' };
+
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('blocks a job inside the window and releases the same job once it is older, for its own tenant only', async () => {
+      const job = await seed(base);
+      const other = await seed({ ...base, tenant_id: 'tenant-2' });
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 23 * HOUR });
+      expect((await adapter.jobs.getUnresolvedStoreJob('tenant-1', '9NZVDKPMR9RD'))?.id).toBe(job.id);
+      vi.setSystemTime(Date.now() + 2 * HOUR);
+      expect(await adapter.jobs.getUnresolvedStoreJob('tenant-1', '9NZVDKPMR9RD')).toBeNull();
+      expect(await adapter.jobs.getUnresolvedStoreJob('tenant-2', '9NZVDKPMR9RD')).toBeNull();
+      // A newer job in another tenant is untouched by the first tenant's old job.
+      const fresh = await seed({ ...base, tenant_id: 'tenant-3' });
+      expect((await adapter.jobs.getUnresolvedStoreJob('tenant-3', '9NZVDKPMR9RD'))?.id).toBe(fresh.id);
+      expect(other.id).not.toBe(fresh.id);
+    });
+  });
+
   it('returns exactly one row, the newest', async () => {
     const base = { status: 'failed', error_code: 'STORE_APP_ASSIGN_FAILED', error_category: 'intune_api' };
     await seed(base);

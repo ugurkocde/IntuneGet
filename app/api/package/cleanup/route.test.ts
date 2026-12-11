@@ -4,6 +4,7 @@ import { NextRequest } from 'next/server';
 const createServerClient = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/supabase', () => ({ createServerClient }));
 
+import { storeJobBlocksRepeat } from '@/lib/store-deploy-recovery';
 import { GET, POST } from './route';
 
 const handlers: Array<[string, (request: NextRequest) => Promise<Response>]> = [
@@ -32,6 +33,53 @@ beforeEach(() => {
   vi.stubEnv('CALLBACK_SECRET', undefined);
 });
 afterEach(() => { vi.unstubAllEnvs(); });
+
+describe('package cleanup POST stale Store jobs (#2245)', () => {
+  type Row = Record<string, unknown>;
+
+  /** Supabase stand-in: the select returns the stale rows, every update is recorded. */
+  function staleStorage(staleJobs: Row[]) {
+    const updates: Array<{ patch: Row; ids: unknown[] }> = [];
+    createServerClient.mockReturnValue({
+      from: () => ({
+        select: () => ({ in: () => ({ lt: async () => ({ data: staleJobs, error: null }) }) }),
+        update: (patch: Row) => ({
+          in: async (_column: string, ids: unknown[]) => { updates.push({ patch, ids }); return { error: null }; },
+        }),
+      }),
+    });
+    return updates;
+  }
+
+  const run = () => {
+    vi.stubEnv('CLEANUP_SECRET', 'cleanup-secret');
+    return POST(request('POST', 'Bearer cleanup-secret'));
+  };
+  const staleRow = (fields: Row) => ({ status: 'uploading', winget_id: 'x', updated_at: '2026-12-10T00:00:00Z', created_at: '2026-12-10T00:00:00Z', ...fields });
+
+  it('gives an uncoded Store job the outcome-unknown code so it keeps blocking a repeat', async () => {
+    const updates = staleStorage([staleRow({ id: 'store-job', app_source: 'store', error_code: null })]);
+    expect((await run()).status).toBe(200);
+    expect(updates).toHaveLength(1);
+    expect(updates[0].ids).toEqual(['store-job']);
+    expect(updates[0].patch).toMatchObject({ status: 'failed', error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN', error_category: 'intune_api' });
+    expect(storeJobBlocksRepeat(updates[0].patch as { status: string; error_code: string; error_category: string })).toBe(true);
+  });
+
+  it('leaves Win32 jobs and already coded Store jobs without a new code', async () => {
+    const updates = staleStorage([
+      staleRow({ id: 'win32-job', app_source: 'win32', error_code: null }),
+      staleRow({ id: 'coded-store-job', app_source: 'store', error_code: 'STORE_APP_ASSIGN_FAILED' }),
+      staleRow({ id: 'store-job', app_source: 'store', error_code: null }),
+    ]);
+    expect((await run()).status).toBe(200);
+    const plain = updates.find(update => !('error_code' in update.patch))!;
+    const coded = updates.find(update => 'error_code' in update.patch)!;
+    expect(plain.ids).toEqual(['win32-job', 'coded-store-job']);
+    expect(plain.patch).toMatchObject({ status: 'failed' });
+    expect(coded.ids).toEqual(['store-job']);
+  });
+});
 
 describe.each(handlers)('package cleanup %s', (method, handler) => {
   it('rejects every request when no secret is configured', async () => {

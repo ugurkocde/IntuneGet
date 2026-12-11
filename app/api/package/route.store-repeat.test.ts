@@ -86,7 +86,7 @@ describe('POST /api/package Store repeat guard (#2245)', () => {
     mocks.getDatabase.mockReturnValue({
       jobs: {
         create: async (data: Row) => {
-          const row = { ...data, created_at: '2026-12-11T00:00:00Z', archived_at: null };
+          const row = { ...data, created_at: new Date().toISOString(), archived_at: null };
           rows.push(row);
           created.push(row);
           return row;
@@ -184,6 +184,34 @@ describe('POST /api/package Store repeat guard (#2245)', () => {
     expect(response.status).toBe(409);
     expect((await response.json()).jobId).toBe('running-job');
     expect(graphFetch).not.toHaveBeenCalled();
+  });
+
+  describe('block window', () => {
+    const hoursAgo = (hours: number) => new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
+    const earlier = (fields: Row) => rows.push({ id: 'earlier-job', tenant_id: 'tenant-1', winget_id: STORE_ID, app_source: 'store',
+      status: 'failed', error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN', error_category: 'intune_api', archived_at: null, ...fields });
+
+    it('still blocks a job inside the window', async () => {
+      earlier({ created_at: hoursAgo(23) });
+      graph('ok');
+      const response = await post([storeItem()]);
+      expect(response.status).toBe(409);
+      expect((await response.json()).jobId).toBe('earlier-job');
+    });
+
+    it('no longer blocks the same job once it is older than the window, even if nobody dismissed it', async () => {
+      earlier({ created_at: hoursAgo(25) });
+      graph('ok');
+      const response = await post([storeItem()]);
+      expect(response.status).toBe(200);
+      expect(created).toHaveLength(1);
+    });
+
+    it('never lets another tenant be affected by a job inside the window', async () => {
+      earlier({ created_at: hoursAgo(1), tenant_id: 'tenant-2' });
+      graph('ok');
+      expect((await post([storeItem()])).status).toBe(200);
+    });
   });
 
   it('allows the deployment again once the earlier job is dismissed', async () => {

@@ -65,6 +65,17 @@ export function isStoreDeployErrorCode(errorCode: string | null | undefined): bo
 /** Response code when the server refuses a repeat Store deployment (#2245). */
 export const STORE_REPEAT_BLOCKED_CODE = 'STORE_REPEAT_BLOCKED';
 
+/**
+ * A Store job blocks a repeat only while it is younger than this. Only the job owner can dismiss
+ * it, so without a bound a block could last forever for the other users of the tenant.
+ */
+export const STORE_REPEAT_BLOCK_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** ISO timestamp of the oldest job creation time that still blocks a repeat. */
+export function storeRepeatBlockCutoff(now: number = Date.now()): string {
+  return new Date(now - STORE_REPEAT_BLOCK_WINDOW_MS).toISOString();
+}
+
 /** Fixed customer text for a refused repeat. It never carries job, tenant or Graph detail. */
 export const STORE_REPEAT_BLOCKED_MESSAGE =
   'An earlier Microsoft Store deployment of this app for your tenant is unresolved, so the app may already exist in Intune. Check it in Deployments and dismiss the earlier attempt there before deploying it again.';
@@ -131,7 +142,10 @@ export function storeJobBlocksRepeat(job: {
   status?: string | null;
   error_code?: string | null;
   error_category?: string | null;
-}): boolean {
+  created_at?: string | null;
+}, now: number = Date.now()): boolean {
+  // Only the job owner can dismiss a blocked job, so an old one stops blocking by itself.
+  if (job.created_at && new Date(job.created_at).getTime() < now - STORE_REPEAT_BLOCK_WINDOW_MS) return false;
   if (job.status === STORE_JOB_IN_PROGRESS_STATUS) return true;
   if (job.status !== 'failed') return false;
   if ((STORE_POST_CREATE_FAILURE_CODES as readonly string[]).includes(job.error_code ?? '')) return true;
