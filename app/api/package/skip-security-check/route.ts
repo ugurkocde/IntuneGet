@@ -56,14 +56,15 @@ export async function GET(request: NextRequest) {
 
     // A plain GET select with limit(0): a HEAD request to a missing table comes
     // back with an empty body, which supabase-js reports without an error code.
-    const { data, error } = await createServerClient()
+    const { data, count, error } = await createServerClient()
       .from('qa_security_hold_skips')
-      .select('id')
+      .select('id', { count: 'exact' })
       .limit(0);
 
-    // Only a real rows array proves the table answered; an empty upstream response
-    // arrives as { data: null, error: null } and stays unknown.
-    if (!error && Array.isArray(data)) {
+    // Only a PostgREST answer proves the table exists: it carries a rows array and a
+    // Content-Range count. An empty upstream response ({ data: null }) or a 404 with an
+    // array body (no count) stays unknown.
+    if (!error && Array.isArray(data) && typeof count === 'number') {
       return NextResponse.json({ available: true }, { headers: NO_STORE });
     }
     if (isMissingSkipAuditTableError(error)) {

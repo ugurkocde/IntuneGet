@@ -81,10 +81,12 @@ describe('POST /api/package/skip-security-check', () => {
   let availabilityError: { code?: string; message: string } | null;
   let availabilityProbes: number;
   let emptyUpstream: boolean;
+  let arrayWithoutRange: boolean;
 
   beforeEach(() => {
     vi.clearAllMocks();
     emptyUpstream = false;
+    arrayWithoutRange = false;
     availabilityError = null;
     availabilityProbes = 0;
     insertedSkips = [];
@@ -182,10 +184,14 @@ describe('POST /api/package/skip-security-check', () => {
               then: (resolve: (value: unknown) => unknown) => resolve(result()),
             };
           }),
-          select: vi.fn(() => ({
+          // PostgREST answers a counted select with a Content-Range header, which supabase-js
+          // turns into a number. An upstream 404 with an array body has no such header, so it
+          // arrives as { data: [], count: null, error: null }.
+          select: vi.fn((_columns: string, options?: { count?: string }) => ({
             limit: vi.fn(async () => {
               availabilityProbes += 1;
-              return { data: emptyUpstream ? null : [], error: availabilityError };
+              const counted = Boolean(options?.count) && !emptyUpstream && !arrayWithoutRange;
+              return { data: emptyUpstream ? null : [], count: counted ? 0 : null, error: availabilityError };
             }),
           })),
         };
@@ -477,6 +483,14 @@ describe('POST /api/package/skip-security-check', () => {
       expect(response.status).toBe(503);
       expect((await response.json()).available).toBeUndefined();
       expect(response.headers.get('cache-control')).toMatch(/no-store/);
+    });
+
+    it('does not claim availability for an array body without a PostgREST count', async () => {
+      arrayWithoutRange = true;
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const response = await GET(makeGet());
+      expect(response.status).toBe(503);
+      expect((await response.json()).available).toBeUndefined();
     });
 
     it('requires the same authentication as POST', async () => {
