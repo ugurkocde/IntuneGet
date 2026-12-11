@@ -47,7 +47,7 @@ export async function GET(request: NextRequest) {
   try {
     const user = await parseAccessToken(request.headers.get('Authorization'));
     if (!user) {
-      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401, headers: NO_STORE });
     }
 
     if (!isSupabaseServerConfigured()) {
@@ -56,12 +56,14 @@ export async function GET(request: NextRequest) {
 
     // A plain GET select with limit(0): a HEAD request to a missing table comes
     // back with an empty body, which supabase-js reports without an error code.
-    const { error } = await createServerClient()
+    const { data, error } = await createServerClient()
       .from('qa_security_hold_skips')
       .select('id')
       .limit(0);
 
-    if (!error) {
+    // Only a real rows array proves the table answered; an empty upstream response
+    // arrives as { data: null, error: null } and stays unknown.
+    if (!error && Array.isArray(data)) {
       return NextResponse.json({ available: true }, { headers: NO_STORE });
     }
     if (isMissingSkipAuditTableError(error)) {
@@ -329,7 +331,7 @@ export async function POST(request: NextRequest) {
     const now = new Date().toISOString();
     const actor = (user.userEmail && user.userEmail.trim()) || user.userId;
 
-    const { error: insertError } = await supabase
+    const { data: insertedRows, error: insertError } = await supabase
       .from('qa_security_hold_skips')
       .insert({
         job_id: job.id,
@@ -345,7 +347,8 @@ export async function POST(request: NextRequest) {
         analyzed_at: analyzedAt,
         hold_reason: holdReason,
         skipped_at: now,
-      });
+      })
+      .select('id');
 
     if (insertError) {
       if (insertError.code === '23505') {
@@ -360,6 +363,16 @@ export async function POST(request: NextRequest) {
         return skipUnavailableResponse();
       }
       console.error('[Skip Security Check] Failed to write audit record:', insertError.message);
+      return NextResponse.json(
+        { error: 'Could not record the security check skip. Please try again.' },
+        { status: 500 }
+      );
+    }
+
+    // No error is not proof of a write: an empty upstream response also has no error.
+    // Without exactly one returned audit row, fail closed and leave the job on hold.
+    if (!Array.isArray(insertedRows) || insertedRows.length !== 1) {
+      console.error('[Skip Security Check] Audit write not confirmed; skip refused.');
       return NextResponse.json(
         { error: 'Could not record the security check skip. Please try again.' },
         { status: 500 }

@@ -80,9 +80,11 @@ describe('POST /api/package/skip-security-check', () => {
   let insertError: { code?: string; message: string } | null;
   let availabilityError: { code?: string; message: string } | null;
   let availabilityProbes: number;
+  let emptyUpstream: boolean;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    emptyUpstream = false;
     availabilityError = null;
     availabilityProbes = 0;
     insertedSkips = [];
@@ -166,15 +168,24 @@ describe('POST /api/package/skip-security-check', () => {
       }
       if (table === 'qa_security_hold_skips') {
         return {
-          insert: vi.fn(async (row: Record<string, unknown>) => {
-            if (insertError) return { error: insertError };
-            insertedSkips.push(row);
-            return { error: null };
+          // An empty upstream response (for example a bare 404) reaches supabase-js as
+          // { data: null, error: null }: no error, but no row was written either.
+          insert: vi.fn((row: Record<string, unknown>) => {
+            const result = () => {
+              if (insertError) return { data: null, error: insertError };
+              if (emptyUpstream) return { data: null, error: null };
+              insertedSkips.push(row);
+              return { data: [{ id: 'skip-row' }], error: null };
+            };
+            return {
+              select: vi.fn(async () => result()),
+              then: (resolve: (value: unknown) => unknown) => resolve(result()),
+            };
           }),
           select: vi.fn(() => ({
             limit: vi.fn(async () => {
               availabilityProbes += 1;
-              return { data: [], error: availabilityError };
+              return { data: emptyUpstream ? null : [], error: availabilityError };
             }),
           })),
         };
@@ -401,6 +412,17 @@ describe('POST /api/package/skip-security-check', () => {
       expect(jobUpdates).toHaveLength(0);
     });
 
+    it('refuses the skip when the audit insert returns no row and no error', async () => {
+      emptyUpstream = true;
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const response = await POST(makeRequest({ jobId: JOB_ID, confirmed: true }));
+      expect(response.status).toBe(500);
+      const body = await response.json();
+      expect(body.success).toBeUndefined();
+      expect(insertedSkips).toHaveLength(0);
+      expect(jobUpdates).toHaveLength(0);
+    });
+
     it('still reports an already skipped job as 409', async () => {
       insertError = { code: '23505', message: 'duplicate key value' };
       const response = await POST(makeRequest({ jobId: JOB_ID, confirmed: true }));
@@ -448,10 +470,20 @@ describe('POST /api/package/skip-security-check', () => {
       expect(body.code).toBeUndefined();
     });
 
+    it('does not claim availability when the probe returns no rows array and no error', async () => {
+      emptyUpstream = true;
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const response = await GET(makeGet());
+      expect(response.status).toBe(503);
+      expect((await response.json()).available).toBeUndefined();
+      expect(response.headers.get('cache-control')).toMatch(/no-store/);
+    });
+
     it('requires the same authentication as POST', async () => {
       mocks.parseAccessToken.mockResolvedValue(null);
       const response = await GET(makeGet(null));
       expect(response.status).toBe(401);
+      expect(response.headers.get('cache-control')).toMatch(/no-store/);
       expect(availabilityProbes).toBe(0);
     });
 
