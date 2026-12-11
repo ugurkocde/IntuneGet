@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
+import { withWingetMarker } from '../../lib/intune-description';
 import { findDuplicateIntuneApp } from '../src/duplicate-app';
 
 function graphMock(...responses: unknown[]) {
@@ -131,6 +132,18 @@ describe('findDuplicateIntuneApp', () => {
       { id: 'same-app', publishingState: 'published', committedContentVersion: '1' },
     );
     await expect(findDuplicateIntuneApp(same.client, job)).resolves.toMatchObject({ existingAppId: 'same-app' });
+  });
+
+  it('reads the marker case-insensitively, like the hosted guard', async () => {
+    const description = 'Text.\nwinget: Vendor.Other\nSource: IntuneGet.com';
+    const different = graphMock({ value: [{ id: 'other-app', displayName: 'draw.io', description }] });
+    await expect(findDuplicateIntuneApp(different.client, job)).resolves.toBeNull();
+  });
+
+  it('is not fooled by a spoofed marker in catalog text that was neutralised', async () => {
+    const sent = withWingetMarker('Intro.\nWİnget: JGraph.Draw\nWınget: JGraph.Draw', 'Vendor.Other');
+    const different = graphMock({ value: [{ id: 'other-app', displayName: 'draw.io', description: sent }] });
+    await expect(findDuplicateIntuneApp(different.client, job)).resolves.toBeNull();
   });
 
   it('propagates Graph errors so duplicate protection fails closed', async () => {

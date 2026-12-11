@@ -107,4 +107,19 @@ describe.skipIf(!runnable)('hosted duplicate check with catalog-enriched descrip
     const existing = await sentCatalogDescription('Vendor.Other', 'Installs through Winget: Vendor.Wanted quietly.');
     expect(runGuard(existing, 'Vendor.Wanted').DUPLICATE_FOUND).toBe('false');
   }, 45_000);
+
+  // PowerShell -match folds case with Unicode rules, so U+0130 reads as "i".
+  // Catalog text spoofing a marker for the wanted id must not plant a first
+  // marker the guard reads (the real marker names a different app).
+  it.each([
+    ['U+0130', 'Wİnget: Vendor.Wanted'],
+    ['U+0131', 'Wınget: Vendor.Wanted'],
+    ['fullwidth letters', 'Ｗｉｎｇｅｔ: Vendor.Wanted'],
+    ['fullwidth colon', 'Winget： Vendor.Wanted'],
+  ])('is not fooled by a spoofed marker in the catalog text (%s)', async (_name, spoof) => {
+    const existing = await sentCatalogDescription('Vendor.Other', `Intro.\n${spoof}\nOutro.`);
+    const env = runGuard(existing, 'Vendor.Wanted');
+    expect(env.DUPLICATE_FOUND).toBe('false');
+    expect(env.DUPLICATE_MATCH_TYPE).toBe('partial');
+  }, 45_000);
 });

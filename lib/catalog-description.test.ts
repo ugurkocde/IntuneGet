@@ -186,6 +186,36 @@ describe('catalog text carries the Winget marker the duplicate checks read (#216
     expect([...text.matchAll(/Winget:\s*(\S+)/gi)].map((match) => match[1])).toEqual(['Vendor.App']);
   });
 
+  // PowerShell -match folds case with Unicode rules (U+0130 counts as "i"), and
+  // a Turkish-culture fold also pairs U+0131 with "I". Fullwidth and other
+  // compatibility forms are neutralised as well, so nothing reads as a marker.
+  const SPOOFS: Array<[string, string]> = [
+    ['dotted capital I (U+0130)', 'Wİnget: Vendor.Wanted'],
+    ['dotless i (U+0131)', 'Wınget: Vendor.Wanted'],
+    ['dotless i, upper W (U+0131)', 'WINGET'.replace('I', 'ı') + ': Vendor.Wanted'],
+    ['fullwidth letters', 'Ｗｉｎｇｅｔ: Vendor.Wanted'],
+    ['fullwidth colon', 'Winget： Vendor.Wanted'],
+    ['mathematical bold letters', '𝐖𝐢𝐧𝐠𝐞𝐭: Vendor.Wanted'],
+    ['space before the colon', 'Winget : Vendor.Wanted'],
+    ['mid-line, glued to a word', 'xWinget:Vendor.Wanted'],
+  ];
+
+  it.each(SPOOFS)('neutralises a spoofed marker: %s', (_name, spoof) => {
+    const text = withWingetMarker(`Intro.\n${spoof}\nOutro.`, 'Vendor.App');
+    const readable = [...text.matchAll(/[wWＷｗ][iIİıｉＩ]nget\s*[:：]\s*(\S+)/gu)]
+      .map((match) => match[1]);
+    expect(readable).toEqual(['Vendor.App']);
+    // Only the colon changes; the surrounding text is kept.
+    expect(text).toContain('Intro.');
+    expect(text).toContain('Outro.');
+    expect(text.endsWith('\nWinget: Vendor.App')).toBe(true);
+  });
+
+  it('leaves unrelated colons and words alone', () => {
+    const input = 'Time: 10:30. Wingets: many. Note: see winget docs.';
+    expect(withWingetMarker(input, 'Vendor.App')).toBe(`${input}\nWinget: Vendor.App`);
+  });
+
   it('is returned by the lookup, so every consumer stores and sends it', async () => {
     getAppDescriptionMock.mockResolvedValue('Real text.');
     expect(await lookupCatalogDescription('Vendor.App')).toBe('Real text.\nWinget: Vendor.App');
