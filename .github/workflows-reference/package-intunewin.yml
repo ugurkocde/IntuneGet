@@ -29,6 +29,7 @@ jobs:
       PUBLISHER: ${{ github.event.client_payload.app.publisher }}
       VERSION: ${{ github.event.client_payload.app.version }}
       ARCHITECTURE: ${{ github.event.client_payload.app.architecture }}
+      X64_ONLY_JSON: ${{ toJSON(github.event.client_payload.config.x64Only) }}
       INSTALLER_URL: ${{ github.event.client_payload.installer.url }}
       INSTALLER_SHA256: ${{ github.event.client_payload.installer.sha256 }}
       HASH_VALIDATION_MODE: ${{ github.event.client_payload.installer.hashValidationMode }}
@@ -1442,13 +1443,25 @@ jobs:
           }
 
           $inputArchitecture = ($env:ARCHITECTURE ?? '').ToLowerInvariant()
+          # toJSON keeps the payload type: only the JSON string "true" opts in (boolean true is 'true', absent is 'null').
+          $x64OnlyRequested = [string]::Equals($env:X64_ONLY_JSON, '"true"', [System.StringComparison]::Ordinal)
+          # switch and -ne compare culture-aware, so Unicode near-matches of 'x64' reach the x64 case; the opt-in needs an ordinal match.
+          $isCanonicalX64 = [string]::Equals($inputArchitecture, 'x64', [System.StringComparison]::Ordinal)
           $mappedApplicableArchitecture = 'x64'
           $mappedAllowedArchitecture = $null
 
           switch ($inputArchitecture) {
             # x86 binaries run on x64 Windows; restricting to x86 blocks the common case
             'x86' { $mappedApplicableArchitecture = 'x86,x64' }
-            'x64' { $mappedApplicableArchitecture = 'x64' }
+            'x64' {
+              if ($x64OnlyRequested -and $isCanonicalX64) {
+                # Opt-in: legacy applicableArchitectures='x64' also applies to ARM64 devices.
+                $mappedApplicableArchitecture = 'none'
+                $mappedAllowedArchitecture = 'x64'
+              } else {
+                $mappedApplicableArchitecture = 'x64'
+              }
+            }
             'arm64' {
               # Use modern field for ARM64 targeting; Graph sets applicableArchitectures to none.
               $mappedApplicableArchitecture = 'none'
@@ -1468,6 +1481,10 @@ jobs:
               }
               $mappedApplicableArchitecture = 'x64'
             }
+          }
+
+          if ($x64OnlyRequested -and -not $isCanonicalX64) {
+            Write-Host 'x64Only is only supported for x64 packages; ignoring it for other architectures'
           }
 
           # Parse and convert detection rules to Graph API format

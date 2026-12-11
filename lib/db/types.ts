@@ -222,6 +222,9 @@ export interface DatabaseAdapter {
     /** Most recently completed, unarchived deployment within an exact owner and tenant. */
     getLatestDeployed(userId: string, tenantId: string, wingetId: string, intuneAppId?: string): Promise<PackagingJob | null>;
 
+    /** True when any successful job, archived or not, set x64Only for this Intune app in this tenant. */
+    hasX64OnlyDeployment(tenantId: string, intuneAppId: string): Promise<boolean>;
+
     /**
      * Get jobs by user ID
      */

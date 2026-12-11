@@ -210,6 +210,14 @@ export const supabaseDb: DatabaseAdapter = {
       return data as PackagingJob | null;
     },
 
+    async hasX64OnlyDeployment(tenantId, intuneAppId) {
+      const { data, error } = await createServerClient().from('packaging_jobs').select('id')
+        .eq('tenant_id', tenantId).eq('intune_app_id', intuneAppId).eq('status', 'deployed')
+        .eq('package_config->>x64Only', 'true').limit(1);
+      if (error) throw error;
+      return (data || []).length > 0;
+    },
+
     async getByUserId(userId: string, limit: number = 50): Promise<PackagingJob[]> {
       const supabase = createServerClient();
 

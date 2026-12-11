@@ -52,6 +52,7 @@ import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import { getServicePrincipalToken } from '@/lib/intune/graph-client';
 import { readWin32AllowAvailableUninstall } from '@/lib/intune-api';
 import { getFeatureFlags } from '@/lib/features';
+import { parseX64OnlyFromRecord } from '@/lib/x64-only';
 import {
   isHostedAllowAvailableUninstallEnabled,
   isValidUuid,
@@ -1104,6 +1105,8 @@ export class AutoUpdateTrigger {
                 : {}),
             }
           : {}),
+        // Automatic updates keep the x64-only opt-in (#2164) of the original deployment.
+        ...(parseX64OnlyFromRecord(config, config.architecture ?? 'x64') ? { x64Only: true } : {}),
         forceCreate: config.forceCreateNewApp !== false,
         sourceIntuneAppId,
         autoSupersede,
