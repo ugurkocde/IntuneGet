@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "runId": "48661290845",
+    "websiteCommit": "4285913fd47c99fa237ccb8231e2a2aab2065be7",
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "runAttempt": "1",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+    "workflowCommit": "edcddf424990ab176247d0080f8f604ea99fa5c0"
+  },
+  "candidate": {
+    "appId": "github-cli",
+    "version": "2.107.0",
+    "installerUrl": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_windows_amd64.msi",
+    "vendorSha256": "39d8cbd398495afdd6bf9308709e5cc0ca5b7d1d6972092b95fb094adfb190ca",
+    "releaseNotesUrl": "https://github.com/cli/cli/releases/tag/v2.107.0",
+    "discoveredAt": "2026-12-10T22:17:32.58Z",
+    "id": "d5b9f51fbcfe67eb50655887"
+  },
+  "previous": {
+    "appId": "github-cli",
+    "version": "2.106.1",
+    "installerUrl": "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_windows_amd64.msi",
+    "vendorSha256": "0be401e485c1be981fc0c01fda32f2582efeb0d002e5598b297b5ebb948482ed",
+    "releaseNotesUrl": "https://github.com/cli/cli/releases/tag/v2.106.1",
+    "discoveredAt": "2026-12-04T00:55:50.547Z",
+    "id": "293b9af601332a5629598de0"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "d5b9f51fbcfe67eb50655887",
+      "installerSha256": "39d8cbd398495afdd6bf9308709e5cc0ca5b7d1d6972092b95fb094adfb190ca",
+      "sourceUrl": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_windows_amd64.msi",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "status": "valid",
+        "publisher": "GitHub, Inc."
+      },
+      "security": {
+        "malicious": 0,
+        "scanner": "defender",
+        "status": "clean",
+        "suspicious": 0,
+        "scannedAt": "2026-12-10T22:30:55.9331049Z",
+        "signatureVersion": "1.465.36.0",
+        "engineVersion": "1.1.26110.6",
+        "installerSha256": "39d8cbd398495afdd6bf9308709e5cc0ca5b7d1d6972092b95fb094adfb190ca"
+      }
+    },
+    "previous": {
+      "candidateId": "293b9af601332a5629598de0",
+      "installerSha256": "0be401e485c1be981fc0c01fda32f2582efeb0d002e5598b297b5ebb948482ed",
+      "sourceUrl": "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_windows_amd64.msi",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "status": "valid",
+        "publisher": "GitHub, Inc."
+      },
+      "security": {
+        "malicious": 0,
+        "scanner": "defender",
+        "status": "clean",
+        "suspicious": 0,
+        "scannedAt": "2026-12-10T22:30:57.3579045Z",
+        "signatureVersion": "1.465.36.0",
+        "engineVersion": "1.1.26110.6",
+        "installerSha256": "0be401e485c1be981fc0c01fda32f2582efeb0d002e5598b297b5ebb948482ed"
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "d5b9f51fbcfe67eb50655887",
+    "packageId": "IntuneGet.Curated.GitHubCLI",
+    "installerUrl": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_windows_amd64.msi",
+    "installerSha256": "39d8cbd398495afdd6bf9308709e5cc0ca5b7d1d6972092b95fb094adfb190ca",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.GitHubCLI",
+      "displayName": "GitHub CLI",
+      "publisher": "GitHub, Inc.",
+      "version": "2.107.0",
+      "architecture": "x64",
+      "installerSha256": "39d8cbd398495afdd6bf9308709e5cc0ca5b7d1d6972092b95fb094adfb190ca",
+      "installerType": "msi",
+      "installScope": "machine",
+      "silentSwitches": "/qn /norestart ALLUSERS=1",
+      "uninstallCommand": "REGISTRY_UNINSTALL:GitHub CLI",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_GitHubCLI\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"2.107.0\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_GitHubCLI\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"2.107.0\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "00BC80CE4626751165FD8A5AE6CBACC71C50640ED89B3F36426B5513E0258205",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.GitHubCLI\",\"publisher\":\"IntuneGet QA\",\"version\":\"2.107.0\",\"wingetId\":\"IntuneGet.Curated.GitHubCLI\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"2.107.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_GitHubCLI\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"6E87C2956C7AB9DF67F339D73FF0878271EE62A93F26A01A1ED955865477C2A4\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"39D8CBD398495AFDD6BF9308709E5CC0CA5B7D1D6972092B95FB094ADFB190CA\",\"silentArgs\":\"/qn /norestart ALLUSERS=1\",\"sourceType\":\"msi\",\"uninstallCommand\":\"REGISTRY_UNINSTALL:GitHub CLI\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"2.107.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_GitHubCLI\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"69FF4CF11A1C04978637E7838A61D5A26BA9261F92BC915FF97593CFB159C4AD\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "69ff4cf11a1c04978637e7838a61d5a26ba9261f92bc915ff97593cfb159c4ad",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "testedAt": "2026-12-10T22:31:54.9247791Z",
+    "executionProfileSha256": "00BC80CE4626751165FD8A5AE6CBACC71C50640ED89B3F36426B5513E0258205",
+    "architecture": "x64",
+    "installerVersion": "2.107.0",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "executionContext": "LocalSystem",
+    "previousInstallerSha256": "0be401e485c1be981fc0c01fda32f2582efeb0d002e5598b297b5ebb948482ed",
+    "phases": {
+      "install": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "cleanUninstallExitCode": 0,
+        "finalUninstallExitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "upgradeFromVersion": "2.106.1",
+    "testLevel": "psadt-package",
+    "candidateId": "d5b9f51fbcfe67eb50655887",
+    "installerSha256": "39d8cbd398495afdd6bf9308709e5cc0ca5b7d1d6972092b95fb094adfb190ca"
+  },
+  "verifiedAt": "2026-12-10T22:32:01.0311085Z",
+  "authenticatedArtifact": {
+    "id": 16462817297,
+    "sha256": "8e8330a8cc2ac8c6602afaac5134a3977bc72dbb66acf2dd78158c1e2156c945"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-11T23:17:48.851Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}
