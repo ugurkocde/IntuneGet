@@ -11,16 +11,26 @@ export const INTUNE_DISPLAY_NAME_RULE_MESSAGE =
   `Use up to ${INTUNE_DISPLAY_NAME_MAX_LENGTH} characters without line breaks, control or invisible formatting characters.`;
 
 // Mirrors isValidDefaultCompanyName: no control, bidi, invisible or
-// line-separator characters and no lone surrogates. Any Unicode format
-// character (Cf, for example U+180E) is rejected too, so a name cannot be
-// visually empty or hide text.
+// line-separator characters and no lone surrogates. Any other Unicode format
+// character (Cf, for example U+180E) is rejected too, except the tag
+// characters inside a well-formed subdivision flag emoji.
 const FORBIDDEN_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u00AD\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF]/u;
+const SUBDIVISION_FLAG = /\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{2,6}\u{E007F}/gu;
+// Characters that render as nothing: whitespace, default-ignorable code
+// points (U+034F, U+3164, U+FE0F and similar), combining marks on their own,
+// and blank glyphs that are not default-ignorable.
+const NON_VISIBLE = /[\s\p{Default_Ignorable_Code_Point}\p{M}\u2800\u115F\u1160\uFFA0\u3164]/gu;
 
 function hasForbiddenCharacters(value: string): boolean {
+  const withoutFlags = value.replace(SUBDIVISION_FLAG, '\u{1F3F4}');
   return /\p{Bidi_Control}/u.test(value)
-    || /\p{Cf}/u.test(value)
+    || /\p{Cf}/u.test(withoutFlags)
     || FORBIDDEN_CHARACTERS.test(value)
     || /[\ud800-\udfff]/u.test(value);
+}
+
+function hasVisibleCharacter(value: string): boolean {
+  return value.replace(NON_VISIBLE, '').length > 0;
 }
 
 /** A stored custom name: already trimmed, 1 to 256 characters, data only. */
@@ -29,14 +39,15 @@ export function isValidIntuneDisplayName(value: unknown): value is string {
     && value.length >= 1
     && value.length <= INTUNE_DISPLAY_NAME_MAX_LENGTH
     && value === value.trim()
-    && !hasForbiddenCharacters(value);
+    && !hasForbiddenCharacters(value)
+    && hasVisibleCharacter(value);
 }
 
 export type IntuneDisplayNameResult = { ok: true; value: string | undefined } | { ok: false };
 
 /**
  * Normalizes user input. Absent, null and blank values mean "use the catalog
- * name". Forbidden characters are rejected before trimming, so a leading line
+ * name"; a value made only of invisible characters is rejected. Forbidden characters are rejected before trimming, so a leading line
  * break cannot be silently removed.
  */
 export function normalizeIntuneDisplayName(value: unknown): IntuneDisplayNameResult {

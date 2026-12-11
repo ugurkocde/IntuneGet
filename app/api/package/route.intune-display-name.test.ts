@@ -27,7 +27,7 @@ vi.mock('@/lib/supabase', () => ({
   getServerClientOrNull: () => null,
 }));
 
-import { POST } from './route';
+import { GET, POST } from './route';
 
 const CATALOG_NAME = 'Mozilla Firefox';
 
@@ -153,5 +153,24 @@ describe('POST /api/package custom Intune app name (#2162)', () => {
     expect((await response.json()).error).toBe('Custom Intune app names are currently available for Microsoft Store apps only');
     expect(mocks.getDatabase).not.toHaveBeenCalled();
     expect(graphFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /api/package?scope=tenant custom Intune app name (#2162)', () => {
+  it('does not show a proposed custom name to other users of the tenant', async () => {
+    const getByTenantId = vi.fn().mockResolvedValue([{
+      id: 'job-1', user_id: 'user-2', status: 'failed', winget_id: '9NZVDKPMR9RD', display_name: CATALOG_NAME,
+      package_config: { ...storeItem({ intuneDisplayName: 'Hidden Proposed Name' }) },
+    }]);
+    mocks.getDatabase.mockReturnValue({ jobs: { getByTenantId } });
+    const res = await GET(new NextRequest('https://fixture.invalid/api/package?scope=tenant', {
+      headers: { Authorization: 'Bearer fixture' },
+    }));
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).not.toContain('Hidden Proposed Name');
+    const body = JSON.parse(text);
+    expect(body.jobs[0].package_config.displayName).toBe(CATALOG_NAME);
+    expect(body.jobs[0].package_config).not.toHaveProperty('intuneDisplayName');
   });
 });

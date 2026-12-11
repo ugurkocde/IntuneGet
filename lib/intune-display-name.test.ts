@@ -16,6 +16,8 @@ describe('custom Intune app name (#2162)', () => {
 
   it('trims and accepts bounded Unicode names, keeping script-like text as data', () => {
     for (const name of [
+      'Team \u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F} Firefox',
+      'Firefox \u2764\uFE0F',
       'Update Only - Mozilla Firefox',
       'München 株式会社 🏢',
       "Firefox ' $env:USER ` $(whoami) \"x\"",
@@ -44,6 +46,12 @@ describe('custom Intune app name (#2162)', () => {
     '\u180E',
     'Fire\u180Efox',
     '\u{E0001}Firefox',
+    '\u034F',
+    '\u3164',
+    '\uFE0F',
+    '\u2800',
+    ' \u3164 \u034F ',
+    '\u{1F3F4}\u{E0067}Firefox',
     '\ud800',
     '\udfff',
   ])('rejects control, bidi, invisible and malformed text: %j', (value) => {
