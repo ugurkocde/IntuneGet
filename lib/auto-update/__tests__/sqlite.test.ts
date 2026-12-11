@@ -8,8 +8,10 @@ import { buildCuratedCartItem } from '@/lib/curated-catalog/package';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import type { DetectionRule } from '@/types/intune';
 import { DEFAULT_REGISTRY_MARKER_PATH } from '@/lib/registry-marker';
+import { CATALOG_DESCRIPTION_BATCH_DEADLINE_MS } from '@/lib/catalog-description';
 
 const getAppsByWingetIdsMock = vi.hoisted(() => vi.fn());
+const getAppDescriptionMock = vi.hoisted(() => vi.fn());
 const getLatestInstallerInfoMock = vi.hoisted(() => vi.fn());
 const curatedApproval = vi.hoisted(() => ({ value: null as unknown }));
 const acquireGraphTokenMock = vi.hoisted(() => vi.fn(() => { throw new Error('No Graph in fixture tests'); }));
@@ -23,6 +25,7 @@ vi.mock('@/lib/catalog', () => ({
   getCatalogSource: () => ({
     getAppsByWingetIds: getAppsByWingetIdsMock,
     getAppForInstaller: vi.fn(),
+    getAppDescription: getAppDescriptionMock,
   }),
 }));
 
@@ -37,6 +40,7 @@ beforeEach(() => {
   tempDir = mkdtempSync(join(tmpdir(), 'intuneget-autoupdate-'));
   process.env.DATABASE_PATH = join(tempDir, 'app.db');
   getAppsByWingetIdsMock.mockReset();
+  getAppDescriptionMock.mockReset();
   getLatestInstallerInfoMock.mockReset();
   acquireGraphTokenMock.mockClear();
   curatedApproval.value = null;
@@ -131,6 +135,111 @@ describe('sqlite auto-update check', () => {
     expect(job.detection_rules).toEqual(versionRules('1.1.0'));
     expect(job.package_config).toMatchObject({ psadtConfig: { detectionRules: versionRules('1.1.0') } });
     expect((await db.updatePolicies.getById(original.id, 'u1'))?.deployment_config).toEqual(config);
+  });
+
+  describe('catalog description (#2163)', () => {
+    async function queueWith(config: Record<string, unknown>) {
+      const { db, triggerSqliteAutoUpdate } = await load();
+      const original = await seedDeployment(db);
+      const policy = await db.updatePolicies.upsert({ ...original, deployment_config: config });
+      const result = await triggerSqliteAutoUpdate(db, policy, { ...installerResolution().info, currentIntuneAppId: 'app-1' });
+      expect(result.success).toBe(true);
+      const [job] = await db.jobs.getByTenantId('t1');
+      return job.package_config as Record<string, unknown>;
+    }
+
+    it('stores the catalog description on the job when the policy has none', async () => {
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      const stored = await queueWith(deploymentConfig);
+      expect(getAppDescriptionMock).toHaveBeenCalledWith('Vendor.App', expect.anything());
+      expect(stored.description).toBe('A real catalog description.\nWinget: Vendor.App');
+    });
+
+    it('never looks up a Custom. id that has no sourceType', async () => {
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      const { db, triggerSqliteAutoUpdate } = await load();
+      const original = await seedDeployment(db);
+      const policy = await db.updatePolicies.upsert({ ...original, deployment_config: deploymentConfig });
+      const result = await triggerSqliteAutoUpdate(db, policy, {
+        ...installerResolution().info,
+        wingetId: 'Custom.Vendor.App',
+        currentIntuneAppId: 'app-1',
+      });
+      expect(result.success).toBe(true);
+      expect(getAppDescriptionMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps an explicit policy description and skips the lookup', async () => {
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      const stored = await queueWith({ ...deploymentConfig, description: 'Our own description' });
+      expect(getAppDescriptionMock).not.toHaveBeenCalled();
+      expect(stored.description).toBe('Our own description');
+    });
+
+    it('skips the lookup for a custom source policy', async () => {
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      const stored = await queueWith({ ...deploymentConfig, sourceType: 'custom' });
+      expect(getAppDescriptionMock).not.toHaveBeenCalled();
+      expect(stored.description).toBeUndefined();
+    });
+
+    it('uses a prefetched map without any per-job lookup, and the generic fallback for a miss', async () => {
+      getAppDescriptionMock.mockResolvedValue('Should not be read.');
+      const { db, triggerSqliteAutoUpdate } = await load();
+      const original = await seedDeployment(db);
+      const policy = await db.updatePolicies.upsert({ ...original, deployment_config: deploymentConfig });
+      const hit = await triggerSqliteAutoUpdate(db, policy, { ...installerResolution().info, currentIntuneAppId: 'app-1' },
+        { catalogDescriptions: new Map([['Vendor.App', 'Prefetched.\nWinget: Vendor.App']]) });
+      expect(hit.success).toBe(true);
+      const miss = await triggerSqliteAutoUpdate(db, policy, { ...installerResolution().info, currentIntuneAppId: 'app-1' },
+        { catalogDescriptions: new Map(), skipRateLimits: true });
+      expect(miss.success).toBe(true);
+      expect(getAppDescriptionMock).not.toHaveBeenCalled();
+      const descriptions = (await db.jobs.getByTenantId('t1')).map((job) => (job.package_config as Record<string, unknown>).description);
+      expect(descriptions).toContain('Prefetched.\nWinget: Vendor.App');
+      expect(descriptions).toContain(undefined);
+    });
+
+    it('lets several policies with a stalled catalog cost the pass one deadline, and still triggers every job', async () => {
+      const ids = ['Stall.One', 'Stall.Two', 'Stall.Three', 'Stall.Four'];
+      const { db, runSqliteUpdateCheck } = await load();
+      for (const id of ids) {
+        await db.updatePolicies.upsert({
+          user_id: 'u1', tenant_id: 't1', winget_id: id, policy_type: 'auto_update',
+          deployment_config: deploymentConfig, original_upload_history_id: 'u1-history', is_enabled: true,
+        });
+        await db.uploadHistory.create({
+          id: `h-${id}`, user_id: 'u1', winget_id: id, version: '1.0.0', display_name: id,
+          intune_app_id: `app-${id}`, intune_tenant_id: 't1',
+        });
+      }
+      getAppsByWingetIdsMock.mockResolvedValue(ids.map((id) => ({ winget_id: id, latest_version: '1.1.0' })));
+      getLatestInstallerInfoMock.mockImplementation(async (_s: unknown, id: string) => ({
+        ...installerResolution(), info: { ...installerResolution().info, wingetId: id, displayName: id },
+      }));
+      getAppDescriptionMock.mockImplementation(() => new Promise(() => {}));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const started = Date.now();
+
+      const summary = await runSqliteUpdateCheck(db);
+
+      const elapsed = Date.now() - started;
+      warn.mockRestore();
+      expect(summary.triggered).toBe(4);
+      expect(summary.errors).toBe(0);
+      // Four serial deadlines would be four times the batch deadline.
+      expect(elapsed).toBeLessThan(CATALOG_DESCRIPTION_BATCH_DEADLINE_MS * 2);
+      expect(getAppDescriptionMock).toHaveBeenCalledTimes(4);
+      expect(await db.jobs.getByTenantId('t1')).toHaveLength(4);
+    }, 15_000);
+
+    it('still queues the job with no description when the lookup fails', async () => {
+      getAppDescriptionMock.mockRejectedValue(new Error('catalog unavailable'));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const stored = await queueWith(deploymentConfig);
+      expect(stored.description).toBeUndefined();
+      warn.mockRestore();
+    });
   });
 
   it('binds fresh managed marker rules to the saved marker location and scope', async () => {

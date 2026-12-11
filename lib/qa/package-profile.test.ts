@@ -320,6 +320,30 @@ describe('PSADT QA package identity', () => {
     );
   });
 
+  it('ignores the editor-only tenant company marker in every identity hash and normalized config', () => {
+    const deploymentInput = { ...input, profileKind: 'deployment-config' as const };
+    const withName = { ...DEFAULT_PSADT_CONFIG, brandingCompanyName: 'Contoso Ltd' };
+    const marked = { ...withName, brandingCompanyNameFromTenant: 'Contoso Ltd' };
+    const baseline = buildQaPackageIdentity({ ...deploymentInput, psadtConfig: withName });
+    const identity = buildQaPackageIdentity({ ...deploymentInput, psadtConfig: marked });
+    expect(identity.psadtConfigSha256).toBe(baseline.psadtConfigSha256);
+    expect(identity.executionProfileSha256).toBe(baseline.executionProfileSha256);
+    expect(identity.presentationProfileSha256).toBe(baseline.presentationProfileSha256);
+    expect(identity.packageProfileSha256).toBe(baseline.packageProfileSha256);
+    expect(splitQaPsadtConfig(marked).execution).not.toHaveProperty('brandingCompanyNameFromTenant');
+
+    const workflow = (psadtConfig: object) => normalizeQaWorkflowPackageInput({
+      wingetId: 'Example.App', displayName: 'Example', publisher: 'Example Corp', version: '2.0.0',
+      architecture: 'x64', installerSha256: 'a'.repeat(64), installerType: 'inno',
+      silentSwitches: '/VERYSILENT', uninstallCommand: 'REGISTRY_UNINSTALL:Example', installScope: 'machine',
+      psadtConfig: JSON.stringify(psadtConfig), detectionRules: '[]',
+    } as Parameters<typeof normalizeQaWorkflowPackageInput>[0]);
+    const normalized = workflow(marked);
+    expect(normalized.psadtConfigJson).not.toContain('brandingCompanyNameFromTenant');
+    expect(JSON.parse(normalized.psadtConfigJson).brandingCompanyName).toBe('Contoso Ltd');
+    expect(normalized.identity.psadtConfigSha256).toBe(workflow(withName).identity.psadtConfigSha256);
+  });
+
   it('binds deployment app identity metadata because the packager uses it for registry selection', () => {
     const deployment = { ...input, profileKind: 'deployment-config' as const };
     const baseline = buildQaPackageIdentity(deployment);

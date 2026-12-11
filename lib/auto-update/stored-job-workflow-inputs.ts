@@ -4,6 +4,7 @@ import type { WorkflowInputs } from '@/lib/github-actions';
 import { buildIntuneAppDescription } from '@/lib/intune-description';
 import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
 import { extractSilentSwitches, isExplicitInstallCommandOverride } from '@/lib/msp/silent-switches';
+import { withoutTenantCompanyMarker } from '@/lib/package-defaults';
 
 type StoredPackagingJob = Database['public']['Tables']['packaging_jobs']['Row'];
 
@@ -97,7 +98,7 @@ export function buildStoredJobWorkflowInputs(
     installerSuccessCodes: item.installerSuccessCodes,
     uninstallCommand: item.uninstallCommand || job.uninstall_command || '',
     callbackUrl,
-    psadtConfig: item.psadtConfig ? JSON.stringify(item.psadtConfig) : undefined,
+    psadtConfig: item.psadtConfig ? JSON.stringify(withoutTenantCompanyMarker(item.psadtConfig)) : undefined,
     detectionRules: item.detectionRules ? JSON.stringify(item.detectionRules) : undefined,
     requirementRules: item.requirementRules ? JSON.stringify(item.requirementRules) : undefined,
     assignments: !sameApp && item.assignments ? JSON.stringify(sanitizeAssignments

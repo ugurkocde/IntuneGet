@@ -38,6 +38,7 @@ import {
 import type { Win32CartItem } from '@/types/upload';
 import type { NormalizedInstaller } from '@/types/winget';
 import { getDatabase } from '@/lib/db';
+import { stripTenantCompanyMarkerJson } from '@/lib/package-defaults';
 import { acquireGraphToken } from '@/lib/graph-token';
 
 export interface WorkflowInputs {
@@ -450,7 +451,7 @@ export async function triggerPackagingWorkflow(
         },
         config: {
           ...(inputs.updateMode === 'sameApp' ? { updateMode: 'sameApp', targetIntuneAppId: inputs.targetIntuneAppId!.toLowerCase() } : {}),
-          psadtConfig: normalizedPackageInput?.psadtConfigJson || inputs.psadtConfig || '{}',
+          psadtConfig: normalizedPackageInput?.psadtConfigJson || stripTenantCompanyMarkerJson(inputs.psadtConfig || '{}'),
           detectionRules:
             normalizedPackageInput?.detectionRulesJson || inputs.detectionRules || '[]',
           requirementRules: inputs.requirementRules || '[]',

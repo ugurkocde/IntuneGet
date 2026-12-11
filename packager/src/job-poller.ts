@@ -45,6 +45,19 @@ export interface JobClaimResult {
 
 export type JobHandler = (job: PackagingJob) => Promise<void>;
 
+/**
+ * Drops the editor-only "Use tenant name" marker from a claimed job's psadtConfig.
+ * Packaging must never see it. Returns the same job when it is absent.
+ */
+export function withoutTenantCompanyMarker(job: PackagingJob): PackagingJob {
+  const packageConfig = job.package_config;
+  if (!packageConfig || typeof packageConfig !== 'object' || Array.isArray(packageConfig)) return job;
+  const psadtConfig = (packageConfig as Record<string, unknown>).psadtConfig;
+  if (!psadtConfig || typeof psadtConfig !== 'object' || !('brandingCompanyNameFromTenant' in psadtConfig)) return job;
+  const { brandingCompanyNameFromTenant: _marker, ...rest } = psadtConfig as Record<string, unknown>;
+  return { ...job, package_config: { ...packageConfig, psadtConfig: rest } };
+}
+
 export class JobPoller {
   private supabase: SupabaseClient | null = null;
   private apiClient: ApiClient | null = null;
@@ -179,13 +192,9 @@ export class JobPoller {
    * Claim the next available queued job
    */
   private async claimNextJob(): Promise<JobClaimResult> {
-    // Use API client if in API mode
-    if (this.apiClient) {
-      return this.claimNextJobViaApi();
-    }
-
-    // Otherwise use Supabase directly
-    return this.claimNextJobViaSupabase();
+    // Use API client if in API mode, otherwise Supabase directly
+    const result = this.apiClient ? await this.claimNextJobViaApi() : await this.claimNextJobViaSupabase();
+    return result.job ? { ...result, job: withoutTenantCompanyMarker(result.job) } : result;
   }
 
   /**
@@ -229,7 +238,7 @@ export class JobPoller {
     // Get the oldest queued job
     const { data: jobs, error: fetchError } = await this.supabase!
       .from('packaging_jobs')
-      .select('*')
+      .select('id')
       .eq('status', 'queued')
       .order('created_at', { ascending: true })
       .limit(1);
@@ -244,7 +253,7 @@ export class JobPoller {
       return { claimed: false };
     }
 
-    const job = jobs[0] as PackagingJob;
+    const job = jobs[0] as Pick<PackagingJob, 'id'>;
     const now = new Date().toISOString();
 
     // Atomically claim the job (only if still queued)
@@ -271,7 +280,7 @@ export class JobPoller {
     }
 
     if (!claimedJob) return { claimed: false };
-    const claimed = claimedJob as PackagingJob;
+    const claimed = withoutTenantCompanyMarker(claimedJob as PackagingJob);
     if (!await this.curatedInstallerSecurityEligible(claimed)) {
       // This client can claim directly without the website route. Never hand
       // held bytes to the execution handler, even if persisting the wait fails.

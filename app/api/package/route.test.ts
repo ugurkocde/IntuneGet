@@ -4,6 +4,7 @@ import type { PackagingJob } from '@/lib/db/types';
 import { storeJobBlocksRepeat } from '@/lib/store-deploy-recovery';
 import { buildStoredJobWorkflowInputs } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { WorkflowDispatchRateLimitError, WorkflowDispatchUnconfirmedError } from '@/lib/workflow-dispatch-rate-limit';
+import { CATALOG_DESCRIPTION_BATCH_DEADLINE_MS } from '@/lib/catalog-description';
 
 const {
   getDatabaseMock,
@@ -29,10 +30,12 @@ const {
   getPackageEligibilityBlocksMock,
   getPackageCompatibilityBlockMock,
   isSupabaseServerConfiguredMock,
+  getAppDescriptionMock,
   curatedState,
   actualDispatch,
   reputationFetch,
 } = vi.hoisted(() => ({
+  getAppDescriptionMock: vi.fn(),
   actualDispatch: { realSupabase: false, run: null as typeof import('@/lib/github-actions').triggerPackagingWorkflow | null },
   reputationFetch: vi.fn(),
   curatedState: { envelope: {} as Record<string, unknown> },
@@ -76,6 +79,10 @@ vi.mock('@/lib/db', () => ({
   getDatabase: getDatabaseMock,
 }));
 vi.mock('@/lib/customer-qa-status', () => ({ enrichCustomerQaStatus: enrichQaMock }));
+
+vi.mock('@/lib/catalog', () => ({
+  getCatalogSource: () => ({ getAppDescription: getAppDescriptionMock }),
+}));
 
 vi.mock('@/lib/auth-utils', () => ({
   parseAccessToken: parseAccessTokenMock,
@@ -957,6 +964,170 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(JSON.parse(triggerPackagingWorkflowMock.mock.calls[0][0].psadtConfig)).toMatchObject(hooks);
     const stored = createMock.mock.calls[0][0];
     expect(stored.package_config.psadtConfig).toMatchObject(hooks);
+  });
+
+  describe('catalog description (#2163)', () => {
+    const GENERIC = 'Deployed via IntuneGet from Winget: Test.App\nSource: IntuneGet.com';
+
+    beforeEach(() => { getAppDescriptionMock.mockReset(); });
+
+    it.each([undefined, '', '   '])('sends the catalog description when the cart item description is %j', async (description) => {
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      const response = await postSingleItem(description === undefined ? {} : { description });
+      expect(response.status).toBe(200);
+      expect(getAppDescriptionMock).toHaveBeenCalledWith('Test.App', expect.anything());
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0].description)
+        .toBe('A real catalog description.\nWinget: Test.App\nSource: IntuneGet.com');
+      // Stored so held jobs and retries re-dispatch the identical text.
+      expect(createMock.mock.calls[0][0].package_config.description).toBe('A real catalog description.\nWinget: Test.App');
+    });
+
+    it('keeps the Winget marker the duplicate checks read in what it sends, even when the catalog text mentions one', async () => {
+      getAppDescriptionMock.mockResolvedValue('Installs via Winget: Other.App quietly.');
+      const response = await postSingleItem();
+      expect(response.status).toBe(200);
+      const sent = triggerPackagingWorkflowMock.mock.calls[0][0].description as string;
+      expect(sent.match(/Winget:\s*(\S+)/)?.[1]).toBe('Test.App');
+      expect(sent.endsWith('\nSource: IntuneGet.com')).toBe(true);
+    });
+
+    it.each([
+      ['a Custom. id with no sourceType', { wingetId: 'Custom.MyTool' }],
+      ['an explicit custom sourceType', { sourceType: 'custom' }],
+    ])('never sends %s to the catalog', async (_label, overrides) => {
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      const response = await postSingleItem(overrides);
+      expect(response.status).toBe(200);
+      expect(getAppDescriptionMock).not.toHaveBeenCalled();
+      expect(createMock.mock.calls[0][0].package_config.description).toBeUndefined();
+    });
+
+    it('sends an explicit description unchanged and skips the lookup', async () => {
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      const response = await postSingleItem({ description: 'Our own description' });
+      expect(response.status).toBe(200);
+      expect(getAppDescriptionMock).not.toHaveBeenCalled();
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0].description).toBe('Our own description\nSource: IntuneGet.com');
+      expect(createMock.mock.calls[0][0].package_config.description).toBe('Our own description');
+    });
+
+    it.each([
+      ['a lookup error', () => getAppDescriptionMock.mockImplementation(async () => { throw new Error('catalog unavailable'); })],
+      ['an empty result', () => getAppDescriptionMock.mockResolvedValue('')],
+      ['no catalog entry', () => getAppDescriptionMock.mockResolvedValue(undefined)],
+    ])('falls back to the generic text and still deploys on %s', async (_label, arrange) => {
+      arrange();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const response = await postSingleItem();
+      expect(response.status).toBe(200);
+      expect(getAppDescriptionMock).toHaveBeenCalledWith('Test.App', expect.anything());
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(1);
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0].description).toBe(GENERIC);
+      expect(createMock.mock.calls[0][0].package_config.description).toBeUndefined();
+      warn.mockRestore();
+    });
+
+    it('keeps same-app updates unchanged: no lookup and the generic text', async () => {
+      const target = '11111111-1111-4111-8111-111111111111';
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      getLatestDeployedMock.mockResolvedValue(makeJob({ user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Test.App',
+        intune_app_id: target, status: 'deployed', archived_at: null }));
+      vi.mocked(acquireGraphToken).mockResolvedValue({ accessToken: 'fake-token' } as Awaited<ReturnType<typeof acquireGraphToken>>);
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: target, '@odata.type': '#microsoft.graph.win32LobApp' }), { status: 200 })));
+      try {
+        const response = await postSingleItem({ updateMode: 'sameApp', targetIntuneAppId: target });
+        expect(response.status).toBe(200);
+        expect(getAppDescriptionMock).not.toHaveBeenCalled();
+        expect(triggerPackagingWorkflowMock.mock.calls[0][0]).toMatchObject({ updateMode: 'sameApp', description: GENERIC });
+      } finally { vi.unstubAllGlobals(); }
+    });
+
+    it('skips the lookup for a custom source item', async () => {
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      const response = await postSingleItem({ sourceType: 'custom' });
+      expect(response.status).toBe(200);
+      expect(getAppDescriptionMock).not.toHaveBeenCalled();
+    });
+
+    it('resolves all lookups in parallel before any job is created, and does not wait on a stalled one', async () => {
+      const signals = new Map<string, AbortSignal | undefined>();
+      getAppDescriptionMock.mockImplementation((id: string, options?: { signal?: AbortSignal }) => {
+        signals.set(id, options?.signal);
+        return id === 'Stalled.App' ? new Promise(() => {}) : Promise.resolve(`Description of ${id}`);
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const started = Date.now();
+      const response = await POST(new NextRequest('http://localhost:3000/api/package', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: [
+          makeWin32Item({ wingetId: 'First.App' }),
+          makeWin32Item({ wingetId: 'Stalled.App' }),
+          makeWin32Item({ wingetId: 'Third.App' }),
+        ] }),
+      }));
+      const elapsed = Date.now() - started;
+      expect(JSON.stringify(warn.mock.calls)).toContain('catalog_description_lookup_timeout');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('Stalled.App');
+      warn.mockRestore();
+
+      expect(response.status).toBe(200);
+      // One short batch deadline in total, not one wait per item.
+      expect(elapsed).toBeLessThan(CATALOG_DESCRIPTION_BATCH_DEADLINE_MS + 1500);
+      // Every lookup started before the first job record was written.
+      expect(getAppDescriptionMock).toHaveBeenCalledTimes(3);
+      const lastLookup = Math.max(...getAppDescriptionMock.mock.invocationCallOrder);
+      expect(lastLookup).toBeLessThan(createMock.mock.invocationCallOrder[0]);
+      // The hosted query is told to stop at the deadline.
+      expect(signals.get('Stalled.App')?.aborted).toBe(true);
+
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(3);
+      const sent = Object.fromEntries(
+        triggerPackagingWorkflowMock.mock.calls.map(([input]) => [input.wingetId, input.description])
+      );
+      expect(sent).toEqual({
+        'First.App': 'Description of First.App\nWinget: First.App\nSource: IntuneGet.com',
+        'Stalled.App': 'Deployed via IntuneGet from Winget: Stalled.App\nSource: IntuneGet.com',
+        'Third.App': 'Description of Third.App\nWinget: Third.App\nSource: IntuneGet.com',
+      });
+      const stored = Object.fromEntries(
+        createMock.mock.calls.map(([job]) => [job.winget_id, job.package_config.description])
+      );
+      expect(stored).toEqual({
+        'First.App': 'Description of First.App\nWinget: First.App',
+        'Stalled.App': undefined,
+        'Third.App': 'Description of Third.App\nWinget: Third.App',
+      });
+    }, 15_000);
+
+    it('re-dispatches a held cart job with the stored description when the catalog answer changes before the retry', async () => {
+      getAppDescriptionMock.mockResolvedValue('Text at admission.');
+      let sent: Parameters<typeof buildStoredJobWorkflowInputs>[2] | undefined;
+      let original: Parameters<NonNullable<typeof actualDispatch.run>>[0] | undefined;
+      triggerPackagingWorkflowMock.mockImplementationOnce(async (input, _config, options) => {
+        original = input;
+        sent = { callbackUrl: input.callbackUrl, qaOverride: Boolean(input.qaOverride), sanitizeAssignments: true };
+        await options.beforeDispatch('b'.repeat(64));
+        throw new WorkflowDispatchRateLimitError(429, new Date(Date.now() + 60000).toISOString());
+      });
+      await postSingleItem();
+      const held = { ...createMock.mock.calls[0][0], ...updateMock.mock.calls[0][1] };
+      expect(held.package_config.description).toBe('Text at admission.\nWinget: Test.App');
+
+      // The catalog changes after admission; the retry must not look it up again.
+      getAppDescriptionMock.mockResolvedValue('Text after the catalog changed.');
+      const rebuilt = buildStoredJobWorkflowInputs(held, held.package_config, sent!);
+      expect(getAppDescriptionMock).toHaveBeenCalledTimes(1);
+      expect(rebuilt.description).toBe('Text at admission.\nWinget: Test.App\nSource: IntuneGet.com');
+      // The dispatch identity is a hash of the workflow payload built from these
+      // inputs, so every field the first dispatch sent (including the description)
+      // must come back unchanged. qaOverride is normalised to false on rebuild and
+      // the auto-update-only fields stay undefined, so neither reaches the payload.
+      const { qaOverride, ...sentFields } = original!;
+      expect(qaOverride).toBeFalsy();
+      expect(rebuilt.qaOverride).toBe(false);
+      expect(rebuilt).toMatchObject(JSON.parse(JSON.stringify(sentFields)));
+    });
   });
 
   it.each([42, {}, 'x'.repeat(8193)])('rejects malformed PowerShell hooks before jobs or dispatch', async (value) => {
