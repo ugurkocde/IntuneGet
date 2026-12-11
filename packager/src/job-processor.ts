@@ -1101,8 +1101,14 @@ catch
    * command carries no explicit switch tail, those arguments replace the guess
    * (each appended once), exactly as the hosted packager builds its command.
    * Reviewed arguments are never appended to an explicit tail, never read for a
-   * custom job (the API stores that field from the caller there), and every
-   * other installer type keeps the generic extraction.
+   * custom job, and every other installer type keeps the generic extraction.
+   *
+   * Trust boundary: this packager is compiled with rootDir ./src and cannot
+   * import the adapter table in lib/. The package API is therefore the only
+   * writer of psadtConfig.reviewedInstallArguments: it strips any caller value
+   * first, then lets the adapter lookup (keyed by WinGet ID) write the reviewed
+   * list, so an app without an adapter is persisted with no such field. This
+   * method only trusts that persisted field.
    */
   private resolveInstallSwitches(job: PackagingJob, nestedInstallerType?: string): string {
     const extracted = this.extractSilentSwitches(

@@ -534,6 +534,47 @@ describe('triggerPackagingWorkflow hash validation payload', () => {
       expect(installer.silentSwitches).toBe('/vendorflag');
     });
 
+    describe('custom dispatches never carry reviewed install fields', () => {
+      const callerFields = {
+        reviewedInstallArguments: ['/vendorflag', 'OMAHA=1'],
+        reviewedInstallArgumentsOverride: '/vendoroverride',
+      };
+
+      it.each([
+        ['sourceType custom', { sourceType: 'custom' as const }],
+        ['Custom. ID without a custom source', { sourceType: undefined, wingetId: 'Custom.Example.App' }],
+      ])('keeps a valid /S tail exactly /S and drops the caller fields (%s)', async (_name, overrides) => {
+        // Only the catalog-style branch reconciles; a queued Once would leak.
+        if (overrides.sourceType !== 'custom') {
+          reconcileCatalogInstallerMock.mockImplementationOnce(async (item) => ({
+            item: { ...item },
+            trustedInstallers: [earthProInstaller],
+          }));
+        }
+        const { installer, psadtConfig } = await dispatched(workflowInputs({
+          ...overrides,
+          silentSwitches: '/S',
+          psadtConfig: JSON.stringify({ brandingCompanyName: 'Custom', ...callerFields }),
+        }));
+
+        expect(installer.silentSwitches).toBe('/S');
+        // The catalog-style normalizer may emit an empty list; it never carries
+        // a caller value.
+        expect(psadtConfig.reviewedInstallArguments ?? []).toEqual([]);
+        expect(psadtConfig.reviewedInstallArgumentsOverride).toBeUndefined();
+        expect(psadtConfig.brandingCompanyName).toBe('Custom');
+        expect(effectiveArguments(installer.silentSwitches, psadtConfig.reviewedInstallArguments ?? []))
+          .toBe('/S');
+      });
+
+      it('keeps the config byte for byte when a custom job carries no reviewed fields', async () => {
+        const psadtConfig = JSON.stringify({ brandingCompanyName: 'Custom' });
+        const { psadtConfig: dispatchedConfig } = await dispatched(workflowInputs({ psadtConfig }));
+
+        expect(dispatchedConfig).toEqual({ brandingCompanyName: 'Custom' });
+      });
+    });
+
     describe('apps without a reviewed install adapter keep the reconciled command byte for byte', () => {
       const manifestCommand = '"setup.exe" MODE=Quiet /norestart';
       const reconcileProperty = (nested?: { type: string; path: string }) =>

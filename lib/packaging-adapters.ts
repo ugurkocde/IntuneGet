@@ -2392,6 +2392,31 @@ function normalizeReviewedDisplayNamePrefix(
   return normalized;
 }
 
+/**
+ * Reviewed install arguments are trusted adapter data, never caller input. The
+ * package API calls this on every submitted PSADT config before an adapter is
+ * applied, so the only reviewed install fields that reach a stored job or a
+ * hosted dispatch are the ones the adapter table writes afterwards. A custom
+ * job has no adapter at all, so it ends up with neither field.
+ */
+export function stripCallerReviewedInstallFields<T extends object>(config: T): T {
+  if (
+    !('reviewedInstallArguments' in config) &&
+    !('reviewedInstallArgumentsOverride' in config)
+  ) {
+    return config;
+  }
+  const {
+    reviewedInstallArguments: _arguments,
+    reviewedInstallArgumentsOverride: _override,
+    ...rest
+  } = config as T & {
+    reviewedInstallArguments?: unknown;
+    reviewedInstallArgumentsOverride?: unknown;
+  };
+  return rest as T;
+}
+
 export function applyApplicationPackagingAdapter(
   wingetId: string,
   config: PSADTConfig

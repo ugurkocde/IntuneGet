@@ -53,6 +53,7 @@ import { QaGateNotPassedError, describeQaGateError, isQaGateError } from '@/lib/
 import { isDeferredCustomerQaEnabled } from '@/lib/qa/continuity';
 import {
   applyApplicationPackagingAdapter,
+  stripCallerReviewedInstallFields,
   resolveApplicationInstallScope,
 } from '@/lib/packaging-adapters';
 import { normalizeCatalogDetectionRules } from '@/lib/catalog-detection';
@@ -254,6 +255,13 @@ export async function POST(request: NextRequest) {
       const psadtConfig = (item as unknown as { psadtConfig?: unknown }).psadtConfig;
       if (psadtConfig !== undefined && (psadtConfig === null || typeof psadtConfig !== 'object' || Array.isArray(psadtConfig))) {
         return NextResponse.json({ error: 'Invalid PSADT settings' }, { status: 400 });
+      }
+      if (psadtConfig !== undefined) {
+        // Reviewed install arguments come only from the adapter table. Drop any
+        // caller-supplied value before the config is adapted, stored or
+        // dispatched; the self-hosted packager trusts only what is written here.
+        (item as unknown as { psadtConfig: object }).psadtConfig =
+          stripCallerReviewedInstallFields(psadtConfig as object);
       }
       for (const field of ['postInstallPowerShell', 'postUninstallPowerShell'] as const) {
         const value = (psadtConfig as Record<string, unknown> | undefined)?.[field];

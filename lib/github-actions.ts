@@ -20,6 +20,7 @@ import { enforceQaGate } from './qa/gate';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import {
   applyApplicationPackagingAdapter,
+  stripCallerReviewedInstallFields,
   resolveApplicationInstallScope,
   resolveApplicationInstallerSuccessCodes,
   resolveApplicationUninstallCommand,
@@ -158,6 +159,24 @@ function reconciledSilentSwitches(
   const effectiveType = installerType === 'zip' && nestedType ? nestedType : installerType;
   if (effectiveType !== 'exe') return item.installCommand;
   return extractSilentSwitches(item.installCommand, installerType, item.nestedInstallerType);
+}
+
+/**
+ * A custom app has no reviewed application adapter, so the hosted generator
+ * must never append reviewed install arguments (or replace the command with a
+ * reviewed override) for it. Those fields would otherwise arrive straight from
+ * the caller's raw PSADT config. The explicit silent switches stay untouched.
+ */
+function customPsadtConfigJson(inputs: Pick<WorkflowInputs, 'psadtConfig' | 'sourceType' | 'wingetId'>): string {
+  const raw = inputs.psadtConfig || '{}';
+  if (inputs.sourceType !== 'custom' && !inputs.wingetId.startsWith('Custom.')) return raw;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return raw;
+    return JSON.stringify(stripCallerReviewedInstallFields(parsed));
+  } catch {
+    return raw;
+  }
 }
 
 /**
@@ -332,6 +351,9 @@ export async function triggerPackagingWorkflow(
     nestedInstallerType: inputs.nestedInstallerType,
     nestedInstallerFiles: inputs.nestedInstallerPath ? [inputs.nestedInstallerPath] : [],
   });
+  if (inputs.psadtConfig) {
+    inputs = { ...inputs, psadtConfig: customPsadtConfigJson(inputs) };
+  }
   const packageDependencies = inputs.sourceType === 'custom'
     ? []
     : await resolveWingetPackageDependencies({
