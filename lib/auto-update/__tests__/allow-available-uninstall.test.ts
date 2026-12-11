@@ -11,7 +11,19 @@ const mocks = vi.hoisted(() => ({
   getApprovalFailures: vi.fn().mockResolvedValue([]),
   getServicePrincipalToken: vi.fn(),
   readWin32AllowAvailableUninstall: vi.fn(),
+  getAppDescription: vi.fn(),
 }));
+
+// Job creation looks up a catalog description (#2163); keep it off the real catalog.
+vi.mock('@/lib/catalog', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/catalog')>();
+  return {
+    ...actual,
+    getCatalogSource: () => Object.assign(Object.create(actual.getCatalogSource()), {
+      getAppDescription: mocks.getAppDescription,
+    }),
+  };
+});
 
 vi.mock('@supabase/supabase-js', () => ({ createClient: vi.fn() }));
 vi.mock('@/lib/notification-service', () => ({ notifyAutoUpdatePaused: mocks.notifyPaused }));
@@ -131,6 +143,7 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.getAppDescription.mockResolvedValue(undefined);
     process.env.HOSTED_ALLOW_AVAILABLE_UNINSTALL_ENABLED = 'true';
     mocks.ensureQaDemand.mockResolvedValue({
       state: 'passed',

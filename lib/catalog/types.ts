@@ -19,6 +19,14 @@ import type { CuratedAppMatch } from '@/lib/app-mappings';
 import type { InstallationSnapshot } from '@/lib/winget-api';
 import type { QaCandidateStatusRow, QaResultRow, QaStatusRow } from '@/types/qa';
 
+/** Optional behaviour for CatalogSource.getAppDescription; omitted for existing callers. */
+export interface CatalogDescriptionOptions {
+  /** Throw (with a fixed message) when the lookup itself fails instead of returning undefined. */
+  strict?: boolean;
+  /** Abort the underlying query, for sources that run one. */
+  signal?: AbortSignal;
+}
+
 /**
  * Raw row returned by the search_curated_apps / get_popular_curated_apps RPCs.
  */
@@ -258,8 +266,14 @@ export interface CatalogSource {
   /** curated_apps metadata column set for the SCCM migrate route. */
   getSccmCuratedApp(wingetId: string): Promise<SccmCuratedAppRow | null>;
 
-  /** curated_apps description (.maybeSingle) for batch-orchestrator. */
-  getAppDescription(wingetId: string): Promise<string | undefined>;
+  /**
+   * curated_apps description (.maybeSingle) for batch-orchestrator.
+   *
+   * Plain calls fold a lookup error into undefined, exactly like a miss. Callers
+   * that must tell the two apart pass `strict`, which makes a failed query throw
+   * (with no upstream detail in the message); `signal` stops a slow query.
+   */
+  getAppDescription(wingetId: string, options?: CatalogDescriptionOptions): Promise<string | undefined>;
 
   // --- matching ---
 
