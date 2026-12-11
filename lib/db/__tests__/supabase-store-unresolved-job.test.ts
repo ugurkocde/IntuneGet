@@ -26,6 +26,7 @@ describe('Supabase unresolved Store job wire query (#2245)', () => {
     expect(filter).toContain('status.eq.uploading');
     expect(filter).toContain('STORE_APP_ASSIGN_FAILED');
     expect(filter).toContain('STORE_DEPLOY_FAILED');
+    expect(filter).toContain('STORE_DEPLOY_OUTCOME_UNKNOWN');
     // A create call rejected as a permission failure wrote nothing and is released.
     expect(filter).toContain('and(status.eq.failed,error_code.eq.STORE_APP_CREATE_FAILED,or(error_category.is.null,error_category.neq.permission))');
     expect(job).toMatchObject({ id: 'earlier-job' });

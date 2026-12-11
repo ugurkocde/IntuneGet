@@ -314,7 +314,7 @@ export const sqliteDb: DatabaseAdapter = {
     },
 
     async getUnresolvedStoreJob(tenantId, wingetId) {
-      // Mirrors storeJobBlocksRepeat. Indexed tenant_id and winget_id, limit 1.
+      // Mirrors storeJobBlocksRepeat. Filters by tenant_id and winget_id and returns one row.
       const row = getDb().prepare(`
         SELECT * FROM packaging_jobs
         WHERE tenant_id = ? AND winget_id = ? AND app_source = 'store' AND archived_at IS NULL

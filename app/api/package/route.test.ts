@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { STALE_JOB_TIMEOUT_MINUTES, STALE_JOB_ERROR_MESSAGE } from '@/lib/stale-jobs';
 import type { PackagingJob } from '@/lib/db/types';
+import { storeJobBlocksRepeat } from '@/lib/store-deploy-recovery';
 import { buildStoredJobWorkflowInputs } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { WorkflowDispatchRateLimitError, WorkflowDispatchUnconfirmedError } from '@/lib/workflow-dispatch-rate-limit';
 
@@ -247,6 +248,27 @@ describe('GET /api/package (userId listing)', () => {
     expect(body.jobs[0].status).toBe('failed');
     expect(body.jobs[0].error_message).toBe(STALE_JOB_ERROR_MESSAGE);
     expect(body.jobs[0].completed_at).toEqual(expect.any(String));
+  });
+
+  it('fails a stale Store job with a blocking outcome-unknown code (#2245)', async () => {
+    const staleJob = makeJob({
+      id: 'job-store-stale',
+      status: 'uploading',
+      app_source: 'store',
+      updated_at: minutesAgo(STALE_JOB_TIMEOUT_MINUTES + 5),
+    });
+    getByUserIdMock.mockResolvedValue([staleJob]);
+
+    const response = await GET(new NextRequest('http://localhost:3000/api/package?userId=user-1'));
+    const body = await response.json();
+
+    expect(updateMock).toHaveBeenCalledWith('job-store-stale', expect.objectContaining({
+      status: 'failed',
+      error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN',
+      error_category: 'intune_api',
+    }), { status: 'uploading', updated_at: staleJob.updated_at, callback_run_id: null });
+    expect(storeJobBlocksRepeat(updateMock.mock.calls[0][1])).toBe(true);
+    expect(body.jobs[0]).toMatchObject({ status: 'failed', error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN' });
   });
 
   it('leaves fresh intermediate jobs untouched', async () => {

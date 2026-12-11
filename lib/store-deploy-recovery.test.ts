@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  isStoreDeployErrorCode, STORE_DEPLOY_ERROR_CODES, STORE_REPEAT_BLOCKED_MESSAGE, storeDeployErrorCategory,
-  storeDeployUserMessage, storeFailureAllowsRetry, storeJobBlocksRepeat,
+  canonicalStoreId, isStoreDeployErrorCode, STORE_DEPLOY_ERROR_CODES, STORE_ID_MISMATCH_MESSAGE,
+  STORE_REPEAT_BLOCKED_MESSAGE, storeDeployErrorCategory, storeDeployUserMessage, storeFailureAllowsRetry,
+  storeJobBlocksRepeat, storeStaleJobFailureFields,
 } from './store-deploy-recovery';
 import { StoreDeployError, storeDeployFailureFields } from './store-app-deploy';
 
@@ -74,6 +75,8 @@ describe('Store repeat guard classification (#2245)', () => {
     [{ status: 'failed', error_code: 'STORE_APP_CATEGORY_FAILED', error_category: 'intune_api' }, true],
     [{ status: 'failed', error_code: 'STORE_APP_DEADLINE_EXCEEDED', error_category: 'intune_api' }, true],
     [{ status: 'failed', error_code: 'STORE_DEPLOY_FAILED', error_category: 'system' }, true],
+    // Stale healing and the cleanup cron write this code when a Store request ended without a result.
+    [{ status: 'failed', error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN', error_category: 'intune_api' }, true],
     [{ status: 'failed', error_code: 'STORE_APP_CREATE_FAILED', error_category: 'intune_api' }, true],
     [{ status: 'failed', error_code: 'STORE_APP_CREATE_FAILED', error_category: null }, true],
     // Graph rejected the create call with 401 or 403: nothing was written.
@@ -83,6 +86,27 @@ describe('Store repeat guard classification (#2245)', () => {
     [{ status: 'failed', error_code: null }, false],
   ])('classifies %j as blocking=%s', (job, blocks) => {
     expect(storeJobBlocksRepeat(job)).toBe(blocks);
+  });
+
+  it('writes a blocking code only for a Store job that has no terminal code', () => {
+    const fields = storeStaleJobFailureFields({ app_source: 'store', error_code: null });
+    expect(fields).toMatchObject({ error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN', error_category: 'intune_api' });
+    expect(fields.error_category).not.toBe('permission');
+    expect(storeJobBlocksRepeat({ status: 'failed', ...fields })).toBe(true);
+    expect(isStoreDeployErrorCode(fields.error_code)).toBe(true);
+    expect(storeStaleJobFailureFields({ app_source: 'store', error_code: 'STORE_APP_ASSIGN_FAILED' })).toEqual({});
+    expect(storeStaleJobFailureFields({ app_source: 'win32', error_code: null })).toEqual({});
+    expect(storeStaleJobFailureFields({ error_code: null })).toEqual({});
+  });
+
+  it('derives one Store id only when wingetId and packageIdentifier agree after normalization', () => {
+    expect(canonicalStoreId('9NZVDKPMR9RD', '9NZVDKPMR9RD')).toBe('9NZVDKPMR9RD');
+    expect(canonicalStoreId(' 9nzvdkpmr9rd ', '9NZVDKPMR9RD')).toBe('9NZVDKPMR9RD');
+    expect(canonicalStoreId('9NZVDKPMR9RD', '9OTHERAPP000')).toBeNull();
+    expect(canonicalStoreId('', '')).toBeNull();
+    expect(canonicalStoreId('9NZVDKPMR9RD', undefined)).toBeNull();
+    expect(canonicalStoreId(42, 42)).toBeNull();
+    expect(STORE_ID_MISMATCH_MESSAGE).not.toMatch(new RegExp('[\\u2013\\u2014]'));
   });
 
   it('uses a fixed message without dashes or job detail', () => {

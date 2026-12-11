@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { STORE_REPEAT_BLOCKED_MESSAGE, storeJobBlocksRepeat } from '@/lib/store-deploy-recovery';
+import { STORE_ID_MISMATCH_MESSAGE, STORE_REPEAT_BLOCKED_MESSAGE, storeJobBlocksRepeat } from '@/lib/store-deploy-recovery';
 
 const state = vi.hoisted(() => ({ tenantId: 'tenant-1' }));
 const mocks = vi.hoisted(() => ({
@@ -187,11 +187,71 @@ describe('POST /api/package Store repeat guard (#2245)', () => {
     expect((await post([storeItem()])).status).toBe(200);
   });
 
+  describe('one canonical Store id', () => {
+    const graphPostBodies = () => graphFetch.mock.calls
+      .filter(([, init]) => init?.method === 'POST' && init?.body)
+      .map(([, init]) => JSON.parse(String(init.body)));
+
+    it.each([
+      ['wingetId differs from packageIdentifier', { wingetId: '9OTHERAPP000' }],
+      ['packageIdentifier differs from wingetId', { packageIdentifier: '9OTHERAPP000' }],
+      ['packageIdentifier is missing', { packageIdentifier: undefined }],
+      ['wingetId is blank', { wingetId: '  ' }],
+    ])('rejects with 400, no job write and no Graph call when %s', async (_name, overrides) => {
+      graph('ok');
+      const response = await post([storeItem(overrides)]);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: 'Invalid Microsoft Store app', message: STORE_ID_MISMATCH_MESSAGE });
+      expect(created).toHaveLength(0);
+      expect(graphFetch).not.toHaveBeenCalled();
+    });
+
+    it('cannot dodge the guard for one app by submitting a different wingetId', async () => {
+      rows.push({ id: 'running-job', tenant_id: 'tenant-1', winget_id: STORE_ID, app_source: 'store', status: 'uploading', archived_at: null });
+      graph('ok');
+      // Before the fix the guard looked up the other id and Graph created STORE_ID again.
+      const response = await post([storeItem({ wingetId: '9OTHERAPP000' })]);
+      expect(response.status).toBe(400);
+      expect(created).toHaveLength(0);
+      expect(graphFetch).not.toHaveBeenCalled();
+    });
+
+    it('uses the normalized id for the guard lookup, the job record and the Graph payload', async () => {
+      graph('ok');
+      const response = await post([storeItem({ wingetId: ` ${STORE_ID.toLowerCase()} ` })]);
+      expect(response.status).toBe(200);
+      expect(created[0]).toMatchObject({ winget_id: STORE_ID });
+      expect((created[0].package_config as Row)).toMatchObject({ wingetId: STORE_ID, packageIdentifier: STORE_ID });
+      expect(graphPostBodies()[0]).toMatchObject({ packageIdentifier: STORE_ID });
+      // The same normalized id now hits the guard for the earlier unresolved job.
+      rows[0].status = 'uploading';
+      const repeat = await post([storeItem({ id: 'store-2', wingetId: STORE_ID.toLowerCase() })]);
+      expect(repeat.status).toBe(409);
+    });
+  });
+
   describe('log redaction', () => {
     function spyLogs() {
       const spies = (['error', 'warn', 'info', 'log', 'debug'] as const).map(level => vi.spyOn(console, level).mockImplementation(() => {}));
-      return () => spies.flatMap(spy => spy.mock.calls.map(call => call.map(String).join(' '))).join('\n');
+      const lines = () => spies.flatMap(spy => spy.mock.calls.map(call => call.map(String).join(' ')));
+      return Object.assign(() => lines().join('\n'), { lines });
     }
+
+    it('logs exactly one line with only the Store app id and status after a success', async () => {
+      const logs = spyLogs();
+      graph('ok');
+      const response = await post([withAssignment()]);
+      expect(response.status).toBe(200);
+      expect(logs.lines()).toEqual([`[Package] Store deploy succeeded for ${STORE_ID} (status: 200)`]);
+    });
+
+    it('logs exactly one line with only status, code and Store app id after a failure', async () => {
+      const logs = spyLogs();
+      graph('ok', 'fail');
+      const response = await post([withAssignment()]);
+      expect((await response.json()).errors[0]).toMatchObject({ code: 'STORE_APP_ASSIGN_FAILED' });
+      expect(logs.lines()).toEqual([`[Package] Store deploy failed for ${STORE_ID} (code: STORE_APP_ASSIGN_FAILED, status: 500)`]);
+    });
     const expectClean = (output: string) => {
       expect(output).not.toContain(TENANT_GUID);
       expect(output).not.toContain('private-fixture');

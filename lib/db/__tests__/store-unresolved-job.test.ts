@@ -62,7 +62,13 @@ describe('sqlite jobs.getUnresolvedStoreJob', () => {
     { status: 'failed', error_code: 'STORE_APP_CATEGORY_FAILED', error_category: 'intune_api' },
     { status: 'failed', error_code: 'STORE_APP_DEADLINE_EXCEEDED', error_category: 'intune_api' },
     { status: 'failed', error_code: 'STORE_DEPLOY_FAILED', error_category: 'system' },
+    { status: 'failed', error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN', error_category: 'intune_api' },
   ];
+
+  it('blocks on the outcome-unknown code written by stale healing', async () => {
+    const job = await seed({ status: 'failed', error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN', error_category: 'intune_api' });
+    expect((await adapter.jobs.getUnresolvedStoreJob('tenant-1', '9NZVDKPMR9RD'))?.id).toBe(job.id);
+  });
 
   it.each(cases)('matches storeJobBlocksRepeat for %j', async (fields) => {
     const job = await seed(fields);

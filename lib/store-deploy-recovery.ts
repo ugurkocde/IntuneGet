@@ -10,6 +10,7 @@ export const STORE_DEPLOY_ERROR_CODES = [
   'STORE_APP_CATEGORY_FAILED',
   'STORE_APP_DEADLINE_EXCEEDED',
   'STORE_DEPLOY_FAILED',
+  'STORE_DEPLOY_OUTCOME_UNKNOWN',
 ] as const;
 
 export type StoreDeployErrorCode = (typeof STORE_DEPLOY_ERROR_CODES)[number];
@@ -23,6 +24,7 @@ const STORE_DEPLOY_USER_MESSAGES: Record<StoreDeployErrorCode, string> = {
   STORE_APP_CATEGORY_FAILED: 'The Microsoft Store app was created in Intune but its categories could not be applied. Check it in Deployments before deploying it again.',
   STORE_APP_DEADLINE_EXCEEDED: 'The Microsoft Store deployment ran out of time and the outcome in Intune could not be confirmed. Check Deployments before deploying it again.',
   STORE_DEPLOY_FAILED: 'The Microsoft Store deployment failed and the outcome in Intune could not be confirmed. Check Deployments before deploying it again.',
+  STORE_DEPLOY_OUTCOME_UNKNOWN: 'The Microsoft Store deployment stopped before IntuneGet recorded its result, so the app may already exist in Intune. Check Deployments before deploying it again.',
 };
 
 /** Customer-facing text for a Store failure. Fixed per code so no Graph body or tenant detail is ever shown or saved. */
@@ -77,7 +79,42 @@ export const STORE_POST_CREATE_FAILURE_CODES: readonly StoreDeployErrorCode[] = 
   'STORE_APP_CATEGORY_FAILED',
   'STORE_APP_DEADLINE_EXCEEDED',
   'STORE_DEPLOY_FAILED',
+  'STORE_DEPLOY_OUTCOME_UNKNOWN',
 ];
+
+/**
+ * Columns for a Store job that stale-job healing or the cleanup cron fails without a terminal
+ * code. The request may have ended after Graph created the app, so the outcome is unknown and the
+ * job keeps blocking a repeat until it is dismissed. Other jobs get no extra columns.
+ */
+export function storeStaleJobFailureFields(job: { app_source?: string | null; error_code?: string | null }): {
+  error_code?: StoreDeployErrorCode;
+  error_category?: 'permission' | 'intune_api' | 'system';
+  error_message?: string;
+} {
+  if (job.app_source !== 'store' || job.error_code) return {};
+  const code: StoreDeployErrorCode = 'STORE_DEPLOY_OUTCOME_UNKNOWN';
+  return {
+    error_code: code,
+    error_category: storeDeployErrorCategory(code),
+    error_message: storeDeployUserMessage(code),
+  };
+}
+
+/**
+ * The single Store app id for a cart item, or null when the submitted wingetId and
+ * packageIdentifier are missing or are not the same id after trimming and upper casing.
+ * The repeat guard, the job record and the Graph payload all use this one value.
+ */
+export function canonicalStoreId(wingetId: unknown, packageIdentifier: unknown): string | null {
+  if (typeof wingetId !== 'string' || typeof packageIdentifier !== 'string') return null;
+  const id = wingetId.trim().toUpperCase();
+  return id.length > 0 && id === packageIdentifier.trim().toUpperCase() ? id : null;
+}
+
+/** Fixed customer text when a Store item does not name one consistent Store app id. */
+export const STORE_ID_MISMATCH_MESSAGE =
+  'The Microsoft Store app id in this request is missing or inconsistent. Remove the app from the cart, add it again and retry.';
 
 /**
  * True when an earlier Store job leaves the Intune app possibly present: it is still running,
