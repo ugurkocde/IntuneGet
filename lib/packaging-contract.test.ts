@@ -127,7 +127,7 @@ describe('evaluatePackagingContract', () => {
       silentArgs: extractSilentSwitches(command, 'exe', undefined, { explicitOverride: true }),
     });
     const rejected = evaluatePackagingContract({
-      wingetId: 'Google.EarthPro',
+      wingetId: 'Contoso.UnreviewedPlainExe',
       installerType: 'exe',
       silentArgs: extractSilentSwitches(command, 'exe'),
     });
@@ -135,5 +135,16 @@ describe('evaluatePackagingContract', () => {
     expect(accepted.valid).toBe(true);
     expect(rejected.valid).toBe(false);
     if (!rejected.valid) expect(rejected.code).toBe('silent-install-contract-missing');
+  });
+
+  it('accepts the Google Earth Pro catalog default through its reviewed application adapter', () => {
+    // The winget manifest declares InstallerSwitches.Silent as OMAHA=1, which the
+    // generic switch parser drops for plain EXE installers, leaving no arguments.
+    const result = evaluatePackagingContract({
+      wingetId: 'Google.EarthPro',
+      installerType: 'exe',
+      silentArgs: '',
+    });
+    expect(result.valid).toBe(true);
   });
 });

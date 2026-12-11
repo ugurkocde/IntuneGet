@@ -672,6 +672,17 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
     reviewedInstallArguments: ['MY_SPECIAL_MODE=2'],
   },
   {
+    // Google Earth Pro is a plain EXE whose winget manifest declares
+    // InstallerSwitches.Silent as OMAHA=1 (Google's only unattended property).
+    // The generic parser drops a leading NAME=value tail for EXE installers, so
+    // the catalog default carried no arguments and the packaging contract
+    // rejected every deployment. Supply the manifest-declared property here for
+    // both QA and customer packages; the installer still passes the hash and
+    // reputation checks.
+    wingetId: 'Google.EarthPro',
+    reviewedInstallArguments: ['OMAHA=1'],
+  },
+  {
     // Egnyte Desktop App 4.2.1 and newer requires this documented property
     // whenever an MDM package suppresses the installer-requested reboot.
     // PSADT adds REBOOT=ReallySuppress for managed installs, so keep the
