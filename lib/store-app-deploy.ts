@@ -9,6 +9,9 @@ import type { EspProfileSelection } from '@/types/esp';
 import { addAppToEspProfile } from '@/lib/esp-api';
 import { fetchIconAsBase64 } from '@/lib/intune-icon';
 import { resolveIntuneDisplayName } from '@/lib/intune-display-name';
+import { storeDeployErrorCategory, type StoreDeployErrorCode } from '@/lib/store-deploy-recovery';
+
+export type { StoreDeployErrorCode } from '@/lib/store-deploy-recovery';
 
 const GRAPH_BETA = 'https://graph.microsoft.com/beta';
 
@@ -50,15 +53,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Error codes recorded on a failed Store job, one per deploy step (#2237). */
-export type StoreDeployErrorCode =
-  | 'STORE_APP_CREATE_FAILED'
-  | 'STORE_APP_NOT_PUBLISHED'
-  | 'STORE_APP_ASSIGN_FAILED'
-  | 'STORE_APP_CATEGORY_FAILED'
-  | 'STORE_APP_DEADLINE_EXCEEDED'
-  | 'STORE_DEPLOY_FAILED';
-
 export class StoreDeployError extends Error {
   readonly code: StoreDeployErrorCode;
 
@@ -72,6 +66,20 @@ export class StoreDeployError extends Error {
 /** The error code to store for any error thrown by deployStoreApp. */
 export function storeDeployErrorCode(error: unknown): StoreDeployErrorCode {
   return error instanceof StoreDeployError ? error.code : 'STORE_DEPLOY_FAILED';
+}
+
+/** Columns written on a Store job whose deployment threw (#2237). */
+export function storeDeployFailureFields(error: unknown): {
+  error_code: StoreDeployErrorCode;
+  error_category: 'intune_api' | 'system';
+  error_message: string;
+} {
+  const code = storeDeployErrorCode(error);
+  return {
+    error_code: code,
+    error_category: storeDeployErrorCategory(code),
+    error_message: error instanceof Error ? error.message : 'Deployment failed',
+  };
 }
 
 export interface StoreDeployResult {
@@ -129,13 +137,20 @@ export async function deployStoreApp(
     );
   }
 
-  let appData: { id: string };
+  let appData: { id?: unknown } | null;
   try {
     appData = await createResponse.json();
   } catch (err) {
     throw new StoreDeployError(
       'STORE_APP_CREATE_FAILED',
       `Failed to read the created Store app: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  // Without an id the app may still exist in Intune; never report success or assign blindly.
+  if (!appData || typeof appData.id !== 'string' || appData.id.length === 0) {
+    throw new StoreDeployError(
+      'STORE_APP_CREATE_FAILED',
+      `Intune accepted the Store app request (${createResponse.status}) but returned no app id`
     );
   }
   const intuneAppId: string = appData.id;
@@ -266,10 +281,15 @@ async function applyStoreAssignments(
         signal
       );
     } catch (err) {
-      throw new StoreDeployError(
-        'STORE_APP_ASSIGN_FAILED',
-        `Failed to assign Store app: ${err instanceof Error ? err.message : String(err)}`
-      );
+      const reason = err instanceof Error ? err.message : String(err);
+      if (signal.aborted) {
+        // Graph may have applied the assignments before the abort.
+        throw new StoreDeployError(
+          'STORE_APP_DEADLINE_EXCEEDED',
+          `Failed to assign Store app: the deadline passed during the assign call and the outcome could not be confirmed (${reason})`
+        );
+      }
+      throw new StoreDeployError('STORE_APP_ASSIGN_FAILED', `Failed to assign Store app: ${reason}`);
     }
 
     if (response.ok) return;

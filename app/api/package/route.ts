@@ -33,7 +33,7 @@ import { INTUNE_DISPLAY_NAME_RULE_MESSAGE, normalizeIntuneDisplayName } from '@/
 import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
 import { acquireGraphToken } from '@/lib/graph-token';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
-import { deployStoreApp, storeDeployErrorCode } from '@/lib/store-app-deploy';
+import { deployStoreApp, storeDeployFailureFields } from '@/lib/store-app-deploy';
 import {
   STALE_JOB_TIMEOUT_MINUTES,
   INTERMEDIATE_STATES,
@@ -672,8 +672,7 @@ export async function POST(request: NextRequest) {
               await db.jobs.update(jobId, {
                 status: 'failed',
                 progress_percent: 0,
-                error_code: storeDeployErrorCode(deployError),
-                error_message: deployError instanceof Error ? deployError.message : 'Deployment failed',
+                ...storeDeployFailureFields(deployError),
                 completed_at: new Date().toISOString(),
               }).catch(() => {}); // Best-effort cleanup
               throw deployError;

@@ -322,6 +322,43 @@ describe('deployStoreApp error codes (#2237)', () => {
     expect(await codeOf(deployStoreApp(makeItem(), 'token', { deadline: start + 15_000 }), 30_000)).toBe('STORE_APP_DEADLINE_EXCEEDED');
   });
 
+  it('records STORE_APP_CREATE_FAILED, not success, when the create response has no app id', async () => {
+    for (const body of [{}, { id: '' }, { id: 42 }]) {
+      stubGraph({ create: () => jsonResponse(body, 201) });
+      const err = await deployStoreApp({ ...makeItem(), assignments: [] } as unknown as StoreCartItem, 'token').catch((e) => e);
+      expect(err).toBeInstanceOf(StoreDeployError);
+      expect(err.code).toBe('STORE_APP_CREATE_FAILED');
+    }
+  });
+
+  it('records STORE_APP_DEADLINE_EXCEEDED when the deadline aborts an in-flight assign call', async () => {
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
+      const c = new AbortController();
+      setTimeout(() => c.abort(new DOMException('timed out', 'TimeoutError')), ms);
+      return c.signal;
+    });
+    const start = Date.now();
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/assign')) {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        });
+      }
+      if (init?.method === 'GET') return jsonResponse({ id: 'app-1', publishingState: 'published' });
+      return jsonResponse({ id: 'app-1' });
+    }));
+    const settled = deployStoreApp(makeItem(), 'token', { deadline: start + 30_000 }).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const err = await settled;
+    expect(err.code).toBe('STORE_APP_DEADLINE_EXCEEDED');
+    expect(err.message).toContain('could not be confirmed');
+  });
+
+  it('keeps STORE_APP_ASSIGN_FAILED for a network failure before the deadline', async () => {
+    stubGraph({ assign: () => { throw new TypeError('fetch failed'); } });
+    expect(await codeOf(deployStoreApp(makeItem(), 'token'))).toBe('STORE_APP_ASSIGN_FAILED');
+  });
+
   it('falls back to STORE_DEPLOY_FAILED for an unexpected error', () => {
     expect(storeDeployErrorCode(new Error('boom'))).toBe('STORE_DEPLOY_FAILED');
     expect(storeDeployErrorCode('boom')).toBe('STORE_DEPLOY_FAILED');

@@ -1,0 +1,32 @@
+import { describe, expect, it } from 'vitest';
+import { storeDeployErrorCategory, storeFailureAllowsRetry } from './store-deploy-recovery';
+import { StoreDeployError, storeDeployFailureFields } from './store-app-deploy';
+
+describe('Store deploy failure recovery (#2237)', () => {
+  it('records a category with every Store error code', () => {
+    expect(storeDeployErrorCategory('STORE_APP_ASSIGN_FAILED')).toBe('intune_api');
+    expect(storeDeployErrorCategory('STORE_APP_CREATE_FAILED')).toBe('intune_api');
+    expect(storeDeployErrorCategory('STORE_APP_DEADLINE_EXCEEDED')).toBe('intune_api');
+    expect(storeDeployErrorCategory('STORE_DEPLOY_FAILED')).toBe('system');
+  });
+
+  it('writes code, category and message for a failed Store job', () => {
+    expect(storeDeployFailureFields(new StoreDeployError('STORE_APP_NOT_PUBLISHED', 'not yet'))).toEqual({
+      error_code: 'STORE_APP_NOT_PUBLISHED', error_category: 'intune_api', error_message: 'not yet',
+    });
+    expect(storeDeployFailureFields(new Error('boom'))).toEqual({
+      error_code: 'STORE_DEPLOY_FAILED', error_category: 'system', error_message: 'boom',
+    });
+    expect(storeDeployFailureFields('x')).toMatchObject({ error_code: 'STORE_DEPLOY_FAILED', error_message: 'Deployment failed' });
+  });
+
+  it('offers no create-again retry when the Store app may already exist in Intune', () => {
+    for (const code of ['STORE_APP_CREATE_FAILED', 'STORE_APP_NOT_PUBLISHED', 'STORE_APP_ASSIGN_FAILED',
+      'STORE_APP_CATEGORY_FAILED', 'STORE_APP_DEADLINE_EXCEEDED', 'STORE_DEPLOY_FAILED']) {
+      expect(storeFailureAllowsRetry(code)).toBe(false);
+    }
+    expect(storeFailureAllowsRetry('WORKFLOW_DISPATCH_FAILED')).toBe(true);
+    expect(storeFailureAllowsRetry(null)).toBe(true);
+    expect(storeFailureAllowsRetry(undefined)).toBe(true);
+  });
+});

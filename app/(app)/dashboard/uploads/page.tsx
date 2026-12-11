@@ -3,6 +3,7 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
 import { installerSecurityReason } from '@/lib/qa/installer-security-holds';
 import { isIntuneApprovalFailure } from '@/lib/intune-approval';
+import { storeFailureAllowsRetry } from '@/lib/store-deploy-recovery';
 import { T, Var } from "gt-next";
 import Link from 'next/link';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -1290,7 +1291,7 @@ function UploadJobCard({
 
           {/* Retry button for failures */}
             {['failed', 'qa_failed'].includes(job.status) &&
-              !isIntuneApprovalFailure(job) && (
+              !isIntuneApprovalFailure(job) && storeFailureAllowsRetry(job.error_code) && (
             <div className="mt-3">
               <Button
                 size="sm"
