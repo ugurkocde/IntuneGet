@@ -10,7 +10,7 @@ type Dependencies = {
   checkRetainedApp?: (tenantId: string, appId: string) => Promise<RetainedAppState>;
   signal?: AbortSignal;
   /** Shared across guard calls in one release cycle; consumed only by new probes. */
-  probeBudget?: { remaining: number };
+  probeBudget?: { remaining: number; /** Set when a needed probe was refused for lack of budget. */ exhausted?: boolean };
 };
 
 // Legacy callers retain their existing behavior. On cancellation, outstanding
@@ -88,6 +88,7 @@ export async function findPendingApprovalBlocks(
             if (checked.size >= 20) { reason = 'release_check_failed'; break; }
             if (deps.probeBudget) {
               if (!Number.isInteger(deps.probeBudget.remaining) || deps.probeBudget.remaining <= 0) {
+                deps.probeBudget.exhausted = true;
                 reason = 'release_check_failed'; break;
               }
               deps.probeBudget.remaining--;

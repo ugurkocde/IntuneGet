@@ -1,7 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DECIDED_CANDIDATE_STATUSES, DECIDED_LANE_SIZE, RESUME_BATCH_SIZE, loadDecidedResumeJobs, mergeResumeLanes } from './resume-lanes';
+import { DECIDED_CANDIDATE_STATUSES, DECIDED_LANE_SIZE, RESUME_BATCH_SIZE, loadDecidedResumeJobs, mergeResumeLanes, resumeProbeShares } from './resume-lanes';
 
 const rows = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => ({ id: `${prefix}-${index}` }));
+
+describe('resumeProbeShares', () => {
+  it('alternates which lane reserves the whole probe limit and never exceeds it', () => {
+    const slots = [0, 1, 2, 3].map(slot => resumeProbeShares(slot * 300_000));
+    expect(slots.map(share => share.priority + share.due)).toEqual([20, 20, 20, 20]);
+    expect(slots.map(share => share.priority)).toEqual([10, 20, 10, 20]);
+    expect(slots.map(share => share.due)).toEqual([10, 0, 10, 0]);
+  });
+});
 
 describe('mergeResumeLanes', () => {
   it('interleaves the passed lane with due order, deduplicates and caps the batch', () => {

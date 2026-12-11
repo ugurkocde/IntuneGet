@@ -7,9 +7,23 @@ export const RESUME_BATCH_SIZE = 25;
 // their retry and relink paths are isolated per job.
 export const DECIDED_LANE_SIZE = 10;
 export const DECIDED_CANDIDATE_STATUSES = ['passed'];
-// Of the shared approval probes in one tick, the passed lane may spend at most
-// this many, so the due-order rotation always keeps the rest.
+export const RESUME_PROBE_LIMIT = 20;
+// Each lane keeps a reserved minimum of the shared approval probes while it
+// still has unvisited jobs. A lane may borrow whatever the other lane has not
+// reserved or has finished with, so the share is a floor and never a cap.
 export const DECIDED_PROBE_SHARE = 10;
+const PROBE_PRIORITY_SLOT_MS = 300_000;
+
+/**
+ * Reserved probes per lane for the tick that starts at startedAt. Every other
+ * cron slot reserves the whole limit for the passed lane, so a passed job that
+ * needs more than its minimum share still gets a turn under a due backlog.
+ */
+export function resumeProbeShares(startedAt: number): { priority: number; due: number } {
+  return Math.floor(startedAt / PROBE_PRIORITY_SLOT_MS) % 2 === 1
+    ? { priority: RESUME_PROBE_LIMIT, due: 0 }
+    : { priority: DECIDED_PROBE_SHARE, due: RESUME_PROBE_LIMIT - DECIDED_PROBE_SHARE };
+}
 export const DECIDED_READ_TIMEOUT_MS = 5_000;
 
 type Row = { id: string };

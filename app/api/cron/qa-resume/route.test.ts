@@ -10,7 +10,7 @@ vi.mock('@/lib/qa/installer-security-holds', async importOriginal => ({ ...(awai
 vi.mock('@/lib/customer-upstream-recovery', () => ({ holdCustomerUpstreamJob: vi.fn(async () => false), reopenCustomerUpstreamJobs: vi.fn(async () => 0) }));
 const decidedLaneMock = vi.hoisted(() => vi.fn(async () => ({ rows: [] as Array<{ id: string }>, deferred: false })));
 vi.mock('@/lib/qa/resume-lanes', async original => ({ ...(await original<typeof import('@/lib/qa/resume-lanes')>()), loadDecidedResumeJobs: decidedLaneMock }));
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
   findPackagingWorkflowRunMock,
@@ -311,13 +311,19 @@ describe('GET /api/cron/qa-resume', () => {
       return { client, updates };
     }
     const request = () => new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } });
-    const probe = (budget: { remaining: number } | undefined, count: number) => {
+    const probe = (budget: { remaining: number; exhausted?: boolean } | undefined, count: number) => {
       for (let index = 0; index < count; index++) {
-        if (!budget || budget.remaining <= 0) return [{ reason: 'release_check_failed', message: 'Approval pending' }];
+        if (!budget || budget.remaining <= 0) {
+          if (budget) budget.exhausted = true;
+          return [{ reason: 'release_check_failed', message: 'Approval pending' }];
+        }
         budget.remaining--;
       }
       return [];
     };
+    // Probe shares depend on the cron slot; pin one where each lane reserves half.
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(Date.parse('2026-12-01T00:00:00Z'))); });
+    afterEach(() => { vi.useRealTimers(); });
 
     it('keeps one passed job with many retained apps from spending every approval probe', async () => {
       const dueA = passedJob('due-a', 'tenant-a', 'Vendor.A');
@@ -331,22 +337,28 @@ describe('GET /api/cron/qa-resume', () => {
       const body = await (await GET(request())).json();
       const probed = findPendingApprovalBlocksMock.mock.calls.map(call => (call[0] as { wingetIds: string[] }).wingetIds[0]);
       expect(probed).toEqual(['Vendor.A', 'Vendor.Heavy', 'Vendor.B']);
-      expect(body).toMatchObject({ scanned: 3, resumed: 2, held: 1, deferred: 0 });
+      // The heavy job is deferred (not held) once it spends the share the due lane left to it.
+      expect(body).toMatchObject({ scanned: 3, resumed: 2, held: 0, deferred: 1 });
     });
 
     it('keeps scanning jobs that need no probe after the probe budget is exhausted', async () => {
       const heavy = passedJob('passed-heavy', 'tenant-heavy', 'Vendor.Heavy');
       const needsProbe = passedJob('passed-other', 'tenant-other', 'Vendor.Other');
       const cached = passedJob('passed-cached', 'tenant-heavy', 'Vendor.Heavy');
-      findPendingApprovalBlocksMock.mockImplementation(async (_input: unknown, deps: { probeBudget?: { remaining: number } }) => {
+      findPendingApprovalBlocksMock.mockImplementation(async (_input: unknown, deps: { probeBudget?: { remaining: number; exhausted?: boolean } }) => {
+        // The first job spends every probe; a later job that needs one is refused and flagged.
+        if (deps.probeBudget!.remaining <= 0) {
+          deps.probeBudget!.exhausted = true;
+          return [{ reason: 'release_check_failed', message: 'Approval pending' }];
+        }
         deps.probeBudget!.remaining = 0;
         return [];
       });
       const { client } = laneClient([heavy, needsProbe, cached], [heavy, needsProbe, cached]);
       createServerClientMock.mockReturnValue(client);
       const body = await (await GET(request())).json();
-      expect(findPendingApprovalBlocksMock).toHaveBeenCalledTimes(1);
-      expect(body).toMatchObject({ scanned: 3, resumed: 2, deferred: 1, budgetExhausted: true });
+      expect(findPendingApprovalBlocksMock).toHaveBeenCalledTimes(2);
+      expect(body).toMatchObject({ scanned: 3, resumed: 2, held: 0, deferred: 1, budgetExhausted: true });
     });
 
     it('treats a failed receipt read as waiting for that job and still progresses a later job', async () => {
@@ -362,7 +374,166 @@ describe('GET /api/cron/qa-resume', () => {
     });
   });
 
-  it('visits a decided candidate first when more than a batch of queued jobs is due ahead of it (issue 2239)', async () => {
+  describe('two-lane resume budgets (issue 2239 review r3)', () => {
+    const PROFILE = 'B'.repeat(64);
+    const passedJob = (id: string, tenant: string, wingetId: string) => ({
+      id, status: 'awaiting_qa', tenant_id: tenant, qa_candidate_id: `candidate-${id}`, winget_id: wingetId,
+      version: '1.0', architecture: 'x64', installer_sha256: 'C'.repeat(64), installer_url: 'https://example.test/setup.exe',
+      installer_type: 'exe', is_auto_update: false, qa_resume_due_at: null, execution_profile_sha256: PROFILE,
+      package_config: { sourceType: 'winget', installerSha256: 'C'.repeat(64), architecture: 'x64' },
+    });
+    type Updates = Array<{ builder: ReturnType<typeof chain>; id?: unknown }>;
+    // Every candidate is passed; `failWrite` makes matching conditional updates fail like a database error.
+    function client(due: Array<ReturnType<typeof passedJob>>, all: Array<ReturnType<typeof passedJob>>,
+      failWrite?: (id: unknown, patch: Record<string, unknown>) => boolean) {
+      let reads = 0;
+      const updates: Updates = [];
+      const from = vi.fn((table: string) => {
+        if (table === 'packaging_jobs') {
+          if (++reads === 1) return chain({ data: structuredClone(due), error: null });
+          const builder = chain({ data: { id: 'updated' }, error: null });
+          const entry: Updates[number] = { builder };
+          const eq = builder.eq as ReturnType<typeof vi.fn>;
+          eq.mockImplementation((column: string, value: unknown) => { if (column === 'id') entry.id = value; return builder; });
+          const update = builder.update as ReturnType<typeof vi.fn>;
+          update.mockImplementation((patch: Record<string, unknown>) => {
+            entry.builder.then = (resolve: (value: unknown) => unknown) => Promise.resolve({ data: null,
+              error: failWrite?.(entry.id, patch) ? { message: 'synthetic write failure' } : null }).then(resolve);
+            (entry as { patch?: unknown }).patch = patch;
+            return builder;
+          });
+          updates.push(entry);
+          return builder;
+        }
+        if (table === 'qa_candidates') return candidateQuery(all.map(job => ({
+          id: job.qa_candidate_id, status: 'passed', package_profile_sha256: job.execution_profile_sha256,
+          winget_id: job.winget_id, version: job.version, architecture: job.architecture, installer_sha256: job.installer_sha256 })));
+        if (table === 'qa_package_results') {
+          const builder = chain({ data: { outcome: 'Passed' }, error: null });
+          return builder;
+        }
+        throw new Error(`Unexpected table ${table}`);
+      });
+      return { client: { from }, updates };
+    }
+    const request = () => new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } });
+    // Mirrors the real guard: a needed probe against an empty budget is refused and flagged.
+    const guard = (needs: Record<string, number>) => async (input: { wingetIds: string[] },
+      deps: { probeBudget?: { remaining: number; exhausted?: boolean } }) => {
+      for (let index = 0; index < (needs[input.wingetIds[0]] ?? 0); index++) {
+        const budget = deps.probeBudget;
+        if (!budget || budget.remaining <= 0) {
+          if (budget) budget.exhausted = true;
+          return [{ wingetId: input.wingetIds[0], code: 'INTUNE_APPROVAL_PENDING', reason: 'release_check_failed', message: 'Approval pending' }];
+        }
+        budget.remaining--;
+      }
+      return [];
+    };
+    const resumedIds = (updates: Updates) => updates
+      .filter(entry => (entry as { patch?: { status?: string } }).patch?.status === 'queued').map(entry => entry.id);
+    const BASE = Date.parse('2026-12-01T00:00:00Z');
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('resumes a passed job with 11 absent retained apps within two ticks while a due backlog spends probes', async () => {
+      const heavy = passedJob('passed-11', 'tenant-heavy', 'Vendor.Eleven');
+      const backlog = Array.from({ length: 12 }, (_, index) => passedJob(`due-${index}`, `tenant-${index}`, `Vendor.Due${index}`));
+      findPendingApprovalBlocksMock.mockImplementation(guard({ 'Vendor.Eleven': 11,
+        ...Object.fromEntries(backlog.map(job => [job.winget_id, 2])) }));
+      let resumedAtTick = -1;
+      for (let tick = 0; tick < 4 && resumedAtTick < 0; tick++) {
+        vi.setSystemTime(new Date(BASE + tick * 300_000));
+        decidedLaneMock.mockResolvedValueOnce({ rows: [structuredClone(heavy)], deferred: false });
+        const { client: tickClient, updates } = client(backlog, [...backlog, heavy]);
+        createServerClientMock.mockReturnValue(tickClient);
+        await GET(request());
+        // Budget exhaustion defers the job; it never writes an approval hold for it.
+        expect(updates.filter(entry => entry.id === 'passed-11'
+          && (entry as { patch?: { status_message?: string } }).patch?.status_message === 'Approval pending')).toEqual([]);
+        if (resumedIds(updates).includes('passed-11')) resumedAtTick = tick;
+      }
+      expect(resumedAtTick).toBeGreaterThanOrEqual(0);
+      expect(resumedAtTick).toBeLessThanOrEqual(1);
+    });
+
+    it('defers a job that ran out of probes without a hold write or a cached block', async () => {
+      const heavy = passedJob('passed-heavy', 'tenant-same', 'Vendor.Heavy');
+      const sibling = passedJob('passed-sibling', 'tenant-same', 'Vendor.Heavy');
+      findPendingApprovalBlocksMock.mockImplementation(guard({ 'Vendor.Heavy': 25 }));
+      decidedLaneMock.mockResolvedValueOnce({ rows: [heavy, sibling], deferred: false });
+      vi.setSystemTime(new Date(BASE));
+      const { client: tickClient, updates } = client([], [heavy, sibling]);
+      createServerClientMock.mockReturnValue(tickClient);
+      const body = await (await GET(request())).json();
+      expect(body).toMatchObject({ held: 0, resumed: 0, deferred: 2, budgetExhausted: true });
+      // The sibling must not inherit a cached block from budget exhaustion: it asks the guard itself.
+      expect(findPendingApprovalBlocksMock).toHaveBeenCalledTimes(2);
+      expect(updates).toEqual([]);
+    });
+
+    it('resumes an uncached passed job that needs no probe even when a due job spent the budget', async () => {
+      const dueHeavy = passedJob('due-heavy', 'tenant-due', 'Vendor.DueHeavy');
+      const noProbe = passedJob('passed-no-checkpoints', 'tenant-passed', 'Vendor.NoCheckpoints');
+      findPendingApprovalBlocksMock.mockImplementation(guard({ 'Vendor.DueHeavy': 20 }));
+      decidedLaneMock.mockResolvedValueOnce({ rows: [noProbe], deferred: false });
+      vi.setSystemTime(new Date(BASE));
+      const { client: tickClient, updates } = client([dueHeavy], [dueHeavy, noProbe]);
+      createServerClientMock.mockReturnValue(tickClient);
+      await GET(request());
+      const probed = findPendingApprovalBlocksMock.mock.calls.map(call => (call[0] as { wingetIds: string[] }).wingetIds[0]);
+      expect(probed).toContain('Vendor.NoCheckpoints');
+      expect(resumedIds(updates)).toContain('passed-no-checkpoints');
+    });
+
+    it('lets a passed job with no probe need run after another passed job used every probe', async () => {
+      const heavy = passedJob('passed-20', 'tenant-heavy', 'Vendor.Twenty');
+      const noProbe = passedJob('passed-no-checkpoints', 'tenant-passed', 'Vendor.NoCheckpoints');
+      findPendingApprovalBlocksMock.mockImplementation(guard({ 'Vendor.Twenty': 20 }));
+      decidedLaneMock.mockResolvedValueOnce({ rows: [heavy, noProbe], deferred: false });
+      vi.setSystemTime(new Date(BASE));
+      const { client: tickClient, updates } = client([], [heavy, noProbe]);
+      createServerClientMock.mockReturnValue(tickClient);
+      await GET(request());
+      // The idle due lane lends its share, so the 20-probe job fits; the no-probe job still reaches the guard.
+      expect(resumedIds(updates)).toEqual(expect.arrayContaining(['passed-20', 'passed-no-checkpoints']));
+    });
+
+    it('saves an earlier waiting reschedule and keeps going when a priority hold write fails', async () => {
+      const waitingFirst = passedJob('due-waiting', 'tenant-a', 'Vendor.A');
+      const blocked = passedJob('passed-blocked', 'tenant-b', 'Vendor.B');
+      const later = passedJob('due-later', 'tenant-c', 'Vendor.C');
+      vi.mocked(holdCustomerUpstreamJob).mockRejectedValueOnce(new Error('evidence unavailable'));
+      findPendingApprovalBlocksMock.mockImplementation(async (input: { wingetIds: string[] }) => input.wingetIds[0] === 'Vendor.B'
+        ? [{ wingetId: 'Vendor.B', code: 'INTUNE_APPROVAL_PENDING', reason: 'retained_app_present', message: 'Approval pending' }] : []);
+      decidedLaneMock.mockResolvedValueOnce({ rows: [blocked], deferred: false });
+      vi.setSystemTime(new Date(BASE));
+      const { client: tickClient, updates } = client([waitingFirst, later], [waitingFirst, blocked, later],
+        (id, patch) => id === 'passed-blocked' && patch.status_message === 'Approval pending');
+      createServerClientMock.mockReturnValue(tickClient);
+      await expect(GET(request())).rejects.toThrow('Could not schedule approval verification retry');
+      const rescheduled = updates.filter(entry => {
+        const patch = (entry as { patch?: Record<string, unknown> }).patch;
+        return patch && 'qa_resume_due_at' in patch && !('status' in patch) && !('status_message' in patch);
+      });
+      expect(rescheduled.map(entry => entry.id)).toContain('due-waiting');
+      expect(resumedIds(updates)).toContain('due-later');
+    });
+
+    it('still attempts every waiting reschedule when one of them fails', async () => {
+      const first = passedJob('due-first', 'tenant-a', 'Vendor.A');
+      const second = passedJob('due-second', 'tenant-b', 'Vendor.B');
+      vi.mocked(holdCustomerUpstreamJob).mockRejectedValueOnce(new Error('evidence unavailable'))
+        .mockRejectedValueOnce(new Error('evidence unavailable'));
+      vi.setSystemTime(new Date(BASE));
+      const { client: tickClient, updates } = client([first, second], [first, second], id => id === 'due-first');
+      createServerClientMock.mockReturnValue(tickClient);
+      await expect(GET(request())).rejects.toThrow('Could not schedule waiting QA jobs');
+      expect(updates.map(entry => entry.id).sort()).toEqual(['due-first', 'due-second']);
+    });
+  });
+
+  it('interleaves a decided candidate right after the first due job when a full batch is due (issue 2239)', async () => {
     const queued = Array.from({ length: 25 }, (_, index) => ({ id: `queued-${index}`, status: 'awaiting_qa', winget_id: 'Vendor.Queued', version: '1.0', qa_candidate_id: `queued-candidate-${index}` }));
     const decided = { id: 'decided-job', status: 'awaiting_qa', winget_id: 'Vendor.Passed', version: '1.0', qa_candidate_id: 'passed-candidate' };
     decidedLaneMock.mockResolvedValueOnce({ rows: [decided], deferred: false });

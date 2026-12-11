@@ -74,6 +74,20 @@ describe('optional approval cancellation and aggregate budgets', () => {
       checkRetainedApp: probe, probeBudget: { remaining } })).toMatchObject([{ reason: 'release_check_failed' }]);
     expect(probe).not.toHaveBeenCalled();
   });
+  it('marks the budget exhausted only when a needed probe was refused', async () => {
+    const probe = vi.fn().mockResolvedValue('absent');
+    const spent: { remaining: number; exhausted?: boolean } = { remaining: 1 };
+    expect(await findPendingApprovalBlocks(input, { db: dbFor(vi.fn().mockResolvedValue([row()])),
+      checkRetainedApp: probe, probeBudget: spent })).toEqual([]);
+    expect(spent.exhausted).toBeFalsy();
+    const empty: { remaining: number; exhausted?: boolean } = { remaining: 0 };
+    expect(await findPendingApprovalBlocks(input, { db: dbFor(vi.fn().mockResolvedValue([])),
+      checkRetainedApp: probe, probeBudget: empty })).toEqual([]);
+    expect(empty.exhausted).toBeFalsy();
+    expect(await findPendingApprovalBlocks(input, { db: dbFor(vi.fn().mockResolvedValue([row()])),
+      checkRetainedApp: probe, probeBudget: empty })).toMatchObject([{ reason: 'release_check_failed' }]);
+    expect(empty.exhausted).toBe(true);
+  });
   it('shares the budget across calls and does not charge duplicate app identities twice', async () => {
     const budget = { remaining: 1 }; const probe = vi.fn().mockResolvedValue('absent');
     const deps = { db: dbFor(vi.fn().mockResolvedValue([row(), row()])), checkRetainedApp: probe, probeBudget: budget };
