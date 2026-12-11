@@ -1085,14 +1085,24 @@ catch
     return result;
   }
 
+  /** Same custom-app test the package API applies (sourceType, or a Custom. ID). */
+  private isCustomJob(job: PackagingJob): boolean {
+    const config = job.package_config;
+    const sourceType = typeof config === 'object' && config !== null && !Array.isArray(config)
+      ? (config as Record<string, unknown>).sourceType
+      : undefined;
+    return sourceType === 'custom' || job.winget_id.startsWith('Custom.');
+  }
+
   /**
    * Silent switches for the generated install command. A plain EXE has no
    * vendor contract of its own, so the generic /S default is only a guess. When
-   * a reviewed application adapter declares install arguments, the stored tail
-   * (the generic /S default counts as empty) comes first and each reviewed
-   * argument not already present as a whole token is appended after it, exactly
-   * as the hosted packager builds its command. Every other installer type, and
-   * every EXE without reviewed arguments, keeps the generic extraction.
+   * a reviewed application adapter declares install arguments and the stored
+   * command carries no explicit switch tail, those arguments replace the guess
+   * (each appended once), exactly as the hosted packager builds its command.
+   * Reviewed arguments are never appended to an explicit tail, never read for a
+   * custom job (the API stores that field from the caller there), and every
+   * other installer type keeps the generic extraction.
    */
   private resolveInstallSwitches(job: PackagingJob, nestedInstallerType?: string): string {
     const extracted = this.extractSilentSwitches(
@@ -1104,16 +1114,19 @@ catch
     const effectiveType = sourceType === 'zip' && nestedInstallerType
       ? nestedInstallerType.toLowerCase()
       : sourceType;
-    if (effectiveType !== 'exe') return extracted;
+    if (effectiveType !== 'exe' || this.isCustomJob(job)) return extracted;
 
     const reviewed = this.getReviewedInstallArguments(job);
     if (reviewed.length === 0) return extracted;
-    let effective = this.extractSilentSwitches(
+    const explicit = this.extractSilentSwitches(
       job.install_command,
       job.installer_type,
       nestedInstallerType,
-      { omitGenericExeDefault: true, allowExeActionVerbTail: true }
-    ).trim();
+      { omitGenericExeDefault: true }
+    );
+    if (explicit) return extracted;
+
+    let effective = '';
     for (const argument of reviewed) {
       const present = new RegExp(`(^|\\s)${argument.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`, 'i');
       if (!present.test(effective)) effective = `${effective} ${argument}`.trim();
@@ -2589,7 +2602,7 @@ ${capturedIdentityValues}
     installCommand: string,
     installerType: string,
     nestedInstallerType?: string,
-    options: { omitGenericExeDefault?: boolean; allowExeActionVerbTail?: boolean } = {}
+    options: { omitGenericExeDefault?: boolean } = {}
   ): string {
     const defaultSwitches: Record<string, string> = {
       msi: '/qn /norestart',
@@ -2629,23 +2642,6 @@ ${capturedIdentityValues}
     cleaned = cleaned.trim();
     if (/^(?:\/\S+|-{1,2}\S+)/.test(cleaned) && cleaned !== '-DeploymentType') {
       return cleaned;
-    }
-
-    // The shared hosted parser keeps one bounded action verb before literal
-    // switches (for example `install --quiet`) for a plain EXE. This parser
-    // does not, so the verb fell through to the generic default. Accept that
-    // exact form only when a reviewed adapter needs the stored tail preserved;
-    // every other caller keeps its existing parsing.
-    if (options.allowExeActionVerbTail && effectiveType === 'exe') {
-      const literalSwitch = String.raw`(?:--?|/)[A-Za-z][A-Za-z0-9-]*(?:=[A-Za-z0-9][A-Za-z0-9_.-]*)?`;
-      const verbAndSwitches = new RegExp(`^[A-Za-z][A-Za-z0-9-]{0,31}(?: +${literalSwitch})+$`);
-      if (
-        cleaned.length <= 1024 &&
-        !/(?:^| )[/-]{1,2}DeploymentType(?:=| |$)/i.test(cleaned) &&
-        verbAndSwitches.test(cleaned)
-      ) {
-        return cleaned;
-      }
     }
 
     if (options.omitGenericExeDefault && effectiveType === 'exe') return '';
