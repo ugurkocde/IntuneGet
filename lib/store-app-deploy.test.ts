@@ -305,6 +305,23 @@ describe('deployStoreApp error codes (#2237)', () => {
     expect(await codeOf(deployStoreApp(item, 'token'))).toBe('STORE_APP_CATEGORY_FAILED');
   });
 
+  it('records STORE_APP_CATEGORY_FAILED when a category request throws', async () => {
+    stubGraph({ category: () => { throw new TypeError('fetch failed'); } });
+    const item = { ...makeItem(), assignments: [], categories: [{ id: 'cat-1', displayName: 'Cat' }] } as unknown as StoreCartItem;
+    expect(await codeOf(deployStoreApp(item, 'token'))).toBe('STORE_APP_CATEGORY_FAILED');
+  });
+
+  it('records STORE_APP_CREATE_FAILED when the created app cannot be read', async () => {
+    stubGraph({ create: () => new Response('not json', { status: 201 }) });
+    expect(await codeOf(deployStoreApp(makeItem(), 'token'))).toBe('STORE_APP_CREATE_FAILED');
+  });
+
+  it('records STORE_APP_DEADLINE_EXCEEDED, not NOT_PUBLISHED, when the deadline passes before any assign call', async () => {
+    const start = Date.now();
+    stubGraph({ create: async () => { await new Promise((r) => setTimeout(r, 20_000)); return jsonResponse({ id: 'app-1' }); } });
+    expect(await codeOf(deployStoreApp(makeItem(), 'token', { deadline: start + 15_000 }), 30_000)).toBe('STORE_APP_DEADLINE_EXCEEDED');
+  });
+
   it('falls back to STORE_DEPLOY_FAILED for an unexpected error', () => {
     expect(storeDeployErrorCode(new Error('boom'))).toBe('STORE_DEPLOY_FAILED');
     expect(storeDeployErrorCode('boom')).toBe('STORE_DEPLOY_FAILED');

@@ -56,6 +56,7 @@ export type StoreDeployErrorCode =
   | 'STORE_APP_NOT_PUBLISHED'
   | 'STORE_APP_ASSIGN_FAILED'
   | 'STORE_APP_CATEGORY_FAILED'
+  | 'STORE_APP_DEADLINE_EXCEEDED'
   | 'STORE_DEPLOY_FAILED';
 
 export class StoreDeployError extends Error {
@@ -128,7 +129,15 @@ export async function deployStoreApp(
     );
   }
 
-  const appData = await createResponse.json();
+  let appData: { id: string };
+  try {
+    appData = await createResponse.json();
+  } catch (err) {
+    throw new StoreDeployError(
+      'STORE_APP_CREATE_FAILED',
+      `Failed to read the created Store app: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
   const intuneAppId: string = appData.id;
   const intuneAppUrl = `https://intune.microsoft.com/#view/Microsoft_Intune_Apps/SettingsMenu/~/0/appId/${intuneAppId}`;
 
@@ -240,8 +249,8 @@ async function applyStoreAssignments(
 
   // Every attempt starts only before the deadline and is aborted at it.
   let lastError = 'the publish deadline passed before the app could be assigned';
-  // Graph has not confirmed the app as published until an assign call says otherwise.
-  let lastCode: StoreDeployErrorCode = 'STORE_APP_NOT_PUBLISHED';
+  // Only a PublishingState 400 from Graph is evidence that the app was not published yet.
+  let lastCode: StoreDeployErrorCode = 'STORE_APP_DEADLINE_EXCEEDED';
   while (true) {
     const remaining = remainingMs(deadline);
     if (remaining <= 0) {
@@ -289,13 +298,21 @@ async function applyStoreCategories(
   accessToken: string
 ): Promise<void> {
   for (const category of categories) {
-    const response = await graphPost(
-      `/deviceAppManagement/mobileApps/${appId}/categories/$ref`,
-      {
-        '@odata.id': `${GRAPH_BETA}/deviceAppManagement/mobileAppCategories/${category.id}`,
-      },
-      accessToken
-    );
+    let response: Response;
+    try {
+      response = await graphPost(
+        `/deviceAppManagement/mobileApps/${appId}/categories/$ref`,
+        {
+          '@odata.id': `${GRAPH_BETA}/deviceAppManagement/mobileAppCategories/${category.id}`,
+        },
+        accessToken
+      );
+    } catch (err) {
+      throw new StoreDeployError(
+        'STORE_APP_CATEGORY_FAILED',
+        `Failed to apply category ${category.id}: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
 
     if (!response.ok) {
       const errorBody = await response.text().catch(() => '');

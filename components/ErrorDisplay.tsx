@@ -117,9 +117,10 @@ const errorCodeMessages: Record<string, string> = {
   DUPLICATE_CHECK_FAILED: 'Intune could not confirm whether this app already exists. Retry when Microsoft Graph is available.',
   TENANT_NOT_INTUNE_PROVISIONED: 'This tenant rejected Intune API requests as not applicable. Intune is likely unlicensed here or the MDM authority is not set.',
   STORE_APP_CREATE_FAILED: 'Intune could not create the Microsoft Store app.',
-  STORE_APP_NOT_PUBLISHED: 'Intune created the Microsoft Store app but had not finished publishing it in time, so the assignments were not applied. Retry the deployment or assign the app in Intune.',
-  STORE_APP_ASSIGN_FAILED: 'Intune created the Microsoft Store app but rejected the assignments.',
-  STORE_APP_CATEGORY_FAILED: 'Intune created the Microsoft Store app but rejected a category.',
+  STORE_APP_NOT_PUBLISHED: 'Intune created the Microsoft Store app but reported it as not yet published, so the assignments were not applied. Assign the existing app in Intune instead of deploying it again.',
+  STORE_APP_ASSIGN_FAILED: 'Intune created the Microsoft Store app but the assignments were not applied. Check the existing app in Intune before deploying it again.',
+  STORE_APP_CATEGORY_FAILED: 'Intune created the Microsoft Store app but a category was not applied. Check the existing app in Intune before deploying it again.',
+  STORE_APP_DEADLINE_EXCEEDED: 'The Microsoft Store deployment ran out of time before the assignments were applied. Check Intune for the app before deploying it again.',
   STORE_DEPLOY_FAILED: 'The Microsoft Store deployment failed before it finished.',
   UNEXPECTED_ERROR: 'An unexpected error occurred during the pipeline',
 };
