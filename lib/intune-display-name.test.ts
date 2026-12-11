@@ -41,6 +41,9 @@ describe('custom Intune app name (#2162)', () => {
     'Fire\u2028fox',
     '\uFEFFFirefox',
     'Fire\u00ADfox',
+    '\u180E',
+    'Fire\u180Efox',
+    '\u{E0001}Firefox',
     '\ud800',
     '\udfff',
   ])('rejects control, bidi, invisible and malformed text: %j', (value) => {

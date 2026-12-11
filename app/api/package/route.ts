@@ -211,8 +211,9 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Invalid package item' }, { status: 400 });
       }
       const binding = item as unknown as Record<string, unknown>;
-      // Custom Intune app name (#2162). Blank keeps the catalog name. The value
-      // is never echoed back. Win32 packaging also uses displayName for PSADT,
+      // Custom Intune app name (#2162). Blank keeps the catalog name. It is stored
+      // in package_config like the other item settings and visible only to the
+      // caller and its own tenant, which also sees it in Intune. Win32 packaging also uses displayName for PSADT,
       // uninstall identity, QA identity and duplicate checks, so it stays Store only.
       if ('intuneDisplayName' in binding) {
         const intuneDisplayName = normalizeIntuneDisplayName(binding.intuneDisplayName);

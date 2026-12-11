@@ -11,11 +11,14 @@ export const INTUNE_DISPLAY_NAME_RULE_MESSAGE =
   `Use up to ${INTUNE_DISPLAY_NAME_MAX_LENGTH} characters without line breaks, control or invisible formatting characters.`;
 
 // Mirrors isValidDefaultCompanyName: no control, bidi, invisible or
-// line-separator characters and no lone surrogates.
+// line-separator characters and no lone surrogates. Any Unicode format
+// character (Cf, for example U+180E) is rejected too, so a name cannot be
+// visually empty or hide text.
 const FORBIDDEN_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u00AD\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF]/u;
 
 function hasForbiddenCharacters(value: string): boolean {
   return /\p{Bidi_Control}/u.test(value)
+    || /\p{Cf}/u.test(value)
     || FORBIDDEN_CHARACTERS.test(value)
     || /[\ud800-\udfff]/u.test(value);
 }
