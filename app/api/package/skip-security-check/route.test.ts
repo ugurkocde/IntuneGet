@@ -28,7 +28,7 @@ vi.mock('@/lib/package-eligibility', () => ({
   getPackageCompatibilityBlock: mocks.getPackageCompatibilityBlock,
 }));
 
-import { POST } from './route';
+import { GET, POST } from './route';
 
 const JOB_ID = '11111111-1111-4111-8111-111111111111';
 const TENANT_ID = 'tenant-a';
@@ -78,9 +78,13 @@ describe('POST /api/package/skip-security-check', () => {
   let qaResultRows: Record<string, unknown>[];
   let failureReadError: boolean;
   let insertError: { code?: string; message: string } | null;
+  let availabilityError: { code?: string; message: string } | null;
+  let availabilityProbes: number;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    availabilityError = null;
+    availabilityProbes = 0;
     insertedSkips = [];
     jobUpdates = [];
     holdMutations = [];
@@ -167,6 +171,12 @@ describe('POST /api/package/skip-security-check', () => {
             insertedSkips.push(row);
             return { error: null };
           }),
+          select: vi.fn(() => ({
+            limit: vi.fn(async () => {
+              availabilityProbes += 1;
+              return { data: [], error: availabilityError };
+            }),
+          })),
         };
       }
       if (table === 'packaging_jobs') {
@@ -326,6 +336,131 @@ describe('POST /api/package/skip-security-check', () => {
 
     expect((await POST(makeRequest({ jobId: JOB_ID, confirmed: false }))).status).toBe(400);
     expect(insertedSkips).toHaveLength(0);
+  });
+
+  describe('when the audit table cannot be written', () => {
+    const MISSING_TABLE_ERRORS: Array<[string, { code?: string; message: string }]> = [
+      [
+        'PGRST205 schema cache error',
+        {
+          code: 'PGRST205',
+          message: "Could not find the table 'public.qa_security_hold_skips' in the schema cache",
+        },
+      ],
+      [
+        'Postgres 42P01 undefined table',
+        { code: '42P01', message: 'relation "public.qa_security_hold_skips" does not exist' },
+      ],
+    ];
+
+    it.each(MISSING_TABLE_ERRORS)(
+      'returns the coded 503, never succeeds and never resumes the job on %s',
+      async (_label, error) => {
+        insertError = error;
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+        const response = await POST(makeRequest({ jobId: JOB_ID, confirmed: true }));
+
+        expect(response.status).toBe(503);
+        const body = await response.json();
+        expect(body.code).toBe('SKIP_SECURITY_CHECK_UNAVAILABLE');
+        expect(body.success).toBeUndefined();
+        expect(body.error).toMatch(/not available/i);
+        expect(body.error).toMatch(/security check result stands/i);
+        expect(body.error).not.toMatch(/[\u2013\u2014]/);
+        expect(JSON.stringify(body)).not.toContain('qa_security_hold_skips');
+        expect(insertedSkips).toHaveLength(0);
+        expect(jobUpdates).toHaveLength(0);
+        expect(holdMutations).toEqual([]);
+
+        // One fixed log line with no tenant, user, job or raw error content.
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+        const logged = errorSpy.mock.calls[0].map(String).join(' ');
+        for (const secret of [TENANT_ID, JOB_ID, 'user-actor', 'operator@example.invalid', 'schema cache', 'PGRST205', '42P01', 'qa_security_hold_skips']) {
+          expect(logged).not.toContain(secret);
+        }
+        errorSpy.mockRestore();
+      }
+    );
+
+    it.each([
+      ['a permission error', { code: '42501', message: 'permission denied for table qa_security_hold_skips' }],
+      ['a transport error', { message: 'fetch failed' }],
+      ['an unrelated schema error', { code: 'PGRST204', message: "Could not find the 'foo' column of 'qa_security_hold_skips' in the schema cache" }],
+    ])('keeps failing closed with a plain 500 on %s', async (_label, error) => {
+      insertError = error;
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      const response = await POST(makeRequest({ jobId: JOB_ID, confirmed: true }));
+
+      expect(response.status).toBe(500);
+      const body = await response.json();
+      expect(body.code).toBeUndefined();
+      expect(body.success).toBeUndefined();
+      expect(insertedSkips).toHaveLength(0);
+      expect(jobUpdates).toHaveLength(0);
+    });
+
+    it('still reports an already skipped job as 409', async () => {
+      insertError = { code: '23505', message: 'duplicate key value' };
+      const response = await POST(makeRequest({ jobId: JOB_ID, confirmed: true }));
+      expect(response.status).toBe(409);
+      expect(jobUpdates).toHaveLength(0);
+    });
+  });
+
+  describe('GET /api/package/skip-security-check', () => {
+    function makeGet(authorization: string | null = 'Bearer test-token') {
+      return new NextRequest('https://intuneget.test/api/package/skip-security-check', {
+        method: 'GET',
+        headers: authorization ? { Authorization: authorization } : {},
+      });
+    }
+
+    it('reports available: true when the audit table can be read', async () => {
+      const response = await GET(makeGet());
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ available: true });
+      expect(availabilityProbes).toBe(1);
+      expect(response.headers.get('cache-control')).toMatch(/no-store/);
+      expect(insertedSkips).toHaveLength(0);
+      expect(jobUpdates).toHaveLength(0);
+    });
+
+    it.each([
+      ['PGRST205', { code: 'PGRST205', message: "Could not find the table 'public.qa_security_hold_skips' in the schema cache" }],
+      ['42P01', { code: '42P01', message: 'relation "public.qa_security_hold_skips" does not exist' }],
+    ])('reports available: false when the table is missing (%s)', async (_code, error) => {
+      availabilityError = error;
+      const response = await GET(makeGet());
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ available: false });
+      expect(response.headers.get('cache-control')).toMatch(/no-store/);
+    });
+
+    it('does not claim availability or unavailability on a transient read error', async () => {
+      availabilityError = { message: 'fetch failed' };
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const response = await GET(makeGet());
+      expect(response.status).toBe(503);
+      const body = await response.json();
+      expect(body.available).toBeUndefined();
+      expect(body.code).toBeUndefined();
+    });
+
+    it('requires the same authentication as POST', async () => {
+      mocks.parseAccessToken.mockResolvedValue(null);
+      const response = await GET(makeGet(null));
+      expect(response.status).toBe(401);
+      expect(availabilityProbes).toBe(0);
+    });
+
+    it('reports available: false outside hosted mode without probing', async () => {
+      mocks.isSupabaseServerConfigured.mockReturnValue(false);
+      const response = await GET(makeGet());
+      expect(await response.json()).toEqual({ available: false });
+      expect(availabilityProbes).toBe(0);
+    });
   });
 
   it('rejects reviewed compatibility blocks even when confirmed', async () => {

@@ -51,6 +51,11 @@ import { PageHeader, AnimatedStatCard, StatCardGrid, AnimatedEmptyState, Skeleto
 import type { PackageAssignment } from '@/types/upload';
 import type { CustomerQaStatus, CustomerSecurityHoldSkip } from '@/types/customer-qa';
 import { SkipSecurityCheckDialog } from '@/components/qa/SkipSecurityCheckDialog';
+import { SkipSecurityHoldPrompt } from '@/components/qa/SkipSecurityHoldPrompt';
+import {
+  fetchSkipSecurityCheckAvailability,
+  submitSkipSecurityCheck,
+} from '@/lib/qa/skip-security-check-client';
 import { CustomerWaitOptions } from '@/components/CustomerWaitOptions';
 import { customerJobSnapshotKey, type CustomerJobSnapshot } from '@/lib/customer-wait-options';
 import {
@@ -164,6 +169,27 @@ export default function UploadsPage() {
   const [skipDialogJob, setSkipDialogJob] = useState<PackagingJob | null>(null);
   const [isSkippingSecurity, setIsSkippingSecurity] = useState(false);
   const [skipError, setSkipError] = useState<string | null>(null);
+  // True once the server says skipping cannot be audited (table not deployed yet).
+  // Display only: the audit write in the POST route is still the gate.
+  const [skipUnavailable, setSkipUnavailable] = useState(false);
+  const hasSkippableHold = jobs.some(
+    (job) =>
+      job.qa_status?.category === 'installer_security_hold' &&
+      !job.security_hold_skip &&
+      !job.github_run_id &&
+      !job.intune_app_id
+  );
+  useEffect(() => {
+    if (!hasSkippableHold || !user?.id) return;
+    let cancelled = false;
+    void (async () => {
+      const accessToken = await getAccessToken();
+      if (!accessToken || cancelled) return;
+      const available = await fetchSkipSecurityCheckAvailability({ Authorization: `Bearer ${accessToken}` });
+      if (!cancelled && available === false) setSkipUnavailable(true);
+    })();
+    return () => { cancelled = true; };
+  }, [hasSkippableHold, user?.id, getAccessToken]);
   const jobScope = { viewScope, isMspUser, selectedTenantId, userId: user?.id, userTenantId: user?.tenantId };
   const redeployScope = useRef(jobScope);
   useLayoutEffect(() => { redeployScope.current = jobScope; });
@@ -375,31 +401,25 @@ export default function UploadsPage() {
         setSkipDialogJob(null);
         return;
       }
-      const response = await fetch('/api/package/skip-security-check', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
+      const outcome = await submitSkipSecurityCheck(
+        {
           Authorization: `Bearer ${accessToken}`,
           ...(isMspUser && selectedTenantId ? { 'X-MSP-Tenant-Id': selectedTenantId } : {}),
         },
-        body: JSON.stringify({
-          jobId: skipDialogJob.id,
-          confirmed: true,
-          ...(skipDialogJob.installer_sha256 ? { installerSha256: skipDialogJob.installer_sha256 } : {}),
-        }),
-      });
-      if (response.status === 401) {
+        { jobId: skipDialogJob.id, installerSha256: skipDialogJob.installer_sha256 }
+      );
+      if (outcome.kind === 'unauthorized') {
         setSessionExpired(true);
         setSkipDialogJob(null);
         return;
       }
-      if (!response.ok) {
-        const contentType = response.headers.get('content-type');
-        if (contentType?.includes('application/json')) {
-          const errorData = await response.json();
-          throw new Error(errorData.error || 'Could not skip the security check.');
-        }
-        throw new Error(`Could not skip the security check (${response.status}).`);
+      if (outcome.kind === 'unavailable') {
+        // Stop offering the action everywhere; the dialog shows the note instead.
+        setSkipUnavailable(true);
+        return;
+      }
+      if (outcome.kind === 'error') {
+        throw new Error(outcome.message);
       }
       setSkipDialogJob(null);
       setSkipError(null);
@@ -798,6 +818,7 @@ export default function UploadsPage() {
                   setSkipError(null);
                   setSkipDialogJob(target);
                 }}
+                skipUnavailable={skipUnavailable}
                 showOwner={viewScope === 'tenant'}
                 tenantLabel={managedTenants?.find(tenant => tenant.tenant_id === job.tenant_id)?.display_name || job.tenant_id || null}
                 waitOptionsContext={waitOptionsContext}
@@ -821,6 +842,7 @@ export default function UploadsPage() {
         findings={skipDialogJob?.qa_status?.installerFindings}
         isSubmitting={isSkippingSecurity}
         error={skipError}
+        unavailable={skipUnavailable}
         onConfirm={handleSkipSecurityCheck}
       />
     </div>
@@ -837,6 +859,7 @@ function UploadJobCard({
   onRedeploy,
   isRedeploying,
   onRequestSkipSecurity,
+  skipUnavailable,
   showOwner,
   waitOptionsContext,
   tenantLabel,
@@ -850,6 +873,7 @@ function UploadJobCard({
   onRedeploy: (job: PackagingJob, forceCreate?: boolean) => void;
   isRedeploying?: boolean;
   onRequestSkipSecurity?: (job: PackagingJob) => void;
+  skipUnavailable?: boolean;
   showOwner?: boolean;
   waitOptionsContext: CustomerJobSnapshot;
   tenantLabel: string | null;
@@ -1211,41 +1235,21 @@ function UploadJobCard({
                   </a>
                 </div>
                 {canSkipSecurityHold && onRequestSkipSecurity && (
-                  <div className="mt-3 pt-3 border-t border-overlay/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-                    <p className="text-xs text-text-muted">
-                      <T>You can override this security hold for this deployment in your tenant.</T>
-                    </p>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => onRequestSkipSecurity(job)}
-                      className="w-full sm:w-auto border-status-warning/40 text-status-warning bg-status-warning/10 hover:bg-status-warning/20 hover:border-status-warning/60 font-medium"
-                    >
-                      <ShieldAlert className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
-                      <T>Skip security check and continue</T>
-                    </Button>
-                  </div>
+                  <SkipSecurityHoldPrompt
+                    variant="findings"
+                    unavailable={Boolean(skipUnavailable)}
+                    onRequest={() => onRequestSkipSecurity(job)}
+                  />
                 )}
               </section>
             </>
           )}
           {!installerFindings && canSkipSecurityHold && onRequestSkipSecurity && (
-            <div className="mt-3 rounded-lg border border-status-warning/25 bg-status-warning/10 p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-              <p className="text-xs text-text-secondary">
-                <T>This deployment is waiting on a security check. You can override this hold for your tenant.</T>
-              </p>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => onRequestSkipSecurity(job)}
-                className="w-full sm:w-auto border-status-warning/40 text-status-warning bg-status-warning/10 hover:bg-status-warning/20 hover:border-status-warning/60 font-medium"
-              >
-                <ShieldAlert className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
-                <T>Skip security check and continue</T>
-              </Button>
-            </div>
+            <SkipSecurityHoldPrompt
+              variant="standalone"
+              unavailable={Boolean(skipUnavailable)}
+              onRequest={() => onRequestSkipSecurity(job)}
+            />
           )}
           {job.security_hold_skip && (
             <div className="mt-3 rounded-lg border border-status-warning/25 bg-status-warning/10 px-3 py-2 text-xs text-status-warning flex items-center gap-2">

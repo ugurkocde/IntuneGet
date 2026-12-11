@@ -5,6 +5,11 @@ import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { loadInstallerSecurityHolds } from '@/lib/qa/installer-security-holds';
 import { normalizeInstallerSha256 } from '@/lib/qa/security-hold-skip';
+import {
+  isMissingSkipAuditTableError,
+  SKIP_SECURITY_CHECK_UNAVAILABLE,
+  SKIP_SECURITY_CHECK_UNAVAILABLE_MESSAGE,
+} from '@/lib/qa/security-hold-skip-availability';
 import { getPackageCompatibilityBlock } from '@/lib/package-eligibility';
 import { describeQaGateError, exactPayloadFailureQuery, QaGateNotPassedError } from '@/lib/qa/gate';
 import type { Win32CartItem } from '@/types/upload';
@@ -21,6 +26,60 @@ interface SkipRequestBody {
   jobId?: unknown;
   confirmed?: unknown;
   installerSha256?: unknown;
+}
+
+const NO_STORE = { 'Cache-Control': 'no-store' };
+
+function skipUnavailableResponse() {
+  return NextResponse.json(
+    { error: SKIP_SECURITY_CHECK_UNAVAILABLE_MESSAGE, code: SKIP_SECURITY_CHECK_UNAVAILABLE },
+    { status: 503, headers: NO_STORE }
+  );
+}
+
+/**
+ * GET /api/package/skip-security-check
+ * Cheap availability probe for the UI: can the skip audit table be read at all?
+ * Display only. It never authorizes a skip; the audit write in POST is the gate,
+ * so the response is never cacheable.
+ */
+export async function GET(request: NextRequest) {
+  try {
+    const user = await parseAccessToken(request.headers.get('Authorization'));
+    if (!user) {
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+    }
+
+    if (!isSupabaseServerConfigured()) {
+      return NextResponse.json({ available: false }, { headers: NO_STORE });
+    }
+
+    // A plain GET select with limit(0): a HEAD request to a missing table comes
+    // back with an empty body, which supabase-js reports without an error code.
+    const { error } = await createServerClient()
+      .from('qa_security_hold_skips')
+      .select('id')
+      .limit(0);
+
+    if (!error) {
+      return NextResponse.json({ available: true }, { headers: NO_STORE });
+    }
+    if (isMissingSkipAuditTableError(error)) {
+      return NextResponse.json({ available: false }, { headers: NO_STORE });
+    }
+
+    console.error('[Skip Security Check] Availability check failed.');
+    return NextResponse.json(
+      { error: 'Could not check whether skipping is available.' },
+      { status: 503, headers: NO_STORE }
+    );
+  } catch {
+    console.error('[Skip Security Check] Availability check failed.');
+    return NextResponse.json(
+      { error: 'Could not check whether skipping is available.' },
+      { status: 503, headers: NO_STORE }
+    );
+  }
 }
 
 /**
@@ -294,6 +353,11 @@ export async function POST(request: NextRequest) {
           { error: 'The security check was already skipped for this deployment.' },
           { status: 409 }
         );
+      }
+      if (isMissingSkipAuditTableError(insertError)) {
+        // Audit table not deployed yet. Fail closed: no audit record, no skip.
+        console.error('[Skip Security Check] Audit table unavailable; skip refused.');
+        return skipUnavailableResponse();
       }
       console.error('[Skip Security Check] Failed to write audit record:', insertError.message);
       return NextResponse.json(
