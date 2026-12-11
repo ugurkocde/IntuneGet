@@ -5,9 +5,7 @@
  * service principal (client-credentials flow) rather than a delegated user
  * token: a retrying fetch and a per-tenant token cache.
  *
- * NOTE: this is currently consumed only by the detected-app-devices route.
- * Several other routes still define their own copies of this logic; converging
- * them onto this module is a deliberate follow-up, not a drive-by change.
+ * The fetch helper also accepts callers' existing Graph tokens via headers.
  */
 
 import { acquireAppOnlyToken } from '@/lib/azure-app-credential';
@@ -23,9 +21,24 @@ const PER_REQUEST_TIMEOUT_MS = 20_000;
 const tokenCache = new Map<string, { token: string; expiresAt: number }>();
 const tokenInflight = new Map<string, Promise<string | null>>();
 
+export function isRetryableGraphStatus(status: number): boolean {
+  return status === 429 || (status >= 500 && status < 600);
+}
+
+function retryAfterDelayMs(header: string | null, now: number): number | undefined {
+  if (!header) return undefined;
+  if (/^\d+$/.test(header)) return Number(header) * 1000;
+
+  if (!/^[a-z]{3}/i.test(header)) return undefined;
+
+  const retryAt = Date.parse(header);
+  return Number.isNaN(retryAt) ? undefined : Math.max(0, retryAt - now);
+}
+
 /**
  * Fetch with retry logic for Graph API rate limiting (429) and transient errors (5xx).
- * Respects Retry-After header; falls back to exponential backoff capped at 30s.
+ * Respects Retry-After and falls back to exponential backoff. Delays default
+ * to a 30s cap, and callers can set a lower cap for latency-sensitive requests.
  *
  * Each request is bounded by a per-request timeout (and any caller-supplied
  * signal), so a stalled Graph connection is aborted and retried rather than
@@ -39,22 +52,30 @@ export async function fetchWithRetry(
   url: string,
   options: RequestInit,
   maxRetries = 3,
-  deadlineAt?: number
+  deadlineAt?: number,
+  {
+    maxDelayMs = 30_000,
+    retryFetchErrors = true,
+    retryRequestTimeoutMs = PER_REQUEST_TIMEOUT_MS,
+  } = {}
 ): Promise<Response> {
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const signals = [AbortSignal.timeout(PER_REQUEST_TIMEOUT_MS)];
+    const requestTimeoutMs = attempt === 0 ? PER_REQUEST_TIMEOUT_MS : retryRequestTimeoutMs;
+    const signals = [AbortSignal.timeout(requestTimeoutMs)];
     if (options.signal) {
       signals.push(options.signal);
     }
 
+    const backoffMs = 2 ** attempt * 1000;
     let response: Response;
     try {
       response = await fetch(url, { ...options, signal: AbortSignal.any(signals) });
     } catch (err) {
       // Per-request timeout / abort or a transient network error: retry within
       // the attempt budget, then surface the error on the final attempt.
-      const delayMs = Math.min(Math.pow(2, attempt) * 1000, 30000);
+      const delayMs = Math.min(backoffMs, maxDelayMs);
       if (
+        !retryFetchErrors ||
         attempt === maxRetries ||
         (deadlineAt !== undefined && Date.now() + delayMs >= deadlineAt)
       ) {
@@ -68,33 +89,24 @@ export async function fetchWithRetry(
     }
 
     const status = response.status;
-    const isRetryable = status === 429 || status >= 500;
-    if (!isRetryable || attempt === maxRetries) {
+    if (!isRetryableGraphStatus(status) || attempt === maxRetries) {
       return response;
     }
 
-    const retryAfter = response.headers.get('Retry-After');
-    let delayMs: number;
-    if (retryAfter) {
-      const parsed = Number(retryAfter);
-      delayMs = Number.isNaN(parsed) ? Math.pow(2, attempt) * 1000 : parsed * 1000;
-    } else {
-      delayMs = Math.pow(2, attempt) * 1000;
-    }
-    delayMs = Math.min(delayMs, 30000);
+    const now = Date.now();
+    const retryAfterMs = retryAfterDelayMs(response.headers.get('Retry-After'), now);
+    const delayMs = Math.min(retryAfterMs ?? backoffMs, maxDelayMs);
 
     // Sleeping would overrun the caller's budget: hand the retryable response
     // back (body unconsumed) and let the caller decide.
-    if (deadlineAt !== undefined && Date.now() + delayMs >= deadlineAt) {
+    if (deadlineAt !== undefined && now + delayMs >= deadlineAt) {
       return response;
     }
 
-    // Consume body to prevent memory leaks in serverless
-    await response.text().catch(() => {});
+    // Release the response without waiting for the upstream error body.
+    void response.body?.cancel().catch(() => {});
 
-    console.warn(
-      `Graph API ${status} on attempt ${attempt + 1}/${maxRetries + 1}, retrying in ${delayMs}ms`
-    );
+    console.warn('Graph API response will be retried', { status });
     await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
 

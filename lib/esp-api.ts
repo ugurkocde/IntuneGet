@@ -8,6 +8,7 @@
  */
 
 import type { EspProfileSummary } from '@/types/esp';
+import { fetchWithRetry } from '@/lib/intune/graph-client';
 
 const GRAPH_API_BASE = 'https://graph.microsoft.com/beta';
 
@@ -73,13 +74,16 @@ export async function listEspProfiles(
   );
   url.searchParams.set('$select', 'id,displayName,description');
 
-  const response = await fetch(url.toString(), {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
-  });
+  const response = await fetchWithRetry(
+    url.toString(),
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+    1,
+    undefined,
+    { maxDelayMs: 3000, retryFetchErrors: false, retryRequestTimeoutMs: 3000 }
+  );
 
   if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
     if (response.status === 403) throw new EspProfilePermissionError();
     throw new EspProfileListError(response.status);
   }

@@ -9,6 +9,7 @@ import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { acquireGraphToken } from '@/lib/graph-token';
 import { EspProfileListError, EspProfilePermissionError, listEspProfiles } from '@/lib/esp-api';
+import { isRetryableGraphStatus } from '@/lib/intune/graph-client';
 
 export async function GET(request: NextRequest) {
   try {
@@ -86,6 +87,12 @@ export async function GET(request: NextRequest) {
       );
     }
     console.error('[ESP Profiles] list failed', { status: err instanceof EspProfileListError ? err.status : 500 });
+    if (err instanceof EspProfileListError && isRetryableGraphStatus(err.status)) {
+      return NextResponse.json(
+        { error: 'Intune is temporarily unavailable. Please try again shortly.' },
+        { status: 503, headers: { 'Retry-After': '3' } }
+      );
+    }
     return NextResponse.json(
       { error: 'Failed to fetch ESP profiles' },
       { status: 500 }
