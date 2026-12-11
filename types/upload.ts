@@ -142,6 +142,9 @@ interface CartItemBase {
   // How the item was added to the cart; absent = winget catalog
   sourceType?: 'winget' | 'custom' | 'curated';
   displayName: string;
+  // Optional Intune app name for this deployment (#2162). Absent = displayName.
+  // Store apps only: Win32 packaging also uses displayName as package identity.
+  intuneDisplayName?: string;
   publisher: string;
   description?: string;
   version: string;

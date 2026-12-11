@@ -29,6 +29,7 @@ import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { checkStoredConsent } from '@/lib/msp/consent-cache';
 import { extractSilentSwitches, isExplicitInstallCommandOverride } from '@/lib/msp/silent-switches';
 import { buildIntuneAppDescription } from '@/lib/intune-description';
+import { INTUNE_DISPLAY_NAME_RULE_MESSAGE, normalizeIntuneDisplayName } from '@/lib/intune-display-name';
 import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
 import { acquireGraphToken } from '@/lib/graph-token';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
@@ -210,6 +211,22 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Invalid package item' }, { status: 400 });
       }
       const binding = item as unknown as Record<string, unknown>;
+      // Custom Intune app name (#2162). Blank keeps the catalog name. The value
+      // is never echoed back. Win32 packaging also uses displayName for PSADT,
+      // uninstall identity, QA identity and duplicate checks, so it stays Store only.
+      if ('intuneDisplayName' in binding) {
+        const intuneDisplayName = normalizeIntuneDisplayName(binding.intuneDisplayName);
+        if (!intuneDisplayName.ok) {
+          return NextResponse.json({ error: 'Invalid custom Intune app name', message: INTUNE_DISPLAY_NAME_RULE_MESSAGE }, { status: 400 });
+        }
+        if (intuneDisplayName.value === undefined) {
+          delete binding.intuneDisplayName;
+        } else if (!isStoreCartItem(item)) {
+          return NextResponse.json({ error: 'Custom Intune app names are currently available for Microsoft Store apps only' }, { status: 400 });
+        } else {
+          binding.intuneDisplayName = intuneDisplayName.value;
+        }
+      }
       const sameApp = binding.updateMode === 'sameApp';
       if ((binding.updateMode !== undefined && binding.updateMode !== 'create' && !sameApp) ||
           (!sameApp && binding.targetIntuneAppId !== undefined) ||
