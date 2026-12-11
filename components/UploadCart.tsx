@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import {
   X,
   ShoppingCart,
@@ -20,10 +21,11 @@ import { Button } from '@/components/ui/button';
 import { AppIcon } from '@/components/AppIcon';
 import { useCartStore, selectScopedItems } from '@/stores/cart-store';
 import { describeDeploymentFailure } from '@/lib/deployment-failure-message';
+import { isStoreDeployErrorCode } from '@/lib/store-deploy-recovery';
 import dynamic from 'next/dynamic';
 const CartItemConfig = dynamic(() => import('@/components/CartItemConfig').then(m => m.CartItemConfig));
 const PackageConfig = dynamic(() => import('@/components/PackageConfig').then(m => m.PackageConfig));
-import type { CartItem, Win32CartItem } from '@/types/upload';
+import type { CartItem, StoreCartItem, Win32CartItem } from '@/types/upload';
 import type { ManifestResponse } from '@/hooks/use-packages';
 import { isStoreCartItem, isWin32CartItem } from '@/types/upload';
 import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
@@ -60,9 +62,12 @@ interface PackagingJob {
 interface PackageApiResponse {
   success: boolean;
   jobs?: PackagingJob[];
-  errors?: { wingetId: string; error: string; code?: string }[];
+  /** itemId is the cart item id of a Store failure, so only that item is matched. */
+  errors?: { wingetId: string; itemId?: string; error: string; code?: string; jobId?: string }[];
   message?: string;
 }
+
+const STORE_MAY_EXIST_NOTICE = 'This Microsoft Store app may already exist in Intune. Check it in Deployments, then remove it from the cart.';
 
 interface DeploymentError {
   code?: string;
@@ -113,6 +118,14 @@ export function UploadCart() {
   const [itemFailures, setItemFailures] = useState<Record<string, string>>({});
   const [showLargeDeployConfirm, setShowLargeDeployConfirm] = useState(false);
   const [error, setError] = useState<DeploymentError | null>(null);
+  // Store items whose deployment failed after Intune may have created the app. They are never sent again.
+  // The block lives on the persisted cart item, so a reload keeps it and each item keeps its own job link.
+  // A pending block (written just before a request is sent) is hidden while that request runs here,
+  // and shown once the outcome stayed unknown, including after a reload.
+  const isStoreBlocked = (item: CartItem): item is StoreCartItem =>
+    isStoreCartItem(item) && Boolean(item.storeBlock) && !(isDeploying && item.storeBlock?.pending);
+  const blockedStoreItems = items.filter(isStoreBlocked);
+  const hasBlockedStoreItem = blockedStoreItems.length > 0;
   const [editingItem, setEditingItem] = useState<CartItem | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [recovery, setRecovery] = useState<{ item: Win32CartItem; manifest: ManifestResponse } | null>(null);
@@ -228,7 +241,7 @@ export function UploadCart() {
   };
 
   const handleDeploy = async () => {
-    if (deploymentInFlight.current || items.length === 0 || needsVersionReview || isRefreshing || awaitingCuratedSettings) return;
+    if (deploymentInFlight.current || items.length === 0 || needsVersionReview || isRefreshing || awaitingCuratedSettings || hasBlockedStoreItem) return;
     deploymentInFlight.current = true;
     setIsDeploying(true);
     setError(null);
@@ -252,6 +265,21 @@ export function UploadCart() {
     let requestSent = false;
     const sent = new Set<string>();
     let activeBatch: CartItem[] = [];
+    // Pending-marked copies of Store items, so a confirmed job still removes the item that is now in the cart.
+    const markedCopies = new Map<string, CartItem>();
+    // Only for an outcome known to have created nothing in Intune. An unknown outcome keeps the block.
+    const clearPending = (ids: Iterable<string>) => {
+      const target = new Set(ids);
+      if (target.size === 0) return;
+      useCartStore.setState(state => ({
+        items: state.items.map(value => {
+          if (!target.has(value.id) || !isStoreCartItem(value) || !value.storeBlock?.pending) return value;
+          const next = { ...value };
+          delete next.storeBlock;
+          return next;
+        }),
+      }));
+    };
     try {
       if (!scopeIsCurrent()) return;
       if (!isAuthenticated) {
@@ -286,6 +314,19 @@ export function UploadCart() {
         activeBatch = batch;
         for (const item of batch) sent.add(item.id);
         requestSent = true;
+        // Persist a pending block before sending. A lost response or a reload during the request then
+        // leaves the item blocked instead of deployable, since Intune may already hold the app.
+        const storeIds = new Set(batch.filter(isStoreCartItem).map(item => item.id));
+        if (storeIds.size > 0) {
+          useCartStore.setState(state => ({
+            items: state.items.map(value => {
+              if (!storeIds.has(value.id) || !isStoreCartItem(value)) return value;
+              const copy: StoreCartItem = { ...value, storeBlock: { pending: true } };
+              markedCopies.set(value.id, copy);
+              return copy;
+            }),
+          }));
+        }
         const response = await fetch('/api/package', {
           method: 'POST',
           headers: {
@@ -304,6 +345,7 @@ export function UploadCart() {
             rejectionMessage = errorData.message || errorData.error || rejectionMessage;
             if (!scopeIsCurrent()) return;
             if (errorData.code === 'CURATED_CONFIG_VERIFICATION_REQUIRED' || errorData.code === 'CURATED_CONFIG_VERIFICATION_FAILED') {
+              clearPending(storeIds);
               await curatedSettings.refetch();
               if (!scopeIsCurrent()) return;
               setError({ title: 'Deployment needs verification', message: 'Review the remaining cart items before continuing.', retryable: true });
@@ -311,6 +353,7 @@ export function UploadCart() {
             }
             if (response.status === 409 || (Boolean(errorData.code) && (response.status < 500 || response.status === 503))) {
               const retryable = errorData.retryable === true;
+              clearPending(storeIds);
               setError({ code: errorData.code, packageId: errorData.package?.wingetId,
                 title: errorData.code === 'MANIFEST_UNAVAILABLE' ? 'Selected version is no longer available' : retryable ? 'Installer verification temporarily unavailable' : 'Deployment blocked before upload',
                 message: errorData.message || errorData.error || 'The installer could not be verified safely.', retryable,
@@ -319,6 +362,7 @@ export function UploadCart() {
             }
           }
           if (response.status >= 500) throw new Error('Unknown outcome');
+          clearPending(storeIds);
           setError({ title: 'Deployment request was rejected', message: rejectionMessage, retryable: true });
           return;
         }
@@ -333,18 +377,49 @@ export function UploadCart() {
             if (id && batchById.has(id)) { matched.add(id); confirmed.add(id); }
           }
         }
-        useCartStore.setState(state => ({ items: state.items.filter(item => !matched.has(item.id) || batchById.get(item.id) !== item) }));
-        const remaining = batch.filter(item => !matched.has(item.id));
-        const failures: Record<string, string> = {};
-        let unknown = (data.jobs ?? []).some(job => !job.id || !job.package_config?.id || !batchById.has(job.package_config.id));
-        for (const item of remaining) {
-          const errors = data.errors?.filter(error => error.wingetId === item.wingetId) ?? [];
-          if (errors.length > 0 && !errors.some(error => error.code === 'WORKFLOW_DISPATCH_UNCONFIRMED')) failures[item.id] = describeDeploymentFailure({ errors }, [item]);
-          else { unknown = true; failures[item.id] = 'Outcome unknown. Please check Deployments before retrying.'; }
+        useCartStore.setState(state => ({ items: state.items.filter(item =>
+          !matched.has(item.id) || (batchById.get(item.id) !== item && markedCopies.get(item.id) !== item)) }));
+        const unmatched = batch.filter(item => !matched.has(item.id));
+        // A coded Store failure means a job exists and Intune may already hold the app, so it is never retried.
+        // It is matched by cart item id only: user and system variants and Win32 items can share a winget id.
+        const storeFailed: Record<string, { jobId?: string }> = {};
+        for (const item of unmatched) {
+          if (!isStoreCartItem(item)) continue;
+          const stored = data.errors?.find(error => error.itemId === item.id && isStoreDeployErrorCode(error.code));
+          if (stored) storeFailed[item.id] = { jobId: typeof stored.jobId === 'string' && stored.jobId ? stored.jobId : undefined };
         }
+        const remaining = unmatched.filter(item => !storeFailed[item.id]);
+        const failures: Record<string, string> = {};
+        for (const id of Object.keys(storeFailed)) failures[id] = STORE_MAY_EXIST_NOTICE;
+        let unknown = (data.jobs ?? []).some(job => !job.id || !job.package_config?.id || !batchById.has(job.package_config.id));
+        // One per-item match feeds both the rows and the banner. A blocked Store error never counts for another item.
+        // A Store item only takes errors addressed to its own cart item id: a same-id Win32 error says
+        // nothing about whether the Store app was created, so it must not clear a pending Store block.
+        const errorsFor = (item: CartItem) => data.errors?.filter(error => !isStoreDeployErrorCode(error.code)
+          && (error.itemId ? error.itemId === item.id : !isStoreCartItem(item) && error.wingetId === item.wingetId)) ?? [];
+        const createdNothing: string[] = [];
+        for (const item of remaining) {
+          const errors = errorsFor(item);
+          if (errors.length > 0 && !errors.some(error => error.code === 'WORKFLOW_DISPATCH_UNCONFIRMED')) {
+            failures[item.id] = describeDeploymentFailure({ errors }, [item]);
+            createdNothing.push(item.id);
+          } else { unknown = true; failures[item.id] = 'Outcome unknown. Please check Deployments before retrying.'; }
+        }
+        // A definitive uncoded failure (for example no token) created nothing, so a Store item is deployable again.
+        clearPending(createdNothing);
         setItemFailures(previous => ({ ...previous, ...failures }));
+        // Persisted with the cart item. The recovery links are rendered from these blocks, not from the shared banner.
+        if (Object.keys(storeFailed).length > 0) {
+          useCartStore.setState(state => ({
+            items: state.items.map(value => storeFailed[value.id] && isStoreCartItem(value) ? { ...value, storeBlock: storeFailed[value.id] } : value),
+          }));
+        }
         if (unknown) throw new Error('Unknown outcome');
-        if (remaining.length > 0) setError({ title: 'Some deployments did not start', message: describeDeploymentFailure(data, remaining), retryable: true });
+        // Blocked Store items are explained by their own section, so the banner covers only the other failures.
+        if (remaining.length > 0) {
+          const bannerErrors = [...new Set(remaining.flatMap(errorsFor))];
+          setError({ title: 'Some deployments did not start', message: describeDeploymentFailure({ errors: bannerErrors }, remaining), retryable: true });
+        }
       }
       complete = confirmed.size === reviewedItems.length;
     } catch {
@@ -470,7 +545,9 @@ export function UploadCart() {
                           className="flex-shrink-0"
                         />
                         <div className="flex-1 min-w-0">
-                          {itemFailures[item.id] && <p role="status" className="text-status-warning text-sm">{itemFailures[item.id]}</p>}
+                          {(itemFailures[item.id] || isStoreBlocked(item)) && (
+                            <p role="status" className="text-status-warning text-sm">{isStoreBlocked(item) ? STORE_MAY_EXIST_NOTICE : itemFailures[item.id]}</p>
+                          )}
                           <h4 className="text-text-primary font-medium truncate">
                             {item.displayName}
                           </h4>
@@ -631,6 +708,33 @@ export function UploadCart() {
                   />
                 )}
 
+                {/* Blocked Store items: one recovery link per item, from that item's own job id */}
+                {hasBlockedStoreItem && (
+                  <div role="alert" className="flex items-start gap-3 p-3 bg-status-error/10 border border-status-error/20 rounded-lg">
+                    <AlertCircle className="w-5 h-5 text-status-error flex-shrink-0 mt-0.5" />
+                    <div className="text-sm">
+                      <p className="text-status-error font-medium">Microsoft Store deployment needs checking</p>
+                      <p className="text-status-error/70 mt-1 break-words">
+                        A Microsoft Store app may already exist in Intune. Check Deployments before deploying it again, then remove it from the cart to continue.
+                      </p>
+                      <ul className="mt-2 space-y-1">
+                        {blockedStoreItems.map(blocked => (
+                          <li key={blocked.id} className="text-text-secondary">
+                            <span className="break-words">{blocked.displayName}</span>{': '}
+                            <Link
+                              href={blocked.storeBlock?.jobId ? `/dashboard/uploads?jobs=${encodeURIComponent(blocked.storeBlock.jobId)}` : '/dashboard/uploads'}
+                              onClick={closeCart}
+                              className="text-accent-cyan hover:underline"
+                            >
+                              {blocked.storeBlock?.pending ? 'Check Deployments' : 'View failed deployment'}
+                            </Link>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                )}
+
                 {/* Error message */}
                 {error && (!error.packageId || blockedItem) && (
                   <div role="alert" className="flex items-start gap-3 p-3 bg-status-error/10 border border-status-error/20 rounded-lg">
@@ -717,7 +821,7 @@ export function UploadCart() {
                   </AlertDialog>
                   <Button
                     onClick={needsPermissions ? handleFixPermissions : handleDeployClick}
-                    disabled={isDeploying || isRefreshing || needsVersionReview || (awaitingCuratedSettings && !needsPermissions) || (isAuthenticated && permissionStatus === 'checking')}
+                    disabled={isDeploying || isRefreshing || needsVersionReview || (hasBlockedStoreItem && !needsPermissions) || (awaitingCuratedSettings && !needsPermissions) || (isAuthenticated && permissionStatus === 'checking')}
                     className={`flex-1 text-white border-0 disabled:opacity-50 ${
                       isAuthenticated && !canDeploy && permissionStatus !== 'checking'
                         ? 'bg-status-error hover:bg-status-error/90'

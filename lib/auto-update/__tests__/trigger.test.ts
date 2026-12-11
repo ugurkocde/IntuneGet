@@ -13,12 +13,14 @@ import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
 import { buildCuratedCartItem } from '@/lib/curated-catalog/package';
 import { releaseFixture, signedFixture } from '@/lib/curated-catalog/test-fixtures';
+import { buildStoredJobWorkflowInputs } from '../stored-job-workflow-inputs';
 
 const {
   notifyPaused,
   getQaResultMock,
   getAppForInstallerMock,
   getVersionInstallerInfoMock,
+  getAppDescriptionMock,
   ensureQaDemandMock,
   getApprovalFailuresMock,
   defaultApprovalFailuresMock,
@@ -29,6 +31,7 @@ const {
   getQaResultMock: vi.fn(),
   getAppForInstallerMock: vi.fn(),
   getVersionInstallerInfoMock: vi.fn(),
+  getAppDescriptionMock: vi.fn(),
   ensureQaDemandMock: vi.fn(),
   getApprovalFailuresMock: vi.fn().mockResolvedValue([]),
   defaultApprovalFailuresMock: vi.fn().mockResolvedValue([]),
@@ -39,6 +42,7 @@ vi.mock('@/lib/catalog', () => ({
     getQaResult: getQaResultMock,
     getAppForInstaller: getAppForInstallerMock,
     getVersionInstallerInfo: getVersionInstallerInfoMock,
+    getAppDescription: getAppDescriptionMock,
   }),
 }));
 vi.mock('@/lib/qa/demand', () => ({
@@ -1371,6 +1375,125 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       expect(jobData.package_config.autoSupersede).toBe(true);
       expect(jobData.package_config.sourceIntuneAppId).toBe('prev-app-1');
       expect(jobData.package_config.supersedenceType).toBe('update');
+    });
+
+    describe('catalog description (#2163)', () => {
+      const GENERIC = 'Deployed via IntuneGet from Winget: Test.App\nSource: IntuneGet.com';
+      const baseConfig = {
+        displayName: 'Test App',
+        publisher: 'Test Publisher',
+        architecture: 'x64',
+        installerType: 'zip',
+        installCommand: 'setup.exe /S',
+        uninstallCommand: '',
+        installScope: 'machine',
+        detectionRules: [],
+      } as Partial<DeploymentConfig>;
+
+      async function createJob(
+        config: Partial<DeploymentConfig>,
+        updateInfo: typeof UPDATE_INFO = UPDATE_INFO,
+        catalogDescriptions?: ReadonlyMap<string, string>
+      ) {
+        const insertSpy = vi.fn();
+        const supabase = createSupabaseMock({
+          user_profiles: { singleResult: { data: { email: 'user@example.com' }, error: null } },
+          user_settings: { maybeSingleResult: { data: null, error: null } },
+          packaging_jobs: { insertSpy, singleResult: { data: { id: 'job-desc' }, error: null } },
+        });
+        const trigger = makeTrigger(supabase);
+        await (trigger as unknown as {
+          createPackagingJob: (
+            p: AppUpdatePolicy,
+            u: typeof UPDATE_INFO,
+            h: string,
+            qa?: undefined,
+            admit?: boolean,
+            migration?: undefined,
+            allow?: undefined,
+            allowSource?: undefined,
+            catalogDescriptions?: ReadonlyMap<string, string>
+          ) => Promise<{ id: string }>;
+        }).createPackagingJob(
+          makePolicy(config), updateInfo, 'history-desc',
+          undefined, false, undefined, undefined, undefined, catalogDescriptions
+        );
+        expect(insertSpy).toHaveBeenCalledTimes(1);
+        const jobData = insertSpy.mock.calls[0][0] as { package_config: Record<string, unknown> };
+        // Same row shape the cron and manual dispatchers read back and send to the workflow.
+        const dispatched = buildStoredJobWorkflowInputs(
+          { ...jobData, id: 'job-desc', is_auto_update: true } as never,
+          jobData.package_config as never,
+          { callbackUrl: 'https://app.example.test/api/package/callback', qaOverride: false, sanitizeAssignments: false }
+        );
+        return { jobData, dispatched };
+      }
+
+      beforeEach(() => { getAppDescriptionMock.mockReset(); });
+
+      it('stores the catalog description when the policy has none, so dispatch sends it', async () => {
+        getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+
+        const { jobData, dispatched } = await createJob(baseConfig);
+
+        expect(getAppDescriptionMock).toHaveBeenCalledWith('Test.App', expect.anything());
+        expect(jobData.package_config.description).toBe('A real catalog description.\nWinget: Test.App');
+        expect(dispatched.description).toBe('A real catalog description.\nWinget: Test.App\nSource: IntuneGet.com');
+      });
+
+      it('never looks up a Custom. id that has no sourceType', async () => {
+        getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+        const { jobData } = await createJob(baseConfig, { ...UPDATE_INFO, wingetId: 'Custom.Test.App' });
+        expect(getAppDescriptionMock).not.toHaveBeenCalled();
+        expect(jobData.package_config.description).toBeUndefined();
+      });
+
+      it('uses a prefetched map without starting its own lookup, and falls back to the generic text on a miss', async () => {
+        getAppDescriptionMock.mockResolvedValue('Fetched on its own.');
+        const prefetched = await createJob(baseConfig, UPDATE_INFO, new Map([['Test.App', 'Prefetched text.\nWinget: Test.App']]));
+        expect(prefetched.jobData.package_config.description).toBe('Prefetched text.\nWinget: Test.App');
+
+        const missed = await createJob(baseConfig, UPDATE_INFO, new Map());
+        expect(missed.jobData.package_config.description).toBeUndefined();
+        expect(missed.dispatched.description).toBe(GENERIC);
+        expect(getAppDescriptionMock).not.toHaveBeenCalled();
+      });
+
+      it('keeps an explicit policy description unchanged and skips the lookup', async () => {
+        getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+
+        const { jobData, dispatched } = await createJob({ ...baseConfig, description: 'Our own description' });
+
+        expect(getAppDescriptionMock).not.toHaveBeenCalled();
+        expect(jobData.package_config.description).toBe('Our own description');
+        expect(dispatched.description).toBe('Our own description\nSource: IntuneGet.com');
+      });
+
+      it('skips the lookup for a custom source policy, as the cart path does', async () => {
+        getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+
+        const { jobData } = await createJob({ ...baseConfig, sourceType: 'custom' });
+
+        expect(getAppDescriptionMock).not.toHaveBeenCalled();
+        expect(jobData.package_config.description).toBeUndefined();
+      });
+
+      it.each([
+        ['a lookup error', () => getAppDescriptionMock.mockImplementation(async () => { throw new Error('catalog unavailable'); })],
+        ['an empty result', () => getAppDescriptionMock.mockResolvedValue('')],
+        ['a whitespace result', () => getAppDescriptionMock.mockResolvedValue('   ')],
+        ['no catalog entry', () => getAppDescriptionMock.mockResolvedValue(undefined)],
+      ])('falls back to the generic text without failing the job on %s', async (_label, arrange) => {
+        arrange();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        const { jobData, dispatched } = await createJob(baseConfig);
+
+        expect(getAppDescriptionMock).toHaveBeenCalledWith('Test.App', expect.anything());
+        expect(jobData.package_config.description).toBeUndefined();
+        expect(dispatched.description).toBe(GENERIC);
+        warn.mockRestore();
+      });
     });
 
     it.each([true, false])('preserves old assignments for stored copy choice %s with legacy removal enabled', async (carryOverAssignments) => {

@@ -1464,7 +1464,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                     <input
                       type="text"
                       value={config.brandingCompanyName || ''}
-                      onChange={(e) => updateConfig({ brandingCompanyName: e.target.value || undefined })}
+                      onChange={(e) => updateConfig({ brandingCompanyName: e.target.value || undefined, brandingCompanyNameFromTenant: undefined })}
                       placeholder="PSAppDeployToolkit (default)"
                       className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
                     />

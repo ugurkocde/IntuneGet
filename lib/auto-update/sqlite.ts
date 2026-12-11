@@ -27,6 +27,7 @@ import { parseAssignmentMigration } from '@/lib/update-policies/build-deployment
 import { logAllowAvailableUninstallDecision } from '@/lib/allow-available-uninstall';
 import { parseX64OnlyFromRecord } from '@/lib/x64-only';
 import { getCatalogSource } from '@/lib/catalog';
+import { needsCatalogDescription, resolveCatalogDescriptions, resolveDescription } from '@/lib/catalog-description';
 import { compareVersions } from '@/lib/version-compare';
 import { getLatestInstallerInfo } from '@/lib/auto-update/trigger';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
@@ -137,7 +138,17 @@ export async function triggerSqliteAutoUpdate(
   db: DatabaseAdapter,
   policy: AppUpdatePolicy,
   updateInfo: SqliteUpdateInfo,
-  options?: { skipRateLimits?: boolean; skipPriorDeploymentCheck?: boolean; bypassUpdateScope?: boolean }
+  options?: {
+    skipRateLimits?: boolean;
+    skipPriorDeploymentCheck?: boolean;
+    bypassUpdateScope?: boolean;
+    /**
+     * Catalog descriptions already resolved for this pass (runSqliteUpdateCheck
+     * does one lookup under one deadline). A miss in the map uses the generic
+     * text with no further lookup; without the map the job looks its own up.
+     */
+    catalogDescriptions?: ReadonlyMap<string, string>;
+  }
 ): Promise<SqliteTriggerResult> {
   try {
     if (!canAutoUpdate(policy)) {
@@ -290,7 +301,11 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
             // Copying an update must preserve the original assignments.
             removeAssignmentsFromPreviousApp: false,
           },
-          description: config.description,
+          // Same lookup and skip rules as the hosted trigger (#2163), so the local
+          // packager sends the catalog text instead of the generic fallback.
+          description: await resolveDescription(updateInfo.wingetId, config.description, {
+            sourceType: updateInfo.sourceType || config.sourceType,
+          }, options?.catalogDescriptions),
           notes: config.notes,
           autoUpdateHistoryId: history.id,
         } as unknown as Json,
@@ -417,6 +432,12 @@ export async function runSqliteUpdateCheck(
   let skipped = 0;
   let errors = 0;
 
+  // Select the policies that will trigger first, so the catalog descriptions
+  // they still need are resolved once for the whole pass (#2163): every distinct
+  // id in parallel under one shared deadline, not one deadline per job. A stalled
+  // catalog then costs the pass one deadline; ids that have not answered keep
+  // the generic text.
+  const due: Array<{ policy: AppUpdatePolicy; deployment: UploadHistoryRecord; latestVersion: string }> = [];
   for (const policy of policies) {
     if (options?.userId && policy.user_id !== options.userId) continue;
     if (!canAutoUpdate(policy)) continue;
@@ -434,7 +455,22 @@ export async function runSqliteUpdateCheck(
     }
     // Only act when the deployed version is actually behind the catalog.
     if (compareVersions(deployment.version, latestVersion) >= 0) continue;
+    due.push({ policy, deployment, latestVersion });
+  }
 
+  const catalogDescriptions = await resolveCatalogDescriptions(
+    due.flatMap(({ policy }) => {
+      const config = policy.deployment_config as DeploymentConfig | null;
+      return needsCatalogDescription(config?.description, {
+        sourceType: config?.sourceType,
+        wingetId: policy.winget_id,
+      })
+        ? [policy.winget_id]
+        : [];
+    })
+  );
+
+  for (const { policy, deployment, latestVersion } of due) {
     const config = policy.deployment_config as DeploymentConfig | null;
     const resolution = await getLatestInstallerInfo(
       null as never,
@@ -465,7 +501,7 @@ export async function runSqliteUpdateCheck(
       nestedInstallerType: resolution.info.nestedInstallerType,
       nestedInstallerPath: resolution.info.nestedInstallerPath,
       installerSuccessCodes: resolution.info.installerSuccessCodes,
-    });
+    }, { catalogDescriptions });
 
     if (result.success) triggered += 1;
     else if (result.skipped) {

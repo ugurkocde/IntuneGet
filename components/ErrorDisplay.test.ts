@@ -100,6 +100,29 @@ describe('ErrorDisplay QA failure stage', () => {
   });
 });
 
+describe('ErrorDisplay Store failures (#2237)', () => {
+  it('shows the permission guidance and Re-verify link beside the Store message for a confirmed Graph 401 or 403', () => {
+    const html = renderToStaticMarkup(createElement(ErrorDisplay, {
+      errorCode: 'STORE_APP_CREATE_FAILED', errorCategory: 'permission',
+      errorMessage: 'Failed to create Store app (403): Forbidden',
+    }));
+    expect(html).toContain('Intune could not confirm that the Microsoft Store app was created.');
+    expect(html).toContain('This appears to be a permissions issue.');
+    expect(html).toContain('href="/onboarding"');
+    expect(html).toContain('Re-verify permissions');
+  });
+
+  it('shows no permission guidance for other Store failures', () => {
+    const html = renderToStaticMarkup(createElement(ErrorDisplay, {
+      errorCode: 'STORE_APP_ASSIGN_FAILED', errorCategory: 'intune_api', errorMessage: 'Failed to assign Store app (500)',
+    }));
+    expect(html).toContain('Check the existing app and its assignments in Intune');
+    expect(html).not.toContain('permissions issue');
+    expect(html).not.toContain('Re-verify permissions');
+    expect(html).not.toContain('Intune API returned an error');
+  });
+});
+
 describe('ErrorDisplay validation stops without lifecycle evidence', () => {
   it('translates the fixed stage and hint while retaining the original failure detail', () => {
     translation.localized = true;

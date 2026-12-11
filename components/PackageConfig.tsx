@@ -68,6 +68,7 @@ import { DEFAULT_PSADT_CONFIG, getDefaultProcessesToClose, sanitizeProcessesToCl
 import { useCartStore, createStoreCartItem } from '@/stores/cart-store';
 import { useUserSettings } from '@/components/providers/UserSettingsProvider';
 import { useUpdateAppSettings } from '@/hooks/use-update-app-settings';
+import { useMspOptional } from '@/contexts/MspContext';
 import { useFocusTrap } from '@/hooks/use-focus-trap';
 import type { ReactNode } from 'react';
 import { generateDetectionRules, generateInstallCommand, generateUninstallCommand } from '@/lib/detection-rules';
@@ -89,7 +90,7 @@ import { useLocaleVariants, usePackageManifest } from '@/hooks/use-packages';
 import { resolveListedWingetVersion } from '@/lib/winget-version';
 import { countryCodeToFlag, cleanPackageName } from '@/lib/locale-utils';
 import { Store } from 'lucide-react';
-import { applyPackageDefaults, pickPackageDefaults } from '@/lib/package-defaults';
+import { applyPackageDefaults, companyNameFromTenant, isTenantCopiedCompanyName, pickPackageDefaults } from '@/lib/package-defaults';
 import type { PackageDefaults } from '@/types/user-settings';
 
 // Keep aligned with the hosted runner architecture contract in lib/qa/candidate.ts.
@@ -226,6 +227,9 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   // Saved defaults (#2085) only seed brand new Win32 packages. Deployed
   // configs, replaced cart items and Store apps keep their own settings.
   const { packageDefaults: savedPackageDefaults, packageDefaultsStatus, savePackageDefaults } = useUserSettings();
+  const mspSelectedTenant = useMspOptional()?.selectedTenant;
+  const selectedTenantName = companyNameFromTenant(mspSelectedTenant?.display_name || mspSelectedTenant?.tenant_name);
+  const companyNameId = useId();
   const canSeedDefaults = !isDeployed && !deployedConfig && !replaceCartItemId && !isStoreApp;
   const seedDefaults = canSeedDefaults ? savedPackageDefaults ?? null : null;
   const defaultsPending = canSeedDefaults && packageDefaultsStatus === 'loading';
@@ -259,7 +263,13 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     setIsDefaultsSaving(true);
     setDefaultsStatus(null);
     try {
-      await savePackageDefaults(clear ? null : pickPackageDefaults(config));
+      // Saved defaults follow the user across tenants, so a name copied by
+      // "Use tenant name" stays on the package. The marker lives in the config,
+      // so it also holds for reopened and recovered packages.
+      const configToSave = isTenantCopiedCompanyName(config)
+        ? { ...config, brandingCompanyName: savedPackageDefaults?.brandingCompanyName }
+        : config;
+      await savePackageDefaults(clear ? null : pickPackageDefaults(configToSave));
       setDefaultsStatus(clear
         ? { kind: 'cleared', message: 'Saved defaults cleared. New packages use the standard settings.' }
         : { kind: 'saved', message: 'Saved. New packages you configure will start with these settings.' });
@@ -2147,17 +2157,40 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
               >
                 <div className="space-y-4">
                   <div>
-                    <label className="block text-sm font-medium text-text-secondary mb-2">
+                    <label htmlFor={companyNameId} className="block text-sm font-medium text-text-secondary mb-2">
                       Company name
                     </label>
-                    <input
-                      type="text"
-                      maxLength={128}
-                      value={config.brandingCompanyName || ''}
-                      onChange={(e) => updateConfig({ brandingCompanyName: e.target.value })}
-                      placeholder="PSAppDeployToolkit (default)"
-                      className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
-                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        id={companyNameId}
+                        type="text"
+                        maxLength={128}
+                        value={config.brandingCompanyName || ''}
+                        onChange={(e) => updateConfig({ brandingCompanyName: e.target.value, brandingCompanyNameFromTenant: undefined })}
+                        placeholder="PSAppDeployToolkit (default)"
+                        className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
+                      />
+                      {selectedTenantName && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updateConfig({
+                              brandingCompanyName: selectedTenantName,
+                              brandingCompanyNameFromTenant: selectedTenantName,
+                            });
+                          }}
+                          title={`Copy "${selectedTenantName}" into the company name`}
+                          className="shrink-0 px-3 py-2 rounded-lg border border-overlay/15 text-sm text-text-secondary hover:text-text-primary hover:border-overlay/25 transition-colors"
+                        >
+                          Use tenant name
+                        </button>
+                      )}
+                    </div>
+                    {isTenantCopiedCompanyName(config) && (
+                      <p className="mt-1 text-xs text-text-muted">
+                        Tenant names stay on this package only and are not saved as your defaults.
+                      </p>
+                    )}
                   </div>
 
                   <div>
