@@ -100,6 +100,19 @@ describe('Supabase unresolved Store job wire query (#2245)', () => {
     expect(output).not.toContain('check violation');
   });
 
+  it('throws a fixed error without the PostgREST message or details when the lookup fails', async () => {
+    const tenant = '11111111-2222-3333-4444-555555555555';
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({
+      code: '57014', message: `canceling statement for tenant ${tenant}`, details: 'Failing row contains (admin@contoso-fixture.example).', hint: null,
+    }), { status: 500, headers: { 'content-type': 'application/json' } }));
+    const error = await supabaseDb.jobs.getUnresolvedStoreJob('tenant-fixture', '9NZVDKPMR9RD').catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    const text = JSON.stringify(error, Object.getOwnPropertyNames(error));
+    expect((error as Error).message).toBe('Store repeat lookup failed');
+    expect(text).not.toContain(tenant);
+    expect(text).not.toContain('contoso-fixture');
+  });
+
   it('returns null when no earlier job matches', async () => {
     fetchMock.mockResolvedValue(new Response('null', { status: 200, headers: { 'content-type': 'application/json' } }));
     expect(await supabaseDb.jobs.getUnresolvedStoreJob('tenant-fixture', '9NZVDKPMR9RD')).toBeNull();

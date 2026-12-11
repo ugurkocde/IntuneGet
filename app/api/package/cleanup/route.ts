@@ -76,7 +76,10 @@ export async function POST(request: NextRequest) {
     ].filter((group) => group.ids.length > 0);
 
     const updates = await Promise.all(
-      groups.map((group) => supabase.from('packaging_jobs').update(group.patch).in('id', group.ids))
+      // Write-time predicates: a job that moved on or reported progress after the stale read keeps
+      // its result, so a late finalization is never replaced by the outcome-unknown code.
+      groups.map((group) => supabase.from('packaging_jobs').update(group.patch).in('id', group.ids)
+        .in('status', INTERMEDIATE_STATES).lt('updated_at', cutoffTime))
     );
     const updateError = updates.find((update) => update.error)?.error;
 

@@ -113,6 +113,21 @@ describe('POST /api/package Store repeat guard (#2245)', () => {
     vi.restoreAllMocks();
   });
 
+  it('refuses with a retryable 503 before anything is created when the repeat check fails', async () => {
+    graph('ok');
+    const db = mocks.getDatabase();
+    db.jobs.getUnresolvedStoreJob = async () => { throw Object.assign(new Error(`lookup failed for ${TENANT_GUID}`), { details: GRAPH_BODY }); };
+    const spies = (['error', 'warn', 'info', 'log'] as const).map(level => vi.spyOn(console, level).mockImplementation(() => {}));
+    const response = await post([withAssignment()]);
+    const output = spies.flatMap(spy => spy.mock.calls.map(call => call.map(String).join(' '))).join('\n');
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: 'STORE_REPEAT_CHECK_UNAVAILABLE', retryable: true });
+    expect(created).toHaveLength(0);
+    expect(graphFetch).not.toHaveBeenCalled();
+    expect(output).not.toContain(TENANT_GUID);
+    expect(output).not.toContain('contoso-fixture');
+  });
+
   it('refuses a repeat for the same tenant and app after a post-create failure', async () => {
     graph('ok', 'fail');
     const first = await (await post([withAssignment()])).json();

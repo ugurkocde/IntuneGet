@@ -37,6 +37,7 @@ import { deployStoreApp, StoreDeployError, storeDeployErrorCode, storeDeployFail
 import {
   STORE_ID_MISMATCH_MESSAGE,
   STORE_REPEAT_BLOCKED_CODE,
+  STORE_REPEAT_CHECK_UNAVAILABLE_CODE,
   STORE_REPEAT_BLOCKED_MESSAGE,
   STORE_TOKEN_FAILURE_MESSAGE,
   canonicalStoreId,
@@ -357,7 +358,20 @@ export async function POST(request: NextRequest) {
     // The lookup is tenant scoped, indexed and limited to one row. Neither forceCreate nor a
     // missing browser block bypasses it. A pre-create failure is not matched and stays retryable.
     for (const wingetId of new Set(storeItems.map(item => item.wingetId))) {
-      const earlier = await db.jobs.getUnresolvedStoreJob(tenantId, wingetId);
+      let earlier: Awaited<ReturnType<typeof db.jobs.getUnresolvedStoreJob>>;
+      try {
+        earlier = await db.jobs.getUnresolvedStoreJob(tenantId, wingetId);
+      } catch {
+        // Nothing has been created yet, so this is a retryable refusal before dispatch, and only a
+        // fixed line is logged.
+        console.warn(`[Package] Store repeat check unavailable for ${logValue(wingetId, 64)} (status: 503, code: ${STORE_REPEAT_CHECK_UNAVAILABLE_CODE})`);
+        return NextResponse.json({
+          error: 'Microsoft Store deployment check unavailable',
+          code: STORE_REPEAT_CHECK_UNAVAILABLE_CODE,
+          message: 'The deployment could not be checked right now. Nothing was sent to Intune. Please try again in a moment.',
+          retryable: true,
+        }, { status: 503 });
+      }
       if (!earlier) continue;
       const blocked = storeItems.find(item => item.wingetId === wingetId)!;
       console.warn(`[Package] Store repeat refused for ${logValue(wingetId, 64)} (status: 409, code: ${STORE_REPEAT_BLOCKED_CODE})`);

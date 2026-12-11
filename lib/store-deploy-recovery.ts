@@ -65,6 +65,9 @@ export function isStoreDeployErrorCode(errorCode: string | null | undefined): bo
 /** Response code when the server refuses a repeat Store deployment (#2245). */
 export const STORE_REPEAT_BLOCKED_CODE = 'STORE_REPEAT_BLOCKED';
 
+/** Response code when the repeat check itself failed before anything was dispatched (#2245). */
+export const STORE_REPEAT_CHECK_UNAVAILABLE_CODE = 'STORE_REPEAT_CHECK_UNAVAILABLE';
+
 /**
  * A Store job blocks a repeat only while it is younger than this. Only the job owner can dismiss
  * it, so without a bound a block could last forever for the other users of the tenant.

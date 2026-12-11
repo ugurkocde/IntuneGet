@@ -37,15 +37,28 @@ afterEach(() => { vi.unstubAllEnvs(); });
 describe('package cleanup POST stale Store jobs (#2245)', () => {
   type Row = Record<string, unknown>;
 
-  /** Supabase stand-in: the select returns the stale rows, every update is recorded. */
-  function staleStorage(staleJobs: Row[]) {
+  /**
+   * Supabase stand-in: the select returns the stale rows. Each update applies its filters to the
+   * current rows (by default the stale rows as read) and records the ids it actually wrote.
+   */
+  function staleStorage(staleJobs: Row[], currentRows: Row[] = staleJobs) {
     const updates: Array<{ patch: Row; ids: unknown[] }> = [];
     createServerClient.mockReturnValue({
       from: () => ({
         select: () => ({ in: () => ({ lt: async () => ({ data: staleJobs, error: null }) }) }),
-        update: (patch: Row) => ({
-          in: async (_column: string, ids: unknown[]) => { updates.push({ patch, ids }); return { error: null }; },
-        }),
+        update: (patch: Row) => {
+          const filters: Array<(row: Row) => boolean> = [];
+          const chain = {
+            in: (column: string, values: unknown[]) => { filters.push(row => values.includes(row[column])); return chain; },
+            lt: (column: string, value: string) => { filters.push(row => String(row[column]) < value); return chain; },
+            then: (resolve: (value: unknown) => unknown) => {
+              const ids = currentRows.filter(row => filters.every(filter => filter(row))).map(row => row.id);
+              if (ids.length) updates.push({ patch, ids });
+              return resolve({ error: null });
+            },
+          };
+          return chain;
+        },
       }),
     });
     return updates;
@@ -64,6 +77,14 @@ describe('package cleanup POST stale Store jobs (#2245)', () => {
     expect(updates[0].ids).toEqual(['store-job']);
     expect(updates[0].patch).toMatchObject({ status: 'failed', error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN', error_category: 'intune_api' });
     expect(storeJobBlocksRepeat(updates[0].patch as { status: string; error_code: string; error_category: string })).toBe(true);
+  });
+
+  it('keeps a Store result recorded after the stale read instead of writing outcome unknown', async () => {
+    const read = staleRow({ id: 'store-job', app_source: 'store', error_code: null });
+    const finalized = { ...read, status: 'deployed', updated_at: new Date().toISOString() };
+    const updates = staleStorage([read], [finalized]);
+    expect((await run()).status).toBe(200);
+    expect(updates).toEqual([]);
   });
 
   it('leaves Win32 jobs and already coded Store jobs without a new code', async () => {

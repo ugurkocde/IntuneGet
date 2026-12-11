@@ -289,7 +289,8 @@ export const supabaseDb: DatabaseAdapter = {
         .or(blocking)
         .order('created_at', { ascending: false }).order('id', { ascending: false })
         .limit(1).maybeSingle();
-      if (error) throw error;
+      // Never rethrow the PostgREST error: its message and details can carry row values.
+      if (error) throw new Error('Store repeat lookup failed');
       return data as PackagingJob | null;
     },
 
