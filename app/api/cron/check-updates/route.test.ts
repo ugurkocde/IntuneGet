@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   afterSelect: null as null | ((table: string) => void),
   triggerAutoUpdate: vi.fn(),
   getLatestInstallerInfo: vi.fn(),
+  getAppDescription: vi.fn(),
 }));
 
 // Longest `in` filter value list the fake accepts, like a URL length limit.
@@ -130,10 +131,14 @@ vi.mock('@/lib/auto-update/trigger', () => ({
   getLatestInstallerInfo: state.getLatestInstallerInfo,
 }));
 vi.mock('@/lib/catalog', () => ({
-  getCatalogSource: () => ({ getAllLatestVersions: async () => state.catalog }),
+  getCatalogSource: () => ({
+    getAllLatestVersions: async () => state.catalog,
+    getAppDescription: state.getAppDescription,
+  }),
 }));
 
 import { GET } from './route';
+import { CATALOG_DESCRIPTION_BATCH_DEADLINE_MS } from '@/lib/catalog-description';
 
 const NOTIFIED_AT = '2026-10-01T04:00:00.000Z';
 const recent = () => new Date(Date.now() - 60 * 60 * 1000).toISOString();
@@ -202,6 +207,8 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     state.failEq = null;
     state.afterSelect = null;
     state.triggerAutoUpdate.mockReset();
+    state.getAppDescription.mockReset();
+    state.getAppDescription.mockResolvedValue(undefined);
     state.getLatestInstallerInfo.mockReset();
     state.catalog = [
       { winget_id: 'Own.Outdated', latest_version: '2.0.0' },
@@ -622,11 +629,71 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     expect(body.updatesFound).toBe(600);
     expect(body.autoUpdates).toMatchObject({ triggered: 1, failed: 0 });
     expect(state.triggerAutoUpdate).toHaveBeenCalledOnce();
-    expect(state.triggerAutoUpdate.mock.calls[0][2]).toEqual({ admitViaQaResume: true });
+    expect(state.triggerAutoUpdate.mock.calls[0][2]).toEqual({
+      admitViaQaResume: true,
+      catalogDescriptions: expect.any(Map),
+    });
     expect(state.triggerAutoUpdate.mock.calls[0][1]).toMatchObject({
       currentVersion: '1.0.0',
       currentIntuneAppId: 'intune-599',
     });
+  });
+
+  describe('catalog descriptions for auto-updates (#2163)', () => {
+    function seedPolicies(wingetIds: string[], configFor: (id: string) => Record<string, unknown> = () => ({})) {
+      state.catalog = wingetIds.map((id) => ({ winget_id: id, latest_version: '2.0.0' }));
+      state.tables.notification_preferences = [];
+      state.tables.upload_history = wingetIds.map((id, index) => deployment(`h-${index}`, id, `intune-${index}`, '1.0.0'));
+      state.tables.app_update_policies = wingetIds.map((id, index) => ({
+        id: `policy-${index}`,
+        user_id: 'user-1',
+        tenant_id: 'tenant-1',
+        winget_id: id,
+        policy_type: 'auto_update',
+        is_enabled: true,
+        deployment_config: configFor(id),
+      }));
+      state.getLatestInstallerInfo.mockResolvedValue({ ok: true, info: { version: '2.0.0' } });
+      state.triggerAutoUpdate.mockResolvedValue({ success: true });
+    }
+
+    it('looks each distinct eligible id up once for the whole pass and hands the result to every job', async () => {
+      seedPolicies(['Vendor.One', 'Vendor.Two', 'Vendor.Custom']);
+      // Declared custom by config, so it must not be looked up.
+      (state.tables.app_update_policies[2].deployment_config as Record<string, unknown>).sourceType = 'custom';
+      (state.tables.app_update_policies[1].deployment_config as Record<string, unknown>).description = 'Our own';
+      state.getAppDescription.mockImplementation(async (id: string) => `Description of ${id}`);
+
+      await runCron();
+
+      expect(state.getAppDescription.mock.calls.map(([id]) => id)).toEqual(['Vendor.One']);
+      expect(state.triggerAutoUpdate).toHaveBeenCalledTimes(3);
+      for (const call of state.triggerAutoUpdate.mock.calls) {
+        expect((call[2].catalogDescriptions as Map<string, string>).get('Vendor.One'))
+          .toBe('Description of Vendor.One\nWinget: Vendor.One');
+      }
+    });
+
+    it('lets several stalled lookups cost the pass one deadline, and still triggers every job', async () => {
+      const ids = ['Stall.One', 'Stall.Two', 'Stall.Three', 'Stall.Four'];
+      seedPolicies(ids);
+      state.getAppDescription.mockImplementation(() => new Promise(() => {}));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const started = Date.now();
+
+      const body = await runCron();
+
+      const elapsed = Date.now() - started;
+      warn.mockRestore();
+      expect(body.autoUpdates).toMatchObject({ triggered: 4, failed: 0 });
+      expect(state.triggerAutoUpdate).toHaveBeenCalledTimes(4);
+      // Four serial deadlines would be four times the batch deadline.
+      expect(elapsed).toBeLessThan(CATALOG_DESCRIPTION_BATCH_DEADLINE_MS * 2);
+      expect(state.getAppDescription).toHaveBeenCalledTimes(4);
+      for (const call of state.triggerAutoUpdate.mock.calls) {
+        expect((call[2].catalogDescriptions as Map<string, string>).size).toBe(0);
+      }
+    }, 15_000);
   });
 
   describe('access is checked again before an auto-update runs', () => {

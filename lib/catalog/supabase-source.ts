@@ -32,6 +32,7 @@ import type { CuratedAppMatch } from '@/lib/app-mappings';
 import type { InstallationSnapshot } from '@/lib/winget-api';
 import type { QaCandidateStatusRow, QaResultRow, QaStatusRow } from '@/types/qa';
 import type {
+  CatalogDescriptionOptions,
   CatalogSource,
   CategoryCount,
   CuratedAppRpcRow,
@@ -904,17 +905,27 @@ export class SupabaseCatalogSource implements CatalogSource {
     return data;
   }
 
-  async getAppDescription(wingetId: string): Promise<string | undefined> {
+  async getAppDescription(
+    wingetId: string,
+    options?: CatalogDescriptionOptions
+  ): Promise<string | undefined> {
     const supabase = createServerClient();
 
-    const { data, error } = await supabase
+    const query = supabase
       .from('curated_apps')
       .select('description')
       .eq('winget_id', wingetId)
-      .limit(1)
-      .maybeSingle();
+      .limit(1);
+    const { data, error } = await (options?.signal ? query.abortSignal(options.signal) : query).maybeSingle();
 
-    if (error || !data?.description || typeof data.description !== 'string') {
+    if (error) {
+      // Strict callers must tell a failed query from a miss. The message is fixed:
+      // it carries neither the package id nor any upstream error text.
+      if (options?.strict) throw new Error('catalog_description_query_failed');
+      return undefined;
+    }
+
+    if (!data?.description || typeof data.description !== 'string') {
       return undefined;
     }
 
