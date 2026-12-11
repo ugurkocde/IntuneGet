@@ -213,7 +213,7 @@ export async function POST(request: NextRequest) {
       const binding = item as unknown as Record<string, unknown>;
       // Custom Intune app name (#2162). Blank keeps the catalog name. It is stored
       // in package_config for the owner's retries; the tenant-wide job list
-      // omits it (withoutCustomIntuneName). Win32 packaging also uses displayName for PSADT,
+      // omits it on other users' jobs (withoutCustomIntuneName). Win32 packaging also uses displayName for PSADT,
       // uninstall identity, QA identity and duplicate checks, so it stays Store only.
       if ('intuneDisplayName' in binding) {
         const intuneDisplayName = normalizeIntuneDisplayName(binding.intuneDisplayName);
@@ -1211,9 +1211,11 @@ async function healStaleJobs(
 /**
  * GET handler for checking job status
  */
-// The tenant-wide job list (#2162) leaves out a custom Intune app name: a
-// failed job may carry a proposed name that never reached Intune.
-function withoutCustomIntuneName<T>(job: T): T {
+// The tenant-wide job list (#2162) leaves out the custom Intune app name on
+// other users' jobs: a failed job may carry a proposed name that never reached
+// Intune. The caller's own jobs keep it so a retry from All activity uses it.
+function withoutCustomIntuneName<T>(job: T, callerUserId: string): T {
+  if ((job as { user_id?: unknown }).user_id === callerUserId) return job;
   const config = (job as { package_config?: unknown }).package_config;
   if (!config || typeof config !== 'object' || !('intuneDisplayName' in config)) return job;
   const rest = { ...(config as Record<string, unknown>) };
@@ -1279,7 +1281,7 @@ export async function GET(request: NextRequest) {
       }
 
       const tenantJobs = await db.jobs.getByTenantId(tenantId, 50);
-      return NextResponse.json({ jobs: (await enrichCustomerQaStatus(tenantJobs)).map(withoutCustomIntuneName), scope: 'tenant' });
+      return NextResponse.json({ jobs: (await enrichCustomerQaStatus(tenantJobs)).map((job) => withoutCustomIntuneName(job, user.userId)), scope: 'tenant' });
     }
 
     const jobs = await db.jobs.getByUserId(user.userId, 50);

@@ -173,4 +173,21 @@ describe('GET /api/package?scope=tenant custom Intune app name (#2162)', () => {
     expect(body.jobs[0].package_config.displayName).toBe(CATALOG_NAME);
     expect(body.jobs[0].package_config).not.toHaveProperty('intuneDisplayName');
   });
+
+  it('keeps the custom name on the caller\'s own jobs so a retry from All activity keeps it', async () => {
+    const getByTenantId = vi.fn().mockResolvedValue([
+      { id: 'job-own', user_id: 'user-1', status: 'failed', winget_id: '9NZVDKPMR9RD', display_name: CATALOG_NAME,
+        package_config: { ...storeItem({ intuneDisplayName: 'Own Custom Name' }) } },
+      { id: 'job-other', user_id: 'user-2', status: 'failed', winget_id: '9NZVDKPMR9RD', display_name: CATALOG_NAME,
+        package_config: { ...storeItem({ intuneDisplayName: 'Other Custom Name' }) } },
+    ]);
+    mocks.getDatabase.mockReturnValue({ jobs: { getByTenantId } });
+    const res = await GET(new NextRequest('https://fixture.invalid/api/package?scope=tenant', {
+      headers: { Authorization: 'Bearer fixture' },
+    }));
+    const body = await res.json();
+    const byId = Object.fromEntries(body.jobs.map((j: { id: string }) => [j.id, j]));
+    expect(byId['job-own'].package_config.intuneDisplayName).toBe('Own Custom Name');
+    expect(byId['job-other'].package_config).not.toHaveProperty('intuneDisplayName');
+  });
 });
