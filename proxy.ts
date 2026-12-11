@@ -1,3 +1,4 @@
+import { parseAndValidateFlightRouterState } from 'next/dist/server/app-render/parse-and-validate-flight-router-state';
 import { NextRequest, NextResponse } from 'next/server';
 import { createNextMiddleware } from 'gt-next/middleware';
 
@@ -20,22 +21,13 @@ function isValidRouterStateHeader(value: string): boolean {
   }
 
   try {
-    const decoded = decodeURIComponent(value);
-    if (decoded.length > MAX_DECODED_ROUTER_STATE_LENGTH) {
+    if (decodeURIComponent(value).length > MAX_DECODED_ROUTER_STATE_LENGTH) {
       return false;
     }
 
-    // Next.js flightRouterStateSchema has two required and four optional entries.
-    const state: unknown = JSON.parse(decoded);
-    if (!Array.isArray(state) || state.length < 2 || state.length > 6) {
-      return false;
-    }
-
-    const [segment, parallelRoutes] = state;
-    // Next.js's record validator accepts arrays as well as plain objects.
-    return (typeof segment === 'string' || Array.isArray(segment))
-      && typeof parallelRoutes === 'object'
-      && parallelRoutes !== null;
+    // Use the App Router's parser to validate the entire tree against Next.js's schema.
+    parseAndValidateFlightRouterState(value);
+    return true;
   } catch {
     return false;
   }
