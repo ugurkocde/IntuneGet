@@ -575,6 +575,28 @@ describe('triggerPackagingWorkflow hash validation payload', () => {
       });
     });
 
+    describe('other reviewed adapters keep the reconciled command byte for byte on an empty tail', () => {
+      const buildToolsCommand = '"vs_BuildTools.exe" --quiet --wait --campaign "winget"';
+      it.each([
+        'Microsoft.VisualStudio.BuildTools',
+        'Microsoft.VisualStudio.2017.BuildTools',
+        'Microsoft.VisualStudio.2019.BuildTools',
+        'Microsoft.VisualStudio.2022.BuildTools',
+      ])('dispatches the original full command for %s', async (wingetId) => {
+        reconcileCatalogInstallerMock.mockImplementationOnce(async (item) => ({
+          item: { ...item, installCommand: buildToolsCommand },
+          trustedInstallers: [earthProInstaller],
+        }));
+        const { installer } = await dispatched(earthProInputs({
+          wingetId,
+          displayName: 'Visual Studio Build Tools',
+          publisher: 'Microsoft',
+        }));
+
+        expect(installer.silentSwitches).toBe(buildToolsCommand);
+      });
+    });
+
     describe('apps without a reviewed install adapter keep the reconciled command byte for byte', () => {
       const manifestCommand = '"setup.exe" MODE=Quiet /norestart';
       const reconcileProperty = (nested?: { type: string; path: string }) =>

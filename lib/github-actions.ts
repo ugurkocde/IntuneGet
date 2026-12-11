@@ -133,6 +133,8 @@ export interface TriggerResult {
   runUrl?: string;
 }
 
+const REVIEWED_TAIL_REEXTRACTION_APP = 'google.earthpro';
+
 /**
  * The workflow's silentSwitches input is an argument tail, never a command.
  * Catalog reconciliation keeps a customer-supplied tail as it is but, when none
@@ -150,6 +152,9 @@ function reconciledSilentSwitches(
   item: Pick<Win32CartItem, 'installCommand' | 'installerType' | 'nestedInstallerType'>,
 ): string {
   if (requestedSwitches?.trim()) return item.installCommand;
+  // Confined to the one adapter this contract was reviewed for. Other adapters
+  // (for example Visual Studio Build Tools) keep their dispatched value as is.
+  if (wingetId.toLowerCase() !== REVIEWED_TAIL_REEXTRACTION_APP) return item.installCommand;
   const declaresReviewedArguments = (
     applyApplicationPackagingAdapter(wingetId, DEFAULT_PSADT_CONFIG).reviewedInstallArguments || []
   ).length > 0;
