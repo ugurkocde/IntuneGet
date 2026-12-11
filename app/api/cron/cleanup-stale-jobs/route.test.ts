@@ -82,6 +82,7 @@ process.env.SUPABASE_SERVICE_ROLE_KEY = 'service';
 
 import { GET } from './route';
 import { WorkflowReadRateLimitError } from '@/lib/github-actions';
+import { storeJobBlocksRepeat } from '@/lib/store-deploy-recovery';
 
 const call = () => GET(new Request('http://localhost/api/cron/cleanup-stale-jobs', {
   headers: { authorization: 'Bearer secret' },
@@ -306,6 +307,42 @@ describe('cleanup stale jobs cron', () => {
     expect(update?.data).toMatchObject({ status: 'failed' });
     expect(update?.filters).toContainEqual(['lt', 'updated_at', expect.any(String)]);
     expect(update?.filters).toContainEqual(['is', 'callback_run_id', null]);
+  });
+
+  describe('Store jobs (#2245)', () => {
+    const storeRow = (fields: Record<string, unknown>) => ({
+      id: 'store-stale', status: 'uploading', tenant_id: null, app_source: 'store', error_code: null,
+      updated_at: '2026-01-01T00:00:00Z', created_at: '2026-01-01T00:00:00Z', github_run_id: null, ...fields,
+    });
+    const updates = () => state.queries.filter(query => query.kind === 'update');
+
+    it('fails a stale Store job with a blocking outcome-unknown code and leaves Win32 jobs plain', async () => {
+      state.localPackager = true;
+      state.staleJobs = [storeRow({}), storeRow({ id: 'win32-stale', app_source: 'win32', status: 'packaging' })];
+      expect(await (await call()).json()).toMatchObject({ cleaned: 2 });
+      const store = updates().find(query => query.filters.some(([op, column, ids]) => op === 'in' && column === 'id' && (ids as string[]).includes('store-stale')))!;
+      expect(store.data).toMatchObject({ status: 'failed', error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN', error_category: 'intune_api' });
+      expect(storeJobBlocksRepeat({ status: 'failed', ...store.data })).toBe(true);
+      const win32 = updates().find(query => query.filters.some(([op, column, ids]) => op === 'in' && column === 'id' && (ids as string[]).includes('win32-stale')))!;
+      expect(win32.data).not.toHaveProperty('error_code');
+      expect(win32.filters.find(([op, column]) => op === 'in' && column === 'id')?.[2]).toEqual(['win32-stale']);
+    });
+
+    it('does not overwrite a Store job that already recorded a terminal code', async () => {
+      state.localPackager = true;
+      state.staleJobs = [storeRow({ error_code: 'STORE_APP_ASSIGN_FAILED' })];
+      expect(await (await call()).json()).toMatchObject({ cleaned: 1 });
+      expect(updates()[0].data).not.toHaveProperty('error_code');
+    });
+
+    it('writes the code on the owner fenced path as well', async () => {
+      state.localPackager = true;
+      state.staleJobs = [storeRow({ callback_run_id: '43' })];
+      state.getWorkflowRun.mockResolvedValue({ status: 'completed' });
+      expect(await (await call()).json()).toMatchObject({ cleaned: 1 });
+      expect(updates()[0].filters).toContainEqual(['eq', 'callback_run_id', '43']);
+      expect(updates()[0].data).toMatchObject({ error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN' });
+    });
   });
 
   it('does not fail a stale row based on a different captured run while its callback owner is active', async () => {

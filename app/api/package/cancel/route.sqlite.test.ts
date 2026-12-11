@@ -121,6 +121,21 @@ describe('dismissal and cancellation with the SQLite adapter', () => {
       } finally { state.github = true; }
     });
   }
+  it('keeps an uploading Store job running so the repeat guard still returns it (#2245)', async () => {
+    state.github = false;
+    try {
+      const job = await sqliteDb.jobs.create({
+        id: randomUUID(), user_id: 'fixture-owner', tenant_id: 'tenant-cancel-store', winget_id: '9NZVDKPMR9RD',
+        version: 'latest', display_name: 'Store fixture', installer_type: 'msstore',
+        installer_url: 'https://fixture.invalid/store', app_source: 'store', status: 'uploading',
+      });
+      expect((await sqliteDb.jobs.getUnresolvedStoreJob('tenant-cancel-store', '9NZVDKPMR9RD'))?.id).toBe(job.id);
+      const response = await call({ jobId: job.id });
+      expect(response.status).toBe(409);
+      expect((await sqliteDb.jobs.getById(job.id))?.status).toBe('uploading');
+      expect((await sqliteDb.jobs.getUnresolvedStoreJob('tenant-cancel-store', '9NZVDKPMR9RD'))?.id).toBe(job.id);
+    } finally { state.github = true; }
+  });
   it('cancels the GitHub run before cancelling a queued SQLite job', async () => {
     const job = await create('queued');
     await sqliteDb.jobs.update(job.id, { github_run_id: '42' });
