@@ -16,8 +16,15 @@ export type StoreDeployErrorCode = (typeof STORE_DEPLOY_ERROR_CODES)[number];
 
 const STORE_CODES = new Set<string>(STORE_DEPLOY_ERROR_CODES);
 
-/** UI grouping category stored with the code: Graph steps are intune_api, anything unexpected is system. */
-export function storeDeployErrorCategory(code: StoreDeployErrorCode): 'intune_api' | 'system' {
+/**
+ * UI grouping category stored with the code: a Graph 401 or 403 read from a response is
+ * permission, other Graph steps are intune_api, anything unexpected is system.
+ */
+export function storeDeployErrorCategory(
+  code: StoreDeployErrorCode,
+  graphStatus?: number
+): 'permission' | 'intune_api' | 'system' {
+  if (graphStatus === 401 || graphStatus === 403) return 'permission';
   return code === 'STORE_DEPLOY_FAILED' ? 'system' : 'intune_api';
 }
 

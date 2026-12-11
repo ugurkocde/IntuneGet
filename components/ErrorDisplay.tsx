@@ -198,7 +198,10 @@ export function ErrorDisplay({
   } : errorCode === 'QA_SECURITY_FLAGGED_CURRENT_VERSION' ? {
     message: <T>Installer security checks stopped this deployment. Review the security status before trying again.</T>,
     showReVerify: false,
-  } : isStoreDeployErrorCode(errorCode) ? undefined : categoryHints[errorCategory || ''];
+  } : isStoreDeployErrorCode(errorCode)
+    // A Store code already explains the failure; only a confirmed Graph 401 or 403 adds the permission guidance.
+    ? (errorCategory === 'permission' ? categoryHints.permission : undefined)
+    : categoryHints[errorCategory || ''];
   const codeMessage = errorCodeMessages[errorCode || ''];
   const details = errorDetails as ErrorDetails | null;
 

@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import {
   X,
   ShoppingCart,
@@ -20,6 +21,7 @@ import { Button } from '@/components/ui/button';
 import { AppIcon } from '@/components/AppIcon';
 import { useCartStore, selectScopedItems } from '@/stores/cart-store';
 import { describeDeploymentFailure } from '@/lib/deployment-failure-message';
+import { isStoreDeployErrorCode } from '@/lib/store-deploy-recovery';
 import dynamic from 'next/dynamic';
 const CartItemConfig = dynamic(() => import('@/components/CartItemConfig').then(m => m.CartItemConfig));
 const PackageConfig = dynamic(() => import('@/components/PackageConfig').then(m => m.PackageConfig));
@@ -60,9 +62,11 @@ interface PackagingJob {
 interface PackageApiResponse {
   success: boolean;
   jobs?: PackagingJob[];
-  errors?: { wingetId: string; error: string; code?: string }[];
+  errors?: { wingetId: string; error: string; code?: string; jobId?: string }[];
   message?: string;
 }
+
+const STORE_MAY_EXIST_NOTICE = 'This Microsoft Store app may already exist in Intune. Check it in Deployments, then remove it from the cart.';
 
 interface DeploymentError {
   code?: string;
@@ -70,6 +74,8 @@ interface DeploymentError {
   title: string;
   message: string;
   retryable: boolean;
+  /** Link to the failed Store deployment whose Intune app may already exist. */
+  recoveryHref?: string;
   blockedBeforeDispatch?: boolean;
   startedCount?: number;
   packageName?: string;
@@ -113,6 +119,9 @@ export function UploadCart() {
   const [itemFailures, setItemFailures] = useState<Record<string, string>>({});
   const [showLargeDeployConfirm, setShowLargeDeployConfirm] = useState(false);
   const [error, setError] = useState<DeploymentError | null>(null);
+  // Store items whose deployment failed after Intune may have created the app. They are never sent again.
+  const [storeBlocked, setStoreBlocked] = useState<Record<string, { jobId?: string }>>({});
+  const hasBlockedStoreItem = items.some(item => storeBlocked[item.id]);
   const [editingItem, setEditingItem] = useState<CartItem | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [recovery, setRecovery] = useState<{ item: Win32CartItem; manifest: ManifestResponse } | null>(null);
@@ -228,7 +237,7 @@ export function UploadCart() {
   };
 
   const handleDeploy = async () => {
-    if (deploymentInFlight.current || items.length === 0 || needsVersionReview || isRefreshing || awaitingCuratedSettings) return;
+    if (deploymentInFlight.current || items.length === 0 || needsVersionReview || isRefreshing || awaitingCuratedSettings || hasBlockedStoreItem) return;
     deploymentInFlight.current = true;
     setIsDeploying(true);
     setError(null);
@@ -334,8 +343,16 @@ export function UploadCart() {
           }
         }
         useCartStore.setState(state => ({ items: state.items.filter(item => !matched.has(item.id) || batchById.get(item.id) !== item) }));
-        const remaining = batch.filter(item => !matched.has(item.id));
+        const unmatched = batch.filter(item => !matched.has(item.id));
+        // A coded Store failure means a job exists and Intune may already hold the app, so it is never retried.
+        const storeFailed: Record<string, { jobId?: string }> = {};
+        for (const item of unmatched) {
+          const stored = data.errors?.find(error => error.wingetId === item.wingetId && isStoreDeployErrorCode(error.code));
+          if (stored) storeFailed[item.id] = { jobId: typeof stored.jobId === 'string' && stored.jobId ? stored.jobId : undefined };
+        }
+        const remaining = unmatched.filter(item => !storeFailed[item.id]);
         const failures: Record<string, string> = {};
+        for (const id of Object.keys(storeFailed)) failures[id] = STORE_MAY_EXIST_NOTICE;
         let unknown = (data.jobs ?? []).some(job => !job.id || !job.package_config?.id || !batchById.has(job.package_config.id));
         for (const item of remaining) {
           const errors = data.errors?.filter(error => error.wingetId === item.wingetId) ?? [];
@@ -343,8 +360,17 @@ export function UploadCart() {
           else { unknown = true; failures[item.id] = 'Outcome unknown. Please check Deployments before retrying.'; }
         }
         setItemFailures(previous => ({ ...previous, ...failures }));
+        if (Object.keys(storeFailed).length > 0) setStoreBlocked(previous => ({ ...previous, ...storeFailed }));
         if (unknown) throw new Error('Unknown outcome');
-        if (remaining.length > 0) setError({ title: 'Some deployments did not start', message: describeDeploymentFailure(data, remaining), retryable: true });
+        if (Object.keys(storeFailed).length > 0) {
+          const jobIds = Object.values(storeFailed).flatMap(value => value.jobId ? [encodeURIComponent(value.jobId)] : []);
+          setError({
+            title: 'Microsoft Store deployment needs checking',
+            message: 'A Microsoft Store app may already exist in Intune. Check the failed deployment before deploying it again, then remove it from the cart to continue.',
+            retryable: false,
+            recoveryHref: jobIds.length > 0 ? `/dashboard/uploads?jobs=${jobIds.join(',')}` : '/dashboard/uploads',
+          });
+        } else if (remaining.length > 0) setError({ title: 'Some deployments did not start', message: describeDeploymentFailure(data, remaining), retryable: true });
       }
       complete = confirmed.size === reviewedItems.length;
     } catch {
@@ -632,7 +658,7 @@ export function UploadCart() {
                 )}
 
                 {/* Error message */}
-                {error && (!error.packageId || blockedItem) && (
+                {error && (!error.packageId || blockedItem) && (!error.recoveryHref || hasBlockedStoreItem) && (
                   <div role="alert" className="flex items-start gap-3 p-3 bg-status-error/10 border border-status-error/20 rounded-lg">
                     <AlertCircle className="w-5 h-5 text-status-error flex-shrink-0 mt-0.5" />
                     <div className="text-sm">
@@ -645,6 +671,11 @@ export function UploadCart() {
                         </p>
                       )}
                       <p className="text-status-error/70 mt-1 whitespace-pre-line break-words">{error.message}</p>
+                      {error.recoveryHref && (
+                        <Link href={error.recoveryHref} onClick={closeCart} className="inline-block mt-2 text-accent-cyan hover:underline">
+                          View failed deployment
+                        </Link>
+                      )}
                       {error.blockedBeforeDispatch && (
                         <p className="text-text-muted mt-2">
                           {error.startedCount ? 'This batch did not start. Earlier deployments are available through View Progress.' : 'No packaging pipeline was started and no changes were made in Intune.'}
@@ -717,7 +748,7 @@ export function UploadCart() {
                   </AlertDialog>
                   <Button
                     onClick={needsPermissions ? handleFixPermissions : handleDeployClick}
-                    disabled={isDeploying || isRefreshing || needsVersionReview || (awaitingCuratedSettings && !needsPermissions) || (isAuthenticated && permissionStatus === 'checking')}
+                    disabled={isDeploying || isRefreshing || needsVersionReview || hasBlockedStoreItem || (awaitingCuratedSettings && !needsPermissions) || (isAuthenticated && permissionStatus === 'checking')}
                     className={`flex-1 text-white border-0 disabled:opacity-50 ${
                       isAuthenticated && !canDeploy && permissionStatus !== 'checking'
                         ? 'bg-status-error hover:bg-status-error/90'

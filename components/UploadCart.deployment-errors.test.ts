@@ -26,8 +26,12 @@ vi.mock('@/components/AdminConsentBanner', () => ({ clearConsentPending: vi.fn()
 import { UploadCart } from './UploadCart';
 import { useCartStore } from '@/stores/cart-store';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
-import type { Win32CartItem } from '@/types/upload';
+import type { StoreCartItem, Win32CartItem } from '@/types/upload';
 
+const storeItem: StoreCartItem = {
+  id: 'store-app', addedAt: '2026-12-11', appSource: 'store', wingetId: '9NZVDKPMR9RD', packageIdentifier: '9NZVDKPMR9RD',
+  displayName: 'Store App', publisher: 'Example', version: 'latest', installExperience: 'user',
+};
 const item: Win32CartItem = {
   id: 'test-app', addedAt: '2026-10-08', appSource: 'win32', wingetId: 'Example.App',
   displayName: 'Example App', publisher: 'Example', version: '1.0', architecture: 'x64', installScope: 'machine',
@@ -95,6 +99,43 @@ describe('deployment result presentation', () => {
     expect(document.querySelector('[role="alert"]')?.textContent).toContain('check Deployments');
     expect(useCartStore.getState().items).toHaveLength(1);
   });
+  it.each(['STORE_APP_CREATE_FAILED', 'STORE_APP_NOT_PUBLISHED', 'STORE_APP_ASSIGN_FAILED', 'STORE_APP_CATEGORY_FAILED', 'STORE_APP_DEADLINE_EXCEEDED', 'STORE_DEPLOY_FAILED'])(
+    'does not allow a Store item to be resubmitted after a coded failure (%s)', async code => {
+      await deploy(Response.json({ success: false, jobs: [], errors: [{ wingetId: storeItem.wingetId, error: 'Failed', code, jobId: 'job-store-1' }] }), [storeItem]);
+      const alert = document.querySelector('[role="alert"]')!;
+      expect(alert.textContent).toContain('may already exist in Intune');
+      const link = alert.querySelector('a')!;
+      expect(link.getAttribute('href')).toBe('/dashboard/uploads?jobs=job-store-1');
+      expect([...document.querySelectorAll('[role="status"]')].some(value => value.textContent?.includes('may already exist in Intune'))).toBe(true);
+      expect(document.body.textContent).not.toContain('Retry deployment');
+      expect(document.body.textContent).not.toContain('Some deployments did not start');
+      // The item stays visible so the user can remove it, but it cannot be sent again.
+      expect(useCartStore.getState().items).toEqual([storeItem]);
+      const deployButton = [...document.querySelectorAll('button')].find(value => value.textContent?.trim() === 'Deploy to Intune')!;
+      expect(deployButton.disabled).toBe(true);
+      const requestsBefore = vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/package').length;
+      await act(async () => deployButton.click());
+      expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/package')).toHaveLength(requestsBefore);
+      expect(mocks.success).not.toHaveBeenCalled();
+    });
+
+  it('keeps a Store item retryable when no Intune app was created (no error code)', async () => {
+    await deploy(Response.json({ success: false, jobs: [], errors: [{ wingetId: storeItem.wingetId, error: 'Token acquisition failed: no token' }] }), [storeItem]);
+    expect(useCartStore.getState().items).toEqual([storeItem]);
+    expect(document.body.textContent).toContain('Retry deployment');
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Some deployments did not start');
+  });
+
+  it('keeps the cart open with the recovery link when a Store failure comes with a started deployment', async () => {
+    await deploy(Response.json({ success: true, jobs: [{ id: 'job-1', package_config: item }], errors: [{ wingetId: storeItem.wingetId, error: 'Failed', code: 'STORE_APP_ASSIGN_FAILED', jobId: 'job-store-1' }] }), [item, storeItem]);
+    expect(useCartStore.getState().items).toEqual([storeItem]);
+    expect(document.querySelector('[role="alert"] a')?.getAttribute('href')).toBe('/dashboard/uploads?jobs=job-store-1');
+    expect(useCartStore.getState().isOpen).toBe(true);
+    expect(mocks.push).not.toHaveBeenCalled();
+    expect(mocks.success).not.toHaveBeenCalled();
+    expect(mocks.warning).toHaveBeenCalledWith(expect.stringContaining('1 deployment started'), expect.anything());
+  });
+
   it('shows the server consent message for a rejected request', async () => {
     await deploy(Response.json({ error: 'Admin consent is required before deployment.' }, { status: 403 }));
     expect(document.body.textContent).toContain('Admin consent is required before deployment.');

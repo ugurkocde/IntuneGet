@@ -33,7 +33,7 @@ import { INTUNE_DISPLAY_NAME_RULE_MESSAGE, normalizeIntuneDisplayName } from '@/
 import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
 import { acquireGraphToken } from '@/lib/graph-token';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
-import { deployStoreApp, storeDeployFailureFields } from '@/lib/store-app-deploy';
+import { deployStoreApp, storeDeployErrorCode, storeDeployFailureFields } from '@/lib/store-app-deploy';
 import {
   STALE_JOB_TIMEOUT_MINUTES,
   INTERMEDIATE_STATES,
@@ -590,7 +590,7 @@ export async function POST(request: NextRequest) {
     }
 
     const jobs: PackagingJobRecord[] = [];
-    const errors: { wingetId: string; error: string; code?: string }[] = [];
+    const errors: { wingetId: string; error: string; code?: string; jobId?: string }[] = [];
 
     // ========================================================================
     // Handle Store apps - deploy synchronously via Graph API (no packaging)
@@ -611,8 +611,11 @@ export async function POST(request: NextRequest) {
       }
 
       if (accessToken) {
+        // Item index -> job id for Store deployments that failed after their job was recorded.
+        // Such a failure may have left an Intune app behind, so the response names the job.
+        const failedStoreJobIds = new Map<number, string>();
         const storeResults = await Promise.allSettled(
-          storeItems.map(async (item) => {
+          storeItems.map(async (item, itemIndex) => {
             const jobId = crypto.randomUUID();
 
             // Create job record (store apps have no installer fields)
@@ -669,6 +672,7 @@ export async function POST(request: NextRequest) {
                 createdAt: jobRecord.created_at || new Date().toISOString(),
               };
             } catch (deployError) {
+              failedStoreJobIds.set(itemIndex, jobId);
               // Mark job as failed so it doesn't stay stuck in 'uploading'
               await db.jobs.update(jobId, {
                 status: 'failed',
@@ -698,9 +702,12 @@ export async function POST(request: NextRequest) {
               created_at: createdAt,
             });
           } else {
+            const failedJobId = failedStoreJobIds.get(i);
             errors.push({
               wingetId: storeItems[i]?.wingetId || 'unknown',
               error: result.reason instanceof Error ? result.reason.message : 'Unknown error',
+              // The stored code tells the cart whether the Intune app may already exist.
+              ...(failedJobId ? { code: storeDeployErrorCode(result.reason), jobId: failedJobId } : {}),
             });
           }
         }

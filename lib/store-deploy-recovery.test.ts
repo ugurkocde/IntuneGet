@@ -20,6 +20,19 @@ describe('Store deploy failure recovery (#2237)', () => {
     expect(storeDeployFailureFields('x')).toMatchObject({ error_code: 'STORE_DEPLOY_FAILED', error_message: 'Deployment failed' });
   });
 
+  it('records a permission category only for a confirmed Graph 401 or 403', () => {
+    expect(storeDeployFailureFields(new StoreDeployError('STORE_APP_CREATE_FAILED', 'denied', 403)))
+      .toMatchObject({ error_code: 'STORE_APP_CREATE_FAILED', error_category: 'permission' });
+    expect(storeDeployFailureFields(new StoreDeployError('STORE_APP_ASSIGN_FAILED', 'expired', 401)))
+      .toMatchObject({ error_code: 'STORE_APP_ASSIGN_FAILED', error_category: 'permission' });
+    expect(storeDeployFailureFields(new StoreDeployError('STORE_APP_CATEGORY_FAILED', 'boom', 500)))
+      .toMatchObject({ error_category: 'intune_api' });
+    expect(storeDeployFailureFields(new StoreDeployError('STORE_APP_CREATE_FAILED', 'no response')))
+      .toMatchObject({ error_category: 'intune_api' });
+    // A 403 text inside a message is not a confirmed status.
+    expect(storeDeployFailureFields(new Error('Forbidden 403'))).toMatchObject({ error_category: 'system' });
+  });
+
   it('offers no create-again retry when the Store app may already exist in Intune', () => {
     for (const code of ['STORE_APP_CREATE_FAILED', 'STORE_APP_NOT_PUBLISHED', 'STORE_APP_ASSIGN_FAILED',
       'STORE_APP_CATEGORY_FAILED', 'STORE_APP_DEADLINE_EXCEEDED', 'STORE_DEPLOY_FAILED']) {
