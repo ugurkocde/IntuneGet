@@ -18,6 +18,16 @@ describe('mergeResumeLanes', () => {
     expect(decidedSelected).toBe(DECIDED_LANE_SIZE);
     expect(jobs.filter(job => job.id.startsWith('due-'))).toHaveLength(RESUME_BATCH_SIZE - DECIDED_LANE_SIZE);
   });
+
+  it('keeps due-order jobs inside the 20 approval probes when every passed job is held for approval', () => {
+    // Held passed jobs come back every tick; they must not take all probes ahead of due order.
+    for (let tick = 0; tick < 3; tick++) {
+      const { jobs } = mergeResumeLanes(rows('held-passed', DECIDED_LANE_SIZE), rows(`due-${tick}`, 40));
+      const probed = jobs.slice(0, 20);
+      expect(probed.filter(job => job.id.startsWith('due-'))).toHaveLength(10);
+      expect(probed.map(job => job.id.startsWith('due-'))).toEqual(Array.from({ length: 20 }, (_, index) => index % 2 === 0));
+    }
+  });
 });
 
 describe('loadDecidedResumeJobs', () => {
@@ -49,5 +59,14 @@ describe('loadDecidedResumeJobs', () => {
     expect(await loadDecidedResumeJobs(client({ data: null, error: { message: 'x' } }).supabase, 'now')).toEqual({ rows: [], deferred: true });
     const throwing = { from: () => { throw new Error('boom'); } } as never;
     expect(await loadDecidedResumeJobs(throwing, 'now')).toEqual({ rows: [], deferred: true });
+  });
+
+  it('defers instead of hanging when the read stalls past its deadline', async () => {
+    const builder: Record<string, unknown> = {};
+    for (const name of ['select', 'eq', 'lte', 'in', 'order', 'limit']) builder[name] = () => builder;
+    builder.abortSignal = (signal: AbortSignal) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    const started = Date.now();
+    expect(await loadDecidedResumeJobs({ from: () => builder } as never, 'now', 50)).toEqual({ rows: [], deferred: true });
+    expect(Date.now() - started).toBeLessThan(2_000);
   });
 });

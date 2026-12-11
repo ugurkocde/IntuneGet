@@ -21,6 +21,7 @@ type Row = { id: string };
 export async function loadDecidedResumeJobs(
   supabase: ReturnType<typeof createServerClient>,
   dueBefore: string,
+  timeoutMs = DECIDED_READ_TIMEOUT_MS,
 ): Promise<{ rows: Array<Row & Record<string, unknown>>; deferred: boolean }> {
   try {
     const { data, error } = await supabase
@@ -32,7 +33,7 @@ export async function loadDecidedResumeJobs(
       .order('qa_resume_due_at', { ascending: true })
       .order('id', { ascending: true })
       .limit(DECIDED_LANE_SIZE)
-      .abortSignal(AbortSignal.timeout(DECIDED_READ_TIMEOUT_MS));
+      .abortSignal(AbortSignal.timeout(timeoutMs));
     if (error || !Array.isArray(data)) return { rows: [], deferred: true };
     return {
       rows: (data as unknown as Array<Row & Record<string, unknown>>).map(row => {
