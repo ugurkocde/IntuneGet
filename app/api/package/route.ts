@@ -645,6 +645,7 @@ export async function POST(request: NextRequest) {
                 progress_percent: 100,
                 intune_app_id: result.intuneAppId,
                 intune_app_url: result.intuneAppUrl,
+                ...(result.warnings?.length ? { warnings: result.warnings } : {}),
                 completed_at: new Date().toISOString(),
               });
 

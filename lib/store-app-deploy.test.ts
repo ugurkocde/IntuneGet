@@ -359,6 +359,19 @@ describe('deployStoreApp error codes (#2237)', () => {
     expect(await codeOf(deployStoreApp(makeItem(), 'token'))).toBe('STORE_APP_ASSIGN_FAILED');
   });
 
+  it('keeps the deployed app but returns a warning when an ESP profile update fails', async () => {
+    const { addAppToEspProfile } = await import('@/lib/esp-api');
+    vi.mocked(addAppToEspProfile).mockRejectedValueOnce(new Error('403'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    stubGraph({});
+    const item = { ...makeItem(), assignments: [], espProfiles: [{ id: 'esp-1', displayName: 'Autopilot ESP' }] } as unknown as StoreCartItem;
+    const settled = deployStoreApp(item, 'token');
+    await vi.advanceTimersByTimeAsync(10_000);
+    const result = await settled;
+    expect(result.intuneAppId).toBe('app-1');
+    expect(result.warnings).toEqual([expect.stringContaining('Enrollment Status Page')]);
+  });
+
   it('falls back to STORE_DEPLOY_FAILED for an unexpected error', () => {
     expect(storeDeployErrorCode(new Error('boom'))).toBe('STORE_DEPLOY_FAILED');
     expect(storeDeployErrorCode('boom')).toBe('STORE_DEPLOY_FAILED');

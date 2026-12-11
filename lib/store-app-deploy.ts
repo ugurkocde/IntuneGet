@@ -85,6 +85,8 @@ export function storeDeployFailureFields(error: unknown): {
 export interface StoreDeployResult {
   intuneAppId: string;
   intuneAppUrl: string;
+  /** Partial success notes shown with the deployed app, such as an ESP profile that was not updated. */
+  warnings?: string[];
 }
 
 /**
@@ -185,15 +187,17 @@ export async function deployStoreApp(
   }
 
   // Step 5: Apply ESP profiles (if any) -- non-fatal to avoid orphaning the already-created app
+  const warnings: string[] = [];
   if (item.espProfiles && item.espProfiles.length > 0) {
     try {
       await applyEspProfiles(intuneAppId, item.espProfiles, accessToken);
     } catch (err) {
       console.error(`[Store deploy] ESP profile application failed for ${intuneAppId}:`, err);
+      warnings.push('The app was deployed, but IntuneGet could not confirm that it was added to the selected Enrollment Status Page profiles. Check the profiles in Intune.');
     }
   }
 
-  return { intuneAppId, intuneAppUrl };
+  return warnings.length > 0 ? { intuneAppId, intuneAppUrl, warnings } : { intuneAppId, intuneAppUrl };
 }
 
 /**
