@@ -46,6 +46,11 @@ import { isStoreCartItem, isWin32CartItem } from '@/types/upload';
 import type { AppRelationship, MsiDetectionRule } from '@/types/intune';
 import { DEFAULT_PSADT_CONFIG, sanitizeProcessesToClose } from '@/types/psadt';
 import { testedCuratedSettings } from '@/lib/curated-catalog/settings';
+import {
+  INTUNE_DISPLAY_NAME_MAX_LENGTH,
+  INTUNE_DISPLAY_NAME_RULE_MESSAGE,
+  normalizeIntuneDisplayName,
+} from '@/lib/intune-display-name';
 import type {
   PSADTConfig,
   ProcessToClose,
@@ -100,6 +105,9 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
   const [storeInstallExperience, setStoreInstallExperience] = useState<'user' | 'system'>(
     isStore ? (item as StoreCartItem).installExperience : 'user'
   );
+  // Optional Intune app name (#2162). Empty uses the catalog name.
+  const [intuneDisplayName, setIntuneDisplayName] = useState(isStore ? item.intuneDisplayName ?? '' : '');
+  const [intuneDisplayNameError, setIntuneDisplayNameError] = useState<string | null>(null);
 
   // Local state for editing (win32-specific fields use safe defaults for store items)
   const [selectedScope, setSelectedScope] = useState<WingetScope>(
@@ -164,7 +172,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
   // Unsaved-changes guard: compare current edits against the mount-time baseline
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const configSnapshot = JSON.stringify({
-    storeInstallExperience, selectedScope, config, assignments, categories,
+    storeInstallExperience, intuneDisplayName, selectedScope, config, assignments, categories,
     espProfiles, relationships, allowAvailableUninstall: allowAvailableUninstall ?? null,
     installCommand, uninstallCommand, description,
     updatePolicy: updatePolicy ?? null,
@@ -304,9 +312,15 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
     setIsSaving(true);
     try {
       if (isStore) {
-        // Store apps: only update install experience, assignments, categories, ESP
+        const customName = normalizeIntuneDisplayName(intuneDisplayName);
+        if (!customName.ok) {
+          setIntuneDisplayNameError(INTUNE_DISPLAY_NAME_RULE_MESSAGE);
+          return;
+        }
+        // Store apps: only update install experience, Intune name, assignments, categories, ESP
         updateItem(item.id, {
           installExperience: storeInstallExperience,
+          intuneDisplayName: customName.value,
           assignments: assignments.length > 0 ? assignments : undefined,
           categories: categories.length > 0 ? categories : undefined,
           espProfiles: espProfiles.length > 0 ? espProfiles : undefined,
@@ -446,6 +460,32 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                     </button>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {/* Store app: optional Intune app name (#2162) */}
+            {isStore && (
+              <div>
+                <label htmlFor="cart-intune-display-name" className="block text-sm font-medium text-text-muted mb-2">
+                  Intune app name (optional)
+                </label>
+                <input
+                  id="cart-intune-display-name"
+                  type="text"
+                  value={intuneDisplayName}
+                  onChange={(e) => {
+                    setIntuneDisplayName(e.target.value);
+                    setIntuneDisplayNameError(null);
+                  }}
+                  maxLength={INTUNE_DISPLAY_NAME_MAX_LENGTH}
+                  placeholder={item.displayName}
+                  aria-invalid={intuneDisplayNameError ? true : undefined}
+                  aria-describedby="cart-intune-display-name-help"
+                  className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
+                />
+                <p id="cart-intune-display-name-help" className={cn('text-xs mt-1', intuneDisplayNameError ? 'text-red-400' : 'text-text-muted')}>
+                  {intuneDisplayNameError ?? 'Name shown in Intune and the Company Portal. Leave empty to use the catalog name. Use a different name to deploy the same app twice, for example with different assignments.'}
+                </p>
               </div>
             )}
 

@@ -8,6 +8,7 @@ import type { StoreCartItem, PackageAssignment, IntuneAppCategorySelection } fro
 import type { EspProfileSelection } from '@/types/esp';
 import { addAppToEspProfile } from '@/lib/esp-api';
 import { fetchIconAsBase64 } from '@/lib/intune-icon';
+import { resolveIntuneDisplayName } from '@/lib/intune-display-name';
 
 const GRAPH_BETA = 'https://graph.microsoft.com/beta';
 
@@ -69,7 +70,7 @@ export async function deployStoreApp(
   // Step 1: Create the winGetApp
   const appBody: Record<string, unknown> = {
     '@odata.type': '#microsoft.graph.winGetApp',
-    displayName: item.displayName,
+    displayName: resolveIntuneDisplayName(item),
     description: item.description || `Deployed via IntuneGet from Microsoft Store: ${item.packageIdentifier}\nSource: IntuneGet.com`,
     publisher: item.publisher,
     packageIdentifier: item.packageIdentifier,
