@@ -264,7 +264,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     setDefaultsStatus(null);
     try {
       const configToSave = copiedTenantName !== null && config.brandingCompanyName === copiedTenantName
-        ? { ...config, brandingCompanyName: undefined }
+        ? { ...config, brandingCompanyName: savedPackageDefaults?.brandingCompanyName }
         : config;
       await savePackageDefaults(clear ? null : pickPackageDefaults(configToSave));
       setDefaultsStatus(clear

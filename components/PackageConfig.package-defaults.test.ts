@@ -297,6 +297,18 @@ describe('use tenant name button', () => {
     expect(settingsState.save).toHaveBeenCalledWith(expect.objectContaining({ brandingCompanyName: 'My Own Company' }));
   });
 
+  it('keeps a previously saved company default when saving with a copied tenant name', async () => {
+    settingsState.packageDefaults = { brandingCompanyName: 'Fabrikam IT' };
+    mspState.selectedTenant = { display_name: 'Contoso Ltd', tenant_name: null };
+    await render();
+    await openBranding();
+    expect(companyInput().value).toBe('Fabrikam IT');
+    await act(async () => tenantButton()!.click());
+    expect(companyInput().value).toBe('Contoso Ltd');
+    await act(async () => button('Save as my defaults').click());
+    expect(settingsState.save).toHaveBeenCalledWith(expect.objectContaining({ brandingCompanyName: 'Fabrikam IT' }));
+  });
+
   it('hides the button when the tenant name would not be a valid company default', async () => {
     mspState.selectedTenant = { display_name: 'Contoso \u202eLtd', tenant_name: null };
     await render();
