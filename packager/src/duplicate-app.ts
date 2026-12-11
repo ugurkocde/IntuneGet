@@ -39,9 +39,7 @@ interface GraphAppPage {
 
 function isIntuneGetFingerprint(description: string | null | undefined, wingetId: string): boolean {
   if (!description) return false;
-  // Case-insensitive like the hosted guard (Check-DuplicateApp.ps1 -match). The
-  // sanitiser in lib/intune-description.ts neutralises a superset of both.
-  const wingetMarker = description.match(/Winget:\s*(\S+)/i);
+  const wingetMarker = description.match(/Winget:\s*(\S+)/);
   if (wingetMarker) {
     return Boolean(wingetId) && wingetMarker[1].toLowerCase() === wingetId.toLowerCase();
   }

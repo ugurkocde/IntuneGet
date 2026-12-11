@@ -134,10 +134,13 @@ describe('findDuplicateIntuneApp', () => {
     await expect(findDuplicateIntuneApp(same.client, job)).resolves.toMatchObject({ existingAppId: 'same-app' });
   });
 
-  it('reads the marker case-insensitively, like the hosted guard', async () => {
-    const description = 'Text.\nwinget: Vendor.Other\nSource: IntuneGet.com';
-    const different = graphMock({ value: [{ id: 'other-app', displayName: 'draw.io', description }] });
-    await expect(findDuplicateIntuneApp(different.client, job)).resolves.toBeNull();
+  it('still finds a published app whose description has a lowercase winget heading before its marker', async () => {
+    const description = 'Install using winget: run the command below.\nWinget: JGraph.Draw\nSource: IntuneGet.com';
+    const same = graphMock(
+      { value: [{ id: 'same-app', displayName: 'draw.io', description }] },
+      { id: 'same-app', publishingState: 'published', committedContentVersion: '1' },
+    );
+    await expect(findDuplicateIntuneApp(same.client, job)).resolves.toMatchObject({ existingAppId: 'same-app' });
   });
 
   it('is not fooled by a spoofed marker in catalog text that was neutralised', async () => {
