@@ -7,6 +7,9 @@ export const RESUME_BATCH_SIZE = 25;
 // their retry and relink paths are isolated per job.
 export const DECIDED_LANE_SIZE = 10;
 export const DECIDED_CANDIDATE_STATUSES = ['passed'];
+// Of the shared approval probes in one tick, the passed lane may spend at most
+// this many, so the due-order rotation always keeps the rest.
+export const DECIDED_PROBE_SHARE = 10;
 export const DECIDED_READ_TIMEOUT_MS = 5_000;
 
 type Row = { id: string };
@@ -49,20 +52,20 @@ export async function loadDecidedResumeJobs(
 }
 
 /** Interleaves due order and the passed lane (due first), deduplicated, capped at the batch size. */
-export function mergeResumeLanes<T extends Row>(decided: T[], due: T[]): { jobs: T[]; decidedSelected: number } {
+export function mergeResumeLanes<T extends Row>(decided: T[], due: T[]): { jobs: T[]; decidedSelected: number; priorityIds: Set<string> } {
   const jobs: T[] = [];
   const seen = new Set<string>();
+  const priorityIds = new Set<string>();
   const priority = decided.slice(0, DECIDED_LANE_SIZE);
-  let decidedSelected = 0;
   const add = (row: T, fromPriority: boolean) => {
     if (jobs.length >= RESUME_BATCH_SIZE || seen.has(row.id)) return;
     seen.add(row.id);
     jobs.push(row);
-    if (fromPriority) decidedSelected++;
+    if (fromPriority) priorityIds.add(row.id);
   };
   for (let index = 0; index < Math.max(priority.length, due.length); index++) {
     if (due[index]) add(due[index], false);
     if (priority[index]) add(priority[index], true);
   }
-  return { jobs, decidedSelected };
+  return { jobs, decidedSelected: priorityIds.size, priorityIds };
 }

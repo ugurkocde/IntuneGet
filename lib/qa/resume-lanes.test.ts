@@ -6,8 +6,9 @@ const rows = (prefix: string, count: number) => Array.from({ length: count }, (_
 describe('mergeResumeLanes', () => {
   it('interleaves the passed lane with due order, deduplicates and caps the batch', () => {
     const due = rows('due', 30);
-    const { jobs, decidedSelected } = mergeResumeLanes([{ id: 'due-3' }, { id: 'late' }], due);
+    const { jobs, decidedSelected, priorityIds } = mergeResumeLanes([{ id: 'due-3' }, { id: 'late' }], due);
     expect(jobs.map(job => job.id).slice(0, 4)).toEqual(['due-0', 'due-3', 'due-1', 'late']);
+    expect([...priorityIds].sort()).toEqual(['due-3', 'late']);
     expect(jobs).toHaveLength(RESUME_BATCH_SIZE);
     expect(new Set(jobs.map(job => job.id)).size).toBe(RESUME_BATCH_SIZE);
     expect(decidedSelected).toBe(2);
@@ -19,8 +20,8 @@ describe('mergeResumeLanes', () => {
     expect(jobs.filter(job => job.id.startsWith('due-'))).toHaveLength(RESUME_BATCH_SIZE - DECIDED_LANE_SIZE);
   });
 
-  it('keeps due-order jobs inside the 20 approval probes when every passed job is held for approval', () => {
-    // Held passed jobs come back every tick; they must not take all probes ahead of due order.
+  it('alternates due-order and passed jobs across the first 20 slots on every tick', () => {
+    // Held passed jobs come back every tick; due order keeps every other slot.
     for (let tick = 0; tick < 3; tick++) {
       const { jobs } = mergeResumeLanes(rows('held-passed', DECIDED_LANE_SIZE), rows(`due-${tick}`, 40));
       const probed = jobs.slice(0, 20);

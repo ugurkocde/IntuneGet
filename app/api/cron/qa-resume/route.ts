@@ -34,7 +34,7 @@ import { CuratedCatalogError, CuratedEvidenceMismatchError } from '@/lib/curated
 import type { Win32CartItem } from '@/types/upload';
 import type { Json } from '@/types/database';
 import { holdCustomerUpstreamJob, reopenCustomerUpstreamJobs } from '@/lib/customer-upstream-recovery';
-import { RESUME_BATCH_SIZE, loadDecidedResumeJobs, mergeResumeLanes } from '@/lib/qa/resume-lanes';
+import { RESUME_BATCH_SIZE, DECIDED_PROBE_SHARE, loadDecidedResumeJobs, mergeResumeLanes } from '@/lib/qa/resume-lanes';
 
 const MANIFEST_FAILURE_MESSAGE = 'The selected package could not be validated. Review your selection before trying again.';
 const TERMINAL_MANIFEST_CODES = new Set(['MANIFEST_UNAVAILABLE', 'INSTALLER_TYPE_UNAVAILABLE', 'INSTALL_SCOPE_UNAVAILABLE', 'SILENT_INSTALL_UNAVAILABLE']);
@@ -64,7 +64,8 @@ export async function GET(request: Request) {
   if (jobsError) throw new Error(`Could not read QA-waiting jobs: ${jobsError.message}`);
   // Issue 2239: decided candidates first so they never wait a full due-order rotation.
   const decidedLane = await decidedRead;
-  const { jobs, decidedSelected } = mergeResumeLanes(decidedLane.rows as unknown as NonNullable<typeof dueJobs>, dueJobs || []);
+  const { jobs, decidedSelected, priorityIds } = mergeResumeLanes(decidedLane.rows as unknown as NonNullable<typeof dueJobs>, dueJobs || []);
+  let priorityProbesLeft = DECIDED_PROBE_SHARE;
 
   const features = getFeatureFlags();
   const config = getAppConfig();
@@ -569,8 +570,9 @@ export async function GET(request: Request) {
             .eq('package_profile_sha256', candidate.package_profile_sha256)
             .maybeSingle()
         : { data: null, error: null };
-      if (resultError) throw resultError;
-      if (result?.outcome !== 'Passed') {
+      // A failed receipt read is not a verdict: keep this job waiting so one bad
+      // job cannot abort the tick before the waiting reschedules are saved.
+      if (resultError || result?.outcome !== 'Passed') {
         waitingIds.push(job.id);
         waiting++;
         continue;
@@ -692,19 +694,35 @@ export async function GET(request: Request) {
     const cacheKey = JSON.stringify([job.tenant_id, job.winget_id]);
     let blocks = approvalCache.get(cacheKey);
     if (!blocks && job.tenant_id) {
-      if (Date.now() - startedAt >= 30_000 || probeBudget.remaining <= 0 || approvalSignal.aborted) {
+      if (Date.now() - startedAt >= 30_000 || approvalSignal.aborted) {
         budgetExhausted = true;
         deferred += (jobs?.length || 0) - visited + 1;
         break; // Unreached jobs retain their due time and lead the next cycle.
       }
+      const priorityJob = priorityIds.has(job.id);
+      if (probeBudget.remaining <= 0 || (priorityJob && priorityProbesLeft <= 0)) {
+        // Only this job needs a probe. Jobs behind it that need none still run.
+        budgetExhausted = true;
+        deferred++;
+        continue; // It retains its due time and leads the next cycle.
+      }
+      // The passed lane spends from its own share of the shared budget.
+      const laneBudget = priorityJob
+        ? { remaining: Math.min(priorityProbesLeft, probeBudget.remaining) } : probeBudget;
+      const probesBefore = laneBudget.remaining;
       try {
         blocks = await findPendingApprovalBlocks({
           tenantId: job.tenant_id, wingetIds: [job.winget_id],
-        }, { db: getDatabase(), signal: approvalSignal, probeBudget });
+        }, { db: getDatabase(), signal: approvalSignal, probeBudget: laneBudget });
       } catch {
         blocks = [{ wingetId: job.winget_id, code: 'INTUNE_APPROVAL_PENDING',
           reason: 'release_check_failed',
           message: 'The earlier deployment approval could not be verified. No new deployment was started.' }];
+      }
+      if (priorityJob) {
+        const spent = probesBefore - laneBudget.remaining;
+        probeBudget.remaining -= spent;
+        priorityProbesLeft -= spent;
       }
       if (approvalSignal.aborted || probeBudget.remaining <= 0) budgetExhausted = true;
       approvalCache.set(cacheKey, blocks);

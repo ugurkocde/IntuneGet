@@ -272,6 +272,96 @@ describe('GET /api/cron/qa-resume', () => {
     }
   });
 
+  describe('two-lane resume budgets (issue 2239 review r2)', () => {
+    const PROFILE_BAD = 'A'.repeat(64);
+    const PROFILE_GOOD = 'B'.repeat(64);
+    const passedJob = (id: string, tenant: string, wingetId: string, profile = PROFILE_GOOD) => ({
+      id, status: 'awaiting_qa', tenant_id: tenant, qa_candidate_id: `candidate-${id}`, winget_id: wingetId,
+      version: '1.0', architecture: 'x64', installer_sha256: 'C'.repeat(64), installer_url: 'https://example.test/setup.exe',
+      installer_type: 'exe', is_auto_update: false, qa_resume_due_at: null, execution_profile_sha256: profile,
+      package_config: { sourceType: 'winget', installerSha256: 'C'.repeat(64), architecture: 'x64' },
+    });
+    function laneClient(due: Array<ReturnType<typeof passedJob>>, all: Array<ReturnType<typeof passedJob>>, receiptFails: string[] = []) {
+      let reads = 0;
+      const updates: Array<{ builder: ReturnType<typeof chain>; id?: unknown }> = [];
+      const client = { from: vi.fn((table: string) => {
+        if (table === 'packaging_jobs') {
+          if (++reads === 1) return chain({ data: structuredClone(due), error: null });
+          const builder = chain({ data: { id: 'updated' }, error: null });
+          const entry: { builder: ReturnType<typeof chain>; id?: unknown } = { builder };
+          const eq = builder.eq as ReturnType<typeof vi.fn>;
+          eq.mockImplementation((column: string, value: unknown) => { if (column === 'id') entry.id = value; return builder; });
+          updates.push(entry);
+          return builder;
+        }
+        if (table === 'qa_candidates') return candidateQuery(all.map(job => ({
+          id: job.qa_candidate_id, status: 'passed', package_profile_sha256: job.execution_profile_sha256,
+          winget_id: job.winget_id, version: job.version, architecture: job.architecture, installer_sha256: job.installer_sha256 })));
+        if (table === 'qa_package_results') {
+          const builder = chain({ data: null, error: null });
+          let profile: unknown;
+          builder.eq = vi.fn((column: string, value: unknown) => { if (column === 'package_profile_sha256') profile = value; return builder; });
+          builder.maybeSingle = vi.fn(async () => receiptFails.includes(String(profile))
+            ? { data: null, error: { message: 'synthetic receipt read failure' } }
+            : { data: { outcome: 'Passed' }, error: null });
+          return builder;
+        }
+        throw new Error(`Unexpected table ${table}`);
+      }) };
+      return { client, updates };
+    }
+    const request = () => new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } });
+    const probe = (budget: { remaining: number } | undefined, count: number) => {
+      for (let index = 0; index < count; index++) {
+        if (!budget || budget.remaining <= 0) return [{ reason: 'release_check_failed', message: 'Approval pending' }];
+        budget.remaining--;
+      }
+      return [];
+    };
+
+    it('keeps one passed job with many retained apps from spending every approval probe', async () => {
+      const dueA = passedJob('due-a', 'tenant-a', 'Vendor.A');
+      const dueB = passedJob('due-b', 'tenant-b', 'Vendor.B');
+      const heavy = passedJob('passed-heavy', 'tenant-heavy', 'Vendor.Heavy');
+      decidedLaneMock.mockResolvedValueOnce({ rows: [heavy], deferred: false });
+      findPendingApprovalBlocksMock.mockImplementation(async (input: { wingetIds: string[] }, deps: { probeBudget?: { remaining: number } }) =>
+        probe(deps.probeBudget, input.wingetIds[0] === 'Vendor.Heavy' ? 20 : 1));
+      const { client } = laneClient([dueA, dueB], [dueA, dueB, heavy]);
+      createServerClientMock.mockReturnValue(client);
+      const body = await (await GET(request())).json();
+      const probed = findPendingApprovalBlocksMock.mock.calls.map(call => (call[0] as { wingetIds: string[] }).wingetIds[0]);
+      expect(probed).toEqual(['Vendor.A', 'Vendor.Heavy', 'Vendor.B']);
+      expect(body).toMatchObject({ scanned: 3, resumed: 2, held: 1, deferred: 0 });
+    });
+
+    it('keeps scanning jobs that need no probe after the probe budget is exhausted', async () => {
+      const heavy = passedJob('passed-heavy', 'tenant-heavy', 'Vendor.Heavy');
+      const needsProbe = passedJob('passed-other', 'tenant-other', 'Vendor.Other');
+      const cached = passedJob('passed-cached', 'tenant-heavy', 'Vendor.Heavy');
+      findPendingApprovalBlocksMock.mockImplementation(async (_input: unknown, deps: { probeBudget?: { remaining: number } }) => {
+        deps.probeBudget!.remaining = 0;
+        return [];
+      });
+      const { client } = laneClient([heavy, needsProbe, cached], [heavy, needsProbe, cached]);
+      createServerClientMock.mockReturnValue(client);
+      const body = await (await GET(request())).json();
+      expect(findPendingApprovalBlocksMock).toHaveBeenCalledTimes(1);
+      expect(body).toMatchObject({ scanned: 3, resumed: 2, deferred: 1, budgetExhausted: true });
+    });
+
+    it('treats a failed receipt read as waiting for that job and still progresses a later job', async () => {
+      const bad = passedJob('passed-bad-receipt', 'tenant-a', 'Vendor.A', PROFILE_BAD);
+      const good = passedJob('passed-good-receipt', 'tenant-b', 'Vendor.B', PROFILE_GOOD);
+      const { client, updates } = laneClient([bad, good], [bad, good], [PROFILE_BAD]);
+      createServerClientMock.mockReturnValue(client);
+      const response = await GET(request());
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ scanned: 2, resumed: 1, waiting: 1 });
+      const rescheduled = updates.filter(entry => vi.mocked(entry.builder.update).mock.calls.some(([patch]) => 'qa_resume_due_at' in patch && !('status' in patch)));
+      expect(rescheduled.map(entry => entry.id)).toContain('passed-bad-receipt');
+    });
+  });
+
   it('visits a decided candidate first when more than a batch of queued jobs is due ahead of it (issue 2239)', async () => {
     const queued = Array.from({ length: 25 }, (_, index) => ({ id: `queued-${index}`, status: 'awaiting_qa', winget_id: 'Vendor.Queued', version: '1.0', qa_candidate_id: `queued-candidate-${index}` }));
     const decided = { id: 'decided-job', status: 'awaiting_qa', winget_id: 'Vendor.Passed', version: '1.0', qa_candidate_id: 'passed-candidate' };
