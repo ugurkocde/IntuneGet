@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { SkipSecurityUnavailableNote } from '@/components/qa/SkipSecurityUnavailableNote';
 import type { CustomerInstallerFindings } from '@/types/customer-qa';
 
 export interface SkipSecurityCheckDialogProps {
@@ -23,6 +24,8 @@ export interface SkipSecurityCheckDialogProps {
   findings?: CustomerInstallerFindings;
   isSubmitting?: boolean;
   error?: string | null;
+  /** True when skipping cannot be recorded (no audit table yet): show a note, offer no action. */
+  unavailable?: boolean;
   onConfirm: () => Promise<void> | void;
 }
 
@@ -35,6 +38,7 @@ export function SkipSecurityCheckDialog({
   findings,
   isSubmitting = false,
   error = null,
+  unavailable = false,
   onConfirm,
 }: SkipSecurityCheckDialogProps) {
   const [confirmed, setConfirmed] = useState(false);
@@ -136,6 +140,9 @@ export function SkipSecurityCheckDialog({
             </section>
           )}
 
+          {unavailable && <SkipSecurityUnavailableNote />}
+
+          {!unavailable && (
           <div className="rounded-xl border border-status-warning/25 bg-status-warning/10 p-4 text-sm text-text-secondary space-y-2">
             <div className="flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 text-status-warning flex-shrink-0 mt-0.5" aria-hidden="true" />
@@ -151,7 +158,9 @@ export function SkipSecurityCheckDialog({
               </div>
             </div>
           </div>
+          )}
 
+          {!unavailable && (
           <label
             htmlFor={checkboxId}
             className="flex items-start gap-3 rounded-xl border border-overlay/10 bg-overlay/5 p-3.5 cursor-pointer select-none hover:border-overlay/20 transition-colors"
@@ -170,8 +179,9 @@ export function SkipSecurityCheckDialog({
               </T>
             </span>
           </label>
+          )}
 
-          {error && (
+          {!unavailable && error && (
             <div
               role="alert"
               className="rounded-lg border border-status-error/30 bg-status-error/10 px-3.5 py-2.5 text-xs sm:text-sm text-status-error"
@@ -189,23 +199,25 @@ export function SkipSecurityCheckDialog({
             disabled={isSubmitting}
             className="w-full sm:w-auto"
           >
-            <T>Cancel</T>
+            {unavailable ? <T>Close</T> : <T>Cancel</T>}
           </Button>
-          <Button
-            type="button"
-            onClick={() => { void onConfirm(); }}
-            disabled={!confirmed || isSubmitting}
-            className="w-full sm:w-auto bg-status-warning text-black hover:bg-status-warning/90 font-semibold disabled:opacity-50"
-          >
-            {isSubmitting ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin mr-2" aria-hidden="true" />
-                <T>Continuing...</T>
-              </>
-            ) : (
-              <T>Skip security check and continue</T>
-            )}
-          </Button>
+          {!unavailable && (
+            <Button
+              type="button"
+              onClick={() => { void onConfirm(); }}
+              disabled={!confirmed || isSubmitting}
+              className="w-full sm:w-auto bg-status-warning text-black hover:bg-status-warning/90 font-semibold disabled:opacity-50"
+            >
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin mr-2" aria-hidden="true" />
+                  <T>Continuing...</T>
+                </>
+              ) : (
+                <T>Skip security check and continue</T>
+              )}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
