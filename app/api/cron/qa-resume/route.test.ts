@@ -531,6 +531,26 @@ describe('GET /api/cron/qa-resume', () => {
       await expect(GET(request())).rejects.toThrow('Could not schedule waiting QA jobs');
       expect(updates.map(entry => entry.id).sort()).toEqual(['due-first', 'due-second']);
     });
+
+    it('advances a ready passed receipt when more than 25 unresolved jobs are ahead of it in due order', async () => {
+      const unresolved = Array.from({ length: 30 }, (_, index) => passedJob(`due-${index}`, `tenant-${index}`, `Vendor.Due${index}`));
+      const ready = passedJob('passed-ready', 'tenant-ready', 'Vendor.Ready');
+      findPendingApprovalBlocksMock.mockImplementation(guard({}));
+      vi.mocked(holdCustomerUpstreamJob).mockImplementation(async (...args: unknown[]) => (args[1] as { id: string }).id.startsWith('due-'));
+      decidedLaneMock.mockResolvedValueOnce({ rows: [ready], deferred: false });
+      vi.setSystemTime(new Date(BASE));
+      try {
+        const { client: tickClient, updates } = client(unresolved, [...unresolved, ready]);
+        createServerClientMock.mockReturnValue(tickClient);
+        const response = await GET(request());
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ decidedSelected: 1 });
+        expect(resumedIds(updates)).toEqual(['passed-ready']);
+      } finally {
+        vi.mocked(holdCustomerUpstreamJob).mockReset();
+        vi.mocked(holdCustomerUpstreamJob).mockResolvedValue(false);
+      }
+    });
   });
 
   it('interleaves a decided candidate right after the first due job when a full batch is due (issue 2239)', async () => {
