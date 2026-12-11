@@ -11,7 +11,6 @@ import { onJobCompleted } from '@/lib/msp/batch-orchestrator';
 import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
 import { ensureUpdatePolicy, parseCartUpdatePolicy } from '@/lib/update-policies/ensure-policy';
 import { quarantineInstaller } from '@/lib/installer-preflight';
-import { isX64Architecture, parseX64OnlyFromRecord } from '@/lib/x64-only';
 import {
   packageCallbackSchema,
   callbackRunIdentity,
@@ -21,36 +20,6 @@ import {
   terminalPackageStatuses,
   type PackageJobStatus,
 } from '@/lib/package-callback';
-
-/**
- * A deployed job fixes the x64-only restriction (#2164) of its Intune app, and
- * automatic deployments are built from the matching auto-update policy's saved
- * config. Keep that one key equal to the job's opt-in: set when the job opted
- * in, removed otherwise (a new app can lift the restriction). The adapter has
- * no guarded update, so merge into a fresh read and check once afterwards that
- * a concurrent full-config write did not undo the key.
- */
-async function recordX64OnlyOnPolicy(
-  db: ReturnType<typeof getDatabase>,
-  job: { user_id: string; tenant_id: string | null; winget_id: string; architecture?: string | null; package_config: unknown },
-): Promise<void> {
-  if (!job.tenant_id) return;
-  const optIn = parseX64OnlyFromRecord(job.package_config, job.architecture) === true;
-  try {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const policy = await db.updatePolicies.getByKey(job.user_id, job.tenant_id, job.winget_id);
-      const config = policy?.deployment_config;
-      if (!policy || !config || typeof config !== 'object' || Array.isArray(config)) return;
-      // The restriction only applies to x64 apps; auto-update ignores it otherwise.
-      const want = optIn && (config.architecture == null || isX64Architecture(config.architecture));
-      if (want ? config.x64Only === true : !('x64Only' in config)) return;
-      const { x64Only: _previous, ...rest } = config;
-      await db.updatePolicies.update(policy.id, policy.user_id, { deployment_config: want ? { ...rest, x64Only: true } : rest });
-    }
-  } catch {
-    console.error('[Callback] x64 only policy update failed: policy_update_error');
-  }
-}
 
 export async function POST(request: NextRequest) {
   try {
@@ -95,12 +64,6 @@ export async function POST(request: NextRequest) {
         reason: currentJob.callback_run_id ? 'run_not_owner' : 'run_identity_missing', job: currentJob });
     }
     if (!shouldApplyCallback(currentJob.status, data.status, currentJob.updated_at, data.heartbeatAt)) {
-      // A replayed deployed callback re-attempts the idempotent policy sync
-      // that a failure after the terminal write would otherwise leave undone.
-      if (data.status === 'deployed' && currentJob.status === 'deployed'
-        && currentJob.callback_run_id === incomingRun) {
-        await recordX64OnlyOnPolicy(db, currentJob);
-      }
       return NextResponse.json({
         success: currentJob.callback_run_id === incomingRun,
         ignored: true,
@@ -312,10 +275,6 @@ export async function POST(request: NextRequest) {
           console.warn(`[Callback] Update policy not saved for ${data.jobId}:`, policyResult);
         }
       }
-
-      // Keep the matching auto-update policy's x64-only key equal to this
-      // deployment's opt-in (#2164), whether it added, kept or lifted it.
-      await recordX64OnlyOnPolicy(db, currentJob);
     }
 
     // Check if this job belongs to a batch deployment item.

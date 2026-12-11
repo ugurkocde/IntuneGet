@@ -1011,6 +1011,9 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                       onChange={setX64Only}
                       disabled={x64OnlyLocked}
                     />
+                    <p className="mt-2 text-sm text-text-muted" data-testid="x64-only-auto-update-note">
+                      Automatic updates do not keep this restriction yet.
+                    </p>
                   </div>
                 )}
               </div>

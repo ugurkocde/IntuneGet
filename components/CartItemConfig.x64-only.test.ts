@@ -76,6 +76,18 @@ describe('cart item x64 devices only (#2164)', () => {
     expect(x64Switch()).toBeUndefined();
   });
 
+  it('says automatic updates do not keep the restriction yet, only when the option is offered', async () => {
+    await render(win32Item());
+    const note = document.querySelector('[data-testid="x64-only-auto-update-note"]')!;
+    expect(note.textContent).toBe('Automatic updates do not keep this restriction yet.');
+    expect(note.textContent).not.toMatch(new RegExp(`[${String.fromCharCode(0x2013)}${String.fromCharCode(0x2014)}]`));
+  });
+
+  it('does not show the automatic update sentence for an arm64 app', async () => {
+    await render(win32Item({ architecture: 'arm64' }));
+    expect(document.querySelector('[data-testid="x64-only-auto-update-note"]')).toBeNull();
+  });
+
   it('explains that Intune cannot switch it back in place, without em or en dashes', async () => {
     await render(win32Item());
     const text = document.getElementById(x64Switch()!.getAttribute('aria-describedby')!)!.textContent!;

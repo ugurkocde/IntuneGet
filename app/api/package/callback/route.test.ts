@@ -138,64 +138,21 @@ describe('retired customer run callback fences', () => {
     expect(state.history).toHaveBeenCalledTimes(1);
     expect(state.policy).not.toHaveBeenCalled();
   });
-  describe('x64Only on a same app update (#2164)', () => {
-    const target = '11111111-1111-4111-8111-111111111111';
-    const policy = { id: 'policy-1', user_id: 'fixture-user', tenant_id: 'fixture-tenant', winget_id: 'Vendor.App',
-      deployment_config: { architecture: 'x64', installScope: 'machine' } };
-    beforeEach(() => {
-      state.job.user_id = 'fixture-user';
-      state.job.tenant_id = 'fixture-tenant';
-      state.job.winget_id = 'Vendor.App';
-      state.job.architecture = 'x64';
-      state.job.package_config = { updateMode: 'sameApp', targetIntuneAppId: target, architecture: 'x64', x64Only: true };
-      state.getPolicy.mockResolvedValue(policy);
-    });
-    it('records the opt-in on the existing update policy and nothing else', async () => {
-      expect((await send('43', '43-1', 'deployed', { intuneAppId: target })).status).toBe(200);
-      expect(state.getPolicy).toHaveBeenCalledWith('fixture-user', 'fixture-tenant', 'Vendor.App');
-      expect(state.updatePolicy).toHaveBeenCalledWith('policy-1', 'fixture-user',
-        { deployment_config: { architecture: 'x64', installScope: 'machine', x64Only: true } });
-      expect(state.policy).not.toHaveBeenCalled();
-    });
-    it('leaves a policy that already has the opt-in untouched', async () => {
-      state.getPolicy.mockResolvedValue({ ...policy, deployment_config: { ...policy.deployment_config, x64Only: true } });
-      await send('43', '43-1', 'deployed', { intuneAppId: target });
-      expect(state.updatePolicy).not.toHaveBeenCalled();
-    });
-    it.each([
-      ['a same app update without the opt-in', { updateMode: 'sameApp', targetIntuneAppId: target, architecture: 'x64' }],
-      ['an opt-in on a non-x64 job', { updateMode: 'sameApp', targetIntuneAppId: target, architecture: 'arm64', x64Only: true }],
-    ])('does not change a policy without the opt-in for %s', async (_label, packageConfig) => {
-      state.job.package_config = packageConfig;
-      state.job.architecture = packageConfig.architecture;
-      await send('43', '43-1', 'deployed', { intuneAppId: target });
-      expect(state.updatePolicy).not.toHaveBeenCalled();
-    });
-    it('removes the key from a policy that has it when the deployment did not opt in', async () => {
-      state.job.package_config = { updateMode: 'sameApp', targetIntuneAppId: target, architecture: 'x64' };
-      state.getPolicy.mockResolvedValue({ ...policy, deployment_config: { ...policy.deployment_config, x64Only: true } });
-      await send('43', '43-1', 'deployed', { intuneAppId: target });
-      expect(state.updatePolicy).toHaveBeenCalledWith('policy-1', 'fixture-user',
-        { deployment_config: { architecture: 'x64', installScope: 'machine' } });
-    });
-    it('does not touch the policy when the same app update failed', async () => {
-      await send('43', '43-1', 'failed', { message: 'Upload failed' });
-      expect(state.getPolicy).not.toHaveBeenCalled();
-      expect(state.updatePolicy).not.toHaveBeenCalled();
-    });
-    it('skips a missing policy and still completes the callback when the policy write fails', async () => {
-      state.getPolicy.mockResolvedValueOnce(null);
-      expect((await send('43', '43-1', 'deployed', { intuneAppId: target })).status).toBe(200);
-      expect(state.updatePolicy).not.toHaveBeenCalled();
-
-      state.update.mockClear();
-      state.getPolicy.mockResolvedValue(policy);
-      state.updatePolicy.mockRejectedValue(new Error('synthetic policy failure'));
-      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      try {
-        expect(await (await send('43', '43-1', 'deployed', { intuneAppId: target })).json()).toMatchObject({ success: true });
-      } finally { error.mockRestore(); }
-    });
+  it.each([
+    ['a same app update', { updateMode: 'sameApp', targetIntuneAppId: '11111111-1111-4111-8111-111111111111', architecture: 'x64', x64Only: true }],
+    ['a new app', { architecture: 'x64', x64Only: true }],
+  ])('never reads or writes an auto-update policy for an opted-in x64 only deployment of %s (#2164)', async (_label, packageConfig) => {
+    state.job.package_config = packageConfig;
+    state.job.architecture = 'x64';
+    state.job.user_id = 'fixture-user';
+    state.job.tenant_id = 'fixture-tenant';
+    state.job.winget_id = 'Vendor.App';
+    state.getPolicy.mockResolvedValue({ id: 'policy-1', user_id: 'fixture-user', tenant_id: 'fixture-tenant', winget_id: 'Vendor.App',
+      deployment_config: { architecture: 'x64' } });
+    expect((await send('43', '43-1', 'deployed', { intuneAppId: '11111111-1111-4111-8111-111111111111' })).status).toBe(200);
+    expect(state.history).toHaveBeenCalledTimes(1);
+    expect(state.getPolicy).not.toHaveBeenCalled();
+    expect(state.updatePolicy).not.toHaveBeenCalled();
   });
   it('makes content activation explicit after a failed same app update', async () => {
     state.job.package_config = { updateMode: 'sameApp', targetIntuneAppId: '11111111-1111-4111-8111-111111111111' };

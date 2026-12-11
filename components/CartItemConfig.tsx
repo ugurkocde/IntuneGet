@@ -549,6 +549,9 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                     checked={x64Only}
                     onChange={setX64Only}
                   />
+                  <p className="mt-2 text-sm text-text-muted" data-testid="x64-only-auto-update-note">
+                    Automatic updates do not keep this restriction yet.
+                  </p>
                 </div>
               )}
 

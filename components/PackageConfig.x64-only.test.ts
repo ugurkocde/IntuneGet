@@ -134,6 +134,18 @@ describe('PackageConfig x64 devices only (#2164)', () => {
     expect(x64Switch()).toBeUndefined();
   });
 
+  it('says automatic updates do not keep the restriction yet', async () => {
+    await render();
+    const note = document.querySelector('[data-testid="x64-only-auto-update-note"]')!;
+    expect(note.textContent).toBe('Automatic updates do not keep this restriction yet.');
+    expect(note.textContent).not.toMatch(new RegExp(`[${String.fromCharCode(0x2013)}${String.fromCharCode(0x2014)}]`));
+  });
+
+  it('does not show the automatic update sentence when the option is not offered', async () => {
+    await render({ installers: [installer('arm64')] });
+    expect(document.querySelector('[data-testid="x64-only-auto-update-note"]')).toBeNull();
+  });
+
   it('explains that Intune cannot switch it back in place, without em or en dashes', async () => {
     await render();
     const text = document.getElementById(x64Switch()!.getAttribute('aria-describedby')!)!.textContent!;
