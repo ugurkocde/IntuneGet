@@ -131,7 +131,8 @@ vi.mock('@/lib/graph-token', () => ({
   acquireGraphToken: vi.fn(),
 }));
 
-vi.mock('@/lib/store-app-deploy', () => ({
+vi.mock('@/lib/store-app-deploy', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/store-app-deploy')>()),
   deployStoreApp: vi.fn(),
 }));
 
