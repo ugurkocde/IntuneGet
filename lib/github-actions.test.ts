@@ -294,6 +294,15 @@ describe('triggerPackagingWorkflow hash validation payload', () => {
     expect(JSON.parse(payload.client_payload.config.psadtConfig)).toMatchObject({ customDetection: true, detectionRules: rules });
     expect(enforceQaGateMock).toHaveBeenCalledWith(expect.objectContaining({ packageProfileSha256: buildQaPackageIdentityFromWorkflowInput({ ...inputs, detectionRules: payload.client_payload.config.detectionRules, psadtConfig: payload.client_payload.config.psadtConfig }).packageProfileSha256 }));
   });
+  it.each(['winget', 'custom'] as const)('never dispatches the editor-only tenant company marker (%s)', async sourceType => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const stored = { brandingCompanyName: 'Contoso Ltd', brandingCompanyNameFromTenant: 'Contoso Ltd', deployMode: 'Silent' };
+    await triggerPackagingWorkflow(workflowInputs({ sourceType, psadtConfig: JSON.stringify(stored) }), config, { skipRunCapture: true });
+    const payload = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+    expect(payload.client_payload.config.psadtConfig).not.toContain('brandingCompanyNameFromTenant');
+    expect(JSON.parse(payload.client_payload.config.psadtConfig)).toMatchObject({ brandingCompanyName: 'Contoso Ltd' });
+  });
   it.each(['MSIX_UNINSTALL:{PACKAGE_NAME}', ' MSIX_UNINSTALL:{PACKAGE_NAME} '])(
     'replaces the generated MSIX identity placeholder %s with trusted manifest identity',
     async (uninstallCommand) => {

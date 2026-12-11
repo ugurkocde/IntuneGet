@@ -89,7 +89,7 @@ import { useLocaleVariants, usePackageManifest } from '@/hooks/use-packages';
 import { resolveListedWingetVersion } from '@/lib/winget-version';
 import { countryCodeToFlag, cleanPackageName } from '@/lib/locale-utils';
 import { Store } from 'lucide-react';
-import { applyPackageDefaults, companyNameFromTenant, pickPackageDefaults } from '@/lib/package-defaults';
+import { applyPackageDefaults, companyNameFromTenant, isTenantCopiedCompanyName, pickPackageDefaults } from '@/lib/package-defaults';
 import type { PackageDefaults } from '@/types/user-settings';
 
 // Keep aligned with the hosted runner architecture contract in lib/qa/candidate.ts.
@@ -227,9 +227,6 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const mspSelectedTenant = useMspOptional()?.selectedTenant;
   const selectedTenantName = companyNameFromTenant(mspSelectedTenant?.display_name || mspSelectedTenant?.tenant_name);
   const companyNameId = useId();
-  // The exact value "Use tenant name" copied. Saved defaults follow the user
-  // across tenants, so this value stays on the current package only.
-  const [copiedTenantName, setCopiedTenantName] = useState<string | null>(null);
   const canSeedDefaults = !isDeployed && !deployedConfig && !replaceCartItemId && !isStoreApp;
   const seedDefaults = canSeedDefaults ? savedPackageDefaults ?? null : null;
   const defaultsPending = canSeedDefaults && packageDefaultsStatus === 'loading';
@@ -263,7 +260,10 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     setIsDefaultsSaving(true);
     setDefaultsStatus(null);
     try {
-      const configToSave = copiedTenantName !== null && config.brandingCompanyName === copiedTenantName
+      // Saved defaults follow the user across tenants, so a name copied by
+      // "Use tenant name" stays on the package. The marker lives in the config,
+      // so it also holds for reopened and recovered packages.
+      const configToSave = isTenantCopiedCompanyName(config)
         ? { ...config, brandingCompanyName: savedPackageDefaults?.brandingCompanyName }
         : config;
       await savePackageDefaults(clear ? null : pickPackageDefaults(configToSave));
@@ -2136,7 +2136,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                         type="text"
                         maxLength={128}
                         value={config.brandingCompanyName || ''}
-                        onChange={(e) => updateConfig({ brandingCompanyName: e.target.value })}
+                        onChange={(e) => updateConfig({ brandingCompanyName: e.target.value, brandingCompanyNameFromTenant: undefined })}
                         placeholder="PSAppDeployToolkit (default)"
                         className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
                       />
@@ -2144,8 +2144,10 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                         <button
                           type="button"
                           onClick={() => {
-                            setCopiedTenantName(selectedTenantName);
-                            updateConfig({ brandingCompanyName: selectedTenantName });
+                            updateConfig({
+                              brandingCompanyName: selectedTenantName,
+                              brandingCompanyNameFromTenant: selectedTenantName,
+                            });
                           }}
                           title={`Copy "${selectedTenantName}" into the company name`}
                           className="shrink-0 px-3 py-2 rounded-lg border border-overlay/15 text-sm text-text-secondary hover:text-text-primary hover:border-overlay/25 transition-colors"
@@ -2154,7 +2156,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                         </button>
                       )}
                     </div>
-                    {copiedTenantName !== null && (
+                    {isTenantCopiedCompanyName(config) && (
                       <p className="mt-1 text-xs text-text-muted">
                         Tenant names stay on this package only and are not saved as your defaults.
                       </p>

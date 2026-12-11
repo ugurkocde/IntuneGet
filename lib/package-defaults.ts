@@ -69,6 +69,34 @@ export function companyNameFromTenant(name: string | null | undefined): string {
   return result && isValidDefaultCompanyName(result) ? result : '';
 }
 
+/** True when the company name still holds the value "Use tenant name" copied. */
+export function isTenantCopiedCompanyName(config: Pick<PSADTConfig, 'brandingCompanyName' | 'brandingCompanyNameFromTenant'>): boolean {
+  return typeof config.brandingCompanyNameFromTenant === 'string'
+    && config.brandingCompanyName === config.brandingCompanyNameFromTenant;
+}
+
+/**
+ * Drops the editor-only tenant marker. Packaging, QA identity and dispatch
+ * payloads must never carry it. Returns the same object when it is absent.
+ */
+export function withoutTenantCompanyMarker<T extends object>(config: T): T {
+  if (!config || typeof config !== 'object' || !('brandingCompanyNameFromTenant' in config)) return config;
+  const { brandingCompanyNameFromTenant: _marker, ...rest } = config as T & { brandingCompanyNameFromTenant?: unknown };
+  return rest as T;
+}
+
+/** String form of withoutTenantCompanyMarker for already serialised configs. */
+export function stripTenantCompanyMarkerJson(json: string): string {
+  if (!json.includes('brandingCompanyNameFromTenant')) return json;
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return json;
+    return JSON.stringify(withoutTenantCompanyMarker(parsed));
+  } catch {
+    return json;
+  }
+}
+
 /** Returns a clean defaults object, or null when nothing valid remains. */
 export function sanitizePackageDefaults(value: unknown): PackageDefaults | null {
   if (!isPlainObject(value)) return null;
