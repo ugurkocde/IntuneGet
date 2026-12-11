@@ -226,6 +226,10 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const { packageDefaults: savedPackageDefaults, packageDefaultsStatus, savePackageDefaults } = useUserSettings();
   const mspSelectedTenant = useMspOptional()?.selectedTenant;
   const selectedTenantName = companyNameFromTenant(mspSelectedTenant?.display_name || mspSelectedTenant?.tenant_name);
+  const companyNameId = useId();
+  // The exact value "Use tenant name" copied. Saved defaults follow the user
+  // across tenants, so this value stays on the current package only.
+  const [copiedTenantName, setCopiedTenantName] = useState<string | null>(null);
   const canSeedDefaults = !isDeployed && !deployedConfig && !replaceCartItemId && !isStoreApp;
   const seedDefaults = canSeedDefaults ? savedPackageDefaults ?? null : null;
   const defaultsPending = canSeedDefaults && packageDefaultsStatus === 'loading';
@@ -259,7 +263,10 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     setIsDefaultsSaving(true);
     setDefaultsStatus(null);
     try {
-      await savePackageDefaults(clear ? null : pickPackageDefaults(config));
+      const configToSave = copiedTenantName !== null && config.brandingCompanyName === copiedTenantName
+        ? { ...config, brandingCompanyName: undefined }
+        : config;
+      await savePackageDefaults(clear ? null : pickPackageDefaults(configToSave));
       setDefaultsStatus(clear
         ? { kind: 'cleared', message: 'Saved defaults cleared. New packages use the standard settings.' }
         : { kind: 'saved', message: 'Saved. New packages you configure will start with these settings.' });
@@ -2120,12 +2127,12 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
               >
                 <div className="space-y-4">
                   <div>
-                    <label htmlFor="psadt-branding-company-name" className="block text-sm font-medium text-text-secondary mb-2">
+                    <label htmlFor={companyNameId} className="block text-sm font-medium text-text-secondary mb-2">
                       Company name
                     </label>
                     <div className="flex items-center gap-2">
                       <input
-                        id="psadt-branding-company-name"
+                        id={companyNameId}
                         type="text"
                         maxLength={128}
                         value={config.brandingCompanyName || ''}
@@ -2136,7 +2143,10 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                       {selectedTenantName && (
                         <button
                           type="button"
-                          onClick={() => updateConfig({ brandingCompanyName: selectedTenantName })}
+                          onClick={() => {
+                            setCopiedTenantName(selectedTenantName);
+                            updateConfig({ brandingCompanyName: selectedTenantName });
+                          }}
                           title={`Copy "${selectedTenantName}" into the company name`}
                           className="shrink-0 px-3 py-2 rounded-lg border border-overlay/15 text-sm text-text-secondary hover:text-text-primary hover:border-overlay/25 transition-colors"
                         >
@@ -2144,6 +2154,11 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                         </button>
                       )}
                     </div>
+                    {copiedTenantName !== null && (
+                      <p className="mt-1 text-xs text-text-muted">
+                        Tenant names stay on this package only and are not saved as your defaults.
+                      </p>
+                    )}
                   </div>
 
                   <div>
