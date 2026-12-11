@@ -143,7 +143,7 @@ describe('automatic updates keep x64Only (#2164)', () => {
   });
 });
 
-describe('deployment config built from a stored job keeps x64Only (#2164)', () => {
+describe('deployment config built from a stored job never writes x64Only (#2164)', () => {
   const build = async (packageConfig: Record<string, unknown>, architecture = 'x64') => {
     const db = {
       uploadHistory: { getLatest: async () => ({ id: 'hist-1', packaging_job_id: 'job-1' }) },
@@ -159,11 +159,7 @@ describe('deployment config built from a stored job keeps x64Only (#2164)', () =
     return result.deploymentConfig;
   };
 
-  it('carries true from the stored package config', async () => {
-    expect((await build({ x64Only: true })).x64Only).toBe(true);
-  });
-
-  it.each([{}, { x64Only: false }, { x64Only: 'true' }])('leaves it out for %j', async (packageConfig) => {
+  it.each([{ x64Only: true }, {}, { x64Only: false }, { x64Only: 'true' }])('leaves it out for %j', async (packageConfig) => {
     expect(await build(packageConfig)).not.toHaveProperty('x64Only');
   });
 

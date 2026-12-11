@@ -122,6 +122,29 @@ describe('PackageConfig x64 devices only (#2164)', () => {
       expect(x64Switch()!.disabled).toBe(false);
       expect(x64Switch()!.getAttribute('aria-checked')).toBe('false');
     });
+
+    it('marks the cart item locked only when the target app already has the restriction', async () => {
+      const seed = { ...deployedWin32, id: 'cart-1' } as Win32CartItem;
+      useCartStore.setState({ items: [seed] });
+      await render(sameApp(true));
+      await act(async () => button('Update Content')!.click());
+      const locked = useCartStore.getState().items[0] as Win32CartItem;
+      expect(locked.x64Only).toBe(true);
+      expect(locked.x64OnlyTargetLocked).toBe(true);
+
+      useCartStore.setState({ items: [seed] });
+      await act(async () => root.unmount());
+      document.body.innerHTML = '';
+      const container = document.createElement('div');
+      document.body.append(container);
+      root = createRoot(container);
+      await render(sameApp());
+      await act(async () => x64Switch()!.click());
+      await act(async () => button('Update Content')!.click());
+      const pending = useCartStore.getState().items[0] as Win32CartItem;
+      expect(pending.x64Only).toBe(true);
+      expect(pending.x64OnlyTargetLocked).toBeUndefined();
+    });
   });
 
   it.each(['x86', 'arm64'] as const)('is not offered when the only installer is %s', async (architecture) => {

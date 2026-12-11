@@ -681,6 +681,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
             ...(isDeployed ? { forceCreate: true } : {}),
           } : { updateMode: 'sameApp' as const, targetIntuneAppId: contentTarget!, forceCreate: undefined, assignments: undefined, categories: undefined, espProfiles: undefined, relationships: undefined, allowAvailableUninstall: undefined, assignmentMigration: undefined }),
           x64Only: showX64OnlyToggle && (x64OnlyLocked || x64Only) ? true : undefined,
+          x64OnlyTargetLocked: showX64OnlyToggle && x64OnlyLocked ? true : undefined,
           localeCode: selectedLocale || undefined,
           iconPath: pkg.iconPath,
         });

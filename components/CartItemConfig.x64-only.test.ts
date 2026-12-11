@@ -66,6 +66,39 @@ describe('cart item x64 devices only (#2164)', () => {
     expect(x64Switch()!.getAttribute('aria-checked')).toBe('true');
   });
 
+  describe('same-app content update', () => {
+    const target = '11111111-1111-4111-8111-111111111111';
+    const sameApp = (overrides: Partial<Win32CartItem> = {}) =>
+      win32Item({ updateMode: 'sameApp', targetIntuneAppId: target, x64Only: true, ...overrides });
+
+    it('keeps the option on and disabled with a note when the target app already has it', async () => {
+      await render(sameApp({ x64OnlyTargetLocked: true }));
+      const sw = x64Switch()!;
+      expect(sw.getAttribute('aria-checked')).toBe('true');
+      expect(sw.disabled).toBe(true);
+      await act(async () => sw.click());
+      expect(sw.getAttribute('aria-checked')).toBe('true');
+      const note = document.getElementById(sw.getAttribute('aria-describedby')!)!.textContent!;
+      expect(note).toContain('needs a new app');
+      expect(note).not.toMatch(new RegExp(`[${String.fromCharCode(0x2013)}${String.fromCharCode(0x2014)}]`));
+      await save();
+      const saved = useCartStore.getState().items[0] as Win32CartItem;
+      expect(saved.x64Only).toBe(true);
+      expect(saved.x64OnlyTargetLocked).toBe(true);
+    });
+
+    it('lets a pending new opt-in on a target without the restriction be turned off', async () => {
+      await render(sameApp());
+      const sw = x64Switch()!;
+      expect(sw.disabled).toBe(false);
+      expect(sw.getAttribute('aria-checked')).toBe('true');
+      await act(async () => sw.click());
+      expect(sw.getAttribute('aria-checked')).toBe('false');
+      await save();
+      expect((useCartStore.getState().items[0] as Win32CartItem).x64Only).toBeUndefined();
+    });
+  });
+
   it.each(['x86', 'arm64'] as const)('is not offered for a %s Win32 app', async (architecture) => {
     await render(win32Item({ architecture }));
     expect(x64Switch()).toBeUndefined();

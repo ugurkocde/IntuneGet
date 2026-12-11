@@ -25,7 +25,6 @@ import type { IntuneAppCategorySelection, PackageAssignment } from '@/types/uplo
 import type { AppRelationship, DetectionRule, RequirementRule } from '@/types/intune';
 import type { NormalizedInstaller, WingetInstaller } from '@/types/winget';
 import { parseAllowAvailableUninstallFromRecord } from '@/lib/allow-available-uninstall';
-import { parseX64OnlyFromRecord } from '@/lib/x64-only';
 
 export interface PackageConfigWithAssignments {
   assignments?: PackageAssignment[];
@@ -417,8 +416,6 @@ function assembleDeploymentConfigFromJob(job: {
   // user's current global carryOverAssignments setting at update time.
   const assignmentMigration = parseAssignmentMigration(packageConfig);
   const allowAvailableUninstall = parseAllowAvailableUninstall(packageConfig);
-  // Keep the x64-only opt-in (#2164) so automatic updates stay x64-only.
-  const x64Only = parseX64OnlyFromRecord(packageConfig, job.architecture || 'x64');
 
   return {
     displayName: job.display_name,
@@ -440,7 +437,6 @@ function assembleDeploymentConfigFromJob(job: {
     psadtConfig: parsePsadtConfig(packageConfig),
     forceCreateNewApp: true,
     ...(allowAvailableUninstall !== undefined ? { allowAvailableUninstall } : {}),
-    ...(x64Only ? { x64Only } : {}),
     assignmentMigration,
   };
 }
