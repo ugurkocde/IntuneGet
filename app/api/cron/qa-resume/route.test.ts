@@ -399,6 +399,8 @@ describe('GET /api/cron/qa-resume', () => {
           update.mockImplementation((patch: Record<string, unknown>) => {
             entry.builder.then = (resolve: (value: unknown) => unknown) => Promise.resolve({ data: null,
               error: failWrite?.(entry.id, patch) ? { message: 'synthetic write failure' } : null }).then(resolve);
+            entry.builder.maybeSingle = vi.fn(async () => failWrite?.(entry.id, patch)
+              ? { data: null, error: { message: 'synthetic write failure' } } : { data: { id: 'updated' }, error: null });
             (entry as { patch?: unknown }).patch = patch;
             return builder;
           });
@@ -472,7 +474,7 @@ describe('GET /api/cron/qa-resume', () => {
       expect(updates).toEqual([]);
     });
 
-    it('resumes an uncached passed job that needs no probe even when a due job spent the budget', async () => {
+    it('still runs the guard for a passed job that needs no probe after the due lane spent the whole probe limit', async () => {
       const dueHeavy = passedJob('due-heavy', 'tenant-due', 'Vendor.DueHeavy');
       const noProbe = passedJob('passed-no-checkpoints', 'tenant-passed', 'Vendor.NoCheckpoints');
       findPendingApprovalBlocksMock.mockImplementation(guard({ 'Vendor.DueHeavy': 20 }));
@@ -532,24 +534,191 @@ describe('GET /api/cron/qa-resume', () => {
       expect(updates.map(entry => entry.id).sort()).toEqual(['due-first', 'due-second']);
     });
 
-    it('advances a ready passed receipt when more than 25 unresolved jobs are ahead of it in due order', async () => {
-      const unresolved = Array.from({ length: 30 }, (_, index) => passedJob(`due-${index}`, `tenant-${index}`, `Vendor.Due${index}`));
-      const ready = passedJob('passed-ready', 'tenant-ready', 'Vendor.Ready');
+    it('advances a ready receipt behind 30 older unresolved jobs using the real lane loader and filtering reads', async () => {
+      type Row = Record<string, unknown>;
+      const unresolved: Row[] = Array.from({ length: 30 }, (_, index) => ({
+        ...passedJob(`due-${String(index).padStart(2, '0')}`, `tenant-${index}`, `Vendor.Due${index}`),
+        qa_candidate_id: `candidate-due-${index}`, qa_resume_due_at: new Date(BASE - 7_200_000 + index * 1_000).toISOString(),
+      }));
+      const ready: Row = { ...passedJob('passed-ready', 'tenant-ready', 'Vendor.Ready'),
+        qa_resume_due_at: new Date(BASE - 600_000).toISOString() };
+      const jobs = [...unresolved, ready];
+      const candidates: Row[] = [
+        ...unresolved.map(job => ({ id: job.qa_candidate_id, status: 'queued', package_profile_sha256: job.execution_profile_sha256,
+          winget_id: job.winget_id, version: job.version, architecture: job.architecture, installer_sha256: job.installer_sha256 })),
+        { id: ready.qa_candidate_id, status: 'passed', package_profile_sha256: ready.execution_profile_sha256,
+          winget_id: ready.winget_id, version: ready.version, architecture: ready.architecture, installer_sha256: ready.installer_sha256 },
+      ];
+      const valueOf = (row: Row, column: string) => {
+        const [field, key] = column.split('->>');
+        return (key ? (row[field] as Row | null)?.[key] : row[field]) ?? null;
+      };
+      const candidateStatus = (row: Row) => candidates.find(candidate => candidate.id === row.qa_candidate_id)?.status;
+      const reads: Array<{ inner: boolean; limit: number; returned: string[] }> = [];
+      // A packaging_jobs query that applies its filters, ordering and limit to the rows above.
+      const jobsQuery = () => {
+        const eqs: Array<[string, unknown]> = [];
+        let lte: [string, string] | undefined; let inFilter: [string, unknown[]] | undefined;
+        const orders: Array<[string, boolean]> = []; let limit = Infinity; let inner = false; let patch: Row | undefined;
+        const builder: Record<string, unknown> = {};
+        const matching = () => jobs.filter(job => eqs.every(([column, value]) => valueOf(job, column) === value)
+          && (!lte || (job[lte[0]] != null && String(job[lte[0]]) <= lte[1]))
+          && (!inFilter || inFilter[1].includes(candidateStatus(job))));
+        const read = () => {
+          const picked = matching().sort((a, b) => {
+            for (const [column, ascending] of orders) {
+              const left = String(a[column]); const right = String(b[column]);
+              if (left !== right) return (left < right ? -1 : 1) * (ascending ? 1 : -1);
+            }
+            return 0;
+          }).slice(0, limit);
+          reads.push({ inner, limit, returned: picked.map(job => String(job.id)) });
+          return { data: picked.map(job => structuredClone(inner ? { ...job, qa_candidates: { status: candidateStatus(job) } } : job)), error: null };
+        };
+        const write = () => {
+          const [target] = matching();
+          if (target && patch) Object.assign(target, structuredClone(patch));
+          return { data: target ? { id: target.id } : null, error: null };
+        };
+        builder.select = (projection: string) => { inner ||= !patch && projection.includes('qa_candidates!inner'); return builder; };
+        builder.update = (value: Row) => { patch = value; return builder; };
+        builder.eq = (column: string, value: unknown) => { eqs.push([column, value]); return builder; };
+        builder.is = (column: string, value: unknown) => { eqs.push([column, value]); return builder; };
+        builder.lte = (column: string, value: string) => { lte = [column, value]; return builder; };
+        builder.in = (column: string, values: unknown[]) => { inFilter = [column, values]; return builder; };
+        builder.order = (column: string, options: { ascending: boolean }) => { orders.push([column, options.ascending]); return builder; };
+        builder.limit = (value: number) => { limit = value; return builder; };
+        builder.abortSignal = () => Promise.resolve(read());
+        builder.maybeSingle = async () => (patch ? write() : read());
+        builder.then = (resolve: (value: unknown) => unknown) => Promise.resolve(patch ? write() : read()).then(resolve);
+        return builder;
+      };
+      const { loadDecidedResumeJobs } = await vi.importActual<typeof import('@/lib/qa/resume-lanes')>('@/lib/qa/resume-lanes');
+      decidedLaneMock.mockImplementationOnce(loadDecidedResumeJobs as never);
       findPendingApprovalBlocksMock.mockImplementation(guard({}));
-      vi.mocked(holdCustomerUpstreamJob).mockImplementation(async (...args: unknown[]) => (args[1] as { id: string }).id.startsWith('due-'));
-      decidedLaneMock.mockResolvedValueOnce({ rows: [ready], deferred: false });
       vi.setSystemTime(new Date(BASE));
-      try {
-        const { client: tickClient, updates } = client(unresolved, [...unresolved, ready]);
+      createServerClientMock.mockReturnValue({ from: vi.fn((table: string) => {
+        if (table === 'packaging_jobs') return jobsQuery();
+        if (table === 'qa_candidates') return candidateQuery(candidates);
+        if (table === 'qa_package_results') return chain({ data: { outcome: 'Passed' }, error: null });
+        throw new Error(`Unexpected table ${table}`);
+      }) });
+      const response = await GET(request());
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      // The due read alone cannot reach the ready job (it is the 31st by due time); the lane read can.
+      expect(reads.find(read => !read.inner)!.returned).not.toContain('passed-ready');
+      expect(reads.find(read => !read.inner)).toMatchObject({ limit: 25 });
+      expect(reads.find(read => read.inner)).toMatchObject({ limit: 10, returned: ['passed-ready'] });
+      expect(body).toMatchObject({ scanned: 25, resumed: 1, waiting: 24, decidedSelected: 1 });
+      expect(body.decidedLaneDeferred).toBeUndefined();
+      expect(ready.status).toBe('queued');
+      const stillWaiting = unresolved.filter(job => job.status === 'awaiting_qa');
+      expect(stillWaiting).toHaveLength(30);
+      // The 24 visited unresolved jobs were pushed back; the 6 unvisited keep their due time.
+      expect(stillWaiting.filter(job => Date.parse(String(job.qa_resume_due_at)) > BASE)).toHaveLength(24);
+      expect(stillWaiting.filter(job => Date.parse(String(job.qa_resume_due_at)) < BASE)).toHaveLength(6);
+    });
+
+    it.each([0, 1])('gives a job found by both reads its passed turn so 11 probes resume within two ticks (start slot %i)', async startSlot => {
+      const both = passedJob('both-11', 'tenant-both', 'Vendor.Eleven');
+      const otherPassed = passedJob('passed-5', 'tenant-other', 'Vendor.Five');
+      const backlog = Array.from({ length: 12 }, (_, index) => passedJob(`due-${index}`, `tenant-${index}`, `Vendor.Due${index}`));
+      findPendingApprovalBlocksMock.mockImplementation(guard({ 'Vendor.Eleven': 11, 'Vendor.Five': 5,
+        ...Object.fromEntries(backlog.map(job => [job.winget_id, 2])) }));
+      let resumedAtTick = -1;
+      for (let tick = 0; tick < 4 && resumedAtTick < 0; tick++) {
+        vi.setSystemTime(new Date(BASE + (startSlot + tick) * 300_000));
+        // The oldest job is both the oldest due job and a passed job.
+        decidedLaneMock.mockResolvedValueOnce({ rows: [structuredClone(both), structuredClone(otherPassed)], deferred: false });
+        const { client: tickClient, updates } = client([structuredClone(both), ...backlog], [...backlog, both, otherPassed]);
         createServerClientMock.mockReturnValue(tickClient);
-        const response = await GET(request());
-        expect(response.status).toBe(200);
-        expect(await response.json()).toMatchObject({ decidedSelected: 1 });
-        expect(resumedIds(updates)).toEqual(['passed-ready']);
-      } finally {
-        vi.mocked(holdCustomerUpstreamJob).mockReset();
-        vi.mocked(holdCustomerUpstreamJob).mockResolvedValue(false);
+        await GET(request());
+        if (resumedIds(updates).includes('both-11')) resumedAtTick = tick;
       }
+      expect(resumedAtTick).toBeGreaterThanOrEqual(0);
+      expect(resumedAtTick).toBeLessThanOrEqual(1);
+    });
+
+    it.each([0, 1])('gives the oldest due job a full-limit turn under a passed backlog (start slot %i)', async startSlot => {
+      const dueHeavy = passedJob('due-11', 'tenant-due', 'Vendor.Eleven');
+      const backlog = Array.from({ length: 12 }, (_, index) => passedJob(`passed-${index}`, `tenant-${index}`, `Vendor.Passed${index}`));
+      findPendingApprovalBlocksMock.mockImplementation(guard({ 'Vendor.Eleven': 11,
+        ...Object.fromEntries(backlog.map(job => [job.winget_id, 2])) }));
+      let resumedAtTick = -1;
+      for (let tick = 0; tick < 4 && resumedAtTick < 0; tick++) {
+        vi.setSystemTime(new Date(BASE + (startSlot + tick) * 300_000));
+        decidedLaneMock.mockResolvedValueOnce({ rows: structuredClone(backlog), deferred: false });
+        const { client: tickClient, updates } = client([structuredClone(dueHeavy)], [dueHeavy, ...backlog]);
+        createServerClientMock.mockReturnValue(tickClient);
+        await GET(request());
+        if (resumedIds(updates).includes('due-11')) resumedAtTick = tick;
+      }
+      expect(resumedAtTick).toBeGreaterThanOrEqual(0);
+      expect(resumedAtTick).toBeLessThanOrEqual(1);
+    });
+
+    it('defers rather than holds when the real guard meets a 21st unique retained app', async () => {
+      const actual = await vi.importActual<typeof import('@/lib/intune-approval-guard')>('@/lib/intune-approval-guard');
+      const failures = Array.from({ length: 21 }, (_, index) => ({
+        id: `failure-${index}`, tenant_id: 'tenant-many', winget_id: 'Vendor.Many', status: 'failed', error_category: 'approval',
+        error_details: { intuneAppId: `${String(index).padStart(8, '0')}-1111-1111-1111-111111111111` },
+        archived_at: '2026-10-07T00:00:00Z', created_at: '2026-10-07T00:00:00Z',
+      }));
+      const probe = vi.fn(async () => 'absent' as const);
+      findPendingApprovalBlocksMock.mockImplementation((input: Parameters<typeof actual.findPendingApprovalBlocks>[0], deps: Parameters<typeof actual.findPendingApprovalBlocks>[1]) =>
+        actual.findPendingApprovalBlocks(input, { ...deps, db: { jobs: { getApprovalFailures: vi.fn(async () => failures) } } as never, checkRetainedApp: probe }));
+      const many = passedJob('passed-many', 'tenant-many', 'Vendor.Many');
+      decidedLaneMock.mockResolvedValueOnce({ rows: [many], deferred: false });
+      vi.setSystemTime(new Date(BASE));
+      const { client: tickClient, updates } = client([], [many]);
+      createServerClientMock.mockReturnValue(tickClient);
+      const body = await (await GET(request())).json();
+      expect(probe).toHaveBeenCalledTimes(20);
+      expect(body).toMatchObject({ held: 0, resumed: 0, deferred: 1, budgetExhausted: true });
+      expect(updates).toEqual([]);
+    });
+
+    it('reports a failed reschedule together with the loop error that ended the tick', async () => {
+      const waitingFirst = passedJob('due-waiting', 'tenant-a', 'Vendor.A');
+      const claimFails = passedJob('due-claim', 'tenant-b', 'Vendor.B');
+      vi.mocked(holdCustomerUpstreamJob).mockRejectedValueOnce(new Error('evidence unavailable'));
+      findPendingApprovalBlocksMock.mockImplementation(guard({}));
+      vi.setSystemTime(new Date(BASE));
+      const { client: tickClient, updates } = client([waitingFirst, claimFails], [waitingFirst, claimFails], (id, patch) =>
+        (id === 'due-claim' && patch.status === 'queued') || (id === 'due-waiting' && 'qa_resume_due_at' in patch && !('status' in patch)));
+      createServerClientMock.mockReturnValue(tickClient);
+      const failure = await GET(request()).then(() => null, (error: unknown) => error);
+      expect(failure).toBeInstanceOf(AggregateError);
+      const errors = (failure as AggregateError).errors as Array<{ message?: string }>;
+      // The claim error is the original loop error; the reschedule write failure is not dropped.
+      expect(errors).toHaveLength(2);
+      expect(errors[0]).toMatchObject({ message: 'synthetic write failure' });
+      expect(String(errors[1].message)).toContain('synthetic write failure');
+      expect(errors[1]).not.toBe(errors[0]);
+      expect(updates.map(entry => entry.id)).toEqual(['due-claim', 'due-waiting']);
+    });
+
+    it('builds each waiting reschedule inside its own guard so one failure never skips the rest', async () => {
+      const first = passedJob('due-first', 'tenant-a', 'Vendor.A');
+      const second = passedJob('due-second', 'tenant-b', 'Vendor.B');
+      vi.mocked(holdCustomerUpstreamJob).mockRejectedValueOnce(new Error('evidence unavailable'))
+        .mockRejectedValueOnce(new Error('evidence unavailable'));
+      vi.setSystemTime(new Date(BASE));
+      const { client: tickClient, updates } = client([first, second], [first, second]);
+      let packagingCalls = 0;
+      const realFrom = tickClient.from;
+      // The first reschedule's query cannot even be constructed.
+      tickClient.from = vi.fn((table: string) => {
+        if (table === 'packaging_jobs' && ++packagingCalls === 2) throw new Error('synthetic construction failure');
+        return realFrom(table);
+      });
+      createServerClientMock.mockReturnValue(tickClient);
+      const failure = await GET(request()).then(() => null, (error: unknown) => error);
+      expect(failure).toBeInstanceOf(AggregateError);
+      expect(((failure as AggregateError).errors as Error[]).map(error => error.message)).toEqual(['synthetic construction failure']);
+      expect((failure as Error).message).toContain('Could not schedule waiting QA jobs');
+      expect(updates.map(entry => entry.id)).toEqual(['due-second']);
     });
   });
 

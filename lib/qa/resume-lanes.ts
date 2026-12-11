@@ -14,15 +14,20 @@ export const RESUME_PROBE_LIMIT = 20;
 export const DECIDED_PROBE_SHARE = 10;
 const PROBE_PRIORITY_SLOT_MS = 300_000;
 
+export type ResumeLane = 'priority' | 'due';
+
 /**
- * Reserved probes per lane for the tick that starts at startedAt. Every other
- * cron slot reserves the whole limit for the passed lane, so a passed job that
- * needs more than its minimum share still gets a turn under a due backlog.
+ * Probe floors per lane for the tick that starts at startedAt, plus the lane
+ * whose first job to reach the guard gets the whole limit this tick. The turn
+ * alternates every cron slot, so the oldest deferred job of each lane meets an
+ * untouched budget every other tick. The slot parity is the only state.
  */
-export function resumeProbeShares(startedAt: number): { priority: number; due: number } {
-  return Math.floor(startedAt / PROBE_PRIORITY_SLOT_MS) % 2 === 1
-    ? { priority: RESUME_PROBE_LIMIT, due: 0 }
-    : { priority: DECIDED_PROBE_SHARE, due: RESUME_PROBE_LIMIT - DECIDED_PROBE_SHARE };
+export function resumeProbeShares(startedAt: number): { priority: number; due: number; turn: ResumeLane } {
+  return {
+    priority: DECIDED_PROBE_SHARE,
+    due: RESUME_PROBE_LIMIT - DECIDED_PROBE_SHARE,
+    turn: Math.floor(startedAt / PROBE_PRIORITY_SLOT_MS) % 2 === 1 ? 'priority' : 'due',
+  };
 }
 export const DECIDED_READ_TIMEOUT_MS = 5_000;
 
@@ -65,14 +70,22 @@ export async function loadDecidedResumeJobs(
   }
 }
 
-/** Interleaves due order and the passed lane (due first), deduplicated, capped at the batch size. */
+/**
+ * Interleaves due order and the passed lane (due first), deduplicated, capped at
+ * the batch size. A job found by both reads is one job in the batch but still a
+ * passed job: lane membership never depends on which read placed it first.
+ */
 export function mergeResumeLanes<T extends Row>(decided: T[], due: T[]): { jobs: T[]; decidedSelected: number; priorityIds: Set<string> } {
   const jobs: T[] = [];
   const seen = new Set<string>();
   const priorityIds = new Set<string>();
   const priority = decided.slice(0, DECIDED_LANE_SIZE);
   const add = (row: T, fromPriority: boolean) => {
-    if (jobs.length >= RESUME_BATCH_SIZE || seen.has(row.id)) return;
+    if (seen.has(row.id)) {
+      if (fromPriority) priorityIds.add(row.id);
+      return;
+    }
+    if (jobs.length >= RESUME_BATCH_SIZE) return;
     seen.add(row.id);
     jobs.push(row);
     if (fromPriority) priorityIds.add(row.id);

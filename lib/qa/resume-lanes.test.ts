@@ -4,11 +4,11 @@ import { DECIDED_CANDIDATE_STATUSES, DECIDED_LANE_SIZE, RESUME_BATCH_SIZE, loadD
 const rows = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => ({ id: `${prefix}-${index}` }));
 
 describe('resumeProbeShares', () => {
-  it('alternates which lane reserves the whole probe limit and never exceeds it', () => {
+  it('keeps a fixed floor per lane and alternates which lane has a full-limit turn', () => {
     const slots = [0, 1, 2, 3].map(slot => resumeProbeShares(slot * 300_000));
+    expect(slots.map(share => [share.priority, share.due])).toEqual([[10, 10], [10, 10], [10, 10], [10, 10]]);
     expect(slots.map(share => share.priority + share.due)).toEqual([20, 20, 20, 20]);
-    expect(slots.map(share => share.priority)).toEqual([10, 20, 10, 20]);
-    expect(slots.map(share => share.due)).toEqual([10, 0, 10, 0]);
+    expect(slots.map(share => share.turn)).toEqual(['due', 'priority', 'due', 'priority']);
   });
 });
 
@@ -20,6 +20,13 @@ describe('mergeResumeLanes', () => {
     expect([...priorityIds].sort()).toEqual(['due-3', 'late']);
     expect(jobs).toHaveLength(RESUME_BATCH_SIZE);
     expect(new Set(jobs.map(job => job.id)).size).toBe(RESUME_BATCH_SIZE);
+    expect(decidedSelected).toBe(2);
+  });
+
+  it('counts a job found by both reads as passed whichever read placed it', () => {
+    const { jobs, priorityIds, decidedSelected } = mergeResumeLanes([{ id: 'oldest' }, { id: 'b' }], [{ id: 'oldest' }, { id: 'x' }]);
+    expect(jobs.map(job => job.id)).toEqual(['oldest', 'x', 'b']);
+    expect([...priorityIds].sort()).toEqual(['b', 'oldest']);
     expect(decidedSelected).toBe(2);
   });
 

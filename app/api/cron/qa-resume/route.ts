@@ -82,8 +82,11 @@ export async function GET(request: Request) {
   let deferred = 0;
   let budgetExhausted = false;
   let visited = 0;
+  // The turn lane's first guarded job gets the whole probe limit (see resumeProbeShares).
+  let turnPending = true;
 
   let loopFailed = false;
+  let loopError: unknown;
   try {
     for (const job of jobs || []) {
       if (Date.now() - startedAt >= 45_000) {
@@ -706,10 +709,18 @@ export async function GET(request: Request) {
         // A lane may spend what the other lane has not reserved. The other lane's
         // reserve is released once none of its jobs is left to visit. The guard
         // always runs, so a job that needs no probe is never deferred for budget.
+        // Membership comes from priorityIds, so a job found by both reads is passed.
         const lane = priorityIds.has(job.id) ? 'priority' : 'due';
         const otherLane = lane === 'priority' ? 'due' : 'priority';
         const otherLaneWaiting = jobs.slice(visited).some(next => priorityIds.has(next.id) === (lane === 'due'));
-        const otherReserve = otherLaneWaiting ? Math.max(0, probeShares[otherLane] - probesSpent[otherLane]) : 0;
+        let otherReserve = otherLaneWaiting ? Math.max(0, probeShares[otherLane] - probesSpent[otherLane]) : 0;
+        if (turnPending) {
+          // Until the turn lane's first guarded job has run, the other lane may
+          // not spend, so that job meets the untouched limit. It then keeps the
+          // normal floors, and a lane with no jobs left never holds the turn back.
+          if (lane === probeShares.turn) { otherReserve = 0; turnPending = false; }
+          else if (otherLaneWaiting) otherReserve = RESUME_PROBE_LIMIT;
+        }
         const laneBudget: { remaining: number; exhausted?: boolean } =
           { remaining: Math.max(0, probeBudget.remaining - otherReserve) };
         const probesBefore = laneBudget.remaining;
@@ -1010,28 +1021,34 @@ export async function GET(request: Request) {
     }
   } catch (error) {
     loopFailed = true;
+    loopError = error;
     throw error;
   } finally {
-    // Save waiting reschedules even when the loop aborts. Each update is attempted on its own.
-    let rescheduleFailed = false;
+    // Save waiting reschedules even when the loop aborts. Each update, including
+    // building its query, is attempted on its own and every failure is kept.
+    const rescheduleFailures: unknown[] = [];
     const waitingSet = new Set(waitingIds);
     for (const job of jobs ?? []) {
       if (!waitingSet.has(job.id)) continue;
-      // Preserve a newer retry or approval hold saved by another invocation.
-      let reschedule = supabase.from('packaging_jobs').update({
-        qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),
-      }).eq('id', job.id).eq('status', 'awaiting_qa');
-      reschedule = job.qa_resume_due_at == null
-        ? reschedule.is('qa_resume_due_at', null)
-        : reschedule.eq('qa_resume_due_at', job.qa_resume_due_at);
       try {
+        // Preserve a newer retry or approval hold saved by another invocation.
+        let reschedule = supabase.from('packaging_jobs').update({
+          qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),
+        }).eq('id', job.id).eq('status', 'awaiting_qa');
+        reschedule = job.qa_resume_due_at == null
+          ? reschedule.is('qa_resume_due_at', null)
+          : reschedule.eq('qa_resume_due_at', job.qa_resume_due_at);
         const { error: waitError } = await reschedule;
-        if (waitError) rescheduleFailed = true;
-      } catch {
-        rescheduleFailed = true;
+        if (waitError) rescheduleFailures.push(new Error(`Could not save a waiting QA reschedule: ${waitError.message}`));
+      } catch (error) {
+        rescheduleFailures.push(error);
       }
     }
-    if (rescheduleFailed && !loopFailed) throw new Error('Could not schedule waiting QA jobs');
+    if (rescheduleFailures.length) {
+      // Throwing here replaces the loop error, so report both together.
+      throw new AggregateError(loopFailed ? [loopError, ...rescheduleFailures] : rescheduleFailures,
+        loopFailed ? 'The QA resume loop failed and waiting QA jobs could not be scheduled' : 'Could not schedule waiting QA jobs');
+    }
   }
   if (approvalWriteFailed) throw new Error('Could not schedule approval verification retry');
   // Existing waiting jobs get the full batch first. Recovered failures enter the

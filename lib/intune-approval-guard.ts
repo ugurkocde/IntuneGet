@@ -85,14 +85,16 @@ export async function findPendingApprovalBlocks(
           }
           const key = appId.toLowerCase();
           if (!checked.has(key)) {
-            if (checked.size >= 20) { reason = 'release_check_failed'; break; }
+            // The caller's tick budget is checked before the per-call ceiling, so a
+            // refused probe is always reported as exhaustion and never as a block.
             if (deps.probeBudget) {
               if (!Number.isInteger(deps.probeBudget.remaining) || deps.probeBudget.remaining <= 0) {
                 deps.probeBudget.exhausted = true;
                 reason = 'release_check_failed'; break;
               }
-              deps.probeBudget.remaining--;
             }
+            if (checked.size >= 20) { reason = 'release_check_failed'; break; }
+            if (deps.probeBudget) deps.probeBudget.remaining--;
             checked.set(key, await approvalRead(() => checkRetainedApp(input.tenantId, appId), deps.signal));
             deps.signal?.throwIfAborted();
           }
