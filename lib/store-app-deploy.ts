@@ -9,7 +9,7 @@ import type { EspProfileSelection } from '@/types/esp';
 import { addAppToEspProfile } from '@/lib/esp-api';
 import { fetchIconAsBase64 } from '@/lib/intune-icon';
 import { resolveIntuneDisplayName } from '@/lib/intune-display-name';
-import { storeDeployErrorCategory, type StoreDeployErrorCode } from '@/lib/store-deploy-recovery';
+import { storeDeployErrorCategory, storeDeployUserMessage, type StoreDeployErrorCode } from '@/lib/store-deploy-recovery';
 
 export type { StoreDeployErrorCode } from '@/lib/store-deploy-recovery';
 
@@ -81,7 +81,8 @@ export function storeDeployFailureFields(error: unknown): {
   return {
     error_code: code,
     error_category: storeDeployErrorCategory(code, error instanceof StoreDeployError ? error.graphStatus : undefined),
-    error_message: error instanceof Error ? error.message : 'Deployment failed',
+    // Fixed text per code: the exception message may carry upstream detail and is never saved.
+    error_message: storeDeployUserMessage(code),
   };
 }
 
@@ -127,18 +128,15 @@ export async function deployStoreApp(
       appBody,
       accessToken
     );
-  } catch (err) {
-    throw new StoreDeployError(
-      'STORE_APP_CREATE_FAILED',
-      `Failed to create Store app: ${err instanceof Error ? err.message : String(err)}`
-    );
+  } catch {
+    throw new StoreDeployError('STORE_APP_CREATE_FAILED', 'Failed to create Store app');
   }
 
+  // Graph response bodies can carry tenant details, so they are never read into an exception.
   if (!createResponse.ok) {
-    const errorBody = await createResponse.text().catch(() => '');
     throw new StoreDeployError(
       'STORE_APP_CREATE_FAILED',
-      `Failed to create Store app (${createResponse.status}): ${errorBody}`,
+      `Failed to create Store app (${createResponse.status})`,
       createResponse.status
     );
   }
@@ -146,11 +144,8 @@ export async function deployStoreApp(
   let appData: { id?: unknown } | null;
   try {
     appData = await createResponse.json();
-  } catch (err) {
-    throw new StoreDeployError(
-      'STORE_APP_CREATE_FAILED',
-      `Failed to read the created Store app: ${err instanceof Error ? err.message : String(err)}`
-    );
+  } catch {
+    throw new StoreDeployError('STORE_APP_CREATE_FAILED', 'Failed to read the created Store app');
   }
   // Without an id the app may still exist in Intune; never report success or assign blindly.
   if (!appData || typeof appData.id !== 'string' || appData.id.trim().length === 0) {
@@ -288,22 +283,22 @@ async function applyStoreAssignments(
         accessToken,
         signal
       );
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
+    } catch {
       if (signal.aborted) {
         // Graph may have applied the assignments before the abort.
         throw new StoreDeployError(
           'STORE_APP_DEADLINE_EXCEEDED',
-          `Failed to assign Store app: the deadline passed during the assign call and the outcome could not be confirmed (${reason})`
+          'Failed to assign Store app: the deadline passed during the assign call and the outcome could not be confirmed'
         );
       }
-      throw new StoreDeployError('STORE_APP_ASSIGN_FAILED', `Failed to assign Store app: ${reason}`);
+      throw new StoreDeployError('STORE_APP_ASSIGN_FAILED', 'Failed to assign Store app');
     }
 
     if (response.ok) return;
 
+    // The body is read only to recognize the publishing state 400. It is never kept in a message.
     const errorBody = await response.text().catch(() => '');
-    lastError = `(${response.status}): ${errorBody}`;
+    lastError = `Graph returned ${response.status}`;
     const notPublished = isNotPublishedError(response.status, errorBody);
     lastCode = notPublished ? 'STORE_APP_NOT_PUBLISHED' : 'STORE_APP_ASSIGN_FAILED';
     // Graph can still report the app as unpublished after the wait; retry within the budget.
@@ -311,7 +306,7 @@ async function applyStoreAssignments(
       !notPublished ||
       remainingMs(deadline) < ASSIGN_RETRY_INTERVAL_MS + ASSIGN_CALL_RESERVE_MS
     ) {
-      throw new StoreDeployError(lastCode, `Failed to assign Store app (${response.status}): ${errorBody}`, response.status);
+      throw new StoreDeployError(lastCode, `Failed to assign Store app (${response.status})`, response.status);
     }
     await sleep(ASSIGN_RETRY_INTERVAL_MS);
   }
@@ -335,18 +330,14 @@ async function applyStoreCategories(
         },
         accessToken
       );
-    } catch (err) {
-      throw new StoreDeployError(
-        'STORE_APP_CATEGORY_FAILED',
-        `Failed to apply category ${category.id}: ${err instanceof Error ? err.message : String(err)}`
-      );
+    } catch {
+      throw new StoreDeployError('STORE_APP_CATEGORY_FAILED', 'Failed to apply a category');
     }
 
     if (!response.ok) {
-      const errorBody = await response.text().catch(() => '');
       throw new StoreDeployError(
         'STORE_APP_CATEGORY_FAILED',
-        `Failed to apply category ${category.id} (${response.status}): ${errorBody}`,
+        `Failed to apply a category (${response.status})`,
         response.status
       );
     }

@@ -33,7 +33,8 @@ import { INTUNE_DISPLAY_NAME_RULE_MESSAGE, normalizeIntuneDisplayName } from '@/
 import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
 import { acquireGraphToken } from '@/lib/graph-token';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
-import { deployStoreApp, storeDeployErrorCode, storeDeployFailureFields } from '@/lib/store-app-deploy';
+import { deployStoreApp, StoreDeployError, storeDeployErrorCode, storeDeployFailureFields } from '@/lib/store-app-deploy';
+import { STORE_TOKEN_FAILURE_MESSAGE, storeDeployUserMessage } from '@/lib/store-deploy-recovery';
 import {
   STALE_JOB_TIMEOUT_MINUTES,
   INTERMEDIATE_STATES,
@@ -590,7 +591,7 @@ export async function POST(request: NextRequest) {
     }
 
     const jobs: PackagingJobRecord[] = [];
-    const errors: { wingetId: string; error: string; code?: string; jobId?: string }[] = [];
+    const errors: { wingetId: string; itemId?: string; error: string; code?: string; jobId?: string }[] = [];
 
     // ========================================================================
     // Handle Store apps - deploy synchronously via Graph API (no packaging)
@@ -601,11 +602,14 @@ export async function POST(request: NextRequest) {
         const tokenResult = await acquireGraphToken(tenantId);
         accessToken = tokenResult.accessToken;
       } catch (error) {
-        // If token fails, mark all store items as errors
+        // The upstream failure text can carry tenant details, so only its type is logged.
+        console.error('[Package] Store token acquisition failed:', error instanceof Error ? error.name : typeof error);
+        // If token fails, mark all store items as errors with a fixed message
         for (const item of storeItems) {
           errors.push({
             wingetId: item.wingetId,
-            error: `Token acquisition failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
+            itemId: item.id,
+            error: STORE_TOKEN_FAILURE_MESSAGE,
           });
         }
       }
@@ -703,11 +707,17 @@ export async function POST(request: NextRequest) {
             });
           } else {
             const failedJobId = failedStoreJobIds.get(i);
+            const failedCode = storeDeployErrorCode(result.reason);
+            // Only the code and Graph status are logged. The response body is never read into the error.
+            console.error('[Package] Store deploy failed:', failedCode, result.reason instanceof StoreDeployError ? result.reason.graphStatus ?? null : null);
             errors.push({
               wingetId: storeItems[i]?.wingetId || 'unknown',
-              error: result.reason instanceof Error ? result.reason.message : 'Unknown error',
+              // The cart marks only this item, since user and system variants share a wingetId.
+              itemId: storeItems[i]?.id,
+              // A fixed message per code, never the upstream detail.
+              error: failedJobId ? storeDeployUserMessage(failedCode) : 'The Microsoft Store deployment could not be started. Try again.',
               // The stored code tells the cart whether the Intune app may already exist.
-              ...(failedJobId ? { code: storeDeployErrorCode(result.reason), jobId: failedJobId } : {}),
+              ...(failedJobId ? { code: failedCode, jobId: failedJobId } : {}),
             });
           }
         }

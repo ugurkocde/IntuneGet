@@ -112,6 +112,56 @@ describe('POST /api/package Store failure response (#2237)', () => {
     expect(graphFetch).not.toHaveBeenCalled();
   });
 
+  it('never returns the upstream token failure text', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.acquireGraphToken.mockRejectedValue(new Error('AADSTS7000215 tenant 11111111-2222-3333-4444-555555555555 client secret rejected'));
+    const response = await post([storeItem()]);
+    const text = JSON.stringify(await response.json());
+    expect(text).not.toContain('AADSTS');
+    expect(text).not.toContain('11111111-2222-3333-4444-555555555555');
+    expect(text).toContain('Could not get access to your Intune tenant');
+  });
+
+  it.each([
+    ['create', [] as unknown[], 'STORE_APP_CREATE_FAILED'],
+    ['assign', [{ type: 'allDevices', intent: 'required' }], 'STORE_APP_ASSIGN_FAILED'],
+  ])('never returns or saves the Graph response body when %s fails', async (_step, assignments, code) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const secret = 'tenant 11111111-2222-3333-4444-555555555555 request-id=private-fixture';
+    graphFetch.mockImplementation(async (url: string, init?: { method?: string }) => {
+      if (String(url).endsWith('/deviceAppManagement/mobileApps') && init?.method === 'POST') {
+        return code === 'STORE_APP_CREATE_FAILED' ? json({ error: { message: secret } }, 403) : json({ id: 'app-1' }, 201);
+      }
+      if (String(url).includes('publishingState')) return json({ publishingState: 'published' }, 200);
+      return json({ error: { message: secret } }, 403);
+    });
+    const response = await post([storeItem({ assignments })]);
+    const body = await response.json();
+    const jobId = mocks.createJob.mock.calls[0][0].id;
+    expect(body.errors[0]).toMatchObject({ code, jobId });
+    expect(JSON.stringify(body)).not.toContain('private-fixture');
+    expect(JSON.stringify(body)).not.toContain('11111111-2222-3333-4444-555555555555');
+    const saved = mocks.updateJob.mock.calls.find(([, fields]) => fields.status === 'failed')![1];
+    expect(saved.error_message).not.toContain('private-fixture');
+    expect(saved.error_message).not.toContain('403');
+    expect(saved.error_message).toContain('Intune');
+    // The structured permission category survives the fixed message.
+    expect(saved.error_category).toBe('permission');
+    expect(body.errors[0].error).toBe(saved.error_message);
+  });
+
+  it('names the cart item on every Store error so the cart marks only that item', async () => {
+    graphFetch.mockResolvedValue(json({ error: { message: 'Forbidden' } }, 403));
+    const system = storeItem({ id: 'store-system', installExperience: 'system' });
+    const user = storeItem({ id: 'store-user', installExperience: 'user' });
+    const body = await (await post([user, system])).json();
+    expect(body.errors.map((entry: { itemId: string }) => entry.itemId).sort()).toEqual(['store-system', 'store-user']);
+
+    mocks.acquireGraphToken.mockRejectedValue(new Error('no token'));
+    const tokenBody = await (await post([user])).json();
+    expect(tokenBody.errors[0].itemId).toBe('store-user');
+  });
+
   it('writes status deployed plus warnings when only the ESP profile step fails', async () => {
     graphFetch.mockImplementation(async (url: string, init?: { method?: string }) => {
       if (String(url).endsWith('/deviceAppManagement/mobileApps') && init?.method === 'POST') return json({ id: 'app-1' }, 201);

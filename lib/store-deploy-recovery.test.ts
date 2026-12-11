@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { isStoreDeployErrorCode, storeDeployErrorCategory, storeFailureAllowsRetry } from './store-deploy-recovery';
+import {
+  isStoreDeployErrorCode, STORE_DEPLOY_ERROR_CODES, storeDeployErrorCategory, storeDeployUserMessage, storeFailureAllowsRetry,
+} from './store-deploy-recovery';
 import { StoreDeployError, storeDeployFailureFields } from './store-app-deploy';
 
 describe('Store deploy failure recovery (#2237)', () => {
@@ -10,14 +12,24 @@ describe('Store deploy failure recovery (#2237)', () => {
     expect(storeDeployErrorCategory('STORE_DEPLOY_FAILED')).toBe('system');
   });
 
-  it('writes code, category and message for a failed Store job', () => {
+  it('writes code, category and a fixed message for a failed Store job', () => {
     expect(storeDeployFailureFields(new StoreDeployError('STORE_APP_NOT_PUBLISHED', 'not yet'))).toEqual({
-      error_code: 'STORE_APP_NOT_PUBLISHED', error_category: 'intune_api', error_message: 'not yet',
+      error_code: 'STORE_APP_NOT_PUBLISHED', error_category: 'intune_api', error_message: storeDeployUserMessage('STORE_APP_NOT_PUBLISHED'),
     });
     expect(storeDeployFailureFields(new Error('boom'))).toEqual({
-      error_code: 'STORE_DEPLOY_FAILED', error_category: 'system', error_message: 'boom',
+      error_code: 'STORE_DEPLOY_FAILED', error_category: 'system', error_message: storeDeployUserMessage('STORE_DEPLOY_FAILED'),
     });
-    expect(storeDeployFailureFields('x')).toMatchObject({ error_code: 'STORE_DEPLOY_FAILED', error_message: 'Deployment failed' });
+    expect(storeDeployFailureFields('x')).toMatchObject({ error_code: 'STORE_DEPLOY_FAILED', error_message: storeDeployUserMessage('STORE_DEPLOY_FAILED') });
+  });
+
+  it('has a fixed customer message per code without dashes or upstream detail', () => {
+    for (const code of STORE_DEPLOY_ERROR_CODES) {
+      const message = storeDeployUserMessage(code);
+      expect(message.length).toBeGreaterThan(20);
+      expect(message).not.toMatch(new RegExp('[\\u2013\\u2014]'));
+      expect(message).toContain('Intune');
+    }
+    expect(storeDeployUserMessage('STORE_APP_CREATE_FAILED')).not.toBe(storeDeployUserMessage('STORE_APP_ASSIGN_FAILED'));
   });
 
   it('records a permission category only for a confirmed Graph 401 or 403', () => {

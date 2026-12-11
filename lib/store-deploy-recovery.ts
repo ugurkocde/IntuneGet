@@ -16,6 +16,24 @@ export type StoreDeployErrorCode = (typeof STORE_DEPLOY_ERROR_CODES)[number];
 
 const STORE_CODES = new Set<string>(STORE_DEPLOY_ERROR_CODES);
 
+const STORE_DEPLOY_USER_MESSAGES: Record<StoreDeployErrorCode, string> = {
+  STORE_APP_CREATE_FAILED: 'Intune did not confirm that the Microsoft Store app was created. It may already exist in Intune, so check Deployments before deploying it again.',
+  STORE_APP_NOT_PUBLISHED: 'The Microsoft Store app was created in Intune but was not ready to be assigned in time. Check it in Deployments before deploying it again.',
+  STORE_APP_ASSIGN_FAILED: 'The Microsoft Store app was created in Intune but its assignments could not be applied. Check it in Deployments before deploying it again.',
+  STORE_APP_CATEGORY_FAILED: 'The Microsoft Store app was created in Intune but its categories could not be applied. Check it in Deployments before deploying it again.',
+  STORE_APP_DEADLINE_EXCEEDED: 'The Microsoft Store deployment ran out of time and the outcome in Intune could not be confirmed. Check Deployments before deploying it again.',
+  STORE_DEPLOY_FAILED: 'The Microsoft Store deployment failed and the outcome in Intune could not be confirmed. Check Deployments before deploying it again.',
+};
+
+/** Customer-facing text for a Store failure. Fixed per code so no Graph body or tenant detail is ever shown or saved. */
+export function storeDeployUserMessage(code: StoreDeployErrorCode): string {
+  return STORE_DEPLOY_USER_MESSAGES[code];
+}
+
+/** Shown when no Graph token could be acquired for a Store deployment. Nothing was created in Intune. */
+export const STORE_TOKEN_FAILURE_MESSAGE =
+  'Could not get access to your Intune tenant. Check that IntuneGet has admin consent, then try again.';
+
 /**
  * UI grouping category stored with the code: a Graph 401 or 403 read from a response is
  * permission, other Graph steps are intune_api, anything unexpected is system.

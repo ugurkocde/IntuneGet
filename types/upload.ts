@@ -222,6 +222,11 @@ export interface StoreCartItem extends CartItemBase {
   appSource: 'store';
   packageIdentifier: string; // Microsoft Store product ID, e.g. "9WZDNCRFJ3PZ"
   installExperience: 'user' | 'system';
+  /**
+   * Set client side after a coded Store failure. Intune may already hold the app, so the
+   * item is never sent again. Persisted with the cart so a reload keeps the block (#2237).
+   */
+  storeBlock?: { jobId?: string };
 }
 
 // Discriminated union - use appSource to distinguish

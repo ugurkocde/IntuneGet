@@ -99,7 +99,9 @@ describe('deployStoreApp publishing wait (#2231)', () => {
     });
 
     const promise = deployStoreApp(makeItem(), 'token');
-    const assertion = expect(promise).rejects.toThrow('Failed to assign Store app (400): {"error":{"message":"Bad group id"}}');
+    // The thrown message carries the status only, never the Graph response body.
+    const assertion = expect(promise).rejects.toSatisfy((e: Error) =>
+      e.message === 'Failed to assign Store app (400)' && !e.message.includes('Bad group id'));
     await vi.advanceTimersByTimeAsync(1_000);
 
     await assertion;
@@ -208,7 +210,7 @@ describe('deployStoreApp request deadline with a stalled Graph call (#2231)', ()
       rejectedAt = Date.now() - start;
       throw e;
     });
-    const assertion = expect(promise).rejects.toThrow('timed out');
+    const assertion = expect(promise).rejects.toThrow('the deadline passed during the assign call');
     await vi.advanceTimersByTimeAsync(120_000);
 
     await assertion;
