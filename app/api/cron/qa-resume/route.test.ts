@@ -705,7 +705,7 @@ describe('GET /api/cron/qa-resume', () => {
       expect(vi.mocked(updates[0].builder.is)).toHaveBeenCalledWith('qa_resume_due_at', null);
     });
 
-    it('reports a failed reschedule together with the loop error that ended the tick', async () => {
+    it('reports a job error together with a failed reschedule', async () => {
       const waitingFirst = passedJob('due-waiting', 'tenant-a', 'Vendor.A');
       const claimFails = passedJob('due-claim', 'tenant-b', 'Vendor.B');
       vi.mocked(holdCustomerUpstreamJob).mockRejectedValueOnce(new Error('evidence unavailable'));
@@ -717,12 +717,12 @@ describe('GET /api/cron/qa-resume', () => {
       const failure = await GET(request()).then(() => null, (error: unknown) => error);
       expect(failure).toBeInstanceOf(AggregateError);
       const errors = (failure as AggregateError).errors as Array<{ message?: string }>;
-      // The claim error is the original loop error; the reschedule write failure is not dropped.
+      // The claim error and the failed reschedule are both reported.
       expect(errors).toHaveLength(2);
       expect(errors[0]).toMatchObject({ message: 'synthetic write failure' });
       expect(String(errors[1].message)).toContain('synthetic write failure');
       expect(errors[1]).not.toBe(errors[0]);
-      expect(updates.map(entry => entry.id)).toEqual(['due-claim', 'due-waiting']);
+      expect(updates.map(entry => entry.id)).toEqual(['due-claim', 'due-waiting', 'due-claim']);
     });
 
     it('builds each waiting reschedule inside its own guard so one failure never skips the rest', async () => {
