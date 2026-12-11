@@ -61,6 +61,7 @@ import {
 import { normalizeCatalogDetectionRules } from '@/lib/catalog-detection';
 import { inferSavedCustomMarkerPath } from '@/lib/registry-marker';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
+import { withoutTenantCompanyMarker } from '@/lib/package-defaults';
 import { reconcileCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
 import { evaluatePackagingContract } from '@/lib/packaging-contract';
 import type { NormalizedInstaller } from '@/types/winget';
@@ -847,7 +848,7 @@ export async function POST(request: NextRequest) {
                   installerSuccessCodes: item.installerSuccessCodes,
                   uninstallCommand: item.uninstallCommand,
                   installScope: item.installScope,
-                  psadtConfig: JSON.stringify(item.psadtConfig),
+                  psadtConfig: JSON.stringify(withoutTenantCompanyMarker(item.psadtConfig)),
                   detectionRules: JSON.stringify(item.detectionRules || []),
                   priority: QA_PRIORITY_CUSTOMER,
                   demandSource: 'customer',
@@ -1000,7 +1001,7 @@ export async function POST(request: NextRequest) {
               installerSuccessCodes: item.installerSuccessCodes,
               uninstallCommand: item.uninstallCommand,
               callbackUrl,
-              psadtConfig: item.psadtConfig ? JSON.stringify(item.psadtConfig) : undefined,
+              psadtConfig: item.psadtConfig ? JSON.stringify(withoutTenantCompanyMarker(item.psadtConfig)) : undefined,
               detectionRules: item.detectionRules ? JSON.stringify(item.detectionRules) : undefined,
               requirementRules: item.requirementRules ? JSON.stringify(item.requirementRules) : undefined,
               assignments: item.updateMode !== 'sameApp' && item.assignments
