@@ -5,35 +5,116 @@
  * cart items assembled from a search result) fill it from the same server-side
  * catalog the app pages read, before the generic "Deployed via IntuneGet"
  * fallback in buildIntuneAppDescription applies.
+ *
+ * A missing description must never block or slow a deploy: lookups run in
+ * parallel under one short batch deadline, and every failure falls back to the
+ * generic text.
  */
 
 import { getCatalogSource } from '@/lib/catalog';
 
 /**
- * Catalog description for a Winget id, or undefined when the app has none or
- * the lookup fails. Never throws: a missing description must not block a deploy.
+ * Total time a batch of catalog lookups may take before the deploy continues
+ * with the generic description for the ids that have not answered.
  */
-export async function lookupCatalogDescription(wingetId: string): Promise<string | undefined> {
+export const CATALOG_DESCRIPTION_BATCH_DEADLINE_MS = 2000;
+
+/**
+ * The only things logged about a failed lookup. No package id and no upstream
+ * error text: both can carry tenant or infrastructure detail.
+ */
+const FAILURE_CATEGORY = {
+  failed: 'catalog_description_lookup_failed',
+  timeout: 'catalog_description_lookup_timeout',
+} as const;
+
+function logFailure(category: (typeof FAILURE_CATEGORY)[keyof typeof FAILURE_CATEGORY]): void {
+  console.warn(`[catalog-description] ${category}`);
+}
+
+/** The fields of a cart item or policy that decide whether a lookup applies. */
+export interface CatalogDescriptionSubject {
+  /** Custom apps have no catalog entry. */
+  sourceType?: string;
+  /** Same-app updates keep the payload of the app they update. */
+  updateMode?: string;
+}
+
+/** True when the description is missing and the item may have a catalog entry. */
+export function needsCatalogDescription(
+  description: string | undefined,
+  subject: CatalogDescriptionSubject = {}
+): boolean {
+  if (typeof description === 'string' && description.trim()) return false;
+  return subject.sourceType !== 'custom' && subject.updateMode !== 'sameApp';
+}
+
+/**
+ * Catalog description for a Winget id, or undefined when the app has none or
+ * the lookup fails. Never throws. A genuine miss is quiet; a failed query is
+ * logged by category only (and not at all once the batch deadline has aborted
+ * it, since the timeout is already logged).
+ */
+export async function lookupCatalogDescription(
+  wingetId: string,
+  signal?: AbortSignal
+): Promise<string | undefined> {
   try {
-    const description = await getCatalogSource().getAppDescription(wingetId);
+    const description = await getCatalogSource().getAppDescription(wingetId, { strict: true, signal });
     return typeof description === 'string' && description.trim() ? description : undefined;
-  } catch (error) {
-    console.warn(
-      `[catalog-description] Lookup failed for ${wingetId}:`,
-      error instanceof Error ? error.message : 'unknown error'
-    );
+  } catch {
+    if (!signal?.aborted) logFailure(FAILURE_CATEGORY.failed);
     return undefined;
   }
 }
 
 /**
+ * Look up several Winget ids at once. Distinct ids are queried in parallel and
+ * the whole batch shares one deadline: ids that have not answered by then are
+ * left out of the result (their lookups are aborted where the source supports
+ * it) so the caller falls back to the generic text. Never throws.
+ */
+export async function resolveCatalogDescriptions(
+  wingetIds: readonly string[],
+  deadlineMs: number = CATALOG_DESCRIPTION_BATCH_DEADLINE_MS
+): Promise<Map<string, string>> {
+  const distinct = [...new Set(wingetIds)];
+  const resolved = new Map<string, string>();
+  if (!distinct.length) return resolved;
+
+  const controller = new AbortController();
+  let open = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), deadlineMs);
+  });
+  const lookups = Promise.all(distinct.map(async (wingetId) => {
+    const description = await lookupCatalogDescription(wingetId, controller.signal);
+    // A lookup that answers after the deadline must not change a returned result.
+    if (open && description !== undefined) resolved.set(wingetId, description);
+  })).then(() => 'done' as const);
+
+  const outcome = await Promise.race([lookups, deadline]);
+  clearTimeout(timer);
+  open = false;
+  if (outcome === 'timeout') {
+    controller.abort();
+    logFailure(FAILURE_CATEGORY.timeout);
+  }
+  return new Map(resolved);
+}
+
+/**
  * Keep an explicit non-empty description unchanged; otherwise fall back to the
- * catalog description (undefined if there is none).
+ * catalog description (undefined if there is none, the item is not eligible, or
+ * the lookup fails or times out).
  */
 export async function resolveDescription(
   wingetId: string,
-  description: string | undefined
+  description: string | undefined,
+  subject: CatalogDescriptionSubject = {}
 ): Promise<string | undefined> {
   if (typeof description === 'string' && description.trim()) return description;
-  return lookupCatalogDescription(wingetId);
+  if (!needsCatalogDescription(description, subject)) return undefined;
+  return (await resolveCatalogDescriptions([wingetId])).get(wingetId);
 }

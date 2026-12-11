@@ -26,6 +26,7 @@ import { reconcileManagedMarkerDetectionRules } from '@/lib/registry-marker';
 import { parseAssignmentMigration } from '@/lib/update-policies/build-deployment-config';
 import { logAllowAvailableUninstallDecision } from '@/lib/allow-available-uninstall';
 import { getCatalogSource } from '@/lib/catalog';
+import { resolveDescription } from '@/lib/catalog-description';
 import { compareVersions } from '@/lib/version-compare';
 import { getLatestInstallerInfo } from '@/lib/auto-update/trigger';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
@@ -288,7 +289,11 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
             // Copying an update must preserve the original assignments.
             removeAssignmentsFromPreviousApp: false,
           },
-          description: config.description,
+          // Same lookup and skip rules as the hosted trigger (#2163), so the local
+          // packager sends the catalog text instead of the generic fallback.
+          description: await resolveDescription(updateInfo.wingetId, config.description, {
+            sourceType: updateInfo.sourceType || config.sourceType,
+          }),
           notes: config.notes,
           autoUpdateHistoryId: history.id,
         } as unknown as Json,

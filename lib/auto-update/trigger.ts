@@ -1106,7 +1106,9 @@ export class AutoUpdateTrigger {
           removeAssignmentsFromPreviousApp: false,
         },
         // Stored here so every dispatch path and retry sends the same text.
-        description: await resolveDescription(updateInfo.wingetId, config.description),
+        description: await resolveDescription(updateInfo.wingetId, config.description, {
+          sourceType: updateInfo.sourceType || config.sourceType,
+        }),
         notes: config.notes,
         autoUpdateHistoryId: historyId,
       },

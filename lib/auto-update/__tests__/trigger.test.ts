@@ -1419,7 +1419,7 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
 
         const { jobData, dispatched } = await createJob(baseConfig);
 
-        expect(getAppDescriptionMock).toHaveBeenCalledWith('Test.App');
+        expect(getAppDescriptionMock).toHaveBeenCalledWith('Test.App', expect.anything());
         expect(jobData.package_config.description).toBe('A real catalog description.');
         expect(dispatched.description).toBe('A real catalog description.\nSource: IntuneGet.com');
       });
@@ -1434,6 +1434,15 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
         expect(dispatched.description).toBe('Our own description\nSource: IntuneGet.com');
       });
 
+      it('skips the lookup for a custom source policy, as the cart path does', async () => {
+        getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+
+        const { jobData } = await createJob({ ...baseConfig, sourceType: 'custom' });
+
+        expect(getAppDescriptionMock).not.toHaveBeenCalled();
+        expect(jobData.package_config.description).toBeUndefined();
+      });
+
       it.each([
         ['a lookup error', () => getAppDescriptionMock.mockImplementation(async () => { throw new Error('catalog unavailable'); })],
         ['an empty result', () => getAppDescriptionMock.mockResolvedValue('')],
@@ -1445,7 +1454,7 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
 
         const { jobData, dispatched } = await createJob(baseConfig);
 
-        expect(getAppDescriptionMock).toHaveBeenCalledWith('Test.App');
+        expect(getAppDescriptionMock).toHaveBeenCalledWith('Test.App', expect.anything());
         expect(jobData.package_config.description).toBeUndefined();
         expect(dispatched.description).toBe(GENERIC);
         warn.mockRestore();
