@@ -14,6 +14,7 @@ import { ensureUpdatePolicy, parseCartUpdatePolicy } from '@/lib/update-policies
 import { validateCuratedPackagingJob } from '@/lib/curated-catalog/server';
 import { assertCuratedLicenceAccepted, CuratedLicenceError } from '@/lib/curated-catalog/licence';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
+import { withoutTenantCompanyMarkerInJob } from '@/lib/package-defaults';
 
 // Verify the packager auth key (API key for SQLite, service role key for Supabase)
 function verifyPackagerAuth(request: NextRequest): boolean {
@@ -159,7 +160,7 @@ export async function POST(request: NextRequest) {
     console.info(`[Packager Jobs API] Job ${logValue(job.id)} (${logValue(job.winget_id)} ${logValue(job.version)}) claimed by packager ${logValue(packagerId)}`);
     return NextResponse.json({
       claimed: true,
-      job,
+      job: withoutTenantCompanyMarkerInJob(job),
     });
   } catch (error) {
     console.error(`[Packager Jobs API] Failed to claim job: ${logValue(error instanceof Error ? error.message : String(error))}`);

@@ -85,6 +85,17 @@ export function withoutTenantCompanyMarker<T extends object>(config: T): T {
   return rest as T;
 }
 
+/** Drops the editor-only tenant marker from the psadtConfig inside a stored job's package_config. */
+export function withoutTenantCompanyMarkerInJob<T extends { package_config?: unknown }>(job: T): T {
+  const packageConfig = job?.package_config;
+  if (!packageConfig || typeof packageConfig !== 'object' || Array.isArray(packageConfig)) return job;
+  const psadtConfig = (packageConfig as Record<string, unknown>).psadtConfig;
+  if (!psadtConfig || typeof psadtConfig !== 'object') return job;
+  const clean = withoutTenantCompanyMarker(psadtConfig);
+  if (clean === psadtConfig) return job;
+  return { ...job, package_config: { ...packageConfig, psadtConfig: clean } };
+}
+
 /** String form of withoutTenantCompanyMarker for already serialised configs. */
 export function stripTenantCompanyMarkerJson(json: string): string {
   if (!json.includes('brandingCompanyNameFromTenant')) return json;
