@@ -3,6 +3,7 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
 import { installerSecurityReason } from '@/lib/qa/installer-security-holds';
 import { isIntuneApprovalFailure } from '@/lib/intune-approval';
+import { isStoreDeployErrorCode, storeFailureAllowsRetry } from '@/lib/store-deploy-recovery';
 import { T, Var } from "gt-next";
 import Link from 'next/link';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -105,6 +106,7 @@ interface PackagingJob {
   cancelled_by?: string;
   package_config?: {
     assignments?: PackageAssignment[];
+    appSource?: string;
   };
 }
 
@@ -1288,9 +1290,15 @@ function UploadJobCard({
             />
           )}
 
+          {['failed', 'qa_failed'].includes(job.status) && job.package_config?.appSource === 'store' && !isStoreDeployErrorCode(job.error_code) && (
+            <p className="mt-3 text-xs text-text-muted">
+              <T>This Microsoft Store app may already exist in Intune. Check Intune for it before deploying it again.</T>
+            </p>
+          )}
+
           {/* Retry button for failures */}
             {['failed', 'qa_failed'].includes(job.status) &&
-              !isIntuneApprovalFailure(job) && (
+              !isIntuneApprovalFailure(job) && storeFailureAllowsRetry(job.error_code, job.package_config?.appSource) && (
             <div className="mt-3">
               <Button
                 size="sm"

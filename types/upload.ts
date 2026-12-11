@@ -142,6 +142,9 @@ interface CartItemBase {
   // How the item was added to the cart; absent = winget catalog
   sourceType?: 'winget' | 'custom' | 'curated';
   displayName: string;
+  // Optional Intune app name for this deployment (#2162). Absent = displayName.
+  // Store apps only: Win32 packaging also uses displayName as package identity.
+  intuneDisplayName?: string;
   publisher: string;
   description?: string;
   version: string;
@@ -219,6 +222,13 @@ export interface StoreCartItem extends CartItemBase {
   appSource: 'store';
   packageIdentifier: string; // Microsoft Store product ID, e.g. "9WZDNCRFJ3PZ"
   installExperience: 'user' | 'system';
+  /**
+   * Set client side after a coded Store failure. Intune may already hold the app, so the
+   * item is never sent again. Persisted with the cart so a reload keeps the block (#2237).
+   * `pending` is written just before the request is sent and cleared once the outcome is
+   * known to have created nothing, so a lost response or a reload keeps the item blocked.
+   */
+  storeBlock?: { jobId?: string; pending?: boolean };
 }
 
 // Discriminated union - use appSource to distinguish

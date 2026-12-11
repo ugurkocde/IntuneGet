@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { T } from 'gt-next';
+import { isStoreDeployErrorCode } from '@/lib/store-deploy-recovery';
 import {
   AlertCircle,
   Download,
@@ -116,6 +117,12 @@ const errorCodeMessages: Record<string, string> = {
   WORKFLOW_DISPATCH_FAILED: 'The packaging workflow could not be started. No upload was performed.',
   DUPLICATE_CHECK_FAILED: 'Intune could not confirm whether this app already exists. Retry when Microsoft Graph is available.',
   TENANT_NOT_INTUNE_PROVISIONED: 'This tenant rejected Intune API requests as not applicable. Intune is likely unlicensed here or the MDM authority is not set.',
+  STORE_APP_CREATE_FAILED: 'Intune could not confirm that the Microsoft Store app was created. Check Intune for an app that may already exist before deploying it again.',
+  STORE_APP_NOT_PUBLISHED: 'Intune created the Microsoft Store app but reported it as not yet published, so the assignments were not applied. Assign the existing app in Intune instead of deploying it again.',
+  STORE_APP_ASSIGN_FAILED: 'Intune created the Microsoft Store app but IntuneGet could not confirm that the assignments were applied. Check the existing app and its assignments in Intune before deploying it again.',
+  STORE_APP_CATEGORY_FAILED: 'Intune created the Microsoft Store app but IntuneGet could not confirm that its categories were applied. Check the existing app in Intune before deploying it again.',
+  STORE_APP_DEADLINE_EXCEEDED: 'The Microsoft Store deployment ran out of time and the assignment outcome could not be confirmed. Check the app and its assignments in Intune before deploying it again.',
+  STORE_DEPLOY_FAILED: 'The Microsoft Store deployment failed before it finished. Check Intune for an app that may already exist before deploying it again.',
   UNEXPECTED_ERROR: 'An unexpected error occurred during the pipeline',
 };
 
@@ -191,7 +198,10 @@ export function ErrorDisplay({
   } : errorCode === 'QA_SECURITY_FLAGGED_CURRENT_VERSION' ? {
     message: <T>Installer security checks stopped this deployment. Review the security status before trying again.</T>,
     showReVerify: false,
-  } : categoryHints[errorCategory || ''];
+  } : isStoreDeployErrorCode(errorCode)
+    // A Store code already explains the failure; only a confirmed Graph 401 or 403 adds the permission guidance.
+    ? (errorCategory === 'permission' ? categoryHints.permission : undefined)
+    : categoryHints[errorCategory || ''];
   const codeMessage = errorCodeMessages[errorCode || ''];
   const details = errorDetails as ErrorDetails | null;
 

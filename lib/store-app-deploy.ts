@@ -8,6 +8,10 @@ import type { StoreCartItem, PackageAssignment, IntuneAppCategorySelection } fro
 import type { EspProfileSelection } from '@/types/esp';
 import { addAppToEspProfile } from '@/lib/esp-api';
 import { fetchIconAsBase64 } from '@/lib/intune-icon';
+import { resolveIntuneDisplayName } from '@/lib/intune-display-name';
+import { storeDeployErrorCategory, storeDeployUserMessage, type StoreDeployErrorCode } from '@/lib/store-deploy-recovery';
+
+export type { StoreDeployErrorCode } from '@/lib/store-deploy-recovery';
 
 const GRAPH_BETA = 'https://graph.microsoft.com/beta';
 
@@ -49,9 +53,44 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export class StoreDeployError extends Error {
+  readonly code: StoreDeployErrorCode;
+  /** HTTP status of the Graph response that caused the failure, when one was received. */
+  readonly graphStatus?: number;
+
+  constructor(code: StoreDeployErrorCode, message: string, graphStatus?: number) {
+    super(message);
+    this.name = 'StoreDeployError';
+    this.code = code;
+    this.graphStatus = graphStatus;
+  }
+}
+
+/** The error code to store for any error thrown by deployStoreApp. */
+export function storeDeployErrorCode(error: unknown): StoreDeployErrorCode {
+  return error instanceof StoreDeployError ? error.code : 'STORE_DEPLOY_FAILED';
+}
+
+/** Columns written on a Store job whose deployment threw (#2237). */
+export function storeDeployFailureFields(error: unknown): {
+  error_code: StoreDeployErrorCode;
+  error_category: 'permission' | 'intune_api' | 'system';
+  error_message: string;
+} {
+  const code = storeDeployErrorCode(error);
+  return {
+    error_code: code,
+    error_category: storeDeployErrorCategory(code, error instanceof StoreDeployError ? error.graphStatus : undefined),
+    // Fixed text per code: the exception message may carry upstream detail and is never saved.
+    error_message: storeDeployUserMessage(code),
+  };
+}
+
 export interface StoreDeployResult {
   intuneAppId: string;
   intuneAppUrl: string;
+  /** Partial success notes shown with the deployed app, such as an ESP profile that was not updated. */
+  warnings?: string[];
 }
 
 /**
@@ -69,7 +108,7 @@ export async function deployStoreApp(
   // Step 1: Create the winGetApp
   const appBody: Record<string, unknown> = {
     '@odata.type': '#microsoft.graph.winGetApp',
-    displayName: item.displayName,
+    displayName: resolveIntuneDisplayName(item),
     description: item.description || `Deployed via IntuneGet from Microsoft Store: ${item.packageIdentifier}\nSource: IntuneGet.com`,
     publisher: item.publisher,
     packageIdentifier: item.packageIdentifier,
@@ -82,18 +121,39 @@ export async function deployStoreApp(
     appBody.largeIcon = largeIcon;
   }
 
-  const createResponse = await graphPost(
-    '/deviceAppManagement/mobileApps',
-    appBody,
-    accessToken
-  );
-
-  if (!createResponse.ok) {
-    const errorBody = await createResponse.text().catch(() => '');
-    throw new Error(`Failed to create Store app (${createResponse.status}): ${errorBody}`);
+  let createResponse: Response;
+  try {
+    createResponse = await graphPost(
+      '/deviceAppManagement/mobileApps',
+      appBody,
+      accessToken
+    );
+  } catch {
+    throw new StoreDeployError('STORE_APP_CREATE_FAILED', 'Failed to create Store app');
   }
 
-  const appData = await createResponse.json();
+  // Graph response bodies can carry tenant details, so they are never read into an exception.
+  if (!createResponse.ok) {
+    throw new StoreDeployError(
+      'STORE_APP_CREATE_FAILED',
+      `Failed to create Store app (${createResponse.status})`,
+      createResponse.status
+    );
+  }
+
+  let appData: { id?: unknown } | null;
+  try {
+    appData = await createResponse.json();
+  } catch {
+    throw new StoreDeployError('STORE_APP_CREATE_FAILED', 'Failed to read the created Store app');
+  }
+  // Without an id the app may still exist in Intune; never report success or assign blindly.
+  if (!appData || typeof appData.id !== 'string' || appData.id.trim().length === 0) {
+    throw new StoreDeployError(
+      'STORE_APP_CREATE_FAILED',
+      `Intune accepted the Store app request (${createResponse.status}) but returned no app id`
+    );
+  }
   const intuneAppId: string = appData.id;
   const intuneAppUrl = `https://intune.microsoft.com/#view/Microsoft_Intune_Apps/SettingsMenu/~/0/appId/${intuneAppId}`;
 
@@ -126,15 +186,17 @@ export async function deployStoreApp(
   }
 
   // Step 5: Apply ESP profiles (if any) -- non-fatal to avoid orphaning the already-created app
+  const warnings: string[] = [];
   if (item.espProfiles && item.espProfiles.length > 0) {
     try {
       await applyEspProfiles(intuneAppId, item.espProfiles, accessToken);
     } catch (err) {
       console.error(`[Store deploy] ESP profile application failed for ${intuneAppId}:`, err);
+      warnings.push('The app was deployed, but IntuneGet could not confirm that it was added to the selected Enrollment Status Page profiles. Check the profiles in Intune.');
     }
   }
 
-  return { intuneAppId, intuneAppUrl };
+  return warnings.length > 0 ? { intuneAppId, intuneAppUrl, warnings } : { intuneAppId, intuneAppUrl };
 }
 
 /**
@@ -205,29 +267,46 @@ async function applyStoreAssignments(
 
   // Every attempt starts only before the deadline and is aborted at it.
   let lastError = 'the publish deadline passed before the app could be assigned';
+  // Only a PublishingState 400 from Graph is evidence that the app was not published yet.
+  let lastCode: StoreDeployErrorCode = 'STORE_APP_DEADLINE_EXCEEDED';
   while (true) {
     const remaining = remainingMs(deadline);
     if (remaining <= 0) {
-      throw new Error(`Failed to assign Store app: ${lastError}`);
+      throw new StoreDeployError(lastCode, `Failed to assign Store app: ${lastError}`);
     }
     const signal = AbortSignal.timeout(remaining);
-    const response = await graphPost(
-      `/deviceAppManagement/mobileApps/${appId}/assign`,
-      { mobileAppAssignments: graphAssignments },
-      accessToken,
-      signal
-    );
+    let response: Response;
+    try {
+      response = await graphPost(
+        `/deviceAppManagement/mobileApps/${appId}/assign`,
+        { mobileAppAssignments: graphAssignments },
+        accessToken,
+        signal
+      );
+    } catch {
+      if (signal.aborted) {
+        // Graph may have applied the assignments before the abort.
+        throw new StoreDeployError(
+          'STORE_APP_DEADLINE_EXCEEDED',
+          'Failed to assign Store app: the deadline passed during the assign call and the outcome could not be confirmed'
+        );
+      }
+      throw new StoreDeployError('STORE_APP_ASSIGN_FAILED', 'Failed to assign Store app');
+    }
 
     if (response.ok) return;
 
+    // The body is read only to recognize the publishing state 400. It is never kept in a message.
     const errorBody = await response.text().catch(() => '');
-    lastError = `(${response.status}): ${errorBody}`;
+    lastError = `Graph returned ${response.status}`;
+    const notPublished = isNotPublishedError(response.status, errorBody);
+    lastCode = notPublished ? 'STORE_APP_NOT_PUBLISHED' : 'STORE_APP_ASSIGN_FAILED';
     // Graph can still report the app as unpublished after the wait; retry within the budget.
     if (
-      !isNotPublishedError(response.status, errorBody) ||
+      !notPublished ||
       remainingMs(deadline) < ASSIGN_RETRY_INTERVAL_MS + ASSIGN_CALL_RESERVE_MS
     ) {
-      throw new Error(`Failed to assign Store app (${response.status}): ${errorBody}`);
+      throw new StoreDeployError(lastCode, `Failed to assign Store app (${response.status})`, response.status);
     }
     await sleep(ASSIGN_RETRY_INTERVAL_MS);
   }
@@ -242,17 +321,25 @@ async function applyStoreCategories(
   accessToken: string
 ): Promise<void> {
   for (const category of categories) {
-    const response = await graphPost(
-      `/deviceAppManagement/mobileApps/${appId}/categories/$ref`,
-      {
-        '@odata.id': `${GRAPH_BETA}/deviceAppManagement/mobileAppCategories/${category.id}`,
-      },
-      accessToken
-    );
+    let response: Response;
+    try {
+      response = await graphPost(
+        `/deviceAppManagement/mobileApps/${appId}/categories/$ref`,
+        {
+          '@odata.id': `${GRAPH_BETA}/deviceAppManagement/mobileAppCategories/${category.id}`,
+        },
+        accessToken
+      );
+    } catch {
+      throw new StoreDeployError('STORE_APP_CATEGORY_FAILED', 'Failed to apply a category');
+    }
 
     if (!response.ok) {
-      const errorBody = await response.text().catch(() => '');
-      throw new Error(`Failed to apply category ${category.id} (${response.status}): ${errorBody}`);
+      throw new StoreDeployError(
+        'STORE_APP_CATEGORY_FAILED',
+        `Failed to apply a category (${response.status})`,
+        response.status
+      );
     }
   }
 }

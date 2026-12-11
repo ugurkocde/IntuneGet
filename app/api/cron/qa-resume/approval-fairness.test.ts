@@ -235,7 +235,9 @@ describe('approval holds and fair QA release', () => {
   it('leaves budget-deferred rows first for a fresh budget next cycle', async () => {
     const rows = Array.from({ length: 27 }, (_, i) => job(i, { tenant_id: `tenant-${i}` }));
     database(rows); mocks.guard.mockImplementation(async (_input, deps) => {
-      deps.probeBudget.remaining--; return blocked();
+      // Like the real guard: a probe against an empty budget is refused and flagged, not held.
+      if (deps.probeBudget.remaining <= 0) deps.probeBudget.exhausted = true; else deps.probeBudget.remaining--;
+      return blocked();
     });
     expect(await cycle()).toMatchObject({ held: 20, deferred: 5, budgetExhausted: true });
     expect(rows[20].qa_resume_due_at).toBe(new Date(epoch - 60_000 + 20).toISOString());

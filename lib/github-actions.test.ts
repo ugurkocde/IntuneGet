@@ -12,7 +12,7 @@ import {
 } from './github-actions';
 import { buildQaPackageIdentityFromWorkflowInput } from './qa/package-profile';
 import { QaCompatibilityGateError } from './qa/gate';
-import { generateUninstallCommand } from './detection-rules';
+import { generateInstallCommand, generateUninstallCommand } from './detection-rules';
 import { WorkflowDispatchRateLimitError, WorkflowDispatchUnconfirmedError, WorkflowDispatchRetryStopped } from './workflow-dispatch-rate-limit';
 import { sanitizeAssignmentsForDispatch } from './assignment-intents';
 
@@ -461,6 +461,195 @@ describe('triggerPackagingWorkflow hash validation payload', () => {
       sha256: trustedInstallers[0].sha256,
       silentSwitches: '/quiet',
     }));
+  });
+
+  describe('Google Earth Pro reviewed property tail', () => {
+    const earthProInstaller = {
+      architecture: 'x64',
+      url: 'https://dl.google.com/dl/earth/client/advanced/current/googleearthprowin-7.3.7-x64.exe',
+      sha256: 'C'.repeat(64),
+      type: 'exe',
+      scope: 'machine',
+    } as const;
+    const earthProInputs = (overrides: Partial<WorkflowInputs> = {}) => workflowInputs({
+      wingetId: 'Google.EarthPro',
+      displayName: 'Google Earth Pro',
+      publisher: 'Google',
+      version: '7.3.7',
+      sourceType: 'winget',
+      installerType: 'exe',
+      installerSha256: earthProInstaller.sha256,
+      installerUrl: earthProInstaller.url,
+      silentSwitches: '',
+      uninstallCommand: 'REGISTRY_UNINSTALL:Google Earth Pro',
+      ...overrides,
+    });
+    // Mirrors reconcileCatalogInstaller: a customer command wins, otherwise the
+    // item carries the generated FULL install command (file name plus arguments).
+    const reconcileLikeCatalog = () => reconcileCatalogInstallerMock.mockImplementationOnce(async (item) => ({
+      item: {
+        ...item,
+        installerUrl: earthProInstaller.url,
+        installerSha256: earthProInstaller.sha256,
+        installCommand: item.psadtConfig?.installCommand?.trim()
+          || generateInstallCommand(earthProInstaller as never, 'machine'),
+      },
+      trustedInstallers: [earthProInstaller],
+    }));
+    const dispatched = async (inputs: WorkflowInputs) => {
+      const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+      vi.stubGlobal('fetch', fetchMock);
+      await triggerPackagingWorkflow(inputs, config, { skipRunCapture: true });
+      const payload = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+      return {
+        installer: payload.client_payload.installer,
+        psadtConfig: JSON.parse(payload.client_payload.config.psadtConfig),
+      };
+    };
+    // The hosted PowerShell packager appends each reviewed argument once.
+    const effectiveArguments = (silentSwitches: string, reviewed: string[]) => {
+      let effective = silentSwitches.trim();
+      for (const argument of reviewed) {
+        const present = new RegExp(`(^|\\s)${argument.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`, 'i');
+        if (!present.test(effective)) effective = `${effective} ${argument}`.trim();
+      }
+      return effective;
+    };
+
+    it('dispatches the catalog default as an argument tail without the installer file name', async () => {
+      reconcileLikeCatalog();
+      const { installer, psadtConfig } = await dispatched(earthProInputs());
+
+      expect(installer.silentSwitches).not.toMatch(/\.exe/i);
+      expect(installer.silentSwitches).not.toContain('"');
+      expect(psadtConfig.reviewedInstallArguments).toEqual(['OMAHA=1']);
+      expect(effectiveArguments(installer.silentSwitches, psadtConfig.reviewedInstallArguments))
+        .toBe('OMAHA=1');
+    });
+
+    it('keeps an explicit OMAHA=1 override to exactly one occurrence', async () => {
+      reconcileLikeCatalog();
+      const { installer, psadtConfig } = await dispatched(earthProInputs({ silentSwitches: 'OMAHA=1' }));
+
+      expect(installer.silentSwitches).toBe('OMAHA=1');
+      expect(effectiveArguments(installer.silentSwitches, psadtConfig.reviewedInstallArguments))
+        .toBe('OMAHA=1');
+    });
+
+    it('keeps a customer-supplied tail as it is for the reviewed app', async () => {
+      reconcileLikeCatalog();
+      const { installer } = await dispatched(earthProInputs({ silentSwitches: '/vendorflag' }));
+
+      expect(installer.silentSwitches).toBe('/vendorflag');
+    });
+
+    describe('custom dispatches never carry reviewed install fields', () => {
+      const callerFields = {
+        reviewedInstallArguments: ['/vendorflag', 'OMAHA=1'],
+        reviewedInstallArgumentsOverride: '/vendoroverride',
+      };
+
+      it.each([
+        ['sourceType custom', { sourceType: 'custom' as const }],
+        ['Custom. ID without a custom source', { sourceType: undefined, wingetId: 'Custom.Example.App' }],
+      ])('keeps a valid /S tail exactly /S and drops the caller fields (%s)', async (_name, overrides) => {
+        // Only the catalog-style branch reconciles; a queued Once would leak.
+        if (overrides.sourceType !== 'custom') {
+          reconcileCatalogInstallerMock.mockImplementationOnce(async (item) => ({
+            item: { ...item },
+            trustedInstallers: [earthProInstaller],
+          }));
+        }
+        const { installer, psadtConfig } = await dispatched(workflowInputs({
+          ...overrides,
+          silentSwitches: '/S',
+          psadtConfig: JSON.stringify({ brandingCompanyName: 'Custom', ...callerFields }),
+        }));
+
+        expect(installer.silentSwitches).toBe('/S');
+        // The catalog-style normalizer may emit an empty list; it never carries
+        // a caller value.
+        expect(psadtConfig.reviewedInstallArguments ?? []).toEqual([]);
+        expect(psadtConfig.reviewedInstallArgumentsOverride).toBeUndefined();
+        expect(psadtConfig.brandingCompanyName).toBe('Custom');
+        expect(effectiveArguments(installer.silentSwitches, psadtConfig.reviewedInstallArguments ?? []))
+          .toBe('/S');
+      });
+
+      it('keeps the config byte for byte when a custom job carries no reviewed fields', async () => {
+        const psadtConfig = JSON.stringify({ brandingCompanyName: 'Custom' });
+        const { psadtConfig: dispatchedConfig } = await dispatched(workflowInputs({ psadtConfig }));
+
+        expect(dispatchedConfig).toEqual({ brandingCompanyName: 'Custom' });
+      });
+    });
+
+    describe('other reviewed adapters keep the reconciled command byte for byte on an empty tail', () => {
+      const buildToolsCommand = '"vs_BuildTools.exe" --quiet --wait --campaign "winget"';
+      it.each([
+        'Microsoft.VisualStudio.BuildTools',
+        'Microsoft.VisualStudio.2017.BuildTools',
+        'Microsoft.VisualStudio.2019.BuildTools',
+        'Microsoft.VisualStudio.2022.BuildTools',
+      ])('dispatches the original full command for %s', async (wingetId) => {
+        reconcileCatalogInstallerMock.mockImplementationOnce(async (item) => ({
+          item: { ...item, installCommand: buildToolsCommand },
+          trustedInstallers: [earthProInstaller],
+        }));
+        const { installer } = await dispatched(earthProInputs({
+          wingetId,
+          displayName: 'Visual Studio Build Tools',
+          publisher: 'Microsoft',
+        }));
+
+        expect(installer.silentSwitches).toBe(buildToolsCommand);
+      });
+    });
+
+    describe('apps without a reviewed install adapter keep the reconciled command byte for byte', () => {
+      const manifestCommand = '"setup.exe" MODE=Quiet /norestart';
+      const reconcileProperty = (nested?: { type: string; path: string }) =>
+        reconcileCatalogInstallerMock.mockImplementationOnce(async (item) => ({
+          item: {
+            ...item,
+            installCommand: item.psadtConfig?.installCommand?.trim() || manifestCommand,
+            nestedInstallerType: nested?.type,
+            nestedInstallerPath: nested?.path,
+          },
+          trustedInstallers: [earthProInstaller],
+        }));
+      const plainInputs = (overrides: Partial<WorkflowInputs> = {}) => earthProInputs({
+        wingetId: 'Contoso.PropertyLedExe',
+        displayName: 'Contoso Property Led',
+        publisher: 'Contoso',
+        ...overrides,
+      });
+
+      it('dispatches a plain EXE property-led manifest tail unchanged when the caller tail is empty', async () => {
+        reconcileProperty();
+        const { installer } = await dispatched(plainInputs());
+
+        expect(installer.silentSwitches).toBe(manifestCommand);
+      });
+
+      it('dispatches a zip with a nested EXE and a property-led manifest tail unchanged', async () => {
+        reconcileProperty({ type: 'exe', path: 'setup.exe' });
+        const { installer } = await dispatched(plainInputs({
+          installerType: 'zip',
+          nestedInstallerType: 'exe',
+          nestedInstallerPath: 'setup.exe',
+        }));
+
+        expect(installer.silentSwitches).toBe(manifestCommand);
+      });
+
+      it('keeps a customer-supplied tail as it is', async () => {
+        reconcileProperty();
+        const { installer } = await dispatched(plainInputs({ silentSwitches: '/vendorflag' }));
+
+        expect(installer.silentSwitches).toBe('/vendorflag');
+      });
+    });
   });
 
   it('dispatches reviewed Movavi success codes through the customer packager', async () => {
@@ -1042,6 +1231,19 @@ describe('triggerPackagingWorkflow hash validation payload', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(triggerPackagingWorkflow(workflowInputs({
+      silentSwitches: '',
+    }), config, { skipRunCapture: true })).rejects.toMatchObject({
+      code: 'silent-install-contract-missing',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch a custom plain EXE that borrows a reviewed catalog adapter by WinGet ID', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(triggerPackagingWorkflow(workflowInputs({
+      wingetId: 'Google.EarthPro',
       silentSwitches: '',
     }), config, { skipRunCapture: true })).rejects.toMatchObject({
       code: 'silent-install-contract-missing',
