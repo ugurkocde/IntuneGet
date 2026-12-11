@@ -21,7 +21,21 @@ function isValidRouterStateHeader(value: string): boolean {
 
   try {
     const decoded = decodeURIComponent(value);
-    return decoded.length <= MAX_DECODED_ROUTER_STATE_LENGTH && Array.isArray(JSON.parse(decoded));
+    if (decoded.length > MAX_DECODED_ROUTER_STATE_LENGTH) {
+      return false;
+    }
+
+    // Next.js flightRouterStateSchema has two required and four optional entries.
+    const state: unknown = JSON.parse(decoded);
+    if (!Array.isArray(state) || state.length < 2 || state.length > 6) {
+      return false;
+    }
+
+    const [segment, parallelRoutes] = state;
+    // Next.js's record validator accepts arrays as well as plain objects.
+    return (typeof segment === 'string' || Array.isArray(segment))
+      && typeof parallelRoutes === 'object'
+      && parallelRoutes !== null;
   } catch {
     return false;
   }

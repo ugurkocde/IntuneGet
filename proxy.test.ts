@@ -1,3 +1,4 @@
+import { prepareFlightRouterStateForRequest } from 'next/dist/client/flight-data-helpers';
 import { NextRequest, NextResponse } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -22,6 +23,8 @@ describe('proxy', () => {
     ['malformed URI encoding', '%'],
     ['non-JSON content', 'invalid'],
     ['a JSON object', encodeURIComponent('{}')],
+    ['an empty JSON array', encodeURIComponent('[]')],
+    ['a router state with numeric parallel routes', encodeURIComponent('["",1]')],
     ['an empty value', ''],
     ['oversized decoded JSON', encodeURIComponent(JSON.stringify(['a'.repeat(16 * 1024), {}]))],
     ['an oversized encoded value', '%20'.repeat(14_000) + validTree],
@@ -43,14 +46,20 @@ describe('proxy', () => {
     expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
   });
 
-  it('passes a valid encoded array through unchanged', () => {
+  it('passes a client refetch tree with nested children through unchanged', () => {
+    const refetchTree = prepareFlightRouterStateForRequest([
+      '',
+      { children: ['apps', { children: ['__PAGE__', {}] }] },
+      ['/apps', ''],
+      'refetch',
+    ]);
     const request = new NextRequest('https://example.com/apps', {
-      headers: { [ROUTER_STATE_HEADER]: validTree },
+      headers: { RSC: '1', [ROUTER_STATE_HEADER]: refetchTree },
     });
 
     expect(proxy(request).headers.get('x-middleware-next')).toBe('1');
     expect(localeMiddleware).toHaveBeenCalledWith(request);
-    expect(request.headers.get(ROUTER_STATE_HEADER)).toBe(validTree);
+    expect(request.headers.get(ROUTER_STATE_HEADER)).toBe(refetchTree);
   });
 
   it('still redirects an unauthenticated dashboard page to sign-in', () => {
