@@ -11,6 +11,7 @@ import { onJobCompleted } from '@/lib/msp/batch-orchestrator';
 import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
 import { ensureUpdatePolicy, parseCartUpdatePolicy } from '@/lib/update-policies/ensure-policy';
 import { quarantineInstaller } from '@/lib/installer-preflight';
+import { parseX64OnlyFromRecord } from '@/lib/x64-only';
 import {
   packageCallbackSchema,
   callbackRunIdentity,
@@ -273,6 +274,25 @@ export async function POST(request: NextRequest) {
         });
         if (policyResult.status !== 'saved') {
           console.warn(`[Callback] Update policy not saved for ${data.jobId}:`, policyResult);
+        }
+      }
+
+      // A same-app update can add the x64-only restriction (#2164) to an app that
+      // already has an auto-update policy. Automatic deployments are built from
+      // the policy's saved config, so record the opt-in there, and only that field.
+      if (sameApp && currentJob.tenant_id
+        && parseX64OnlyFromRecord(currentJob.package_config, currentJob.architecture)) {
+        try {
+          const policy = await db.updatePolicies.getByKey(currentJob.user_id, currentJob.tenant_id, currentJob.winget_id);
+          const policyConfig = policy?.deployment_config;
+          if (policy && policyConfig && typeof policyConfig === 'object' && !Array.isArray(policyConfig)
+            && policyConfig.x64Only !== true) {
+            await db.updatePolicies.update(policy.id, policy.user_id, {
+              deployment_config: { ...policyConfig, x64Only: true },
+            });
+          }
+        } catch (policyError) {
+          console.error(`[Callback] Failed to record x64 only on the update policy for ${data.jobId}:`, policyError);
         }
       }
     }

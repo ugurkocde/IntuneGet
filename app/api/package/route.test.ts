@@ -975,6 +975,79 @@ describe('POST /api/package (workflow dispatch)', () => {
       } finally { vi.unstubAllGlobals(); }
     });
 
+    describe('same-app update keeps the restriction Intune keeps', () => {
+      const target = '11111111-1111-4111-8111-111111111111';
+      const sameApp = (extra: Record<string, unknown> = {}) =>
+        makeWin32Item({ updateMode: 'sameApp', targetIntuneAppId: target, ...extra });
+      const withPrevious = (packageConfig: Record<string, unknown> | null, architecture = 'x64') => {
+        getLatestDeployedMock.mockResolvedValue(makeJob({
+          user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Test.App', intune_app_id: target, status: 'deployed',
+          archived_at: null, architecture, package_config: packageConfig,
+        }));
+        vi.mocked(acquireGraphToken).mockResolvedValue({ accessToken: 'fake-token' } as Awaited<ReturnType<typeof acquireGraphToken>>);
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: target, '@odata.type': '#microsoft.graph.win32LobApp' }), { status: 200 })));
+      };
+      afterEach(() => { vi.unstubAllGlobals(); });
+
+      it('carries the previous opt-in into the stored record and the dispatch when the request is silent', async () => {
+        withPrevious({ x64Only: true, architecture: 'x64' });
+        expect((await post(sameApp())).status).toBe(200);
+        expect(createMock).toHaveBeenCalledWith(expect.objectContaining({
+          package_config: expect.objectContaining({ updateMode: 'sameApp', x64Only: true }),
+        }));
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(
+          expect.objectContaining({ updateMode: 'sameApp', x64Only: true }), undefined, expect.anything());
+      });
+
+      it('refuses an explicit false that the workflow cannot apply and creates nothing', async () => {
+        withPrevious({ x64Only: true, architecture: 'x64' });
+        const response = await post(sameApp({ x64Only: false }));
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ code: 'X64_ONLY_CANNOT_BE_REVERTED', error: expect.stringContaining('Create a new app') });
+        expect(createMock).not.toHaveBeenCalled();
+        expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['no stored config', null],
+        ['a record without the opt-in', { architecture: 'x64' }],
+        ['a record with the opt-in off', { x64Only: false, architecture: 'x64' }],
+      ])('adds nothing when the previous record has %s', async (_label, previous) => {
+        withPrevious(previous);
+        expect((await post(sameApp({ x64Only: false }))).status).toBe(200);
+        expect(createMock.mock.calls[0][0].package_config).not.toHaveProperty('x64Only', true);
+        expect(triggerPackagingWorkflowMock.mock.calls[0][0].x64Only).toBeUndefined();
+      });
+
+      it('still honours a new opt-in on an app that did not have one', async () => {
+        withPrevious({ architecture: 'x64' });
+        expect((await post(sameApp({ x64Only: true }))).status).toBe(200);
+        expect(createMock.mock.calls[0][0].package_config).toMatchObject({ x64Only: true });
+        expect(triggerPackagingWorkflowMock.mock.calls[0][0].x64Only).toBe(true);
+      });
+    });
+
+    it('stores x64 for a custom app opt-in without an architecture so the self-hosted packager applies it', async () => {
+      isSupabaseServerConfiguredMock.mockReturnValue(false);
+      getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: true });
+      const { architecture: _omitted, ...custom } = makeWin32Item({ wingetId: 'Custom.Example.App', sourceType: 'custom', x64Only: true });
+      expect(_omitted).toBe('x64');
+      expect((await post(custom)).status).toBe(200);
+      expect(createMock).toHaveBeenCalledWith(expect.objectContaining({
+        architecture: 'x64', status: 'queued',
+        package_config: expect.objectContaining({ architecture: 'x64', x64Only: true }),
+      }));
+    });
+
+    it('does not invent an architecture for a custom app that did not opt in', async () => {
+      isSupabaseServerConfiguredMock.mockReturnValue(false);
+      getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: true });
+      const { architecture: _omitted, ...custom } = makeWin32Item({ wingetId: 'Custom.Example.App', sourceType: 'custom' });
+      expect(_omitted).toBe('x64');
+      expect((await post(custom)).status).toBe(200);
+      expect(createMock.mock.calls[0][0].architecture).toBeUndefined();
+    });
+
     it('keeps x64Only in the queued job for the self-hosted packager', async () => {
       isSupabaseServerConfiguredMock.mockReturnValue(false);
       getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: true });

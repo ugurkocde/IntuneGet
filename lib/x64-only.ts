@@ -9,6 +9,8 @@
 
 export const X64_ONLY_BOOLEAN_MESSAGE = 'x64Only must be a boolean';
 export const X64_ONLY_ARCHITECTURE_MESSAGE = 'x64Only is only supported for x64 Win32 apps';
+export const X64_ONLY_SAME_APP_REVERT_MESSAGE =
+  'This app is already limited to x64 devices. Intune cannot lift that in place, so a content update keeps it. Create a new app to remove the restriction.';
 
 /** Same comparison the workflow makes: the architecture lower-cased, then exactly "x64". */
 export function isX64Architecture(architecture: unknown): boolean {

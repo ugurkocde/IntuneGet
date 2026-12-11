@@ -23,7 +23,7 @@ import { getAppConfig } from '@/lib/config';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { getFeatureFlags } from '@/lib/features';
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
-import { validateX64Only } from '@/lib/x64-only';
+import { parseX64OnlyFromRecord, validateX64Only, X64_ONLY_SAME_APP_REVERT_MESSAGE } from '@/lib/x64-only';
 import { isValidInstallerUrl, isValidSha256 } from '@/lib/custom-app';
 import { verifyTenantConsent } from '@/lib/msp/consent-verification';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
@@ -263,6 +263,12 @@ export async function POST(request: NextRequest) {
       if (x64OnlyError) {
         return NextResponse.json({ error: x64OnlyError }, { status: 400 });
       }
+      // A custom app without an architecture is packaged as x64, and validation
+      // above accepted the opt-in on that basis. Store the same value so the
+      // self-hosted packager, which needs an explicit x64, applies it.
+      if (binding.sourceType === 'custom' && binding.x64Only === true && !binding.architecture) {
+        binding.architecture = 'x64';
+      }
       const psadtConfig = (item as unknown as { psadtConfig?: unknown }).psadtConfig;
       if (psadtConfig !== undefined && (psadtConfig === null || typeof psadtConfig !== 'object' || Array.isArray(psadtConfig))) {
         return NextResponse.json({ error: 'Invalid PSADT settings' }, { status: 400 });
@@ -362,6 +368,17 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ error: 'Update target is not the expected Win32 app', code: 'SAME_APP_TARGET_MISSING' }, { status: 409 });
         }
         item.targetIntuneAppId = deployed.intune_app_id!.toLowerCase();
+        // The workflow only ever adds the x64-only restriction to an existing
+        // app (#2164); it cannot lift it. Keep the stored record equal to the
+        // restriction Intune keeps: carry the previous opt-in forward when the
+        // request is silent, and refuse an explicit opt-out it cannot apply.
+        if (parseX64OnlyFromRecord(deployed.package_config, item.architecture)) {
+          if (item.x64Only === false) {
+            return NextResponse.json({ error: X64_ONLY_SAME_APP_REVERT_MESSAGE,
+              code: 'X64_ONLY_CANNOT_BE_REVERTED' }, { status: 400 });
+          }
+          item.x64Only = true;
+        }
       } catch {
         return NextResponse.json({ error: 'Could not verify the update target',
           code: 'SAME_APP_TARGET_UNAVAILABLE', retryable: true }, { status: 503 });

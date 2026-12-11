@@ -57,6 +57,14 @@ describe('self-hosted packager x64Only (#2164)', () => {
     }
   });
 
+  it.each([null, '', undefined])('treats a stored architecture of %j as x64, like the base mapping', async (architecture) => {
+    const body = await createBody(packagingJob({
+      architecture: architecture as unknown as string, package_config: { sourceType: 'custom', x64Only: true },
+    }));
+    expect(body.applicableArchitectures).toBe('none');
+    expect(body.allowedArchitectures).toBe('x64');
+  });
+
   it('ignores it for a non x64 job', async () => {
     const body = await createBody(packagingJob({ architecture: 'arm64', package_config: { x64Only: true } }));
     expect(body.applicableArchitectures).toBe('arm64');

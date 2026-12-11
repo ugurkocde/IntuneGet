@@ -544,7 +544,9 @@ export class IntuneUploader {
       appBody.largeIcon = largeIcon;
     }
 
-    if (extractX64Only(job.package_config, job.architecture)) {
+    // A custom job can be stored without an architecture; mapArchitecture above
+    // already treats that as x64, so the opt-in must too.
+    if (extractX64Only(job.package_config, job.architecture || 'x64')) {
       appBody.applicableArchitectures = 'none';
       appBody.allowedArchitectures = 'x64';
     }
