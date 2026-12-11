@@ -51,10 +51,11 @@ describe('package cleanup POST stale Store jobs (#2245)', () => {
           const chain = {
             in: (column: string, values: unknown[]) => { filters.push(row => values.includes(row[column])); return chain; },
             lt: (column: string, value: string) => { filters.push(row => String(row[column]) < value); return chain; },
+            select: () => chain,
             then: (resolve: (value: unknown) => unknown) => {
               const ids = currentRows.filter(row => filters.every(filter => filter(row))).map(row => row.id);
               if (ids.length) updates.push({ patch, ids });
-              return resolve({ error: null });
+              return resolve({ data: ids.map(id => ({ id })), error: null });
             },
           };
           return chain;
@@ -83,8 +84,20 @@ describe('package cleanup POST stale Store jobs (#2245)', () => {
     const read = staleRow({ id: 'store-job', app_source: 'store', error_code: null });
     const finalized = { ...read, status: 'deployed', updated_at: new Date().toISOString() };
     const updates = staleStorage([read], [finalized]);
-    expect((await run()).status).toBe(200);
+    const response = await run();
+    expect(response.status).toBe(200);
     expect(updates).toEqual([]);
+    // The response reports only the rows the guarded writes actually changed.
+    expect(await response.json()).toMatchObject({ cleaned: 0, jobs: [] });
+  });
+
+  it('reports only the written jobs when some stale rows finished after the read', async () => {
+    const late = staleRow({ id: 'late-job', app_source: 'store', error_code: null });
+    const stuck = staleRow({ id: 'stuck-job', app_source: 'win32', error_code: null });
+    staleStorage([late, stuck], [{ ...late, status: 'deployed', updated_at: new Date().toISOString() }, stuck]);
+    const body = await (await run()).json();
+    expect(body.cleaned).toBe(1);
+    expect(body.jobs).toEqual([{ id: 'stuck-job', previousStatus: 'uploading', wingetId: 'x' }]);
   });
 
   it('leaves Win32 jobs and already coded Store jobs without a new code', async () => {

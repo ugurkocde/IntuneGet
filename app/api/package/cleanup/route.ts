@@ -79,7 +79,7 @@ export async function POST(request: NextRequest) {
       // Write-time predicates: a job that moved on or reported progress after the stale read keeps
       // its result, so a late finalization is never replaced by the outcome-unknown code.
       groups.map((group) => supabase.from('packaging_jobs').update(group.patch).in('id', group.ids)
-        .in('status', INTERMEDIATE_STATES).lt('updated_at', cutoffTime))
+        .in('status', INTERMEDIATE_STATES).lt('updated_at', cutoffTime).select('id'))
     );
     const updateError = updates.find((update) => update.error)?.error;
 
@@ -90,11 +90,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Report only the rows the guarded writes changed; a job that finished after the read is skipped.
+    const writtenIds = new Set(updates.flatMap((update) => (update.data ?? []).map((row) => row.id)));
+    const cleanedJobs = staleJobs.filter((job) => writtenIds.has(job.id));
+
     return NextResponse.json({
       success: true,
-      message: `Marked ${staleJobs.length} stale job(s) as failed`,
-      cleaned: staleJobs.length,
-      jobs: staleJobs.map((job) => ({
+      message: `Marked ${cleanedJobs.length} stale job(s) as failed`,
+      cleaned: cleanedJobs.length,
+      jobs: cleanedJobs.map((job) => ({
         id: job.id,
         previousStatus: job.status,
         wingetId: job.winget_id,
