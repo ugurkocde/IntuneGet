@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createNextMiddleware } from 'gt-next/middleware';
 
 const PROTECTED_ROUTES = ['/dashboard'];
+const ROUTER_STATE_HEADER = 'Next-Router-State-Tree';
+const MAX_ENCODED_ROUTER_STATE_LENGTH = 40_000; // Matches the Next.js parser limit.
+const MAX_DECODED_ROUTER_STATE_LENGTH = 16 * 1024;
 
 // gt-next locale proxy in cookie-only mode (no path-based locale routing).
 // It resolves the UI locale once per request and writes it to the gt locale
@@ -11,7 +14,25 @@ const PROTECTED_ROUTES = ['/dashboard'];
 // flip in client-rendered sections like Uploads (issue #136).
 const gtMiddleware = createNextMiddleware({ localeRouting: false });
 
+function isValidRouterStateHeader(value: string): boolean {
+  if (value.length > MAX_ENCODED_ROUTER_STATE_LENGTH) {
+    return false;
+  }
+
+  try {
+    const decoded = decodeURIComponent(value);
+    return decoded.length <= MAX_DECODED_ROUTER_STATE_LENGTH && Array.isArray(JSON.parse(decoded));
+  } catch {
+    return false;
+  }
+}
+
 export function proxy(request: NextRequest) {
+  const routerState = request.headers.get(ROUTER_STATE_HEADER);
+  if (routerState !== null && !isValidRouterStateHeader(routerState)) {
+    return new NextResponse('Invalid router state header', { status: 400 });
+  }
+
   const { pathname } = request.nextUrl;
 
   // Protect dashboard routes: redirect to sign-in if no auth hint cookie
