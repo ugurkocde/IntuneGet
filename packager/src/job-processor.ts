@@ -1088,11 +1088,11 @@ catch
   /**
    * Silent switches for the generated install command. A plain EXE has no
    * vendor contract of its own, so the generic /S default is only a guess. When
-   * a reviewed application adapter declares install arguments and the stored
-   * command carries no explicit switch tail, those arguments replace the guess
-   * (each appended once), exactly as the hosted packager builds its command.
-   * Every other installer type, and any command with an explicit tail, keeps
-   * the generic extraction.
+   * a reviewed application adapter declares install arguments, the stored tail
+   * (the generic /S default counts as empty) comes first and each reviewed
+   * argument not already present as a whole token is appended after it, exactly
+   * as the hosted packager builds its command. Every other installer type, and
+   * every EXE without reviewed arguments, keeps the generic extraction.
    */
   private resolveInstallSwitches(job: PackagingJob, nestedInstallerType?: string): string {
     const extracted = this.extractSilentSwitches(
@@ -1108,15 +1108,12 @@ catch
 
     const reviewed = this.getReviewedInstallArguments(job);
     if (reviewed.length === 0) return extracted;
-    const explicit = this.extractSilentSwitches(
+    let effective = this.extractSilentSwitches(
       job.install_command,
       job.installer_type,
       nestedInstallerType,
-      { omitGenericExeDefault: true }
-    );
-    if (explicit) return extracted;
-
-    let effective = '';
+      { omitGenericExeDefault: true, allowExeActionVerbTail: true }
+    ).trim();
     for (const argument of reviewed) {
       const present = new RegExp(`(^|\\s)${argument.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`, 'i');
       if (!present.test(effective)) effective = `${effective} ${argument}`.trim();
@@ -2592,7 +2589,7 @@ ${capturedIdentityValues}
     installCommand: string,
     installerType: string,
     nestedInstallerType?: string,
-    options: { omitGenericExeDefault?: boolean } = {}
+    options: { omitGenericExeDefault?: boolean; allowExeActionVerbTail?: boolean } = {}
   ): string {
     const defaultSwitches: Record<string, string> = {
       msi: '/qn /norestart',
@@ -2613,6 +2610,7 @@ ${capturedIdentityValues}
     const hasOuterMsiLauncher = /^(?:"(?:[^"]*[\\/])?msiexec(?:\.exe)?"|(?:[^\s"]*[\\/])?msiexec(?:\.exe)?)\s+/i.test(installCommand);
 
     if (/\bExpand-Archive\b/i.test(installCommand)) {
+      if (options.omitGenericExeDefault && effectiveType === 'exe') return '';
       return defaultSwitches[effectiveType] ?? '';
     }
 
@@ -2631,6 +2629,23 @@ ${capturedIdentityValues}
     cleaned = cleaned.trim();
     if (/^(?:\/\S+|-{1,2}\S+)/.test(cleaned) && cleaned !== '-DeploymentType') {
       return cleaned;
+    }
+
+    // The shared hosted parser keeps one bounded action verb before literal
+    // switches (for example `install --quiet`) for a plain EXE. This parser
+    // does not, so the verb fell through to the generic default. Accept that
+    // exact form only when a reviewed adapter needs the stored tail preserved;
+    // every other caller keeps its existing parsing.
+    if (options.allowExeActionVerbTail && effectiveType === 'exe') {
+      const literalSwitch = String.raw`(?:--?|/)[A-Za-z][A-Za-z0-9-]*(?:=[A-Za-z0-9][A-Za-z0-9_.-]*)?`;
+      const verbAndSwitches = new RegExp(`^[A-Za-z][A-Za-z0-9-]{0,31}(?: +${literalSwitch})+$`);
+      if (
+        cleaned.length <= 1024 &&
+        !/(?:^| )[/-]{1,2}DeploymentType(?:=| |$)/i.test(cleaned) &&
+        verbAndSwitches.test(cleaned)
+      ) {
+        return cleaned;
+      }
     }
 
     if (options.omitGenericExeDefault && effectiveType === 'exe') return '';

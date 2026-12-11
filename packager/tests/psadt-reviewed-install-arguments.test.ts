@@ -40,13 +40,40 @@ describe('self-hosted reviewed install arguments', () => {
     expect(deployment).not.toContain("-ArgumentList '/S");
   });
 
-  it('keeps an explicit stored OMAHA=1 tail to exactly one occurrence', () => {
+  it('keeps the stored vendor argument and contains exactly one OMAHA=1 when the tail already has it', () => {
     const deployment = generator.generateDeployScript(
-      packagingJob('"googleearthprowin-7.3.7-x64.exe" OMAHA=1', { reviewedInstallArguments: ['OMAHA=1'] }),
+      packagingJob('"googleearthprowin-7.3.7-x64.exe" /vendorflag OMAHA=1', { reviewedInstallArguments: ['OMAHA=1'] }),
       'installer.exe'
     );
 
-    expect(installerCall(deployment)).toEqual(['OMAHA=1']);
+    expect(installerCall(deployment)).toEqual(['/vendorflag OMAHA=1']);
+  });
+
+  it('appends a reviewed argument after the stored tail, as the hosted packager does', () => {
+    const deployment = generator.generateDeployScript(
+      packagingJob('"setup.exe" /silent', { reviewedInstallArguments: ['OMAHA=1'] }),
+      'installer.exe'
+    );
+
+    expect(installerCall(deployment)).toEqual(['/silent OMAHA=1']);
+  });
+
+  it('keeps the action verb of a stored verb-and-switch tail before the reviewed argument', () => {
+    const deployment = generator.generateDeployScript(
+      packagingJob('"setup.exe" install --quiet', { reviewedInstallArguments: ['OMAHA=1'] }),
+      'installer.exe'
+    );
+
+    expect(installerCall(deployment)).toEqual(['install --quiet OMAHA=1']);
+  });
+
+  it('matches an already stored reviewed argument case-insensitively as a whole token', () => {
+    const deployment = generator.generateDeployScript(
+      packagingJob('"setup.exe" /vendorflag omaha=1', { reviewedInstallArguments: ['OMAHA=1'] }),
+      'installer.exe'
+    );
+
+    expect(installerCall(deployment)).toEqual(['/vendorflag omaha=1']);
   });
 
   it('keeps an explicit packaged-installer override authoritative and does not repeat the property', () => {
@@ -70,9 +97,18 @@ describe('self-hosted reviewed install arguments', () => {
     expect(installerCall(deployment)).toEqual(['/S']);
   });
 
-  it('leaves an explicit vendor switch tail untouched', () => {
+  it('parses an EXE verb-and-switch tail exactly as before when no reviewed arguments exist', () => {
     const deployment = generator.generateDeployScript(
-      packagingJob('"setup.exe" /silent', { reviewedInstallArguments: ['OMAHA=1'] }),
+      packagingJob('"setup.exe" install --quiet', {}, { winget_id: 'Contoso.UnreviewedPlainExe' }),
+      'installer.exe'
+    );
+
+    expect(installerCall(deployment)).toEqual(['/S']);
+  });
+
+  it('leaves an explicit vendor switch tail untouched when no reviewed arguments exist', () => {
+    const deployment = generator.generateDeployScript(
+      packagingJob('"setup.exe" /silent', {}, { winget_id: 'Contoso.UnreviewedPlainExe' }),
       'installer.exe'
     );
 

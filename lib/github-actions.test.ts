@@ -526,6 +526,58 @@ describe('triggerPackagingWorkflow hash validation payload', () => {
       expect(effectiveArguments(installer.silentSwitches, psadtConfig.reviewedInstallArguments))
         .toBe('OMAHA=1');
     });
+
+    it('keeps a customer-supplied tail as it is for the reviewed app', async () => {
+      reconcileLikeCatalog();
+      const { installer } = await dispatched(earthProInputs({ silentSwitches: '/vendorflag' }));
+
+      expect(installer.silentSwitches).toBe('/vendorflag');
+    });
+
+    describe('apps without a reviewed install adapter keep the reconciled command byte for byte', () => {
+      const manifestCommand = '"setup.exe" MODE=Quiet /norestart';
+      const reconcileProperty = (nested?: { type: string; path: string }) =>
+        reconcileCatalogInstallerMock.mockImplementationOnce(async (item) => ({
+          item: {
+            ...item,
+            installCommand: item.psadtConfig?.installCommand?.trim() || manifestCommand,
+            nestedInstallerType: nested?.type,
+            nestedInstallerPath: nested?.path,
+          },
+          trustedInstallers: [earthProInstaller],
+        }));
+      const plainInputs = (overrides: Partial<WorkflowInputs> = {}) => earthProInputs({
+        wingetId: 'Contoso.PropertyLedExe',
+        displayName: 'Contoso Property Led',
+        publisher: 'Contoso',
+        ...overrides,
+      });
+
+      it('dispatches a plain EXE property-led manifest tail unchanged when the caller tail is empty', async () => {
+        reconcileProperty();
+        const { installer } = await dispatched(plainInputs());
+
+        expect(installer.silentSwitches).toBe(manifestCommand);
+      });
+
+      it('dispatches a zip with a nested EXE and a property-led manifest tail unchanged', async () => {
+        reconcileProperty({ type: 'exe', path: 'setup.exe' });
+        const { installer } = await dispatched(plainInputs({
+          installerType: 'zip',
+          nestedInstallerType: 'exe',
+          nestedInstallerPath: 'setup.exe',
+        }));
+
+        expect(installer.silentSwitches).toBe(manifestCommand);
+      });
+
+      it('keeps a customer-supplied tail as it is', async () => {
+        reconcileProperty();
+        const { installer } = await dispatched(plainInputs({ silentSwitches: '/vendorflag' }));
+
+        expect(installer.silentSwitches).toBe('/vendorflag');
+      });
+    });
   });
 
   it('dispatches reviewed Movavi success codes through the customer packager', async () => {

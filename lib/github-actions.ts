@@ -17,7 +17,9 @@ import { applyInstallerUrlOverride } from './installer-url-overrides';
 import { reconcileCatalogInstaller } from './catalog-installer-reconciliation';
 import { enforceInstallerPreflight, InstallerPreflightError } from './installer-preflight';
 import { enforceQaGate } from './qa/gate';
+import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import {
+  applyApplicationPackagingAdapter,
   resolveApplicationInstallScope,
   resolveApplicationInstallerSuccessCodes,
   resolveApplicationUninstallCommand,
@@ -136,14 +138,21 @@ export interface TriggerResult {
  * was supplied, returns the generated FULL command (`"setup.exe" args`). For a
  * plain EXE the generated command carries no arguments, so the file name would
  * reach the packager as an argument and sit next to any reviewed property such
- * as OMAHA=1. Re-extract the tail for that case only; every other installer
- * type keeps the value it was dispatched with.
+ * as OMAHA=1. Re-extract the tail for that case only: a plain EXE whose
+ * reviewed adapter declares install arguments. Every other app, and every other
+ * installer type, keeps the value it was dispatched with byte for byte so its
+ * QA profile hash and dispatch identity do not change.
  */
 function reconciledSilentSwitches(
+  wingetId: string,
   requestedSwitches: string | undefined,
   item: Pick<Win32CartItem, 'installCommand' | 'installerType' | 'nestedInstallerType'>,
 ): string {
   if (requestedSwitches?.trim()) return item.installCommand;
+  const declaresReviewedArguments = (
+    applyApplicationPackagingAdapter(wingetId, DEFAULT_PSADT_CONFIG).reviewedInstallArguments || []
+  ).length > 0;
+  if (!declaresReviewedArguments) return item.installCommand;
   const installerType = String(item.installerType || '').toLowerCase();
   const nestedType = String(item.nestedInstallerType || '').toLowerCase();
   const effectiveType = installerType === 'zip' && nestedType ? nestedType : installerType;
@@ -265,7 +274,7 @@ export async function triggerPackagingWorkflow(
         installerType: reconciled.item.installerType,
         nestedInstallerType: reconciled.item.nestedInstallerType,
         nestedInstallerPath: reconciled.item.nestedInstallerPath,
-        silentSwitches: reconciledSilentSwitches(inputs.silentSwitches, reconciled.item),
+        silentSwitches: reconciledSilentSwitches(inputs.wingetId, inputs.silentSwitches, reconciled.item),
         installerSuccessCodes: reconciled.item.installerSuccessCodes,
         uninstallCommand: reconciled.item.uninstallCommand,
         installScope: reconciled.item.installScope,
