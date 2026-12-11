@@ -225,8 +225,10 @@ export interface StoreCartItem extends CartItemBase {
   /**
    * Set client side after a coded Store failure. Intune may already hold the app, so the
    * item is never sent again. Persisted with the cart so a reload keeps the block (#2237).
+   * `pending` is written just before the request is sent and cleared once the outcome is
+   * known to have created nothing, so a lost response or a reload keeps the item blocked.
    */
-  storeBlock?: { jobId?: string };
+  storeBlock?: { jobId?: string; pending?: boolean };
 }
 
 // Discriminated union - use appSource to distinguish

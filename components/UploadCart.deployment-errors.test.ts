@@ -209,6 +209,90 @@ describe('deployment result presentation', () => {
     expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/package')).toHaveLength(0);
   });
 
+  describe('pending block while a Store request is in flight', () => {
+    const savedItems = () => JSON.parse(localStorage.getItem('intuneget-cart')!).state.items as (StoreCartItem | Win32CartItem)[];
+
+    it('persists a pending block before the request is sent', async () => {
+      let seenAtRequest: unknown;
+      await deploy(() => {
+        seenAtRequest = savedItems().map(value => ({ id: value.id, block: (value as StoreCartItem).storeBlock }));
+        return Response.json({ success: false, jobs: [], errors: [{ wingetId: storeItem.wingetId, itemId: storeItem.id, error: 'Token acquisition failed' }] });
+      }, [storeItem, item]);
+      expect(seenAtRequest).toEqual([{ id: storeItem.id, block: { pending: true } }, { id: item.id }]);
+    });
+
+    it('keeps the block when the response is lost, shows the notice and uploads link, and allows removal', async () => {
+      await mount(() => { throw new TypeError('Failed to fetch'); }, [storeItem]);
+      await act(async () => buttonByText('Deploy to Intune')!.click());
+      await settle();
+      expect(useCartStore.getState().items[0]).toMatchObject({ id: storeItem.id, storeBlock: { pending: true } });
+      expect(savedItems()[0]).toMatchObject({ storeBlock: { pending: true } });
+      expect([...document.querySelectorAll('[role="status"]')].some(value => value.textContent?.includes('may already exist in Intune'))).toBe(true);
+      expect(document.querySelector('[role="alert"] a[href="/dashboard/uploads"]')).not.toBeNull();
+      expect(buttonByText('Deploy to Intune')!.disabled).toBe(true);
+      const requests = vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/package').length;
+      await act(async () => buttonByText('Deploy to Intune')!.click());
+      expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/package')).toHaveLength(requests);
+      await act(async () => (document.querySelector(`[aria-label="Remove ${storeItem.displayName} from cart"]`) as HTMLButtonElement).click());
+      expect(useCartStore.getState().items).toEqual([]);
+    });
+
+    it('keeps the block through a reload during the request', async () => {
+      await mount(() => new Response(null), [storeItem]);
+      vi.mocked(fetch).mockImplementation((async (url: string) => {
+        if (url === '/api/package') return new Promise(() => {});
+        return Response.json({ verified: true, tenantId: 'test-tenant' });
+      }) as typeof fetch);
+      await act(async () => { buttonByText('Deploy to Intune')!.click(); });
+      const saved = localStorage.getItem('intuneget-cart')!;
+      expect(JSON.parse(saved).state.items[0].storeBlock).toEqual({ pending: true });
+
+      await act(async () => root?.unmount());
+      root = undefined;
+      document.body.innerHTML = '';
+      useCartStore.setState({ items: [] });
+      localStorage.setItem('intuneget-cart', saved);
+      await act(async () => { await useCartStore.persist.rehydrate(); });
+      await mount(Response.json({ success: true, jobs: [] }), useCartStore.getState().items);
+      expect(buttonByText('Deploy to Intune')!.disabled).toBe(true);
+      expect(document.querySelector('[role="alert"] a[href="/dashboard/uploads"]')).not.toBeNull();
+    });
+
+    it('clears the pending block after a token failure (nothing was created)', async () => {
+      await deploy(Response.json({ success: false, jobs: [], errors: [{ wingetId: storeItem.wingetId, itemId: storeItem.id, error: 'Token acquisition failed' }] }), [storeItem]);
+      expect(useCartStore.getState().items).toEqual([storeItem]);
+      expect(savedItems()[0]).not.toHaveProperty('storeBlock');
+      expect(buttonByText('Retry deployment')).toBeDefined();
+    });
+
+    it('clears the pending block after a request rejected before any job was created', async () => {
+      await deploy(Response.json({ error: 'Admin consent is required before deployment.' }, { status: 403 }), [storeItem]);
+      expect(useCartStore.getState().items).toEqual([storeItem]);
+    });
+
+    it('keeps the pending block when the server response is an unreadable 5xx', async () => {
+      await deploy(new Response('Unavailable', { status: 500, headers: { 'content-type': 'text/plain' } }), [storeItem]);
+      expect(useCartStore.getState().items[0]).toMatchObject({ storeBlock: { pending: true } });
+    });
+
+    it('removes a confirmed Store item from the cart', async () => {
+      await deploy(Response.json({ success: true, jobs: [{ id: 'job-1', package_config: { id: storeItem.id } }] }), [storeItem]);
+      expect(useCartStore.getState().items).toEqual([]);
+    });
+  });
+
+  it('keeps a blocked Store error out of the banner for a retryable Win32 item with the same id', async () => {
+    const win32Same: Win32CartItem = { ...item, id: 'win32-same', wingetId: storeItem.wingetId, displayName: 'Win32 Same' };
+    await deploy(Response.json({ success: false, jobs: [], errors: [
+      { wingetId: storeItem.wingetId, itemId: storeItem.id, error: 'Failed', code: 'STORE_APP_ASSIGN_FAILED', jobId: 'job-store-1' },
+      { wingetId: storeItem.wingetId, itemId: win32Same.id, error: 'Packaging pipeline not configured' },
+    ] }), [storeItem, win32Same]);
+    const banner = [...document.querySelectorAll('[role="alert"]')].find(value => value.textContent?.includes('Some deployments did not start'))!;
+    expect(banner.textContent).toContain('Win32 Same: Packaging pipeline not configured');
+    expect(banner.textContent).not.toContain('Could not be started');
+    expect(banner.textContent).not.toContain('Store App');
+  });
+
   it('shows the server consent message for a rejected request', async () => {
     await deploy(Response.json({ error: 'Admin consent is required before deployment.' }, { status: 403 }));
     expect(document.body.textContent).toContain('Admin consent is required before deployment.');
