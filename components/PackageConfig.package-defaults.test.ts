@@ -258,6 +258,34 @@ describe('use tenant name button', () => {
     expect(settingsState.save).not.toHaveBeenCalled();
   });
 
+  it('never splits a character when truncating, so the explicit save accepts the copy', async () => {
+    mspState.selectedTenant = { display_name: 'A'.repeat(127) + '\u{1F600}', tenant_name: null };
+    await render();
+    await openBranding();
+    await act(async () => tenantButton()!.click());
+    expect(companyInput().value).toBe('A'.repeat(127));
+    await act(async () => button('Save as my defaults').click());
+    expect(settingsState.save).toHaveBeenCalledWith(expect.objectContaining({ brandingCompanyName: 'A'.repeat(127) }));
+  });
+
+  it('hides the button when the tenant name would not be a valid company default', async () => {
+    mspState.selectedTenant = { display_name: 'Contoso \u202eLtd', tenant_name: null };
+    await render();
+    await openBranding();
+    expect(tenantButton()).toBeUndefined();
+  });
+
+  it('truncates a long tenant name to a value the explicit save accepts', async () => {
+    mspState.selectedTenant = { display_name: 'B'.repeat(140), tenant_name: null };
+    await render();
+    await openBranding();
+    await act(async () => tenantButton()!.click());
+    expect(companyInput().value).toBe('B'.repeat(128));
+    expect(settingsState.save).not.toHaveBeenCalled();
+    await act(async () => button('Save as my defaults').click());
+    expect(settingsState.save).toHaveBeenCalledWith(expect.objectContaining({ brandingCompanyName: 'B'.repeat(128) }));
+  });
+
   it('falls back to the tenant name and keeps the field editable', async () => {
     mspState.selectedTenant = { display_name: null, tenant_name: 'Fabrikam' };
     await render();

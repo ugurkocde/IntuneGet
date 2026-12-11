@@ -53,6 +53,22 @@ export function isValidDefaultCompanyName(value: unknown): value is string {
     && !/[\ud800-\udfff]/u.test(value);
 }
 
+/**
+ * Company name offered by the explicit "Use tenant name" action. Truncates on a
+ * code point boundary within the 128 unit limit and returns '' when the result
+ * would not pass the saved defaults validator, so the button is not offered.
+ */
+export function companyNameFromTenant(name: string | null | undefined): string {
+  if (typeof name !== 'string') return '';
+  let result = '';
+  for (const ch of name.trim()) {
+    if (result.length + ch.length > 128) break;
+    result += ch;
+  }
+  result = result.trim();
+  return result && isValidDefaultCompanyName(result) ? result : '';
+}
+
 /** Returns a clean defaults object, or null when nothing valid remains. */
 export function sanitizePackageDefaults(value: unknown): PackageDefaults | null {
   if (!isPlainObject(value)) return null;

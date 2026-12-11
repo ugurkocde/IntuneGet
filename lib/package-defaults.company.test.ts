@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { applyPackageDefaults, pickPackageDefaults, sanitizePackageDefaults } from './package-defaults';
+import { applyPackageDefaults, companyNameFromTenant, isValidDefaultCompanyName, pickPackageDefaults, sanitizePackageDefaults } from './package-defaults';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 
 it('round trips personal company text without retaining asset references', () => {
@@ -33,4 +33,15 @@ it('accepts bounded Unicode company text', () => {
   for (const brandingCompanyName of ['a'.repeat(128), 'München 株式会社', 'Example 🏢']) {
     expect(sanitizePackageDefaults({ brandingCompanyName })).toEqual({ brandingCompanyName });
   }
+});
+
+it('offers a tenant name only when it is a valid company default, truncated on a code point boundary', () => {
+  expect(companyNameFromTenant('A'.repeat(200))).toBe('A'.repeat(128));
+  const split = companyNameFromTenant('A'.repeat(127) + '\u{1F600}');
+  expect(/[\ud800-\udfff]/.test(split)).toBe(false);
+  expect(split === '' || isValidDefaultCompanyName(split)).toBe(true);
+  expect(companyNameFromTenant('  Contoso Ltd  ')).toBe('Contoso Ltd');
+  expect(companyNameFromTenant('Bad\u202eName')).toBe('');
+  expect(companyNameFromTenant(null)).toBe('');
+  expect(companyNameFromTenant('   ')).toBe('');
 });
