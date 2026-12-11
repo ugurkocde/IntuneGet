@@ -1699,6 +1699,65 @@ describe('POST /api/package (workflow dispatch)', () => {
     });
   });
 
+  describe('caller-supplied reviewed install fields', () => {
+    const callerFields = {
+      reviewedInstallArguments: ['/callerflag', 'CALLER=1'],
+      reviewedInstallArgumentsOverride: '/calleroverride',
+    };
+    const post = (item: Record<string, unknown>) => POST(new NextRequest('http://localhost:3000/api/package', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [item] }),
+    }));
+    it('drops them for a catalog app without an adapter before it is stored or dispatched', async () => {
+      const response = await post(makeWin32Item({
+        wingetId: 'Contoso.UnreviewedPlainExe',
+        installCommand: '"setup.exe" /S',
+        psadtConfig: { ...DEFAULT_PSADT_CONFIG, ...callerFields },
+      }));
+
+      expect(response.status).toBe(200);
+      const stored = createMock.mock.calls[0][0].package_config.psadtConfig;
+      expect(stored).not.toHaveProperty('reviewedInstallArguments');
+      expect(stored).not.toHaveProperty('reviewedInstallArgumentsOverride');
+      const dispatched = JSON.parse(triggerPackagingWorkflowMock.mock.calls[0][0].psadtConfig);
+      expect(dispatched).not.toHaveProperty('reviewedInstallArguments');
+      expect(dispatched).not.toHaveProperty('reviewedInstallArgumentsOverride');
+    });
+
+    it('keeps Google Earth Pro at exactly the adapter property on the hosted path', async () => {
+      const response = await post(makeWin32Item({
+        wingetId: 'Google.EarthPro',
+        displayName: 'Google Earth Pro',
+        installCommand: '"googleearthprowin-7.3.7-x64.exe"',
+        psadtConfig: { ...DEFAULT_PSADT_CONFIG, ...callerFields },
+      }));
+
+      expect(response.status).toBe(200);
+      const dispatched = JSON.parse(triggerPackagingWorkflowMock.mock.calls[0][0].psadtConfig);
+      expect(dispatched.reviewedInstallArguments).toEqual(['OMAHA=1']);
+      expect(dispatched).not.toHaveProperty('reviewedInstallArgumentsOverride');
+    });
+
+    it('drops them for a custom job before it is stored or dispatched', async () => {
+      const response = await post(makeWin32Item({
+        wingetId: 'Custom.Example.App',
+        sourceType: 'custom',
+        installCommand: '"setup.exe" /S',
+        psadtConfig: { ...DEFAULT_PSADT_CONFIG, ...callerFields },
+      }));
+
+      expect(response.status).toBe(200);
+      const stored = createMock.mock.calls[0][0].package_config.psadtConfig;
+      expect(stored).not.toHaveProperty('reviewedInstallArguments');
+      expect(stored).not.toHaveProperty('reviewedInstallArgumentsOverride');
+      const dispatched = JSON.parse(triggerPackagingWorkflowMock.mock.calls[0][0].psadtConfig);
+      expect(dispatched).not.toHaveProperty('reviewedInstallArguments');
+      expect(dispatched).not.toHaveProperty('reviewedInstallArgumentsOverride');
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0].silentSwitches).toBe('/S');
+    });
+  });
+
   it('uses TeamSpeak 6 Beta all-users MSI scope for QA and customer packaging', async () => {
     const request = new NextRequest('http://localhost:3000/api/package', {
       method: 'POST',
@@ -2405,6 +2464,32 @@ describe('POST /api/package (workflow dispatch)', () => {
           sourceType: 'custom',
           installerSha256: '',
           installCommand: 'setup.exe',
+        })],
+      }),
+    });
+
+    const response = await POST(request);
+    const body = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(body).toMatchObject({ code: 'SILENT_INSTALL_UNAVAILABLE' });
+    expect(createMock).not.toHaveBeenCalled();
+    expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+  });
+
+  it('does not give a custom plain EXE the reviewed catalog adapter exception by WinGet ID', async () => {
+    const request = new NextRequest('http://localhost:3000/api/package', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-token',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        items: [makeWin32Item({
+          sourceType: 'custom',
+          wingetId: 'Google.EarthPro',
+          installerSha256: '',
+          installCommand: '"setup.exe"',
         })],
       }),
     });

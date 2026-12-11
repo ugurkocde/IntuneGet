@@ -17,12 +17,16 @@ import { applyInstallerUrlOverride } from './installer-url-overrides';
 import { reconcileCatalogInstaller } from './catalog-installer-reconciliation';
 import { enforceInstallerPreflight, InstallerPreflightError } from './installer-preflight';
 import { enforceQaGate } from './qa/gate';
+import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import {
+  applyApplicationPackagingAdapter,
+  stripCallerReviewedInstallFields,
   resolveApplicationInstallScope,
   resolveApplicationInstallerSuccessCodes,
   resolveApplicationUninstallCommand,
 } from './packaging-adapters';
 import { assertPackagingContract } from './packaging-contract';
+import { extractSilentSwitches } from '@/lib/msp/silent-switches';
 import {
   normalizeQaWorkflowPackageInput,
   canonicalQaJson,
@@ -127,6 +131,57 @@ export interface TriggerResult {
   success: boolean;
   runId?: number;
   runUrl?: string;
+}
+
+const REVIEWED_TAIL_REEXTRACTION_APP = 'google.earthpro';
+
+/**
+ * The workflow's silentSwitches input is an argument tail, never a command.
+ * Catalog reconciliation keeps a customer-supplied tail as it is but, when none
+ * was supplied, returns the generated FULL command (`"setup.exe" args`). For a
+ * plain EXE the generated command carries no arguments, so the file name would
+ * reach the packager as an argument and sit next to any reviewed property such
+ * as OMAHA=1. Re-extract the tail for that case only: a plain EXE whose
+ * reviewed adapter declares install arguments. Every other app, and every other
+ * installer type, keeps the value it was dispatched with byte for byte so its
+ * QA profile hash and dispatch identity do not change.
+ */
+function reconciledSilentSwitches(
+  wingetId: string,
+  requestedSwitches: string | undefined,
+  item: Pick<Win32CartItem, 'installCommand' | 'installerType' | 'nestedInstallerType'>,
+): string {
+  if (requestedSwitches?.trim()) return item.installCommand;
+  // Confined to the one adapter this contract was reviewed for. Other adapters
+  // (for example Visual Studio Build Tools) keep their dispatched value as is.
+  if (wingetId.toLowerCase() !== REVIEWED_TAIL_REEXTRACTION_APP) return item.installCommand;
+  const declaresReviewedArguments = (
+    applyApplicationPackagingAdapter(wingetId, DEFAULT_PSADT_CONFIG).reviewedInstallArguments || []
+  ).length > 0;
+  if (!declaresReviewedArguments) return item.installCommand;
+  const installerType = String(item.installerType || '').toLowerCase();
+  const nestedType = String(item.nestedInstallerType || '').toLowerCase();
+  const effectiveType = installerType === 'zip' && nestedType ? nestedType : installerType;
+  if (effectiveType !== 'exe') return item.installCommand;
+  return extractSilentSwitches(item.installCommand, installerType, item.nestedInstallerType);
+}
+
+/**
+ * A custom app has no reviewed application adapter, so the hosted generator
+ * must never append reviewed install arguments (or replace the command with a
+ * reviewed override) for it. Those fields would otherwise arrive straight from
+ * the caller's raw PSADT config. The explicit silent switches stay untouched.
+ */
+function customPsadtConfigJson(inputs: Pick<WorkflowInputs, 'psadtConfig' | 'sourceType' | 'wingetId'>): string {
+  const raw = inputs.psadtConfig || '{}';
+  if (inputs.sourceType !== 'custom' && !inputs.wingetId.startsWith('Custom.')) return raw;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return raw;
+    return JSON.stringify(stripCallerReviewedInstallFields(parsed));
+  } catch {
+    return raw;
+  }
 }
 
 /**
@@ -243,7 +298,7 @@ export async function triggerPackagingWorkflow(
         installerType: reconciled.item.installerType,
         nestedInstallerType: reconciled.item.nestedInstallerType,
         nestedInstallerPath: reconciled.item.nestedInstallerPath,
-        silentSwitches: reconciled.item.installCommand,
+        silentSwitches: reconciledSilentSwitches(inputs.wingetId, inputs.silentSwitches, reconciled.item),
         installerSuccessCodes: reconciled.item.installerSuccessCodes,
         uninstallCommand: reconciled.item.uninstallCommand,
         installScope: reconciled.item.installScope,
@@ -295,11 +350,15 @@ export async function triggerPackagingWorkflow(
   // the installer URL or any tenant-scoped packaging request.
   assertPackagingContract({
     wingetId: inputs.wingetId,
+    sourceType: inputs.sourceType,
     installerType: inputs.installerType,
     silentArgs: inputs.silentSwitches,
     nestedInstallerType: inputs.nestedInstallerType,
     nestedInstallerFiles: inputs.nestedInstallerPath ? [inputs.nestedInstallerPath] : [],
   });
+  if (inputs.psadtConfig) {
+    inputs = { ...inputs, psadtConfig: customPsadtConfigJson(inputs) };
+  }
   const packageDependencies = inputs.sourceType === 'custom'
     ? []
     : await resolveWingetPackageDependencies({
