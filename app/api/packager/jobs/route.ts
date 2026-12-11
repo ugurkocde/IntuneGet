@@ -57,7 +57,7 @@ export async function GET(request: NextRequest) {
 
     const jobs = await db.jobs.getByStatus(status, limit, true);
 
-    return NextResponse.json({ jobs: jobs || [] });
+    return NextResponse.json({ jobs: (jobs || []).map(withoutTenantCompanyMarkerInJob) });
   } catch (error) {
     console.error(`[Packager Jobs API] Failed to list jobs: ${logValue(error instanceof Error ? error.message : String(error))}`);
     return NextResponse.json(
@@ -325,7 +325,7 @@ export async function PATCH(request: NextRequest) {
       }
     }
 
-    return NextResponse.json({ updated: true, job });
+    return NextResponse.json({ updated: true, job: withoutTenantCompanyMarkerInJob(job) });
   } catch (error) {
     console.error(`[Packager Jobs API] Failed to update job: ${logValue(error instanceof Error ? error.message : String(error))}`);
     return NextResponse.json(
@@ -380,7 +380,7 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    return NextResponse.json({ released: true, job });
+    return NextResponse.json({ released: true, job: withoutTenantCompanyMarkerInJob(job) });
   } catch {
     return NextResponse.json(
       { error: 'Internal server error' },

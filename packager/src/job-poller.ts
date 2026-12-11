@@ -238,7 +238,7 @@ export class JobPoller {
     // Get the oldest queued job
     const { data: jobs, error: fetchError } = await this.supabase!
       .from('packaging_jobs')
-      .select('*')
+      .select('id')
       .eq('status', 'queued')
       .order('created_at', { ascending: true })
       .limit(1);
@@ -253,7 +253,7 @@ export class JobPoller {
       return { claimed: false };
     }
 
-    const job = jobs[0] as PackagingJob;
+    const job = jobs[0] as Pick<PackagingJob, 'id'>;
     const now = new Date().toISOString();
 
     // Atomically claim the job (only if still queued)
@@ -280,7 +280,7 @@ export class JobPoller {
     }
 
     if (!claimedJob) return { claimed: false };
-    const claimed = claimedJob as PackagingJob;
+    const claimed = withoutTenantCompanyMarker(claimedJob as PackagingJob);
     if (!await this.curatedInstallerSecurityEligible(claimed)) {
       // This client can claim directly without the website route. Never hand
       // held bytes to the execution handler, even if persisting the wait fails.
