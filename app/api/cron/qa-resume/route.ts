@@ -743,11 +743,15 @@ export async function GET(request: Request) {
           deferred++;
           if (probesBefore >= RESUME_PROBE_LIMIT) {
             // The full limit was not enough, so this job would block every later
-            // passed job on each tick. Move it past the next cron slot only; its
-            // status and message stay unchanged.
-            const { error: rotateError } = await supabase.from('packaging_jobs').update({
+            // passed job on each tick. Move it back by ten minutes (one or two cron
+            // slots); its status and message stay unchanged. The write matches the
+            // observed due time, so a newer schedule saved meanwhile is kept.
+            const rotate = supabase.from('packaging_jobs').update({
               qa_resume_due_at: new Date(Date.now() + 600_000).toISOString(),
             }).eq('id', job.id).eq('status', 'awaiting_qa');
+            const { error: rotateError } = await (job.qa_resume_due_at == null
+              ? rotate.is('qa_resume_due_at', null)
+              : rotate.eq('qa_resume_due_at', job.qa_resume_due_at));
             if (rotateError) approvalWriteFailed = true;
           }
           continue;

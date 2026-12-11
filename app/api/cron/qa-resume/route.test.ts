@@ -451,6 +451,8 @@ describe('GET /api/cron/qa-resume', () => {
       const patch = (rotated as { patch?: Record<string, unknown> } | undefined)?.patch;
       expect(patch && Object.keys(patch)).toEqual(['qa_resume_due_at']);
       expect(Date.parse(String(patch?.qa_resume_due_at))).toBeGreaterThan(BASE + 300_000);
+      // The rotation only matches the due time it observed, so a newer schedule saved meanwhile wins.
+      expect(vi.mocked(rotated!.builder.is)).toHaveBeenCalledWith('qa_resume_due_at', null);
       // Next tick: the heavy job is no longer due, so the one-probe job advances.
       decidedLaneMock.mockResolvedValueOnce({ rows: [light], deferred: false });
       vi.setSystemTime(new Date(BASE + 300_000));
@@ -700,6 +702,7 @@ describe('GET /api/cron/qa-resume', () => {
       expect(probe).toHaveBeenCalledTimes(20);
       expect(body).toMatchObject({ held: 0, resumed: 0, deferred: 1, budgetExhausted: true });
       expect(updates.map(entry => [entry.id, Object.keys((entry as { patch?: object }).patch || {})])).toEqual([['passed-many', ['qa_resume_due_at']]]);
+      expect(vi.mocked(updates[0].builder.is)).toHaveBeenCalledWith('qa_resume_due_at', null);
     });
 
     it('reports a failed reschedule together with the loop error that ended the tick', async () => {
