@@ -512,8 +512,9 @@ export class JobProcessor {
     }
     const nestedInstaller = this.getNestedInstaller(job);
     // Encoded once for the single-quoted strings getInstallCommand embeds it in.
-    const silentSwitches = psSingleQuotedContent(this.resolveInstallSwitches(
-      job,
+    const silentSwitches = psSingleQuotedContent(this.extractSilentSwitches(
+      job.install_command,
+      job.installer_type,
       nestedInstaller.type ?? undefined
     ));
     const successExitCodes = this.getInstallerSuccessCodes(job);
@@ -1053,91 +1054,6 @@ catch
       }
     }
     return result;
-  }
-
-  /**
-   * Read the bounded vendor properties a reviewed application adapter requires
-   * at install time (the hosted packager's reviewedInstallArguments).
-   */
-  private getReviewedInstallArguments(job: PackagingJob): string[] {
-    const raw = this.getPsadtConfig(job)?.reviewedInstallArguments;
-    if (raw === undefined || raw === null) return [];
-    if (!Array.isArray(raw) || raw.length > 20) {
-      throw new Error('PSADT reviewedInstallArguments must be an array of at most 20 entries');
-    }
-
-    const result: string[] = [];
-    const seen = new Set<string>();
-    for (const value of raw) {
-      if (typeof value !== 'string') {
-        throw new Error('Each reviewed install argument must be a string');
-      }
-      const argument = value.trim();
-      if (!argument || argument.length > 256 || /[\x00-\x1f\x7f]/.test(argument)) {
-        throw new Error('Each reviewed install argument must be non-empty, bounded, and single-line');
-      }
-      const key = argument.toLowerCase();
-      if (!seen.has(key)) {
-        result.push(argument);
-        seen.add(key);
-      }
-    }
-    return result;
-  }
-
-  /** Same custom-app test the package API applies (sourceType, or a Custom. ID). */
-  private isCustomJob(job: PackagingJob): boolean {
-    const config = job.package_config;
-    const sourceType = typeof config === 'object' && config !== null && !Array.isArray(config)
-      ? (config as Record<string, unknown>).sourceType
-      : undefined;
-    return sourceType === 'custom' || job.winget_id.startsWith('Custom.');
-  }
-
-  /**
-   * Silent switches for the generated install command. A plain EXE has no
-   * vendor contract of its own, so the generic /S default is only a guess. When
-   * a reviewed application adapter declares install arguments and the stored
-   * command carries no explicit switch tail, those arguments replace the guess
-   * (each appended once), exactly as the hosted packager builds its command.
-   * Reviewed arguments are never appended to an explicit tail, never read for a
-   * custom job, and every other installer type keeps the generic extraction.
-   *
-   * Trust boundary: this packager is compiled with rootDir ./src and cannot
-   * import the adapter table in lib/. The package API is therefore the only
-   * writer of psadtConfig.reviewedInstallArguments: it strips any caller value
-   * first, then lets the adapter lookup (keyed by WinGet ID) write the reviewed
-   * list, so an app without an adapter is persisted with no such field. This
-   * method only trusts that persisted field.
-   */
-  private resolveInstallSwitches(job: PackagingJob, nestedInstallerType?: string): string {
-    const extracted = this.extractSilentSwitches(
-      job.install_command,
-      job.installer_type,
-      nestedInstallerType
-    );
-    const sourceType = job.installer_type.toLowerCase();
-    const effectiveType = sourceType === 'zip' && nestedInstallerType
-      ? nestedInstallerType.toLowerCase()
-      : sourceType;
-    if (effectiveType !== 'exe' || this.isCustomJob(job)) return extracted;
-
-    const reviewed = this.getReviewedInstallArguments(job);
-    if (reviewed.length === 0) return extracted;
-    const explicit = this.extractSilentSwitches(
-      job.install_command,
-      job.installer_type,
-      nestedInstallerType,
-      { omitGenericExeDefault: true }
-    );
-    if (explicit) return extracted;
-
-    let effective = '';
-    for (const argument of reviewed) {
-      const present = new RegExp(`(^|\\s)${argument.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`, 'i');
-      if (!present.test(effective)) effective = `${effective} ${argument}`.trim();
-    }
-    return effective;
   }
 
   /**
@@ -2607,8 +2523,7 @@ ${capturedIdentityValues}
   private extractSilentSwitches(
     installCommand: string,
     installerType: string,
-    nestedInstallerType?: string,
-    options: { omitGenericExeDefault?: boolean } = {}
+    nestedInstallerType?: string
   ): string {
     const defaultSwitches: Record<string, string> = {
       msi: '/qn /norestart',
@@ -2629,7 +2544,6 @@ ${capturedIdentityValues}
     const hasOuterMsiLauncher = /^(?:"(?:[^"]*[\\/])?msiexec(?:\.exe)?"|(?:[^\s"]*[\\/])?msiexec(?:\.exe)?)\s+/i.test(installCommand);
 
     if (/\bExpand-Archive\b/i.test(installCommand)) {
-      if (options.omitGenericExeDefault && effectiveType === 'exe') return '';
       return defaultSwitches[effectiveType] ?? '';
     }
 
@@ -2650,7 +2564,6 @@ ${capturedIdentityValues}
       return cleaned;
     }
 
-    if (options.omitGenericExeDefault && effectiveType === 'exe') return '';
     return defaultSwitches[effectiveType] ?? (sourceType === 'zip' ? '' : '/S');
   }
 

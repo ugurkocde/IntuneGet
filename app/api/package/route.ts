@@ -259,7 +259,7 @@ export async function POST(request: NextRequest) {
       if (psadtConfig !== undefined) {
         // Reviewed install arguments come only from the adapter table. Drop any
         // caller-supplied value before the config is adapted, stored or
-        // dispatched; the self-hosted packager trusts only what is written here.
+        // dispatched; only the adapter table may write them afterwards.
         (item as unknown as { psadtConfig: object }).psadtConfig =
           stripCallerReviewedInstallFields(psadtConfig as object);
       }

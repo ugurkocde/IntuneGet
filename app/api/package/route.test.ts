@@ -1709,40 +1709,10 @@ describe('POST /api/package (workflow dispatch)', () => {
       headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
       body: JSON.stringify({ items: [item] }),
     }));
-    // Runs the exact job the API persisted through the self-hosted generator.
-    const selfHostedInstallerArguments = async () => {
-      const { JobProcessor } = await import('../../../packager/src/job-processor');
-      const generator = JobProcessor.prototype as unknown as {
-        generateDeployScript(job: unknown, fileName: string): string;
-      };
-      const stored = createMock.mock.calls[0][0] as Record<string, unknown>;
-      const deployment = generator.generateDeployScript(
-        { ...stored, id: 'job-1', user_id: 'user-1', user_email: 'user@example.com', tenant_id: 'tenant-1',
-          status: 'queued', progress_percent: 0, created_at: '2026-12-11T00:00:00Z' },
-        'installer.exe'
-      );
-      return [...deployment.matchAll(
-        /Start-ADTProcess -FilePath "\$\(\$adtSession\.DirFiles\)\\installer\.exe" -ArgumentList '([^']*)'/g
-      )].map((match) => match[1]);
-    };
-    const useSelfHosted = (silentArgs?: string) => {
-      isSupabaseServerConfiguredMock.mockReturnValue(false);
-      getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: true });
-      getLiveInstallersMock.mockResolvedValue([{
-        architecture: 'x64', url: 'https://example.com/setup.exe', sha256: 'A'.repeat(64),
-        type: 'exe', scope: 'machine', ...(silentArgs ? { silentArgs } : {}),
-      }]);
-    };
-
-    it('drops them for a catalog app without an adapter so the self-hosted job still runs /S', async () => {
-      // A verb-led tail is not a recognised switch tail, so the packager falls
-      // back to the generic /S, which is exactly where a stored caller value
-      // would otherwise replace it.
-      useSelfHosted('install --quiet');
-
+    it('drops them for a catalog app without an adapter before it is stored or dispatched', async () => {
       const response = await post(makeWin32Item({
         wingetId: 'Contoso.UnreviewedPlainExe',
-        installCommand: '"setup.exe" install --quiet',
+        installCommand: '"setup.exe" /S',
         psadtConfig: { ...DEFAULT_PSADT_CONFIG, ...callerFields },
       }));
 
@@ -1750,24 +1720,9 @@ describe('POST /api/package (workflow dispatch)', () => {
       const stored = createMock.mock.calls[0][0].package_config.psadtConfig;
       expect(stored).not.toHaveProperty('reviewedInstallArguments');
       expect(stored).not.toHaveProperty('reviewedInstallArgumentsOverride');
-      expect(await selfHostedInstallerArguments()).toEqual(['/S']);
-    });
-
-    it('keeps Google Earth Pro at exactly the adapter property on the self-hosted path', async () => {
-      useSelfHosted();
-
-      const response = await post(makeWin32Item({
-        wingetId: 'Google.EarthPro',
-        displayName: 'Google Earth Pro',
-        installCommand: '"googleearthprowin-7.3.7-x64.exe"',
-        psadtConfig: { ...DEFAULT_PSADT_CONFIG, ...callerFields },
-      }));
-
-      expect(response.status).toBe(200);
-      const stored = createMock.mock.calls[0][0].package_config.psadtConfig;
-      expect(stored.reviewedInstallArguments).toEqual(['OMAHA=1']);
-      expect(stored.reviewedInstallArgumentsOverride).toBeUndefined();
-      expect(await selfHostedInstallerArguments()).toEqual(['OMAHA=1']);
+      const dispatched = JSON.parse(triggerPackagingWorkflowMock.mock.calls[0][0].psadtConfig);
+      expect(dispatched).not.toHaveProperty('reviewedInstallArguments');
+      expect(dispatched).not.toHaveProperty('reviewedInstallArgumentsOverride');
     });
 
     it('keeps Google Earth Pro at exactly the adapter property on the hosted path', async () => {

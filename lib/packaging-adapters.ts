@@ -678,7 +678,9 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
     // the catalog default carried no arguments and the packaging contract
     // rejected every deployment. Supply the manifest-declared property here for
     // both QA and customer packages; the installer still passes the hash and
-    // reputation checks.
+    // reputation checks. Reviewed install arguments are honored by the hosted
+    // PowerShell generator only; the self-hosted packager keeps the generic
+    // switch handling (known gap, issue 2240).
     wingetId: 'Google.EarthPro',
     reviewedInstallArguments: ['OMAHA=1'],
   },
