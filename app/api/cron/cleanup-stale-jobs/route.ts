@@ -13,6 +13,7 @@ import { reconcileRunnerLosses } from '@/lib/runner-loss-reconciliation';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { sendDeploymentWaitingNotices } from '@/lib/deployment-waiting-notices';
 import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
+import { storeStaleJobFailureFields } from '@/lib/store-deploy-recovery';
 import {
   STALE_JOB_TIMEOUT_MINUTES,
   INTERMEDIATE_STATES,
@@ -55,7 +56,7 @@ async function runStaleCleanup(supabase: SupabaseClient) {
     // Find stale jobs (include auto-update fields for cleanup)
     const { data: staleJobs, error: fetchError } = await supabase
       .from('packaging_jobs')
-      .select('id, status, winget_id, tenant_id, updated_at, created_at, github_run_id, callback_run_id, is_auto_update, auto_update_policy_id')
+      .select('id, status, winget_id, tenant_id, updated_at, created_at, github_run_id, callback_run_id, is_auto_update, auto_update_policy_id, app_source, error_code')
       .in('status', INTERMEDIATE_STATES)
       .lt('updated_at', cutoffTime);
 
@@ -118,13 +119,21 @@ async function runStaleCleanup(supabase: SupabaseClient) {
       completed_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
-    const unownedIds = confirmedStaleJobs.filter(job => job.callback_run_id == null).map(job => job.id);
+    // A Store job that never recorded a terminal code may have reached Graph before the request
+    // ended, so it gets a blocking outcome-unknown code (#2245). Win32 jobs keep the plain patch.
+    const storePatch = (job: (typeof confirmedStaleJobs)[number]) => ({ ...patch, ...storeStaleJobFailureFields(job) });
+    const needsStoreCode = (job: (typeof confirmedStaleJobs)[number]) => 'error_code' in storePatch(job);
+    const unowned = confirmedStaleJobs.filter(job => job.callback_run_id == null);
+    const unownedGroups = [
+      { ids: unowned.filter(job => !needsStoreCode(job)).map(job => job.id), patch },
+      { ids: unowned.filter(needsStoreCode).map(job => job.id), patch: { ...patch, ...storeStaleJobFailureFields({ app_source: 'store' }) } },
+    ].filter(group => group.ids.length > 0);
     const updates = await Promise.all([
-      ...(unownedIds.length ? [supabase.from('packaging_jobs').update(patch)
-        .in('id', unownedIds).in('status', INTERMEDIATE_STATES)
-        .lt('updated_at', cutoffTime).is('callback_run_id', null).select('id')] : []),
+      ...unownedGroups.map(group => supabase.from('packaging_jobs').update(group.patch)
+        .in('id', group.ids).in('status', INTERMEDIATE_STATES)
+        .lt('updated_at', cutoffTime).is('callback_run_id', null).select('id')),
       ...confirmedStaleJobs.filter(job => job.callback_run_id != null).map(job =>
-        supabase.from('packaging_jobs').update(patch).eq('id', job.id)
+        supabase.from('packaging_jobs').update(storePatch(job)).eq('id', job.id)
           .eq('status', job.status).eq('updated_at', job.updated_at)
           .eq('callback_run_id', job.callback_run_id).select('id')),
     ]);

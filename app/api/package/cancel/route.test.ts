@@ -46,6 +46,7 @@ vi.mock('@/lib/supabase', () => ({
 }));
 
 import { POST } from './route';
+import { STORE_CANCEL_IN_PROGRESS_MESSAGE } from '@/lib/store-deploy-recovery';
 
 const call = (body: Record<string, unknown>) => POST(new NextRequest('http://localhost/api/package/cancel', {
   method: 'POST',
@@ -98,6 +99,24 @@ describe('cancel packaging job', () => {
       error_message: 'Job cancelled by user while waiting for QA',
     });
     expect(state.updates[0].filters).toContainEqual(['eq', 'status', status]);
+  });
+
+  it.each([true, false])('never cancels an uploading Store job, with or without a dismiss flag (dismiss: %s)', async dismiss => {
+    state.job = { id: 'job', user_id: 'user', status: 'uploading', app_source: 'store', github_run_id: null };
+    const response = await call({ jobId: 'job', dismiss });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: STORE_CANCEL_IN_PROGRESS_MESSAGE });
+    expect(state.cancelWorkflowRun).not.toHaveBeenCalled();
+    expect(state.deleteById).not.toHaveBeenCalled();
+    expect(state.updates).toHaveLength(0);
+  });
+
+  it('still cancels an uploading Win32 job through its workflow run', async () => {
+    state.job = { id: 'job', user_id: 'user', status: 'uploading', app_source: 'win32', github_run_id: '7' };
+    state.cancelWorkflowRun.mockResolvedValue({ success: true, status: 'cancelled', message: 'ok' });
+    expect((await call({ jobId: 'job' })).status).toBe(200);
+    expect(state.updates[0].data).toMatchObject({ status: 'cancelled' });
   });
 
   it('archives a QA failed job on dismiss', async () => {
