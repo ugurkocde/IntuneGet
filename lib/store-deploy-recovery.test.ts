@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { storeDeployErrorCategory, storeFailureAllowsRetry } from './store-deploy-recovery';
+import { isStoreDeployErrorCode, storeDeployErrorCategory, storeFailureAllowsRetry } from './store-deploy-recovery';
 import { StoreDeployError, storeDeployFailureFields } from './store-app-deploy';
 
 describe('Store deploy failure recovery (#2237)', () => {
@@ -26,6 +26,13 @@ describe('Store deploy failure recovery (#2237)', () => {
       expect(storeFailureAllowsRetry(code)).toBe(false);
     }
     expect(storeFailureAllowsRetry('WORKFLOW_DISPATCH_FAILED')).toBe(true);
+    expect(storeFailureAllowsRetry('WORKFLOW_DISPATCH_FAILED', 'win32')).toBe(true);
+    // Older Store failures and stale-job cleanup leave no code; the app source still blocks a create-again retry.
+    expect(storeFailureAllowsRetry(null, 'store')).toBe(false);
+    expect(storeFailureAllowsRetry(undefined, 'store')).toBe(false);
+    expect(isStoreDeployErrorCode('STORE_APP_ASSIGN_FAILED')).toBe(true);
+    expect(isStoreDeployErrorCode('WORKFLOW_DISPATCH_FAILED')).toBe(false);
+    expect(isStoreDeployErrorCode(null)).toBe(false);
     expect(storeFailureAllowsRetry(null)).toBe(true);
     expect(storeFailureAllowsRetry(undefined)).toBe(true);
   });

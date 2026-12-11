@@ -323,7 +323,7 @@ describe('deployStoreApp error codes (#2237)', () => {
   });
 
   it('records STORE_APP_CREATE_FAILED, not success, when the create response has no app id', async () => {
-    for (const body of [{}, { id: '' }, { id: 42 }]) {
+    for (const body of [{}, { id: '' }, { id: '   ' }, { id: 42 }]) {
       stubGraph({ create: () => jsonResponse(body, 201) });
       const err = await deployStoreApp({ ...makeItem(), assignments: [] } as unknown as StoreCartItem, 'token').catch((e) => e);
       expect(err).toBeInstanceOf(StoreDeployError);

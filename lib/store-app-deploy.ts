@@ -147,7 +147,7 @@ export async function deployStoreApp(
     );
   }
   // Without an id the app may still exist in Intune; never report success or assign blindly.
-  if (!appData || typeof appData.id !== 'string' || appData.id.length === 0) {
+  if (!appData || typeof appData.id !== 'string' || appData.id.trim().length === 0) {
     throw new StoreDeployError(
       'STORE_APP_CREATE_FAILED',
       `Intune accepted the Store app request (${createResponse.status}) but returned no app id`

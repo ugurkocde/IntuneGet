@@ -26,6 +26,11 @@ export function storeDeployErrorCategory(code: StoreDeployErrorCode): 'intune_ap
  * may already exist and a retry would create a second one. The page shows the
  * recovery guidance for these codes instead of a retry button.
  */
-export function storeFailureAllowsRetry(errorCode: string | null | undefined): boolean {
-  return !errorCode || !STORE_CODES.has(errorCode);
+export function storeFailureAllowsRetry(errorCode: string | null | undefined, appSource?: string | null): boolean {
+  // Older Store failures and stale-job cleanup can leave no code, so the app source decides too.
+  return appSource !== 'store' && !isStoreDeployErrorCode(errorCode);
+}
+
+export function isStoreDeployErrorCode(errorCode: string | null | undefined): boolean {
+  return Boolean(errorCode) && STORE_CODES.has(errorCode as string);
 }
