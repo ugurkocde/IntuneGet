@@ -2418,6 +2418,32 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
   });
 
+  it('does not give a custom plain EXE the reviewed catalog adapter exception by WinGet ID', async () => {
+    const request = new NextRequest('http://localhost:3000/api/package', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-token',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        items: [makeWin32Item({
+          sourceType: 'custom',
+          wingetId: 'Google.EarthPro',
+          installerSha256: '',
+          installCommand: '"setup.exe"',
+        })],
+      }),
+    });
+
+    const response = await POST(request);
+    const body = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(body).toMatchObject({ code: 'SILENT_INSTALL_UNAVAILABLE' });
+    expect(createMock).not.toHaveBeenCalled();
+    expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+  });
+
   it('treats a whitespace-only custom-app SHA256 as missing', async () => {
     const request = new NextRequest('http://localhost:3000/api/package', {
       method: 'POST',

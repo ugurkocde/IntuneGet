@@ -23,6 +23,7 @@ import {
   resolveApplicationUninstallCommand,
 } from './packaging-adapters';
 import { assertPackagingContract } from './packaging-contract';
+import { extractSilentSwitches } from '@/lib/msp/silent-switches';
 import {
   normalizeQaWorkflowPackageInput,
   canonicalQaJson,
@@ -127,6 +128,27 @@ export interface TriggerResult {
   success: boolean;
   runId?: number;
   runUrl?: string;
+}
+
+/**
+ * The workflow's silentSwitches input is an argument tail, never a command.
+ * Catalog reconciliation keeps a customer-supplied tail as it is but, when none
+ * was supplied, returns the generated FULL command (`"setup.exe" args`). For a
+ * plain EXE the generated command carries no arguments, so the file name would
+ * reach the packager as an argument and sit next to any reviewed property such
+ * as OMAHA=1. Re-extract the tail for that case only; every other installer
+ * type keeps the value it was dispatched with.
+ */
+function reconciledSilentSwitches(
+  requestedSwitches: string | undefined,
+  item: Pick<Win32CartItem, 'installCommand' | 'installerType' | 'nestedInstallerType'>,
+): string {
+  if (requestedSwitches?.trim()) return item.installCommand;
+  const installerType = String(item.installerType || '').toLowerCase();
+  const nestedType = String(item.nestedInstallerType || '').toLowerCase();
+  const effectiveType = installerType === 'zip' && nestedType ? nestedType : installerType;
+  if (effectiveType !== 'exe') return item.installCommand;
+  return extractSilentSwitches(item.installCommand, installerType, item.nestedInstallerType);
 }
 
 /**
@@ -243,7 +265,7 @@ export async function triggerPackagingWorkflow(
         installerType: reconciled.item.installerType,
         nestedInstallerType: reconciled.item.nestedInstallerType,
         nestedInstallerPath: reconciled.item.nestedInstallerPath,
-        silentSwitches: reconciled.item.installCommand,
+        silentSwitches: reconciledSilentSwitches(inputs.silentSwitches, reconciled.item),
         installerSuccessCodes: reconciled.item.installerSuccessCodes,
         uninstallCommand: reconciled.item.uninstallCommand,
         installScope: reconciled.item.installScope,
@@ -295,6 +317,7 @@ export async function triggerPackagingWorkflow(
   // the installer URL or any tenant-scoped packaging request.
   assertPackagingContract({
     wingetId: inputs.wingetId,
+    sourceType: inputs.sourceType,
     installerType: inputs.installerType,
     silentArgs: inputs.silentSwitches,
     nestedInstallerType: inputs.nestedInstallerType,

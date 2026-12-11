@@ -121,8 +121,9 @@ describe('evaluatePackagingContract', () => {
 
   it('accepts an explicit EXE property-tail override but not the same command as a default', () => {
     const command = '"googleearth-win-pro-7.3.7.1327-x64.exe" OMAHA=1';
+    // Same unreviewed id for both cases, so only the explicit override decides.
     const accepted = evaluatePackagingContract({
-      wingetId: 'Google.EarthPro',
+      wingetId: 'Contoso.UnreviewedPlainExe',
       installerType: 'exe',
       silentArgs: extractSilentSwitches(command, 'exe', undefined, { explicitOverride: true }),
     });
@@ -146,5 +147,25 @@ describe('evaluatePackagingContract', () => {
       silentArgs: '',
     });
     expect(result.valid).toBe(true);
+  });
+
+  it('gives the reviewed adapter exception to catalog sources but never to a custom source', () => {
+    const input = { wingetId: 'Google.EarthPro', installerType: 'exe', silentArgs: '' };
+
+    for (const sourceType of [undefined, 'winget', 'curated']) {
+      expect(evaluatePackagingContract({ ...input, sourceType }).valid).toBe(true);
+    }
+    const custom = evaluatePackagingContract({ ...input, sourceType: 'custom' });
+    expect(custom.valid).toBe(false);
+    if (!custom.valid) expect(custom.code).toBe('silent-install-contract-missing');
+  });
+
+  it('still accepts a custom source that supplies its own silent switches', () => {
+    expect(evaluatePackagingContract({
+      wingetId: 'Google.EarthPro',
+      installerType: 'exe',
+      silentArgs: '/S',
+      sourceType: 'custom',
+    }).valid).toBe(true);
   });
 });

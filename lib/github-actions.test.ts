@@ -12,7 +12,7 @@ import {
 } from './github-actions';
 import { buildQaPackageIdentityFromWorkflowInput } from './qa/package-profile';
 import { QaCompatibilityGateError } from './qa/gate';
-import { generateUninstallCommand } from './detection-rules';
+import { generateInstallCommand, generateUninstallCommand } from './detection-rules';
 import { WorkflowDispatchRateLimitError, WorkflowDispatchUnconfirmedError, WorkflowDispatchRetryStopped } from './workflow-dispatch-rate-limit';
 import { sanitizeAssignmentsForDispatch } from './assignment-intents';
 
@@ -452,6 +452,80 @@ describe('triggerPackagingWorkflow hash validation payload', () => {
       sha256: trustedInstallers[0].sha256,
       silentSwitches: '/quiet',
     }));
+  });
+
+  describe('Google Earth Pro reviewed property tail', () => {
+    const earthProInstaller = {
+      architecture: 'x64',
+      url: 'https://dl.google.com/dl/earth/client/advanced/current/googleearthprowin-7.3.7-x64.exe',
+      sha256: 'C'.repeat(64),
+      type: 'exe',
+      scope: 'machine',
+    } as const;
+    const earthProInputs = (overrides: Partial<WorkflowInputs> = {}) => workflowInputs({
+      wingetId: 'Google.EarthPro',
+      displayName: 'Google Earth Pro',
+      publisher: 'Google',
+      version: '7.3.7',
+      sourceType: 'winget',
+      installerType: 'exe',
+      installerSha256: earthProInstaller.sha256,
+      installerUrl: earthProInstaller.url,
+      silentSwitches: '',
+      uninstallCommand: 'REGISTRY_UNINSTALL:Google Earth Pro',
+      ...overrides,
+    });
+    // Mirrors reconcileCatalogInstaller: a customer command wins, otherwise the
+    // item carries the generated FULL install command (file name plus arguments).
+    const reconcileLikeCatalog = () => reconcileCatalogInstallerMock.mockImplementationOnce(async (item) => ({
+      item: {
+        ...item,
+        installerUrl: earthProInstaller.url,
+        installerSha256: earthProInstaller.sha256,
+        installCommand: item.psadtConfig?.installCommand?.trim()
+          || generateInstallCommand(earthProInstaller as never, 'machine'),
+      },
+      trustedInstallers: [earthProInstaller],
+    }));
+    const dispatched = async (inputs: WorkflowInputs) => {
+      const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+      vi.stubGlobal('fetch', fetchMock);
+      await triggerPackagingWorkflow(inputs, config, { skipRunCapture: true });
+      const payload = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+      return {
+        installer: payload.client_payload.installer,
+        psadtConfig: JSON.parse(payload.client_payload.config.psadtConfig),
+      };
+    };
+    // The hosted PowerShell packager appends each reviewed argument once.
+    const effectiveArguments = (silentSwitches: string, reviewed: string[]) => {
+      let effective = silentSwitches.trim();
+      for (const argument of reviewed) {
+        const present = new RegExp(`(^|\\s)${argument.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`, 'i');
+        if (!present.test(effective)) effective = `${effective} ${argument}`.trim();
+      }
+      return effective;
+    };
+
+    it('dispatches the catalog default as an argument tail without the installer file name', async () => {
+      reconcileLikeCatalog();
+      const { installer, psadtConfig } = await dispatched(earthProInputs());
+
+      expect(installer.silentSwitches).not.toMatch(/\.exe/i);
+      expect(installer.silentSwitches).not.toContain('"');
+      expect(psadtConfig.reviewedInstallArguments).toEqual(['OMAHA=1']);
+      expect(effectiveArguments(installer.silentSwitches, psadtConfig.reviewedInstallArguments))
+        .toBe('OMAHA=1');
+    });
+
+    it('keeps an explicit OMAHA=1 override to exactly one occurrence', async () => {
+      reconcileLikeCatalog();
+      const { installer, psadtConfig } = await dispatched(earthProInputs({ silentSwitches: 'OMAHA=1' }));
+
+      expect(installer.silentSwitches).toBe('OMAHA=1');
+      expect(effectiveArguments(installer.silentSwitches, psadtConfig.reviewedInstallArguments))
+        .toBe('OMAHA=1');
+    });
   });
 
   it('dispatches reviewed Movavi success codes through the customer packager', async () => {
@@ -1033,6 +1107,19 @@ describe('triggerPackagingWorkflow hash validation payload', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(triggerPackagingWorkflow(workflowInputs({
+      silentSwitches: '',
+    }), config, { skipRunCapture: true })).rejects.toMatchObject({
+      code: 'silent-install-contract-missing',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch a custom plain EXE that borrows a reviewed catalog adapter by WinGet ID', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(triggerPackagingWorkflow(workflowInputs({
+      wingetId: 'Google.EarthPro',
       silentSwitches: '',
     }), config, { skipRunCapture: true })).rejects.toMatchObject({
       code: 'silent-install-contract-missing',

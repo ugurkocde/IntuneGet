@@ -450,6 +450,7 @@ export async function POST(request: NextRequest) {
       if (item.sourceType === 'custom') {
         const packagingContract = evaluatePackagingContract({
           wingetId: item.wingetId,
+          sourceType: item.sourceType,
           installerType: item.installerType,
           silentArgs: extractSilentSwitches(
             item.installCommand,

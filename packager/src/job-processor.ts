@@ -512,9 +512,8 @@ export class JobProcessor {
     }
     const nestedInstaller = this.getNestedInstaller(job);
     // Encoded once for the single-quoted strings getInstallCommand embeds it in.
-    const silentSwitches = psSingleQuotedContent(this.extractSilentSwitches(
-      job.install_command,
-      job.installer_type,
+    const silentSwitches = psSingleQuotedContent(this.resolveInstallSwitches(
+      job,
       nestedInstaller.type ?? undefined
     ));
     const successExitCodes = this.getInstallerSuccessCodes(job);
@@ -1054,6 +1053,75 @@ catch
       }
     }
     return result;
+  }
+
+  /**
+   * Read the bounded vendor properties a reviewed application adapter requires
+   * at install time (the hosted packager's reviewedInstallArguments).
+   */
+  private getReviewedInstallArguments(job: PackagingJob): string[] {
+    const raw = this.getPsadtConfig(job)?.reviewedInstallArguments;
+    if (raw === undefined || raw === null) return [];
+    if (!Array.isArray(raw) || raw.length > 20) {
+      throw new Error('PSADT reviewedInstallArguments must be an array of at most 20 entries');
+    }
+
+    const result: string[] = [];
+    const seen = new Set<string>();
+    for (const value of raw) {
+      if (typeof value !== 'string') {
+        throw new Error('Each reviewed install argument must be a string');
+      }
+      const argument = value.trim();
+      if (!argument || argument.length > 256 || /[\x00-\x1f\x7f]/.test(argument)) {
+        throw new Error('Each reviewed install argument must be non-empty, bounded, and single-line');
+      }
+      const key = argument.toLowerCase();
+      if (!seen.has(key)) {
+        result.push(argument);
+        seen.add(key);
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Silent switches for the generated install command. A plain EXE has no
+   * vendor contract of its own, so the generic /S default is only a guess. When
+   * a reviewed application adapter declares install arguments and the stored
+   * command carries no explicit switch tail, those arguments replace the guess
+   * (each appended once), exactly as the hosted packager builds its command.
+   * Every other installer type, and any command with an explicit tail, keeps
+   * the generic extraction.
+   */
+  private resolveInstallSwitches(job: PackagingJob, nestedInstallerType?: string): string {
+    const extracted = this.extractSilentSwitches(
+      job.install_command,
+      job.installer_type,
+      nestedInstallerType
+    );
+    const sourceType = job.installer_type.toLowerCase();
+    const effectiveType = sourceType === 'zip' && nestedInstallerType
+      ? nestedInstallerType.toLowerCase()
+      : sourceType;
+    if (effectiveType !== 'exe') return extracted;
+
+    const reviewed = this.getReviewedInstallArguments(job);
+    if (reviewed.length === 0) return extracted;
+    const explicit = this.extractSilentSwitches(
+      job.install_command,
+      job.installer_type,
+      nestedInstallerType,
+      { omitGenericExeDefault: true }
+    );
+    if (explicit) return extracted;
+
+    let effective = '';
+    for (const argument of reviewed) {
+      const present = new RegExp(`(^|\\s)${argument.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`, 'i');
+      if (!present.test(effective)) effective = `${effective} ${argument}`.trim();
+    }
+    return effective;
   }
 
   /**
@@ -2523,7 +2591,8 @@ ${capturedIdentityValues}
   private extractSilentSwitches(
     installCommand: string,
     installerType: string,
-    nestedInstallerType?: string
+    nestedInstallerType?: string,
+    options: { omitGenericExeDefault?: boolean } = {}
   ): string {
     const defaultSwitches: Record<string, string> = {
       msi: '/qn /norestart',
@@ -2564,6 +2633,7 @@ ${capturedIdentityValues}
       return cleaned;
     }
 
+    if (options.omitGenericExeDefault && effectiveType === 'exe') return '';
     return defaultSwitches[effectiveType] ?? (sourceType === 'zip' ? '' : '/S');
   }
 

@@ -2649,6 +2649,39 @@ ${merge}
   );
 
   it.runIf(canRunWindowsPowerShellPackager)(
+    'passes only the reviewed Google Earth Pro property to the installer, once',
+    () => {
+      const generate = (silentSwitches: string) => generateRegistryUninstallPackage(
+        'exe',
+        'Google Earth Pro',
+        [],
+        { reviewedInstallArguments: ['OMAHA=1'] },
+        [],
+        'Google.EarthPro',
+        'Google Earth Pro',
+        '7.3.7',
+        'REGISTRY_UNINSTALL:Google Earth Pro',
+        silentSwitches
+      );
+      const argumentLists = (generated: string) =>
+        [...generated.matchAll(/-ArgumentList '([^']*)'/g)].map((match) => match[1]);
+
+      // Catalog default: the dispatched argument tail is empty.
+      const catalogScript = generate('');
+      const catalogDefault = argumentLists(catalogScript);
+      expect(catalogDefault).toContain('OMAHA=1');
+      expect(catalogDefault.every((value) => value === 'OMAHA=1')).toBe(true);
+
+      // Explicit customer override that already carries the property: the
+      // reviewed argument is skipped, so the property is not duplicated.
+      const overrideScript = generate('OMAHA=1');
+      expect(argumentLists(overrideScript).every((value) => value === 'OMAHA=1')).toBe(true);
+      expect(overrideScript.match(/OMAHA=1/g)?.length)
+        .toBe(catalogScript.match(/OMAHA=1/g)?.length);
+    }
+  );
+
+  it.runIf(canRunWindowsPowerShellPackager)(
     'appends bounded reviewed install arguments to the synthesized vendor command',
     () => {
       const generated = generateRegistryUninstallPackage(
