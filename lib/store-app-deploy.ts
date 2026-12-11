@@ -10,6 +10,7 @@ import { addAppToEspProfile } from '@/lib/esp-api';
 import { fetchIconAsBase64 } from '@/lib/intune-icon';
 import { resolveIntuneDisplayName } from '@/lib/intune-display-name';
 import { storeDeployErrorCategory, storeDeployUserMessage, type StoreDeployErrorCode } from '@/lib/store-deploy-recovery';
+import { logValue } from '@/lib/server-log';
 
 export type { StoreDeployErrorCode } from '@/lib/store-deploy-recovery';
 
@@ -43,6 +44,20 @@ export function isNotPublishedError(status: number, body: string): boolean {
     return false;
   }
   return typeof message === 'string' && NOT_PUBLISHED_MESSAGE.test(message);
+}
+
+/**
+ * The only Store deploy log line (#2245). It carries the Store app id, a short step code and an
+ * HTTP status when one was received. Graph bodies, tenant ids, user names, emails, Intune object
+ * ids, tokens and exception text are never passed in.
+ */
+function logStoreDeployIssue(
+  level: 'warn' | 'error',
+  storeAppId: string,
+  code: string,
+  httpStatus?: number
+): void {
+  console[level](`[Store deploy] ${code} for ${logValue(storeAppId, 64)} (status: ${httpStatus ?? 'none'})`);
 }
 
 function remainingMs(deadline: number): number {
@@ -171,7 +186,8 @@ export async function deployStoreApp(
     await waitForPublished(
       intuneAppId,
       accessToken,
-      Math.min(deadline - ASSIGN_CALL_RESERVE_MS, Date.now() + PUBLISH_WAIT_TIMEOUT_MS)
+      Math.min(deadline - ASSIGN_CALL_RESERVE_MS, Date.now() + PUBLISH_WAIT_TIMEOUT_MS),
+      item.wingetId
     );
   }
 
@@ -190,8 +206,9 @@ export async function deployStoreApp(
   if (item.espProfiles && item.espProfiles.length > 0) {
     try {
       await applyEspProfiles(intuneAppId, item.espProfiles, accessToken);
-    } catch (err) {
-      console.error(`[Store deploy] ESP profile application failed for ${intuneAppId}:`, err);
+    } catch {
+      // The exception can carry a Graph response body, so nothing from it is logged.
+      logStoreDeployIssue('error', item.wingetId, 'STORE_ESP_PROFILE_FAILED');
       warnings.push('The app was deployed, but IntuneGet could not confirm that it was added to the selected Enrollment Status Page profiles. Check the profiles in Intune.');
     }
   }
@@ -352,6 +369,7 @@ async function waitForPublished(
   appId: string,
   accessToken: string,
   deadline: number,
+  storeAppId: string,
   intervalMs: number = PUBLISH_POLL_INTERVAL_MS
 ): Promise<void> {
   // Each poll starts only before the deadline and is aborted at it, including the body read.
@@ -369,9 +387,9 @@ async function waitForPublished(
           return;
         }
       }
-    } catch (err) {
+    } catch {
       // A poll cut off at the deadline or a network blip is not fatal; assignment decides.
-      console.warn(`Store app ${appId} publishing poll failed:`, err instanceof Error ? err.message : err);
+      logStoreDeployIssue('warn', storeAppId, 'STORE_PUBLISH_POLL_FAILED');
     }
 
     if (remainingMs(deadline) <= intervalMs) break;
@@ -379,7 +397,7 @@ async function waitForPublished(
   }
 
   // Continue anyway after timeout - assignment is retried if Graph still reports it unpublished
-  console.warn(`Store app ${appId} did not reach 'published' state before the publish deadline`);
+  logStoreDeployIssue('warn', storeAppId, 'STORE_APP_NOT_PUBLISHED');
 }
 
 /**

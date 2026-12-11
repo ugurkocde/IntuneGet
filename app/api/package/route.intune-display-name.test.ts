@@ -80,7 +80,7 @@ describe('POST /api/package custom Intune app name (#2162)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.getDatabase.mockReturnValue({
-      jobs: { create: mocks.createJob, update: mocks.updateJob },
+      jobs: { create: mocks.createJob, update: mocks.updateJob, getUnresolvedStoreJob: async () => null },
       uploadHistory: { create: mocks.createHistory },
     });
     mocks.createJob.mockImplementation(async (data: Record<string, unknown>) => ({ ...data, created_at: '2026-12-11T00:00:00Z' }));

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
+import { withWingetMarker } from '../../lib/intune-description';
 import { findDuplicateIntuneApp } from '../src/duplicate-app';
 
 function graphMock(...responses: unknown[]) {
@@ -117,6 +118,35 @@ describe('findDuplicateIntuneApp', () => {
 
     await expect(findDuplicateIntuneApp(graph.client, job)).resolves.toBeNull();
     expect(graph.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells catalog-enriched descriptions apart by their Winget marker', async () => {
+    const description = 'A real catalog description.\nWinget: Vendor.Other\nSource: IntuneGet.com';
+    const different = graphMock({ value: [{ id: 'other-app', displayName: 'draw.io', description }] });
+
+    await expect(findDuplicateIntuneApp(different.client, job)).resolves.toBeNull();
+    expect(different.get).toHaveBeenCalledTimes(1);
+
+    const same = graphMock(
+      { value: [{ id: 'same-app', displayName: 'draw.io', description: description.replace('Vendor.Other', 'JGraph.Draw') }] },
+      { id: 'same-app', publishingState: 'published', committedContentVersion: '1' },
+    );
+    await expect(findDuplicateIntuneApp(same.client, job)).resolves.toMatchObject({ existingAppId: 'same-app' });
+  });
+
+  it('still finds a published app whose description has a lowercase winget heading before its marker', async () => {
+    const description = 'Install using winget: run the command below.\nWinget: JGraph.Draw\nSource: IntuneGet.com';
+    const same = graphMock(
+      { value: [{ id: 'same-app', displayName: 'draw.io', description }] },
+      { id: 'same-app', publishingState: 'published', committedContentVersion: '1' },
+    );
+    await expect(findDuplicateIntuneApp(same.client, job)).resolves.toMatchObject({ existingAppId: 'same-app' });
+  });
+
+  it('is not fooled by a spoofed marker in catalog text that was neutralised', async () => {
+    const sent = withWingetMarker('Intro.\nWİnget: JGraph.Draw\nWınget: JGraph.Draw', 'Vendor.Other');
+    const different = graphMock({ value: [{ id: 'other-app', displayName: 'draw.io', description: sent }] });
+    await expect(findDuplicateIntuneApp(different.client, job)).resolves.toBeNull();
   });
 
   it('propagates Graph errors so duplicate protection fails closed', async () => {

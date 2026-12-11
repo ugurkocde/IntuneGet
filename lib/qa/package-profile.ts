@@ -6,6 +6,7 @@ import { inferSavedCustomMarkerPath } from '@/lib/registry-marker';
 import { validateCustomDetectionRules } from '@/lib/custom-detection';
 import type { DetectionRule } from '@/types/intune';
 import { DEFAULT_PSADT_CONFIG, type PSADTConfig } from '@/types/psadt';
+import { withoutTenantCompanyMarker } from '@/lib/package-defaults';
 import {
   applyApplicationPackagingAdapter,
   resolveApplicationInstallScope,
@@ -706,10 +707,12 @@ const PRESENTATION_PLACEHOLDER = 'IntuneGet QA';
  * fields that only change what a user sees. QA is deduplicated by execution;
  * presentation remains auditable on the packaging job without multiplying VM runs.
  */
-export function splitQaPsadtConfig(config: PSADTConfig): {
+export function splitQaPsadtConfig(input: PSADTConfig): {
   execution: PSADTConfig;
   presentation: Record<string, unknown>;
 } {
+  // The editor-only tenant marker is neither execution nor presentation.
+  const config = withoutTenantCompanyMarker(input);
   const presentation = {
     brandingCompanyName: config.brandingCompanyName,
     brandingWelcomeTitle: config.brandingWelcomeTitle,
@@ -1246,7 +1249,8 @@ export function normalizeQaPsadtConfig(
   value: Partial<PSADTConfig> | null | undefined,
   detectionRules: DetectionRule[]
 ): PSADTConfig {
-  const { postInstallPowerShell, postUninstallPowerShell, ...config } = value || {};
+  // The editor-only tenant marker is not part of the package identity.
+  const { postInstallPowerShell, postUninstallPowerShell, brandingCompanyNameFromTenant: _tenantMarker, ...config } = value || {};
   return {
     ...DEFAULT_PSADT_CONFIG,
     ...config,
