@@ -65,7 +65,10 @@ vi.mock('@/lib/db', () => ({
   }),
 }));
 vi.mock('@/lib/db/supabase-adapter', () => ({
-  supabaseDb: { jobs: { getApprovalFailures: getApprovalFailuresMock } },
+  supabaseDb: { jobs: {
+    getApprovalFailures: getApprovalFailuresMock,
+    hasX64OnlyDeployment: vi.fn().mockResolvedValue(false),
+  } },
 }));
 
 interface TableHandlers {
