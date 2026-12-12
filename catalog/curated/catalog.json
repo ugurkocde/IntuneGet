@@ -1,9 +1,9 @@
 {
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": "2026-12-11T23:17:48.851Z",
-    "expiresAt": "2026-12-18T23:17:48.851Z",
-    "definitionsSha256": "260475c1f1435d9e7c72b821517f835b240b28f422721cb39e8703417f21b0dd",
+    "generatedAt": "2026-12-12T16:42:28.346Z",
+    "expiresAt": "2026-12-19T16:42:28.346Z",
+    "definitionsSha256": "077a12a8a8e02d3632ed6d63e5842387c704b0c1e7fcbcf443daae41bd1dacec",
     "releases": [
       {
         "id": "chrome:54d5c369f7bbf090a0e6e170",
@@ -18113,5 +18113,5 @@
     ]
   },
   "keyId": "curated-2026-10-03-1791049821613",
-  "signature": "KmoZKr+nVULmKEgO3YUrCmnZ5beC/RqZrfiZnMFRGbSS8FoabWjy25TvlaHbpnqApj1dpQkqxHVWO3IQEFANCQ=="
+  "signature": "8uMOyWIqOZoZL2CoDUQA0gCEQyDHJqD0Tq+Sv6L5OXQnJ4NGZZwkv2PHtqj4UAsIM9pplAk0GBKZMkzqThJ9DA=="
 }
