@@ -14,6 +14,19 @@ vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: mocks.parseAccessToken })
 vi.mock('@/lib/msp/tenant-resolution', () => ({
   resolveTargetTenantId: async () => ({ tenantId: 'tenant-1', errorResponse: null }),
 }));
+vi.mock('@/lib/catalog', () => ({
+  getCatalogSource: () => ({ getAppForInstaller: async () => ({ latest_version: '2.0' }) }),
+}));
+
+const builtConfig = () => ({
+  status: 'ok',
+  deploymentConfig: { architecture: 'x64', installScope: 'machine' },
+  originalUploadHistoryId: null,
+});
+vi.mock('@/lib/update-policies/build-deployment-config', () => ({
+  buildDeploymentConfigForApp: async () => builtConfig(),
+  buildDeploymentConfigFromAdapter: async () => builtConfig(),
+}));
 
 const stored = () => ({
   id: 'pol-1', user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Contoso.App', policy_type: 'auto_update',
@@ -41,8 +54,11 @@ function supabaseFake() {
     return c;
   };
   return {
-    from: () => ({
-      select: () => chain({ data: stored(), error: null }),
+    from: (table: string) => ({
+      select: (columns: string) => chain({
+        data: table === 'app_update_policies' ? (columns === 'id' ? { id: 'pol-1' } : stored()) : null,
+        error: null,
+      }),
       insert: (data: Record<string, unknown>) => { state.writes.push(data); return chain({ data, error: null }); },
       update: (data: Record<string, unknown>) => { state.writes.push(data); return chain({ data: { ...stored(), ...data }, error: null }); },
     }),
@@ -57,10 +73,10 @@ vi.mock('@/lib/supabase', () => ({
 import { POST as policyPost } from './route';
 import { PATCH as policyPatch } from './[id]/route';
 
-const post = (deployment_config: unknown) => policyPost(new NextRequest('https://fixture.invalid/api/update-policies', {
+const post = (deployment_config: unknown, policy_type = 'auto_update') => policyPost(new NextRequest('https://fixture.invalid/api/update-policies', {
   method: 'POST',
   headers: { Authorization: 'Bearer fixture' },
-  body: JSON.stringify({ winget_id: 'Contoso.App', tenant_id: 'tenant-1', policy_type: 'auto_update', deployment_config }),
+  body: JSON.stringify({ winget_id: 'Contoso.App', tenant_id: 'tenant-1', policy_type, deployment_config }),
 }));
 const patch = (deployment_config: unknown) => policyPatch(new NextRequest('https://fixture.invalid/api/update-policies/pol-1', {
   method: 'PATCH',
@@ -94,6 +110,37 @@ describe.each([['hosted Supabase', false], ['self-hosted SQLite', true]] as cons
       expect(savedConfig()).toEqual({ architecture: 'arm64' });
     });
 
+    it.each([undefined, { architecture: 'x64', installScope: 'machine' }])(
+      'POST keeps the stored x64Only when the requested deployment config is %j',
+      async (config) => {
+        state.storedConfig = { architecture: 'x64', x64Only: true };
+        const response = await post(config);
+        expect(response.status).toBe(200);
+        expect(savedConfig()).toEqual({ architecture: 'x64', installScope: 'machine', x64Only: true });
+      },
+    );
+
+    it('POST keeps the stored config when switching to notify without a replacement config', async () => {
+      state.storedConfig = { architecture: 'x64', x64Only: true };
+      const response = await post(undefined, 'notify');
+      expect(response.status).toBe(200);
+      expect((await response.json()).policy.deployment_config).toEqual({ architecture: 'x64', x64Only: true });
+    });
+
+    it('POST keeps the stored x64Only when the request tries to turn it off', async () => {
+      state.storedConfig = { architecture: 'x64', x64Only: true };
+      const response = await post({ architecture: 'x64', x64Only: false });
+      expect(response.status).toBe(200);
+      expect(savedConfig()).toEqual({ architecture: 'x64', x64Only: true });
+    });
+
+    it.each([['POST', post], ['PATCH', patch]] as const)('%s leaves x64Only absent when neither config has it', async (_method, save) => {
+      state.storedConfig = { architecture: 'x64' };
+      const response = await save({ architecture: 'x64', installScope: 'machine' });
+      expect(response.status).toBe(200);
+      expect(savedConfig()).toEqual({ architecture: 'x64', installScope: 'machine' });
+    });
+
     it('PATCH does not introduce x64Only on a policy without it', async () => {
       const response = await patch({ architecture: 'x64', x64Only: true });
       expect(response.status).toBe(200);
@@ -113,6 +160,13 @@ describe.each([['hosted Supabase', false], ['self-hosted SQLite', true]] as cons
       const response = await patch({ architecture: 'x64', installScope: 'machine' });
       expect(response.status).toBe(200);
       expect(savedConfig()).toEqual({ architecture: 'x64', installScope: 'machine', x64Only: true });
+    });
+
+    it('PATCH keeps the stored x64Only when the request omits the entire config', async () => {
+      state.storedConfig = { architecture: 'x64', x64Only: true };
+      const response = await patch(undefined);
+      expect(response.status).toBe(200);
+      expect((await response.json()).policy.deployment_config).toEqual({ architecture: 'x64', x64Only: true });
     });
   },
 );
