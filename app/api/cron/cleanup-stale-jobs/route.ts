@@ -13,12 +13,11 @@ import { reconcileRunnerLosses } from '@/lib/runner-loss-reconciliation';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { sendDeploymentWaitingNotices } from '@/lib/deployment-waiting-notices';
 import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
-import { storeStaleJobFailureFields } from '@/lib/store-deploy-recovery';
 import {
   STALE_JOB_TIMEOUT_MINUTES,
   INTERMEDIATE_STATES,
-  STALE_JOB_ERROR_MESSAGE,
   keepActuallyStaleJobs,
+  staleJobFailurePatch,
 } from '@/lib/stale-jobs';
 
 export async function GET(request: Request) {
@@ -48,7 +47,8 @@ export async function GET(request: Request) {
 
 async function runStaleCleanup(supabase: SupabaseClient) {
   try {
-    const early = getFeatureFlags().localPackager ? { reconciled: 0, deferred: false } : await reconcileRunnerLosses(supabase);
+    const { localPackager } = getFeatureFlags();
+    const early = localPackager ? { reconciled: 0, deferred: false } : await reconcileRunnerLosses(supabase);
     const cutoffTime = new Date(
       Date.now() - STALE_JOB_TIMEOUT_MINUTES * 60 * 1000
     ).toISOString();
@@ -56,7 +56,7 @@ async function runStaleCleanup(supabase: SupabaseClient) {
     // Find stale jobs (include auto-update fields for cleanup)
     const { data: staleJobs, error: fetchError } = await supabase
       .from('packaging_jobs')
-      .select('id, status, winget_id, tenant_id, updated_at, created_at, github_run_id, callback_run_id, is_auto_update, auto_update_policy_id, app_source, error_code')
+      .select('id, status, winget_id, tenant_id, updated_at, created_at, github_run_id, callback_run_id, is_auto_update, auto_update_policy_id, app_source, error_code, progress_percent')
       .in('status', INTERMEDIATE_STATES)
       .lt('updated_at', cutoffTime);
 
@@ -111,29 +111,23 @@ async function runStaleCleanup(supabase: SupabaseClient) {
       });
     }
 
-    // Preserve the legacy null-owner batch. Owned rows need separate owner
-    // predicates so a callback claim cannot be failed by an older snapshot.
-    const patch = {
-      status: 'failed',
-      error_message: STALE_JOB_ERROR_MESSAGE,
-      completed_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
-    // A Store job that never recorded a terminal code may have reached Graph before the request
-    // ended, so it gets a blocking outcome-unknown code (#2245). Win32 jobs keep the plain patch.
-    const storePatch = (job: (typeof confirmedStaleJobs)[number]) => ({ ...patch, ...storeStaleJobFailureFields(job) });
-    const needsStoreCode = (job: (typeof confirmedStaleJobs)[number]) => 'error_code' in storePatch(job);
-    const unowned = confirmedStaleJobs.filter(job => job.callback_run_id == null);
-    const unownedGroups = [
-      { ids: unowned.filter(job => !needsStoreCode(job)).map(job => job.id), patch },
-      { ids: unowned.filter(needsStoreCode).map(job => job.id), patch: { ...patch, ...storeStaleJobFailureFields({ app_source: 'store' }) } },
-    ].filter(group => group.ids.length > 0);
+    const now = new Date().toISOString();
+    const failures = confirmedStaleJobs.map(job => ({ job, patch: staleJobFailurePatch(job, now, localPackager) }));
+    // Batch unowned rows with the same failure fields. Owned rows keep their
+    // individual owner and revision predicates.
+    const unownedGroups = new Map<string | undefined, { ids: string[]; patch: ReturnType<typeof staleJobFailurePatch> }>();
+    for (const { job, patch } of failures) {
+      if (job.callback_run_id != null) continue;
+      const group = unownedGroups.get(patch.error_code);
+      if (group) group.ids.push(job.id);
+      else unownedGroups.set(patch.error_code, { ids: [job.id], patch });
+    }
     const updates = await Promise.all([
-      ...unownedGroups.map(group => supabase.from('packaging_jobs').update(group.patch)
+      ...[...unownedGroups.values()].map(group => supabase.from('packaging_jobs').update(group.patch)
         .in('id', group.ids).in('status', INTERMEDIATE_STATES)
         .lt('updated_at', cutoffTime).is('callback_run_id', null).select('id')),
-      ...confirmedStaleJobs.filter(job => job.callback_run_id != null).map(job =>
-        supabase.from('packaging_jobs').update(storePatch(job)).eq('id', job.id)
+      ...failures.filter(({ job }) => job.callback_run_id != null).map(({ job, patch }) =>
+        supabase.from('packaging_jobs').update(patch).eq('id', job.id)
           .eq('status', job.status).eq('updated_at', job.updated_at)
           .eq('callback_run_id', job.callback_run_id).select('id')),
     ]);
@@ -141,15 +135,14 @@ async function runStaleCleanup(supabase: SupabaseClient) {
     const failedRows = updates.flatMap(update => update.data || []);
 
     const failedIds = new Set((failedRows || []).map((row) => row.id));
-    const failedJobs = confirmedStaleJobs.filter((job) => failedIds.has(job.id));
+    const failedJobs = failures.filter(({ job }) => failedIds.has(job.id));
 
     // Clean up auto-update tracking for stale auto-update jobs
-    const autoUpdateJobs = failedJobs.filter((job) => job.is_auto_update);
+    const autoUpdateJobs = failedJobs.filter(({ job }) => job.is_auto_update);
     if (autoUpdateJobs.length > 0) {
-      const timeoutMessage = `Job timed out after ${STALE_JOB_TIMEOUT_MINUTES} minutes without progress`;
       const cleanupResults = await Promise.allSettled(
-        autoUpdateJobs.map((job) =>
-          handleAutoUpdateJobCompletion(job.id, 'failed', timeoutMessage)
+        autoUpdateJobs.map(({ job, patch }) =>
+          handleAutoUpdateJobCompletion(job.id, 'failed', patch.error_message)
         )
       );
 
@@ -157,7 +150,7 @@ async function runStaleCleanup(supabase: SupabaseClient) {
         const result = cleanupResults[i];
         if (result.status === 'rejected') {
           console.error(
-            `[CronCleanup] Auto-update cleanup failed for job ${autoUpdateJobs[i].id}:`,
+            `[CronCleanup] Auto-update cleanup failed for job ${autoUpdateJobs[i].job.id}:`,
             result.reason
           );
         }
@@ -176,7 +169,7 @@ async function runStaleCleanup(supabase: SupabaseClient) {
       message: `Marked ${failedJobs.length} stale job(s) as failed`,
       cleaned: failedJobs.length,
       ...early,
-      jobs: failedJobs.map((job) => ({
+      jobs: failedJobs.map(({ job }) => ({
         id: job.id,
         previousStatus: job.status,
         wingetId: job.winget_id,

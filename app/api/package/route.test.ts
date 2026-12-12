@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { STALE_JOB_TIMEOUT_MINUTES, STALE_JOB_ERROR_MESSAGE } from '@/lib/stale-jobs';
+import { STALE_JOB_TIMEOUT_MINUTES } from '@/lib/stale-jobs';
 import type { PackagingJob } from '@/lib/db/types';
 import { storeJobBlocksRepeat } from '@/lib/store-deploy-recovery';
 import { buildStoredJobWorkflowInputs } from '@/lib/auto-update/stored-job-workflow-inputs';
@@ -182,6 +182,7 @@ function minutesAgo(minutes: number): string {
 describe('GET /api/package (userId listing)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    getFeatureFlagsMock.mockReturnValue({ localPackager: false });
     enrichQaMock.mockImplementation(async jobs => jobs);
     delete process.env.QA_MAINTENANCE_MODE;
     delete process.env.QA_DEFERRED_CUSTOMER_UPLOADS_UNTIL;
@@ -237,6 +238,7 @@ describe('GET /api/package (userId listing)', () => {
     const staleJob = makeJob({
       id: 'job-stale',
       status: 'packaging',
+      github_run_id: '43',
       updated_at: minutesAgo(STALE_JOB_TIMEOUT_MINUTES + 5),
     });
     getByUserIdMock.mockResolvedValue([staleJob]);
@@ -247,15 +249,21 @@ describe('GET /api/package (userId listing)', () => {
 
     expect(response.status).toBe(200);
     expect(updateMock).toHaveBeenCalledTimes(1);
-    expect(updateMock).toHaveBeenCalledWith('job-stale', {
+    expect(updateMock).toHaveBeenCalledWith('job-stale', expect.objectContaining({
       status: 'failed',
-      error_message: STALE_JOB_ERROR_MESSAGE,
+      error_code: 'WORKFLOW_INITIAL_CALLBACK_TIMEOUT',
+      error_stage: 'unknown',
+      error_message: expect.stringContaining('first progress update'),
       completed_at: expect.any(String),
       updated_at: expect.any(String),
-    }, { status: staleJob.status, updated_at: staleJob.updated_at, callback_run_id: null });
+    }), { status: staleJob.status, updated_at: staleJob.updated_at, callback_run_id: null });
     expect(body.jobs).toHaveLength(1);
     expect(body.jobs[0].status).toBe('failed');
-    expect(body.jobs[0].error_message).toBe(STALE_JOB_ERROR_MESSAGE);
+    expect(body.jobs[0]).toMatchObject({
+      error_code: 'WORKFLOW_INITIAL_CALLBACK_TIMEOUT',
+      error_message: expect.stringContaining('first progress update'),
+      status_message: expect.stringContaining('first progress update'),
+    });
     expect(body.jobs[0].completed_at).toEqual(expect.any(String));
   });
 
