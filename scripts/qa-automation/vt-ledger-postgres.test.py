@@ -554,6 +554,17 @@ def contracts():
     assert value("select has_function_privilege('authenticated','public.admit_qa_vt_terminal_metadata_rechecks(text)','EXECUTE')") is False
     assert value("select has_function_privilege('service_role','public.admit_qa_vt_terminal_metadata_rechecks(text)','EXECUTE')") is True
     print('PASS admission antijoin fence: already-admitted rows skip opaque identity predicate, partial index used, parity and ACLs preserved')
+    for name in ('20261209220000_qa_installer_recheck_setbased_demand',
+                 '20261210010000_qa_vt_recheck_completion_requeue_conflict',
+                 '20261210120000_qa_installer_recheck_abandoned_lease_retry'):
+        sql(migration(name))
+    headroom = (ROOT/'supabase/tests/qa_vt_recheck_headroom.sql').read_text()
+    denied(headroom, 'Held recheck spent candidate headroom', role='fixture_owner')
+    sql(migration('20261212213844_qa_vt_recheck_headroom'))
+    sql(headroom)
+    for role in ('anon', 'authenticated'):
+        assert value("select has_function_privilege('" + role + "','public.reserve_qa_vt_request(text,text,boolean)','EXECUTE')") is False
+    print('PASS shared 300-request recheck cutoff and 450-request candidate limit')
     print("LIMIT: CI cannot observe unmetered production callers; fresh live S3 caller-drain proof remains required.")
 
 

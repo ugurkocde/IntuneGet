@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "websiteCommit": "0efb23fef482cf959b27ca44f9b09adfc43b4992",
+    "runId": "49009846425",
+    "runAttempt": "1",
+    "workflowCommit": "3ea16a01d5f0a2495ec52abe1852da49adc1fd7d",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml"
+  },
+  "candidate": {
+    "appId": "wireshark",
+    "version": "4.6.10",
+    "installerUrl": "https://www.wireshark.org/download/win64/Wireshark-4.6.10-x64.msi",
+    "vendorSha256": "dbcfc374215c48f12f16bf059943be59d1f17c68a22e58f7ab6d84c131b42006",
+    "releaseNotesUrl": "https://www.wireshark.org/docs/relnotes/wireshark-4.6.10.html",
+    "discoveredAt": "2026-12-12T16:41:10.939Z",
+    "id": "43b2424ebe1aa38f49cffc98"
+  },
+  "previous": {
+    "appId": "wireshark",
+    "version": "4.6.9",
+    "installerUrl": "https://www.wireshark.org/download/win64/all-versions/Wireshark-4.6.9-x64.msi",
+    "vendorSha256": "1975dfc96581a9b674fda3f41ac1585963b4ba52ea9459f3b6d9cedfac3a7217",
+    "releaseNotesUrl": "https://www.wireshark.org/docs/relnotes/wireshark-4.6.9.html",
+    "discoveredAt": "2026-12-12T16:41:27.425Z",
+    "id": "285584f8c36016e61f71bacf"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "43b2424ebe1aa38f49cffc98",
+      "installerSha256": "dbcfc374215c48f12f16bf059943be59d1f17c68a22e58f7ab6d84c131b42006",
+      "sourceUrl": "https://www.wireshark.org/download/win64/Wireshark-4.6.10-x64.msi",
+      "finalOrigin": "https://www.wireshark.org",
+      "signature": {
+        "status": "valid",
+        "publisher": "Wireshark Foundation"
+      },
+      "security": {
+        "signatureVersion": "1.465.64.0",
+        "engineVersion": "1.1.26110.6",
+        "malicious": 0,
+        "scannedAt": "2026-12-12T18:42:53.2945212Z",
+        "status": "clean",
+        "scanner": "defender",
+        "installerSha256": "dbcfc374215c48f12f16bf059943be59d1f17c68a22e58f7ab6d84c131b42006",
+        "suspicious": 0
+      }
+    },
+    "previous": {
+      "candidateId": "285584f8c36016e61f71bacf",
+      "installerSha256": "1975dfc96581a9b674fda3f41ac1585963b4ba52ea9459f3b6d9cedfac3a7217",
+      "sourceUrl": "https://www.wireshark.org/download/win64/all-versions/Wireshark-4.6.9-x64.msi",
+      "finalOrigin": "https://www.wireshark.org",
+      "signature": {
+        "status": "valid",
+        "publisher": "Wireshark Foundation"
+      },
+      "security": {
+        "signatureVersion": "1.465.64.0",
+        "engineVersion": "1.1.26110.6",
+        "malicious": 0,
+        "scannedAt": "2026-12-12T18:43:06.7255435Z",
+        "status": "clean",
+        "scanner": "defender",
+        "installerSha256": "1975dfc96581a9b674fda3f41ac1585963b4ba52ea9459f3b6d9cedfac3a7217",
+        "suspicious": 0
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "43b2424ebe1aa38f49cffc98",
+    "packageId": "IntuneGet.Curated.Wireshark",
+    "installerUrl": "https://www.wireshark.org/download/win64/Wireshark-4.6.10-x64.msi",
+    "installerSha256": "dbcfc374215c48f12f16bf059943be59d1f17c68a22e58f7ab6d84c131b42006",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.Wireshark",
+      "displayName": "Wireshark",
+      "publisher": "Wireshark Foundation",
+      "version": "4.6.10",
+      "architecture": "x64",
+      "installerSha256": "dbcfc374215c48f12f16bf059943be59d1f17c68a22e58f7ab6d84c131b42006",
+      "installerType": "msi",
+      "installScope": "machine",
+      "silentSwitches": "/qn /norestart ALLUSERS=1",
+      "uninstallCommand": "REGISTRY_UNINSTALL:Wireshark",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Wireshark\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"4.6.10\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Wireshark\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"4.6.10\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "B7C13C3DE54E61801FF7A87FE8DDFE1759F2A4A9B716AE15437FCB9CAE0E39E1",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.Wireshark\",\"publisher\":\"IntuneGet QA\",\"version\":\"4.6.10\",\"wingetId\":\"IntuneGet.Curated.Wireshark\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"4.6.10\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Wireshark\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"E25FD57C8A160745F73B9E9515307079292BEA743318D0DCC12A46EA76052C64\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"DBCFC374215C48F12F16BF059943BE59D1F17C68A22E58F7AB6D84C131B42006\",\"silentArgs\":\"/qn /norestart ALLUSERS=1\",\"sourceType\":\"msi\",\"uninstallCommand\":\"REGISTRY_UNINSTALL:Wireshark\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"4.6.10\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Wireshark\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"142562772C87C25730FAA453B0FB744D3A3338ADBE5160C1816AA6397DC31F25\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "142562772c87c25730faa453b0fb744d3a3338adbe5160c1816aa6397dc31f25",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "installerSha256": "dbcfc374215c48f12f16bf059943be59d1f17c68a22e58f7ab6d84c131b42006",
+    "phases": {
+      "upgrade": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "install": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "uninstall": {
+        "cleanUninstallExitCode": 0,
+        "finalUninstallExitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "previousInstallerSha256": "1975dfc96581a9b674fda3f41ac1585963b4ba52ea9459f3b6d9cedfac3a7217",
+    "candidateId": "43b2424ebe1aa38f49cffc98",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "testedAt": "2026-12-12T18:54:11.0346472Z",
+    "installerVersion": "4.6.10",
+    "executionContext": "LocalSystem",
+    "architecture": "x64",
+    "testLevel": "psadt-package",
+    "upgradeFromVersion": "4.6.9",
+    "executionProfileSha256": "B7C13C3DE54E61801FF7A87FE8DDFE1759F2A4A9B716AE15437FCB9CAE0E39E1"
+  },
+  "verifiedAt": "2026-12-12T18:54:22.4592676Z",
+  "authenticatedArtifact": {
+    "id": 16633286879,
+    "sha256": "6f9c23e4e04097852bb4aa8d685ea7b9abaeabe7b1b0d6cc98d6bbdb2f759d27"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-12T19:16:22.809Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}
