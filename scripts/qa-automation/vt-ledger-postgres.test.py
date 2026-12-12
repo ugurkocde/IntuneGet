@@ -557,6 +557,21 @@ def contracts():
     print("LIMIT: CI cannot observe unmetered production callers; fresh live S3 caller-drain proof remains required.")
 
 
+def candidate_deferral_contracts():
+    assert re.fullmatch(r"vt_contract_[a-f0-9]{32}", DB)
+    sql("drop schema public cascade;create schema public authorization fixture_owner", role=None)
+    fixture()
+    sql(migration(LEDGER[0]))
+    sql("alter table public.curated_verification_queue add constraint curated_verification_queue_status_check "
+        "check (status in ('queued','dispatched','completed','superseded'))")
+    sql(migration("20261016010507_curated_reviewed_tuple_hold"))
+    sql(migration("20261113201947_qa_curated_customer_fairness"))
+    sql(migration("20261210010000_qa_vt_recheck_completion_requeue_conflict"))
+    sql(migration("20261212213747_qa_vt_candidate_deferral"))
+    sql((ROOT / "supabase/tests/qa_vt_candidate_deferral.sql").read_text())
+    print("PASS candidate deferral deadline, attempt refund, stale run fencing and daily hold recovery")
+
+
 def corrected_profile_contracts():
     # This database was created by main() inside the portless disposable PG17
     # service. Reset only its synthetic fixture after the VT contracts finish.
@@ -649,6 +664,7 @@ def main():
         runpy.run_path(str(ROOT / 'scripts/ci/catalog-sync-schema-postgres.py'))['contracts'](sql)
         sql("create schema extensions authorization fixture_owner;create extension pgcrypto with schema extensions", role=None)
         contracts()
+        candidate_deferral_contracts()
         corrected_profile_contracts()
     finally:
         sql("select pg_terminate_backend(pid) from pg_stat_activity where datname=" + literal(DB) + " and pid<>pg_backend_pid();drop database " + DB + " with (force)", role=None, database="postgres")
