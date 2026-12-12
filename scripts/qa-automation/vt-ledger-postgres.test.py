@@ -480,11 +480,12 @@ def contracts():
     admit_acl = value("select jsonb_build_array(proowner,proacl::text) from pg_proc where oid='public.admit_qa_vt_dependency_rechecks(text)'::regprocedure")
     untouched = value("select jsonb_agg(pg_get_functiondef(oid) order by proname) from pg_proc where oid in ('public.claim_qa_vt_dependency_recheck(text)'::regprocedure,'public.complete_qa_vt_dependency_recheck(text,uuid,integer,timestamp with time zone,integer,integer,integer,timestamp with time zone)'::regprocedure)")
     sql(migration('20261019141403_qa_vt_dependency_admission_bound'))
+    sql(migration('20261212213455_qa_vt_dependency_recheck_reopen'))
     sql(bound)
     sql((ROOT/'supabase/tests/qa_vt_dependency_lookup.sql').read_text())
     assert admit_acl == value("select jsonb_build_array(proowner,proacl::text) from pg_proc where oid='public.admit_qa_vt_dependency_rechecks(text)'::regprocedure")
     assert untouched == value("select jsonb_agg(pg_get_functiondef(oid) order by proname) from pg_proc where oid in ('public.claim_qa_vt_dependency_recheck(text)'::regprocedure,'public.complete_qa_vt_dependency_recheck(text,uuid,integer,timestamp with time zone,integer,integer,integer,timestamp with time zone)'::regprocedure)")
-    print('PASS receipt-bound admission, zero unreceipted calls, latest attempt, full lookup contracts and unchanged ACL/claim/complete')
+    print('PASS receipt-bound admission, bounded stale dependency reopen, full lookup contracts and unchanged ACL/claim/complete')
 
     cadence = (ROOT/'supabase/tests/qa_installer_recheck_customer_cadence.sql').read_text()
     denied(cadence, 'No-demand hash rechecked before seven days', role='fixture_owner')
