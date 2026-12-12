@@ -1,8 +1,8 @@
 {
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": "2026-12-12T16:42:28.346Z",
-    "expiresAt": "2026-12-19T16:42:28.346Z",
+    "generatedAt": "2026-12-12T19:16:22.809Z",
+    "expiresAt": "2026-12-19T19:16:22.809Z",
     "definitionsSha256": "077a12a8a8e02d3632ed6d63e5842387c704b0c1e7fcbcf443daae41bd1dacec",
     "releases": [
       {
@@ -18104,6 +18104,94 @@
             "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/github-cli/d5b9f51fbcfe67eb50655887.json"
           }
         }
+      },
+      {
+        "id": "wireshark:43b2424ebe1aa38f49cffc98",
+        "candidate": {
+          "appId": "wireshark",
+          "version": "4.6.10",
+          "installerUrl": "https://www.wireshark.org/download/win64/Wireshark-4.6.10-x64.msi",
+          "vendorSha256": "dbcfc374215c48f12f16bf059943be59d1f17c68a22e58f7ab6d84c131b42006",
+          "releaseNotesUrl": "https://www.wireshark.org/docs/relnotes/wireshark-4.6.10.html",
+          "discoveredAt": "2026-12-12T16:41:10.939Z",
+          "id": "43b2424ebe1aa38f49cffc98"
+        },
+        "installerSha256": "dbcfc374215c48f12f16bf059943be59d1f17c68a22e58f7ab6d84c131b42006",
+        "executionProfileSha256": "B7C13C3DE54E61801FF7A87FE8DDFE1759F2A4A9B716AE15437FCB9CAE0E39E1",
+        "preparedBy": "github-actions:ugurkocde/IntuneGet-Workflows/.github/workflows/curated-catalog-verification.yml",
+        "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+        "approvedAt": "2026-12-12T19:16:22.809Z",
+        "evidence": {
+          "verifiedAt": "2026-12-12T18:54:22.4592676Z",
+          "installerSha256": "dbcfc374215c48f12f16bf059943be59d1f17c68a22e58f7ab6d84c131b42006",
+          "installerVersion": "4.6.10",
+          "architecture": "x64",
+          "sourceReviewedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+          "sourceReportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/wireshark/43b2424ebe1aa38f49cffc98.json",
+          "signature": {
+            "status": "valid",
+            "publisher": "Wireshark Foundation"
+          },
+          "provenance": {
+            "repository": "ugurkocde/IntuneGet-Workflows",
+            "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+            "workflowCommit": "3ea16a01d5f0a2495ec52abe1852da49adc1fd7d",
+            "websiteCommit": "0efb23fef482cf959b27ca44f9b09adfc43b4992",
+            "runId": "49009846425",
+            "runAttempt": 1,
+            "artifactId": "16633286879",
+            "artifactSha256": "6f9c23e4e04097852bb4aa8d685ea7b9abaeabe7b1b0d6cc98d6bbdb2f759d27"
+          },
+          "security": {
+            "signatureVersion": "1.465.64.0",
+            "engineVersion": "1.1.26110.6",
+            "malicious": 0,
+            "scannedAt": "2026-12-12T18:42:53.2945212Z",
+            "status": "clean",
+            "scanner": "defender",
+            "installerSha256": "dbcfc374215c48f12f16bf059943be59d1f17c68a22e58f7ab6d84c131b42006",
+            "suspicious": 0,
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/wireshark/43b2424ebe1aa38f49cffc98.json"
+          },
+          "qa": {
+            "installerSha256": "dbcfc374215c48f12f16bf059943be59d1f17c68a22e58f7ab6d84c131b42006",
+            "phases": {
+              "upgrade": {
+                "passed": true,
+                "exitCode": 0
+              },
+              "detectionAfterUpgrade": {
+                "passed": true
+              },
+              "install": {
+                "passed": true,
+                "exitCode": 0
+              },
+              "detectionAfterInstall": {
+                "passed": true
+              },
+              "uninstall": {
+                "cleanUninstallExitCode": 0,
+                "finalUninstallExitCode": 0,
+                "passed": true
+              },
+              "detectionAfterUninstall": {
+                "passed": true
+              }
+            },
+            "previousInstallerSha256": "1975dfc96581a9b674fda3f41ac1585963b4ba52ea9459f3b6d9cedfac3a7217",
+            "candidateId": "43b2424ebe1aa38f49cffc98",
+            "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+            "testedAt": "2026-12-12T18:54:11.0346472Z",
+            "installerVersion": "4.6.10",
+            "executionContext": "LocalSystem",
+            "architecture": "x64",
+            "testLevel": "psadt-package",
+            "upgradeFromVersion": "4.6.9",
+            "executionProfileSha256": "B7C13C3DE54E61801FF7A87FE8DDFE1759F2A4A9B716AE15437FCB9CAE0E39E1",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/wireshark/43b2424ebe1aa38f49cffc98.json"
+          }
+        }
       }
     ],
     "withdrawnReleaseIds": [
@@ -18113,5 +18201,5 @@
     ]
   },
   "keyId": "curated-2026-10-03-1791049821613",
-  "signature": "8uMOyWIqOZoZL2CoDUQA0gCEQyDHJqD0Tq+Sv6L5OXQnJ4NGZZwkv2PHtqj4UAsIM9pplAk0GBKZMkzqThJ9DA=="
+  "signature": "37Vp4fJa542E9naEk80QX+Tj67SL+V2j+sZZlV5clB8wB7sFr/b4Ja+Saq6/jwbKSgx5SPAXujEotgpmf7dlAg=="
 }
