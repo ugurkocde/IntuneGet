@@ -29,10 +29,8 @@ export function validateX64Only(value: unknown, architecture: unknown, isWin32 =
 }
 
 /**
- * Update policy routes never take x64Only from a request: automatic updates do
- * not carry the restriction yet. Returns the incoming config without x64Only,
- * then restores the stored value when the policy already has one, so an
- * existing policy keeps forwarding what it had.
+ * The automatic-update trigger can derive x64Only from deployment history.
+ * Strip the value from incoming config and preserve any existing policy opt-in.
  */
 export function sanitizePolicyDeploymentConfig<T extends object>(
   incoming: T | null | undefined,
