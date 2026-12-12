@@ -17,6 +17,21 @@ const current = () => candidate('9.17.0', undefined, 'a91ea9b26af6cd057d8b193b86
 afterEach(() => vi.unstubAllGlobals());
 
 describe('approved upgrade baselines on publisher archives', () => {
+  it('uses the Wireshark archive for the approved 4.6.9 MSI and keeps its hash', () => {
+    const app = CURATED_APPS.find(app => app.id === 'wireshark')!;
+    const wiresharkCandidate = (version: string) => createCandidate(app, {
+      version,
+      installerUrl: `https://www.wireshark.org/download/win64/Wireshark-${version}-x64.msi`,
+      vendorSha256: hash,
+    }, now);
+    const previous = approved({ candidate: wiresharkCandidate('4.6.9') });
+
+    const baseline = upgradeBaselineFromApproved(app, previous, wiresharkCandidate('4.6.10'), now);
+
+    expect(baseline?.installerUrl).toBe('https://www.wireshark.org/download/win64/all-versions/Wireshark-4.6.9-x64.msi');
+    expect(baseline?.vendorSha256).toBe(previous.installerSha256);
+  });
+
   it('keeps the approved version and hash while rebinding its removed asset to the reviewed archive', () => {
     const fetcher = vi.fn(() => { throw new Error('Unexpected network request'); });
     vi.stubGlobal('fetch', fetcher);

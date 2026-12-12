@@ -121,15 +121,17 @@ describe('popular publisher-sourced curated additions', () => {
     }
   });
 
-  it('pins the earlier stable Wireshark MSI without transferring an installer', async () => {
-    const current = candidateFromMetadata(app('wireshark'), wiresharkPage, new Date(), `SHA256(Wireshark-4.6.9-x64.msi)=${pin}`);
+  it('pins the earlier stable Wireshark MSI from the archive without transferring an installer', async () => {
+    const page = wiresharkPage + '<a href="https://www.wireshark.org/download/win64/Wireshark-4.6.10-x64.exe">Download</a>';
+    const current = candidateFromMetadata(app('wireshark'), page, new Date(), `SHA256(Wireshark-4.6.10-x64.msi)=${pin}`);
     const fetcher = vi.fn(async (url: string) => {
-      if (url === app('wireshark').releaseSource) return metadata(wiresharkPage);
-      expect(url).toBe('https://www.wireshark.org/download/SIGNATURES-4.6.8.txt');
-      return metadata(`SHA256(Wireshark-4.6.8-x64.msi)=${pin}`);
+      if (url === app('wireshark').releaseSource) return metadata(page);
+      expect(url).toBe('https://www.wireshark.org/download/SIGNATURES-4.6.9.txt');
+      return metadata(`SHA256(Wireshark-4.6.9-x64.msi)=${pin}`);
     });
     const previous = await discoverPreviousCandidate(app('wireshark'), current, fetcher);
-    expect(previous?.version).toBe('4.6.8');
+    expect(previous?.version).toBe('4.6.9');
+    expect(previous?.installerUrl).toBe('https://www.wireshark.org/download/win64/all-versions/Wireshark-4.6.9-x64.msi');
     expect(previous?.vendorSha256).toBe(pin);
   });
 
@@ -144,6 +146,7 @@ describe('popular publisher-sourced curated additions', () => {
     });
     const previous = await discoverPreviousCandidate(app('wireshark'), current, fetcher);
     expect(previous?.version).toBe('4.6.8');
+    expect(previous?.installerUrl).toBe('https://www.wireshark.org/download/win64/all-versions/Wireshark-4.6.8-x64.msi');
     expect(previous?.vendorSha256).toBe(pin);
   });
 });
