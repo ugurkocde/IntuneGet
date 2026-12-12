@@ -3,7 +3,7 @@ import { COMPATIBILITY_BATCH_LIMIT, PACKAGE_VERSION_UNAVAILABLE_MESSAGE, package
 import type { PackagingJob } from '@/lib/db/types';
 import type { CustomerInstallerFindings, CustomerQaStatus, CustomerSecurityHoldSkip } from '@/types/customer-qa';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
-import { loadInstallerSecurityHolds, installerSecurityReason } from '@/lib/qa/installer-security-holds';
+import { INSTALLER_SECURITY_REVIEW_MESSAGE, loadInstallerSecurityHolds, installerSecurityReason } from '@/lib/qa/installer-security-holds';
 import { loadSecurityHoldSkipsByJobIds } from '@/lib/qa/security-hold-skip';
 import { qaSourceKey, qaSourceRetryAtMany } from '@/lib/qa/source-backoff';
 import type { Database } from '@/types/database';
@@ -57,6 +57,9 @@ function installerFindings(hash: string, { heldMalicious, cached, result, record
 
 /** Recognize a recorded gate disposition without rendering arbitrary stored text. */
 function storedReputationHold(job: PackagingJob): CustomerQaStatus {
+  if (job.status_message === INSTALLER_SECURITY_REVIEW_MESSAGE) {
+    return { ...reputationUnknown, message: INSTALLER_SECURITY_REVIEW_MESSAGE };
+  }
   if (job.error_code !== null && job.error_code !== 'QA_NOT_PASSED_CURRENT_VERSION') return { ...unavailable };
   const expected = describeQaGateError(new QaGateNotPassedError({
     wingetId: job.winget_id, version: job.version, architecture: (job.architecture || 'x64').toLowerCase(),
