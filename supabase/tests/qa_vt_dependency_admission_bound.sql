@@ -79,3 +79,105 @@ begin
 end;
 $$;
 rollback;
+
+begin;
+do $$
+declare
+  candidate_id uuid;
+  app text;
+  dependency_hash text;
+  installer_hash text := repeat('E',64);
+  content_hash text := repeat('C',64);
+  receipt_hash text := repeat('D',64);
+  profile_hash text;
+  run_id text;
+  dependency jsonb;
+  canonical text;
+  claim jsonb;
+  expected_state text;
+  queue_row public.qa_vt_dependency_rechecks%rowtype;
+begin
+  -- These persisted demands were admitted during the original passes. They
+  -- now have old receipts and their original lookup budgets are exhausted.
+  for n in 1..27 loop
+    candidate_id := gen_random_uuid();
+    app := 'Reopen.Fixture' || n;
+    dependency_hash := lpad(to_hex(n),64,'0');
+    run_id := (1000+n)::text;
+    dependency := jsonb_build_object('order',1,'packageIdentifier','Fixture.Dependency',
+      'version','1.0','architecture','x64','sha256',upper(dependency_hash));
+    canonical := jsonb_build_object('app',jsonb_build_object('wingetId',app,'version','1.0','architecture','x64'),
+      'installer',jsonb_build_object('sha256',installer_hash,'packageDependencies',jsonb_build_array(dependency)))::text;
+    profile_hash := upper(encode(extensions.digest(canonical,'sha256'),'hex'));
+
+    insert into public.qa_candidates(id,winget_id,version,architecture,status,test_level,phase,github_run_id,
+      installer_sha256,package_profile_sha256,test_config,dispatched_at,enqueued_at,finished_at,attempts)
+    values(candidate_id,app,'1.0','x64','passed','psadt-package','publishing',run_id,installer_hash,profile_hash,
+      jsonb_build_object('packageProfileCanonicalJson',canonical,'packageDependencies',jsonb_build_array(
+        dependency || jsonb_build_object('installerSha256',upper(dependency_hash),'installerUrl','https://example.test/fixture.exe'))),
+      now()-interval '31 days',now()-interval '32 days',now()-interval '30 days',1);
+    insert into public.qa_package_results(package_profile_sha256,winget_id,tested_version,architecture,installer_sha256,
+      github_run_id,outcome,tested_at_utc)
+    values(profile_hash,app,'1.0','x64',installer_hash,run_id,case when n=27 then 'Failed' else 'Passed' end,
+      now()-interval '30 days');
+    insert into public.packaging_jobs(id,qa_candidate_id,status)
+    values(gen_random_uuid(),candidate_id,case when n=23 then 'failed' else 'awaiting_qa' end);
+
+    insert into public.qa_dependency_execution_receipts(candidate_id,run_id,run_attempt,profile_sha256,
+      content_sha256,source_commit,receipt_sha256,lifecycle_outcome,receipt,recorded_at)
+    values(candidate_id,run_id,1,profile_hash,content_hash,repeat('a',40),receipt_hash,'Passed',
+      jsonb_build_object('sha256',receipt_hash,'packageContentSha256',content_hash,'entries',jsonb_build_array(
+        dependency || jsonb_build_object('exitCode',0,'classification','installed'))),now()-interval '30 days 1 minute');
+    insert into public.qa_vt_dependency_demands(candidate_id,run_id,run_attempt,profile_sha256,sha256,package_identifier,dep_order)
+    values(candidate_id,run_id,1,profile_hash,dependency_hash,'Fixture.Dependency',1);
+    if n=26 then
+      update public.qa_candidates set github_run_id='2000' where id=candidate_id;
+      update public.qa_package_results set github_run_id='2000' where package_profile_sha256=profile_hash;
+    end if;
+    insert into public.qa_vt_dependency_rechecks(sha256,state,first_queued_at,retry_at,attempts,
+      lease,lease_expires_at,reservation_id,last_http_status)
+    values(dependency_hash,case n when 24 then 'escalated' when 25 then 'not_found' else 'resolved' end,
+      now()-interval '30 days'+n*interval '1 second',now()+interval '1 day',6,
+      gen_random_uuid(),now()+interval '1 day',gen_random_uuid(),case when n=25 then 404 else 200 end);
+    insert into public.catalog_file_reputation(sha256,status,malicious,suspicious,total_engines,engine_count_version,
+      analyzed_at,checked_at,retry_after)
+    values(dependency_hash,'found',0,0,70,2,now()-interval '9 days',
+      now()-case when n in (2,22) then interval '1 day' else interval '8 days' end,
+      now()+case when n in (1,22) then interval '1 day' else -interval '1 day' end);
+  end loop;
+
+  if public.admit_qa_vt_dependency_rechecks('local-fixture-only')<>0 then
+    raise exception 'Reopening changed the number of demands written';
+  end if;
+  for n in 1..27 loop
+    select * into strict queue_row from public.qa_vt_dependency_rechecks where sha256=lpad(to_hex(n),64,'0');
+    expected_state := case when n<=20 then 'pending' when n=24 then 'escalated'
+      when n=25 then 'not_found' else 'resolved' end;
+    if queue_row.state<>expected_state then
+      raise exception 'Dependency reopen fixture % expected %, got %',n,expected_state,queue_row.state;
+    end if;
+    if n<=20 and (queue_row.attempts<>0 or queue_row.first_queued_at<statement_timestamp()
+        or queue_row.retry_at<statement_timestamp() or queue_row.retry_at>clock_timestamp()
+        or queue_row.lease is not null or queue_row.lease_expires_at is not null
+        or queue_row.reservation_id is not null or queue_row.last_http_status is not null) then
+      raise exception 'Dependency reopen fixture % did not reset its lookup cycle',n;
+    end if;
+    if n>20 and (queue_row.attempts<>6 or queue_row.first_queued_at<>now()-interval '30 days'+n*interval '1 second'
+        or queue_row.retry_at<>now()+interval '1 day') then
+      raise exception 'Dependency reopen fixture % changed outside the batch',n;
+    end if;
+  end loop;
+
+  if public.admit_qa_vt_dependency_rechecks('local-fixture-only')<>0 then
+    raise exception 'Reopening changed the number of demands written';
+  end if;
+  if not exists(select 1 from public.qa_vt_dependency_rechecks where sha256=lpad(to_hex(21),64,'0') and state='pending') then
+    raise exception 'Next admission did not reopen the remaining expired dependency';
+  end if;
+  claim := public.claim_qa_vt_dependency_recheck('local-fixture-only');
+  if claim->>'reservationId' is null or claim->>'sha256' is null then
+    raise exception 'Reopened dependency with an older passed receipt could not be claimed: %',claim;
+  end if;
+end;
+$$;
+rollback;
