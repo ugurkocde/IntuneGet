@@ -6,7 +6,7 @@
 
 import { isAutoUpdateScope } from '@/types/update-policies';
 import { hasInvalidAllowAvailableUninstall } from '@/lib/allow-available-uninstall';
-import { sanitizePolicyDeploymentConfig } from '@/lib/x64-only';
+import { hasStoredX64OnlyOptIn, sanitizePolicyDeploymentConfig } from '@/lib/x64-only';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getDatabase, isSqliteMode } from '@/lib/db';
@@ -69,6 +69,7 @@ async function savePolicySqlite(userId: string, body: AppUpdatePolicyInput): Pro
   }
 
   const existing = await database.updatePolicies.getByKey(userId, body.tenant_id, body.winget_id);
+  const storedConfig = existing?.deployment_config;
   const policyData = {
     user_id: userId,
     tenant_id: body.tenant_id,
@@ -76,7 +77,9 @@ async function savePolicySqlite(userId: string, body: AppUpdatePolicyInput): Pro
     policy_type: body.policy_type,
     ...(body.auto_update_scope !== undefined ? { auto_update_scope: body.auto_update_scope } : {}),
     pinned_version: body.policy_type === 'pin_version' ? derivedPinnedVersion : null,
-    deployment_config: derivedDeploymentConfig,
+    deployment_config: derivedDeploymentConfig === null && hasStoredX64OnlyOptIn(storedConfig)
+      ? storedConfig ?? null
+      : sanitizePolicyDeploymentConfig(derivedDeploymentConfig, storedConfig) ?? null,
     original_upload_history_id: derivedOriginalUploadHistoryId,
     is_enabled: body.is_enabled ?? true,
     ...(body.policy_type === 'auto_update' && body.is_enabled !== false ? { consecutive_failures: 0 } : {}),
@@ -172,12 +175,6 @@ export async function POST(request: NextRequest) {
     if (hasInvalidAllowAvailableUninstall(body.deployment_config)) {
       return NextResponse.json({ error: 'deployment_config.allowAvailableUninstall must be a boolean' }, { status: 400 });
     }
-    // Automatic updates do not keep the x64 only restriction yet, so a policy
-    // never takes x64Only from the request (#2164).
-    if (body.deployment_config) {
-      body.deployment_config = sanitizePolicyDeploymentConfig(body.deployment_config) ?? undefined;
-    }
-
     // Validate required fields
     if (!body.winget_id || !body.tenant_id || !body.policy_type) {
       return NextResponse.json(
@@ -315,13 +312,18 @@ export async function POST(request: NextRequest) {
     // Check if policy already exists for this user/tenant/app
     const { data: existingPolicy } = await supabase
       .from('app_update_policies')
-      .select('id')
+      .select('id, deployment_config')
       .eq('user_id', user.userId)
       .eq('tenant_id', body.tenant_id)
       .eq('winget_id', body.winget_id)
       .maybeSingle();
 
-    // Build policy data - cast deployment_config to Json for database compatibility
+    // Keep an existing restriction even on saves that have no replacement config.
+    const storedConfig = existingPolicy?.deployment_config;
+    const deploymentConfig = derivedDeploymentConfig === null && hasStoredX64OnlyOptIn(storedConfig)
+      ? storedConfig
+      : sanitizePolicyDeploymentConfig(derivedDeploymentConfig, storedConfig);
+
     const policyData = {
       user_id: user.userId,
       tenant_id: body.tenant_id,
@@ -329,7 +331,7 @@ export async function POST(request: NextRequest) {
       policy_type: body.policy_type,
       ...(body.auto_update_scope !== undefined ? { auto_update_scope: body.auto_update_scope } : {}),
       pinned_version: body.policy_type === 'pin_version' ? derivedPinnedVersion : null,
-      deployment_config: (derivedDeploymentConfig || null) as Json,
+      deployment_config: (deploymentConfig ?? null) as Json,
       original_upload_history_id: derivedOriginalUploadHistoryId,
       is_enabled: body.is_enabled ?? true,
       ...(body.policy_type === 'auto_update' && body.is_enabled !== false ? { consecutive_failures: 0 } : {}),
