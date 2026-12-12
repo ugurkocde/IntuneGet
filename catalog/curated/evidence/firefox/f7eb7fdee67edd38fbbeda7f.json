@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "websiteCommit": "e0ab48344de14d0f467d54ccb91e16c1889dd7af",
+    "runAttempt": "1",
+    "runId": "48888658610",
+    "workflowCommit": "2f7136bb0aaa138cb1928f0b40fda4ccb5ee71c5",
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml"
+  },
+  "candidate": {
+    "appId": "firefox",
+    "version": "162.0",
+    "installerUrl": "https://archive.mozilla.org/pub/firefox/releases/162.0/win64/en-US/Firefox%20Setup%20162.0.msi",
+    "vendorSha256": "33c00ea437bf102883e9d0eb199e203cbe44641fc2624da92353e8dca60a2f68",
+    "releaseNotesUrl": "https://www.firefox.com/",
+    "discoveredAt": "2026-12-11T19:15:33.474Z",
+    "id": "f7eb7fdee67edd38fbbeda7f"
+  },
+  "previous": {
+    "appId": "firefox",
+    "version": "157.0.1",
+    "installerUrl": "https://archive.mozilla.org/pub/firefox/releases/157.0.1/win64/en-US/Firefox%20Setup%20157.0.1.msi",
+    "vendorSha256": "19a7e33aaa79b4711c566c53ebf5779fb79efe1ec8adccff2c5cb659aa7fa8ec",
+    "releaseNotesUrl": "https://www.firefox.com/",
+    "discoveredAt": "2026-10-07T22:21:15.109Z",
+    "id": "ef221a8215323197784705a1"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "f7eb7fdee67edd38fbbeda7f",
+      "installerSha256": "33c00ea437bf102883e9d0eb199e203cbe44641fc2624da92353e8dca60a2f68",
+      "sourceUrl": "https://archive.mozilla.org/pub/firefox/releases/162.0/win64/en-US/Firefox%20Setup%20162.0.msi",
+      "finalOrigin": "https://archive.mozilla.org",
+      "signature": {
+        "publisher": "Mozilla Corporation",
+        "status": "valid"
+      },
+      "security": {
+        "signatureVersion": "1.465.51.0",
+        "installerSha256": "33c00ea437bf102883e9d0eb199e203cbe44641fc2624da92353e8dca60a2f68",
+        "scanner": "defender",
+        "engineVersion": "1.1.26110.6",
+        "status": "clean",
+        "suspicious": 0,
+        "malicious": 0,
+        "scannedAt": "2026-12-11T22:39:23.8756704Z"
+      }
+    },
+    "previous": {
+      "candidateId": "ef221a8215323197784705a1",
+      "installerSha256": "19a7e33aaa79b4711c566c53ebf5779fb79efe1ec8adccff2c5cb659aa7fa8ec",
+      "sourceUrl": "https://archive.mozilla.org/pub/firefox/releases/157.0.1/win64/en-US/Firefox%20Setup%20157.0.1.msi",
+      "finalOrigin": "https://archive.mozilla.org",
+      "signature": {
+        "publisher": "Mozilla Corporation",
+        "status": "valid"
+      },
+      "security": {
+        "signatureVersion": "1.465.51.0",
+        "installerSha256": "19a7e33aaa79b4711c566c53ebf5779fb79efe1ec8adccff2c5cb659aa7fa8ec",
+        "scanner": "defender",
+        "engineVersion": "1.1.26110.6",
+        "status": "clean",
+        "suspicious": 0,
+        "malicious": 0,
+        "scannedAt": "2026-12-11T22:39:31.5597624Z"
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "f7eb7fdee67edd38fbbeda7f",
+    "packageId": "IntuneGet.Curated.Firefox",
+    "installerUrl": "https://archive.mozilla.org/pub/firefox/releases/162.0/win64/en-US/Firefox%20Setup%20162.0.msi",
+    "installerSha256": "33c00ea437bf102883e9d0eb199e203cbe44641fc2624da92353e8dca60a2f68",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.Firefox",
+      "displayName": "Mozilla Firefox",
+      "publisher": "Mozilla Corporation",
+      "version": "162.0",
+      "architecture": "x64",
+      "installerSha256": "33c00ea437bf102883e9d0eb199e203cbe44641fc2624da92353e8dca60a2f68",
+      "installerType": "msi",
+      "installScope": "machine",
+      "silentSwitches": "/qn /norestart ALLUSERS=1",
+      "uninstallCommand": "REGISTRY_UNINSTALL:Mozilla Firefox",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Firefox\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"162.0\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[\"/S\"],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Firefox\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"162.0\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "12D61503978B28C77C7E2B98FB4CB6A5A783A42E8B97F980D55DEEE8F70AC559",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.Firefox\",\"publisher\":\"IntuneGet QA\",\"version\":\"162.0\",\"wingetId\":\"IntuneGet.Curated.Firefox\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"162.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Firefox\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"1931429757F8F5BE33AA5AD2A1F13A90B320939D288AEA10BAF84183F545F2EC\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"33C00EA437BF102883E9D0EB199E203CBE44641FC2624DA92353E8DCA60A2F68\",\"silentArgs\":\"/qn /norestart ALLUSERS=1\",\"sourceType\":\"msi\",\"uninstallCommand\":\"REGISTRY_UNINSTALL:Mozilla Firefox\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"162.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Firefox\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[\"/S\"],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"91BDCFBA524D970FA9D0593E9A628755D0778C4E2EAE7325CB8FB25489246683\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "91bdcfba524d970fa9d0593e9a628755d0778c4e2eae7325cb8fb25489246683",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "testedAt": "2026-12-11T22:42:56.8043638Z",
+    "executionContext": "LocalSystem",
+    "installerSha256": "33c00ea437bf102883e9d0eb199e203cbe44641fc2624da92353e8dca60a2f68",
+    "installerVersion": "162.0",
+    "upgradeFromVersion": "157.0.1",
+    "phases": {
+      "upgrade": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "install": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "uninstall": {
+        "finalUninstallExitCode": 0,
+        "passed": true,
+        "cleanUninstallExitCode": 0
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "candidateId": "f7eb7fdee67edd38fbbeda7f",
+    "executionProfileSha256": "12D61503978B28C77C7E2B98FB4CB6A5A783A42E8B97F980D55DEEE8F70AC559",
+    "testLevel": "psadt-package",
+    "previousInstallerSha256": "19a7e33aaa79b4711c566c53ebf5779fb79efe1ec8adccff2c5cb659aa7fa8ec",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "architecture": "x64"
+  },
+  "verifiedAt": "2026-12-11T22:43:06.8739438Z",
+  "authenticatedArtifact": {
+    "id": 16578970439,
+    "sha256": "473e200c90b083cb7b9c131d735d25d16c63a3af60006718b2f86f512533ce43"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-11T23:17:48.851Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}
