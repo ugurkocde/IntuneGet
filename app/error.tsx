@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect } from "react";
 import { classifyPageError } from "@/lib/logging/page-error-report";
-import { reportPageError } from "@/lib/logging/report-page-error";
+import { reloadOnceForChunkLoad, reportPageError } from "@/lib/logging/report-page-error";
 import { Header } from "@/components/landing/Header";
 import { Footer } from "@/components/landing/sections/Footer";
 
@@ -15,7 +15,9 @@ export default function Error({
   reset: () => void;
 }) {
   useEffect(() => {
-    reportPageError('root', error.digest, classifyPageError(error));
+    const kind = classifyPageError(error);
+    reportPageError('root', error.digest, kind);
+    reloadOnceForChunkLoad(kind);
   }, [error]);
   return (
     <div className="min-h-screen bg-bg-deepest flex flex-col">
