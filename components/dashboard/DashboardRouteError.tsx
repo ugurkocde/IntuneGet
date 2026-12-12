@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { T } from 'gt-next';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/dashboard/PageHeader';
+import { classifyPageError } from '@/lib/logging/page-error-report';
 import { reportPageError } from '@/lib/logging/report-page-error';
 
 interface DashboardRouteErrorProps {
@@ -31,7 +32,7 @@ export function DashboardRouteError({
 }: DashboardRouteErrorProps) {
   useEffect(() => {
     console.error(`${logLabel} page error:`, error);
-    reportPageError('dashboard', error.digest);
+    reportPageError('dashboard', error.digest, classifyPageError(error));
   }, [error, logLabel]);
 
   const message = error.message || '';

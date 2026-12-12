@@ -8,6 +8,7 @@ import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { INTUNE_APPROVAL_CHECKPOINT_STATUSES } from '@/lib/intune-approval';
 import { STORE_ID_PATTERN, STORE_JOB_IN_PROGRESS_STATUS, STORE_POST_CREATE_FAILURE_CODES, storeRepeatBlockCutoff } from '@/lib/store-deploy-recovery';
 import type { DatabaseAdapter, PackagingJob, UploadHistoryRecord, JobStats, AnalyticsJob, AnalyticsJobScope } from './types';
+import { getLatestSupabaseUpload } from './supabase-upload-history';
 import { collectAnalyticsJobs } from '@/lib/analytics/complete-job-pages';
 import type {
   AppUpdatePolicy,
@@ -649,25 +650,8 @@ export const supabaseDb: DatabaseAdapter = {
       return data || [];
     },
 
-    async getLatest(userId: string, tenantId: string, wingetId: string): Promise<UploadHistoryRecord | null> {
-      const supabase = createServerClient();
-      const query = getUploadHistoryQuery(supabase);
-
-      const { data, error } = await query
-        .select('*')
-        .eq('user_id', userId)
-        .eq('intune_tenant_id', tenantId)
-        .eq('winget_id', wingetId)
-        .order('deployed_at', { ascending: false })
-        .limit(1)
-        .single();
-
-      if (isError(error) && error.code !== 'PGRST116') {
-        console.error('Error fetching latest upload history:', error);
-        throw error;
-      }
-
-      return data ?? null;
+    async getLatest(userId, tenantId, wingetId, filter): Promise<UploadHistoryRecord | null> {
+      return getLatestSupabaseUpload(createServerClient(), userId, tenantId, wingetId, filter);
     },
 
     async listAll(limit: number = 1000): Promise<UploadHistoryRecord[]> {

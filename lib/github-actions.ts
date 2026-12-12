@@ -8,6 +8,7 @@ import { isExactPackagingRun } from './runner-loss';
 
 import { createHash, createHmac } from 'node:crypto';
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
+import { INTUNE_DISPLAY_NAME_RULE_MESSAGE, normalizeIntuneDisplayName } from '@/lib/intune-display-name';
 import { isX64Architecture } from '@/lib/x64-only';
 import { dispatchRateLimitError, WorkflowDispatchUnconfirmedError } from './workflow-dispatch-rate-limit';
 import { CuratedCatalogError, isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
@@ -49,6 +50,7 @@ export interface WorkflowInputs {
   tenantId: string;
   wingetId: string;
   displayName: string;
+  intuneDisplayName?: string;
   description?: string;
   publisher: string;
   version: string;
@@ -200,6 +202,9 @@ export async function triggerPackagingWorkflow(
   options?: { skipRunCapture?: boolean; requireQaPass?: boolean;
     newJobAdmission?: boolean; reconcileUnconfirmedDispatch?: boolean; beforeDispatch?: (identity: string) => Promise<void> }
 ): Promise<TriggerResult> {
+  const intuneDisplayName = normalizeIntuneDisplayName(inputs.intuneDisplayName);
+  if (!intuneDisplayName.ok) throw new Error(INTUNE_DISPLAY_NAME_RULE_MESSAGE);
+
   let sameAppOwner: string | undefined;
   // Bind explicit content replacement to an existing deployment.
   if (inputs.updateMode === 'sameApp') {
@@ -433,6 +438,7 @@ export async function triggerPackagingWorkflow(
         app: {
           wingetId: inputs.wingetId,
           displayName: inputs.displayName,
+          ...(intuneDisplayName.value ? { intuneDisplayName: intuneDisplayName.value } : {}),
           description: inputs.description,
           publisher: inputs.publisher,
           version: inputs.version,

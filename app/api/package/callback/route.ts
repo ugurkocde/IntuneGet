@@ -270,6 +270,7 @@ export async function POST(request: NextRequest) {
           wingetId: currentJob.winget_id,
           policyType: chosenPolicy,
           deployedVersion: currentJob.version,
+          packagingJobId: currentJob.id,
         });
         if (policyResult.status !== 'saved') {
           console.warn(`[Callback] Update policy not saved for ${data.jobId}:`, policyResult);

@@ -100,7 +100,7 @@ import { QaGateNotPassedError, QaGateError, QaSecurityGateError, QaCompatibility
 
 function chain(result: { data: unknown; error: unknown }) {
   const builder: Record<string, unknown> = {};
-  for (const method of ['select', 'eq', 'is', 'not', 'order', 'limit', 'update', 'lte', 'in']) {
+  for (const method of ['select', 'eq', 'is', 'not', 'filter', 'order', 'limit', 'update', 'lte', 'in']) {
     builder[method] = vi.fn(() => builder);
   }
   builder.maybeSingle = vi.fn(async () => result);

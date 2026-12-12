@@ -42,6 +42,18 @@ describe('same app stored dispatch binding', () => {
     expect(buildStoredJobWorkflowInputs(job(config), config, options)).toMatchObject({ forceCreate: true });
     expect(buildStoredJobWorkflowInputs(job(config), config, options).updateMode).toBeUndefined();
   });
+
+  it('carries the saved name and source ID into a retried automatic update', () => {
+    const config = {
+      ...item, updateMode: undefined, targetIntuneAppId: undefined, sourceIntuneAppId: target,
+      displayName: 'Catalog App', intuneDisplayName: 'Update Only - Catalog App',
+    };
+    expect(buildStoredJobWorkflowInputs(job(config), config, options)).toMatchObject({
+      displayName: 'Catalog App',
+      intuneDisplayName: 'Update Only - Catalog App',
+      sourceIntuneAppId: target,
+    });
+  });
 });
 
 describe('stored job install command override', () => {

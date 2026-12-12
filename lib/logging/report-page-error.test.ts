@@ -1,5 +1,17 @@
 import { afterEach, expect, it, vi } from 'vitest';
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+it('sends an allowlisted kind and omits invalid kinds', async () => {
+  vi.resetModules();
+  const send = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', send);
+  const { reportPageError } = await import('./report-page-error');
+
+  reportPageError('root', undefined, 'chunk_load');
+  Reflect.apply(reportPageError, undefined, ['root', '123', 'private message']);
+
+  expect(JSON.parse(send.mock.calls[0][1].body)).toEqual({ event: 'page_error', area: 'root', kind: 'chunk_load' });
+  expect(JSON.parse(send.mock.calls[1][1].body)).toEqual({ event: 'page_error', area: 'root', digest: '123' });
+});
 it('sends only fixed area and numeric digest and caps reset loops', async () => {
   vi.resetModules(); const send = vi.fn().mockResolvedValue(new Response(null, { status: 204 })); vi.stubGlobal('fetch', send);
   const { reportPageError } = await import('./report-page-error');

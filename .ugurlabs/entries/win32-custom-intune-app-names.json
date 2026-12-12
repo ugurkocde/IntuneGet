@@ -1,0 +1,5 @@
+{
+  "title": "Custom Intune app names for Win32 deployments",
+  "summary": "Give a Win32 deployment its own name in Intune and the Company Portal. You can deploy the same catalog app under different names for different assignments, such as an available installation and an update-only deployment.",
+  "type": "new"
+}

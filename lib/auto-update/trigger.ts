@@ -1079,6 +1079,7 @@ export class AutoUpdateTrigger {
       install_scope: updateInfo.installScope || config.installScope,
       detection_rules: config.detectionRules,
       package_config: {
+        ...(config.intuneDisplayName ? { intuneDisplayName: config.intuneDisplayName } : {}),
         sourceType: updateInfo.sourceType || config.sourceType,
         curatedReleaseId: updateInfo.curatedReleaseId,
         curatedSettingsMode: config.curatedSettingsMode,

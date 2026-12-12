@@ -47,8 +47,9 @@ export async function ensureUpdatePolicy(args: {
   wingetId: string;
   policyType: CartUpdatePolicyChoice;
   deployedVersion: string;
+  packagingJobId?: string;
 }): Promise<EnsureUpdatePolicyResult> {
-  const { userId, tenantId, wingetId, policyType, deployedVersion } = args;
+  const { userId, tenantId, wingetId, policyType, deployedVersion, packagingJobId } = args;
 
   try {
     // Self-hosted SQLite mode: no Supabase client, so build the config and
@@ -64,6 +65,7 @@ export async function ensureUpdatePolicy(args: {
           tenantId,
           wingetId,
           latestVersion: deployedVersion,
+          ...(packagingJobId ? { packagingJobId } : {}),
         });
         if (built.status !== 'ok') {
           return { status: 'skipped', reason: 'config_unavailable' };
@@ -102,6 +104,7 @@ export async function ensureUpdatePolicy(args: {
         tenantId,
         wingetId,
         latestVersion: deployedVersion,
+        ...(packagingJobId ? { packagingJobId } : {}),
       });
 
       // A null-config auto_update policy is worse than no policy: nothing
