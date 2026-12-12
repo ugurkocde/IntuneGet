@@ -28,7 +28,8 @@ function job(i: number, extra: Record<string, unknown> = {}): Row {
     is_auto_update: false, package_config: { sourceType: 'winget', version: '1.0', installerType: 'exe' }, ...extra };
 }
 // Exercises actual selection, conditional writes and persistent rotation over cycles.
-function database(rows: Row[], candidateStatus = 'passed', candidates?: Record<string, unknown>[]) {
+function database(rows: Row[], candidateStatus = 'passed', candidates?: Record<string, unknown>[],
+  rejectClaim: (row: Record<string, unknown>) => boolean = () => false) {
   const writes: Array<{ id: string; patch: Record<string, unknown> }> = [];
   const client = { from(table: string) {
     const filters: Array<(r: Record<string, unknown>) => boolean> = [];
@@ -47,6 +48,9 @@ function database(rows: Row[], candidateStatus = 'passed', candidates?: Record<s
           }
           return 0;
         }).slice(0, cap);
+      if (table === 'packaging_jobs' && patch?.status === 'queued' && matches.some(rejectClaim)) {
+        return { data: [], error: { message: 'Synthetic claim failure' } };
+      }
       if (patch) for (const r of matches) {
         writes.push({ id: String(r.id), patch: { ...patch } });
         Object.assign(r, patch);
@@ -162,6 +166,26 @@ describe('approval holds and fair QA release', () => {
     expect(rows.slice(0, 25).every(row => row.status === 'awaiting_qa')).toBe(true);
     expect(mocks.completion).not.toHaveBeenCalled();
   });
+  it('reaches a passed job on the next tick behind 25 passed jobs whose claims fail', async () => {
+    const older = Array.from({ length: 25 }, (_, i) => job(i));
+    const ready = job(26);
+    vi.spyOn(packageEligibility, 'getPackageCompatibilityBlock').mockResolvedValue(null);
+    database([...older, ready], 'passed', undefined, row => row.id !== ready.id);
+
+    // A row-specific write error should surface after the batch saves its progress.
+    const firstError = await cycle().catch((error: unknown) => error);
+    expect(ready.status).toBe('awaiting_qa');
+    vi.setSystemTime(epoch + 60_000);
+    await cycle().catch(() => undefined);
+
+    expect(ready.status).toBe('queued');
+    expect(firstError).toBeInstanceOf(AggregateError);
+    expect((firstError as AggregateError).errors).toHaveLength(25);
+    expect(older.every(row => row.status === 'awaiting_qa'
+      && Date.parse(row.qa_resume_due_at) >= epoch + 60_000)).toBe(true);
+    expect(mocks.completion).not.toHaveBeenCalled();
+  });
+
   it('rotates unavailable compatibility lookups without releasing them or starving the next job', async () => {
     const rows = [...Array.from({ length: 25 }, (_, i) => job(i, { winget_id: 'Fixture.Unverified' })),
       job(26, { winget_id: 'Fixture.Verified' })];
