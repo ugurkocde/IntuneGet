@@ -47,13 +47,12 @@ import {
   STORE_TOKEN_FAILURE_MESSAGE,
   canonicalStoreId,
   storeDeployUserMessage,
-  storeStaleJobFailureFields,
 } from '@/lib/store-deploy-recovery';
 import {
   STALE_JOB_TIMEOUT_MINUTES,
   INTERMEDIATE_STATES,
-  STALE_JOB_ERROR_MESSAGE,
   keepActuallyStaleJobs,
+  staleJobFailurePatch,
 } from '@/lib/stale-jobs';
 import type { PackagingJob } from '@/lib/db/types';
 import type { CartItem, Win32CartItem, StoreCartItem } from '@/types/upload';
@@ -1336,44 +1335,20 @@ async function healStaleJobs(
   }
 
   const now = new Date().toISOString();
-  const results = await Promise.all(
-    staleJobs.map((job) =>
-      db.jobs
-        .update(job.id, {
-          status: 'failed',
-          error_message: STALE_JOB_ERROR_MESSAGE,
-          // A Store request may have ended after Graph created the app, so its outcome is unknown.
-          ...storeStaleJobFailureFields(job),
-          completed_at: now,
-          updated_at: now,
-        }, { status: job.status, updated_at: job.updated_at, callback_run_id: job.callback_run_id ?? null })
-        .catch((error) => {
-          console.error(`Failed to heal stale job ${job.id}:`, error);
-          return null;
-        })
-    )
-  );
-
-  const healedIds = new Set(
-    staleJobs.filter((_, index) => results[index] !== null).map((job) => job.id)
-  );
-
-  if (healedIds.size === 0) {
-    return jobs;
-  }
-
-  return jobs.map((job) =>
-    healedIds.has(job.id)
-      ? {
-          ...job,
-          status: 'failed',
-          error_message: STALE_JOB_ERROR_MESSAGE,
-          ...storeStaleJobFailureFields(job),
-          completed_at: now,
-          updated_at: now,
-        }
-      : job
-  );
+  const { localPackager } = getFeatureFlags();
+  const healedById = new Map<string, PackagingJob>();
+  await Promise.all(staleJobs.map(async (job) => {
+    const patch = staleJobFailurePatch(job, now, localPackager);
+    try {
+      const updated = await db.jobs.update(job.id, patch, {
+        status: job.status, updated_at: job.updated_at, callback_run_id: job.callback_run_id ?? null,
+      });
+      if (updated) healedById.set(job.id, { ...job, ...patch });
+    } catch (error) {
+      console.error(`Failed to heal stale job ${job.id}:`, error);
+    }
+  }));
+  return jobs.map((job) => healedById.get(job.id) ?? job);
 }
 
 /**
