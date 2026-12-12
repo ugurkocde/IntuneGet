@@ -1,4 +1,25 @@
 import { isPageErrorKind, safeDigest, type PageErrorArea, type PageErrorKind } from './page-error-report';
+
+const chunkReloadKey = 'intuneget:chunk-reload-at';
+const chunkReloadCooldownMs = 60_000;
+
+export function reloadOnceForChunkLoad(kind: PageErrorKind): boolean {
+  if (kind !== 'chunk_load') return false;
+
+  const now = Date.now();
+  try {
+    const storage = window.sessionStorage;
+    const lastReload = storage.getItem(chunkReloadKey);
+    if (lastReload !== null && now - Number(lastReload) < chunkReloadCooldownMs) return false;
+    storage.setItem(chunkReloadKey, String(now));
+  } catch {
+    return false;
+  }
+
+  window.location.reload();
+  return true;
+}
+
 let reports = 0;
 export function reportPageError(area: PageErrorArea, digest?: string, kind?: PageErrorKind): void {
   if (reports >= 3) return;
