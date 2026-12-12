@@ -356,6 +356,27 @@ describe('cleanup stale jobs cron', () => {
     expect(state.queries.some(query => query.kind === 'update')).toBe(false);
   });
 
+  it.each([
+    ['packaging', null, null, 0, 'WORKFLOW_START_UNCONFIRMED', 'unknown', 'could not confirm'],
+    ['packaging', '43', null, 0, 'WORKFLOW_INITIAL_CALLBACK_TIMEOUT', 'unknown', 'first progress update'],
+    ['packaging', '43', null, 25, 'WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', 'package', 'during packaging'],
+    ['packaging', '43', '43', 25, 'WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', 'package', 'during packaging'],
+    ['uploading', '43', '43', 85, 'WORKFLOW_UPLOAD_CALLBACK_TIMEOUT', 'upload', 'during the Intune upload'],
+  ])('records the stale stage for %s with run %s, owner %s and progress %s', async (status, run, owner, progress, code, stage, message) => {
+    Object.assign(state.staleJobs[0], { status, github_run_id: run, callback_run_id: owner, progress_percent: progress, is_auto_update: true });
+    state.getWorkflowRun.mockResolvedValue({ status: 'completed' });
+    expect(await (await call()).json()).toMatchObject({ cleaned: 1 });
+    const update = state.queries.find(query => query.kind === 'update')!;
+    expect(update.data).toMatchObject({
+      status: 'failed',
+      error_code: code,
+      error_stage: stage,
+      error_message: expect.stringContaining(message),
+      status_message: expect.stringContaining(message),
+    });
+    expect(state.cleanup).toHaveBeenCalledWith('stuck', 'failed', update.data?.error_message);
+  });
+
   it.each([null, '42'])('does not fail a stale row when its observed callback owner %s changes without a clock change', async owner => {
     state.staleJobs[0].callback_run_id = owner;
     state.staleJobs[0].is_auto_update = true;
