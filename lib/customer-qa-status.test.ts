@@ -42,7 +42,7 @@ it('shows a real security hold and next check without returning internal evidenc
 });
 it('displays a stored security review as waiting while scanner evidence is unavailable', async () => {
   state.candidates = [candidate({ status: 'error' })];
-  const message = 'Installer security review is required. Packaging remains on hold.';
+  const message = 'Installer security review is in progress. Packaging remains on hold.';
   const [actual] = await enrichCustomerQaStatus([job({ status_message: message, error_code: null })]);
   expect(actual.qa_status).toEqual({ category: 'reputation_unknown', message, nextEventAt: null });
 });

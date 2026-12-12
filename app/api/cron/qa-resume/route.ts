@@ -5,9 +5,9 @@ import { resolveWingetPackageDependencies, WingetDependencyCompatibilityError } 
 import { storedJobItem, buildStoredJobWorkflowInputs, resolveStoredJobInstallCommand } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
 import {
+  classifyInstallerSecuritySummary,
   INSTALLER_SECURITY_REVIEW_MESSAGE,
   installerSecurityReason,
-  isInstallerSecurityHoldSummary,
   loadInstallerSecurityHolds,
 } from '@/lib/qa/installer-security-holds';
 import { loadVerifiedSecurityHoldSkip } from '@/lib/qa/security-hold-skip';
@@ -485,6 +485,7 @@ export async function GET(request: Request) {
 
 
       let pretestSecurityRefusal: string | null = null;
+      let pretestHasFailedResult = false;
       if (!skipCandidateQa && isExactPretestCandidate(candidate, {
         candidateId: observed.qa_candidate_id, wingetId: job.winget_id, version: job.version,
         architecture: observedConfig?.architecture || observed.architecture || 'x64',
@@ -499,7 +500,8 @@ export async function GET(request: Request) {
               .eq('tested_version', job.version).eq('architecture', candidate.architecture!)
               .eq('installer_sha256', candidate.installer_sha256!).eq('outcome', 'Failed').limit(1).maybeSingle();
             if (failedError) throw new Error('Security hold evidence unavailable');
-            if (!failedResult) {
+            pretestHasFailedResult = Boolean(failedResult);
+            if (!pretestHasFailedResult) {
               if (hold.reason === installerSecurityReason(2)) {
                 pretestSecurityRefusal = hold.reason;
               } else {
@@ -520,23 +522,28 @@ export async function GET(request: Request) {
         }
       }
 
-      if (pretestSecurityRefusal) {
+      // Older candidates can record a scanner stop without the pretest metadata.
+      // An exact Failed result takes precedence over that summary.
+      const candidateSecurityStatus = !skipCandidateQa && !pretestHasFailedResult && candidateStatus === 'error'
+        ? classifyInstallerSecuritySummary(candidateFailureSummary)
+        : null;
+      const securityRefusal = pretestSecurityRefusal ??
+        (candidateSecurityStatus === 'refused' ? installerSecurityReason(2) : null);
+      if (securityRefusal) {
         const { data: refusedJob, error: refusalError } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
-          status: 'failed', status_message: pretestSecurityRefusal, error_message: pretestSecurityRefusal,
+          status: 'failed', status_message: securityRefusal, error_message: securityRefusal,
           error_code: 'QA_SECURITY_FLAGGED_CURRENT_VERSION', error_stage: 'validation', error_category: 'installer',
           qa_completed_at: null, completed_at: new Date().toISOString(),
-        }).eq('id', job.id).eq('status', 'awaiting_qa')).select('id').maybeSingle();
+        }).eq('id', job.id).eq('status', 'awaiting_qa'), !pretestSecurityRefusal).select('id').maybeSingle();
         if (refusalError) { waitingIds.push(job.id); waiting++; }
         else if (refusedJob) {
           failed++;
-          await handleAutoUpdateJobCompletion(job.id, 'failed', pretestSecurityRefusal);
+          await handleAutoUpdateJobCompletion(job.id, 'failed', securityRefusal);
         }
         continue;
       }
 
-      if (!skipCandidateQa && candidateStatus === 'error' && isInstallerSecurityHoldSummary(candidateFailureSummary)) {
-        // Older candidates can record a scanner stop without the pretest
-        // metadata above. Keep the existing security gates and retry schedule.
+      if (candidateSecurityStatus === 'hold') {
         const { data: heldJob, error: holdError } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
           status_message: INSTALLER_SECURITY_REVIEW_MESSAGE,
           qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),

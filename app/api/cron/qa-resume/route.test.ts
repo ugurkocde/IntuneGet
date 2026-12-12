@@ -2724,7 +2724,20 @@ describe('GET /api/cron/qa-resume', () => {
     expect(failedUpdate.update).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'queued' }));
     expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledWith(job.id, 'failed', licenceError.message);
   });
-  it.each([{malicious:0,mode:'hold'},{malicious:1,mode:'hold'},{malicious:2,mode:'hold'},{malicious:0,mode:'failed-result'},{malicious:2,mode:'failed-result'},{malicious:0,mode:'read-error'},{malicious:2,mode:'read-error'},{malicious:0,mode:'wrong-profile'},{malicious:2,mode:'wrong-profile'},{malicious:2,mode:'changed-identity'}])('classifies pretest hold only with exact evidence %j', async ({malicious,mode}) => {
+  it.each([
+    { malicious: 0, mode: 'hold' },
+    { malicious: 1, mode: 'hold' },
+    { malicious: 2, mode: 'hold' },
+    { malicious: 0, mode: 'failed-result' },
+    { malicious: 2, mode: 'failed-result' },
+    { malicious: 1, mode: 'failed-result', summary: 'VirusTotal: 1 engine flagged, rechecking daily' },
+    { malicious: 2, mode: 'failed-result', summary: 'VirusTotal refused execution for this installer hash.' },
+    { malicious: 0, mode: 'read-error' },
+    { malicious: 2, mode: 'read-error' },
+    { malicious: 0, mode: 'wrong-profile' },
+    { malicious: 2, mode: 'wrong-profile' },
+    { malicious: 2, mode: 'changed-identity' },
+  ])('classifies pretest hold only with exact evidence %j', async ({ malicious, mode, summary }) => {
     getFeatureFlagsMock.mockReturnValue({ localPackager: false });
     const hash = 'A'.repeat(64), profile = 'B'.repeat(64);
     const job = { id: 'security-job', status: 'awaiting_qa', tenant_id: 'tenant-1', winget_id: 'Example.App', version: '1.0',
@@ -2732,7 +2745,7 @@ describe('GET /api/cron/qa-resume', () => {
       package_config: { sourceType: 'winget', architecture: 'x64', installerSha256: hash }, error_code: null,
       cancelled_at: null, archived_at: null, github_run_id: null, intune_app_id: null, updated_at: '2026-11-10T00:00:00Z' };
     const candidate = { id: job.qa_candidate_id, status: 'error', phase: 'scanning_installer', github_run_id: '42',
-      failure_summary: 'reputation check stopped', winget_id: job.winget_id, version: job.version,
+      failure_summary: summary ?? 'reputation check stopped', winget_id: job.winget_id, version: job.version,
       architecture: job.architecture, installer_sha256: hash, package_profile_sha256: profile };
     if(mode === 'wrong-profile') candidate.package_profile_sha256 = 'C'.repeat(64);
     const store = jobStore(job); let calls = 0;
@@ -2788,11 +2801,13 @@ describe('GET /api/cron/qa-resume', () => {
   });
 
   it.each([
-    { summary: 'VirusTotal: 1 engine flagged, rechecking daily', held: true },
-    { summary: 'Microsoft Defender blocked the installer', held: true },
-    { summary: 'Installer remained interactive.', held: false },
-    { summary: 'Installer returned an error while configuring Microsoft Defender.', held: false },
-  ])('classifies a linked candidate error for the customer: $summary', async ({ summary, held }) => {
+    { summary: 'VirusTotal: 1 engine flagged, rechecking daily', status: 'awaiting_qa' },
+    { summary: 'VirusTotal flagged this exact installer hash (1 malicious verdicts); QA execution refused.', status: 'awaiting_qa' },
+    { summary: 'VirusTotal refused execution for this installer hash.', status: 'failed' },
+    { summary: 'VirusTotal flagged this exact installer hash (2 malicious verdicts); QA execution refused.', status: 'failed' },
+    { summary: 'VirusTotal flagged this exact installer hash (12 malicious verdicts); QA execution refused.', status: 'failed' },
+    { summary: 'Installer remained interactive.', status: 'qa_failed' },
+  ])('classifies a linked candidate error for the customer: $summary', async ({ summary, status }) => {
     const job = {
       id: 'legacy-candidate-error', status: 'awaiting_qa', winget_id: 'Example.App', version: '1.0',
       architecture: 'x64', qa_candidate_id: 'candidate-error', error_code: null,
@@ -2814,15 +2829,23 @@ describe('GET /api/cron/qa-resume', () => {
       headers: { authorization: 'Bearer secret' },
     }));
 
+    const held = status === 'awaiting_qa';
     expect(await response.json()).toMatchObject({ resumed: 0, failed: held ? 0 : 1, held: held ? 1 : 0 });
-    expect(store.row.status).toBe(held ? 'awaiting_qa' : 'qa_failed');
-    expect(store.row.error_code).toBe(held ? null : 'QA_FAILED_EXECUTION_PROFILE');
+    expect(store.row.status).toBe(status);
     if (held) {
-      expect(store.row.status_message).toMatch(/installer security review/i);
+      expect(store.row.error_code).toBeNull();
+      expect(store.row.status_message).toBe('Installer security review is in progress. Packaging remains on hold.');
       expect(store.row).not.toHaveProperty('completed_at');
       expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
     } else {
-      expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledWith(job.id, 'failed', summary);
+      expect(store.row.error_code).toBe(status === 'failed' ? 'QA_SECURITY_FLAGGED_CURRENT_VERSION' : 'QA_FAILED_EXECUTION_PROFILE');
+      const message = status === 'failed' ? 'VirusTotal refused execution for this installer hash.' : summary;
+      expect(store.row.status_message).toBe(message);
+      if (status === 'failed') {
+        expect(store.row.qa_completed_at).toBeNull();
+        expect(store.row.completed_at).toEqual(expect.any(String));
+      }
+      expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledWith(job.id, 'failed', message);
     }
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
   });
