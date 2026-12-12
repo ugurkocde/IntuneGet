@@ -25,7 +25,7 @@ import type { DetectionRule } from '@/types/intune';
 import { reconcileManagedMarkerDetectionRules } from '@/lib/registry-marker';
 import { parseAssignmentMigration } from '@/lib/update-policies/build-deployment-config';
 import { logAllowAvailableUninstallDecision } from '@/lib/allow-available-uninstall';
-import { parseX64OnlyFromRecord } from '@/lib/x64-only';
+import { isX64Architecture, parseX64OnlyFromRecord } from '@/lib/x64-only';
 import { getCatalogSource } from '@/lib/catalog';
 import { needsCatalogDescription, resolveCatalogDescriptions, resolveDescription } from '@/lib/catalog-description';
 import { compareVersions } from '@/lib/version-compare';
@@ -247,6 +247,10 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       historyId = history.id;
 
       const sourceIntuneAppId = updateInfo.currentIntuneAppId || null;
+      const architecture = config.architecture ?? 'x64';
+      const x64Only = parseX64OnlyFromRecord(config, architecture) ||
+        (isX64Architecture(architecture) && sourceIntuneAppId &&
+          await db.jobs.hasX64OnlyDeployment(policy.tenant_id, sourceIntuneAppId));
       const migration = parseAssignmentMigration(config);
       const autoSupersede = Boolean(sourceIntuneAppId);
       const explicitAllowAvailableUninstall =
@@ -292,7 +296,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
           ...(explicitAllowAvailableUninstall !== undefined
             ? { allowAvailableUninstall: explicitAllowAvailableUninstall }
             : {}),
-          ...(parseX64OnlyFromRecord(config, config.architecture ?? 'x64') ? { x64Only: true } : {}),
+          ...(x64Only ? { x64Only: true } : {}),
           forceCreate: config.forceCreateNewApp !== false,
           sourceIntuneAppId,
           autoSupersede,

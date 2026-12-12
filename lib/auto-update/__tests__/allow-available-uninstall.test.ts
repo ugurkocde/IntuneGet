@@ -29,7 +29,10 @@ vi.mock('@supabase/supabase-js', () => ({ createClient: vi.fn() }));
 vi.mock('@/lib/notification-service', () => ({ notifyAutoUpdatePaused: mocks.notifyPaused }));
 vi.mock('@/lib/qa/demand', () => ({ ensureQaDemand: mocks.ensureQaDemand }));
 vi.mock('@/lib/db/supabase-adapter', () => ({
-  supabaseDb: { jobs: { getApprovalFailures: mocks.getApprovalFailures } },
+  supabaseDb: { jobs: {
+    getApprovalFailures: mocks.getApprovalFailures,
+    hasX64OnlyDeployment: vi.fn().mockResolvedValue(false),
+  } },
 }));
 vi.mock('@/lib/intune/graph-client', () => ({
   getServicePrincipalToken: mocks.getServicePrincipalToken,
@@ -267,6 +270,7 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
     const db = {
       jobs: {
         getApprovalFailures: async () => [],
+        hasX64OnlyDeployment: async () => false,
         create: async (j: Record<string, unknown>) => { createdJobs.push(j); return { id: 'sqlite-job-1' }; },
       },
       autoUpdateHistory: {

@@ -52,7 +52,7 @@ import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import { getServicePrincipalToken } from '@/lib/intune/graph-client';
 import { readWin32AllowAvailableUninstall } from '@/lib/intune-api';
 import { getFeatureFlags } from '@/lib/features';
-import { parseX64OnlyFromRecord } from '@/lib/x64-only';
+import { isX64Architecture, parseX64OnlyFromRecord } from '@/lib/x64-only';
 import {
   isHostedAllowAvailableUninstallEnabled,
   isValidUuid,
@@ -1051,6 +1051,10 @@ export class AutoUpdateTrigger {
     };
     const sourceIntuneAppId = updateInfo.currentIntuneAppId || null;
     const autoSupersede = supersedePreviousApp && Boolean(sourceIntuneAppId);
+    const architecture = config.architecture ?? 'x64';
+    const x64Only = parseX64OnlyFromRecord(config, architecture) ||
+      (isX64Architecture(architecture) && sourceIntuneAppId &&
+        await supabaseDb.jobs.hasX64OnlyDeployment(policy.tenant_id, sourceIntuneAppId));
 
     // Get user email for the job
     const { data: userProfile } = await this.supabase
@@ -1106,7 +1110,7 @@ export class AutoUpdateTrigger {
             }
           : {}),
         // Automatic updates keep the x64-only opt-in (#2164) of the original deployment.
-        ...(parseX64OnlyFromRecord(config, config.architecture ?? 'x64') ? { x64Only: true } : {}),
+        ...(x64Only ? { x64Only: true } : {}),
         forceCreate: config.forceCreateNewApp !== false,
         sourceIntuneAppId,
         autoSupersede,

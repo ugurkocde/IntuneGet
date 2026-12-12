@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createClient } from '@supabase/supabase-js';
 import { AutoUpdateTrigger, type UpdateInfo } from '../trigger';
 import { triggerSqliteAutoUpdate } from '../sqlite';
+import { buildStoredJobWorkflowInputs, storedJobItem } from '../stored-job-workflow-inputs';
 import { buildDeploymentConfigFromAdapter } from '@/lib/update-policies/build-deployment-config';
 import type { AppUpdatePolicy, DeploymentConfig } from '@/types/update-policies';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
@@ -9,6 +10,7 @@ import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 const mocks = vi.hoisted(() => ({
   ensureQaDemand: vi.fn(),
   getApprovalFailures: vi.fn().mockResolvedValue([]),
+  hasX64OnlyDeployment: vi.fn(),
   getServicePrincipalToken: vi.fn(),
   readWin32AllowAvailableUninstall: vi.fn(),
 }));
@@ -17,7 +19,10 @@ vi.mock('@supabase/supabase-js', () => ({ createClient: vi.fn() }));
 vi.mock('@/lib/notification-service', () => ({ notifyAutoUpdatePaused: vi.fn() }));
 vi.mock('@/lib/qa/demand', () => ({ ensureQaDemand: mocks.ensureQaDemand }));
 vi.mock('@/lib/db/supabase-adapter', () => ({
-  supabaseDb: { jobs: { getApprovalFailures: mocks.getApprovalFailures } },
+  supabaseDb: { jobs: {
+    getApprovalFailures: mocks.getApprovalFailures,
+    hasX64OnlyDeployment: mocks.hasX64OnlyDeployment,
+  } },
 }));
 vi.mock('@/lib/intune/graph-client', () => ({ getServicePrincipalToken: mocks.getServicePrincipalToken }));
 vi.mock('@/lib/intune-api', async (importOriginal) => {
@@ -41,16 +46,16 @@ function makePolicy(overrides: Partial<DeploymentConfig> = {}): AppUpdatePolicy 
   };
 }
 
-function makeUpdateInfo(): UpdateInfo {
+function makeUpdateInfo() {
   return {
     wingetId: 'Contoso.App', currentVersion: '1.0.0', latestVersion: '2.0.0', displayName: 'Contoso App',
     installerUrl: 'https://example.test/setup.exe', installerSha256: 'a'.repeat(64), installerType: 'exe',
     installCommand: 'setup.exe /S', uninstallCommand: 'uninstall.exe /S', installScope: 'machine',
     currentIntuneAppId: SOURCE_APP_UUID,
-  };
+  } satisfies UpdateInfo;
 }
 
-function buildSupabaseMock(insertedJobs: Array<Record<string, unknown>>) {
+function buildSupabaseMock(insertedJobs: Array<Record<string, unknown>>, updateHistory: (payload: unknown) => void) {
   return {
     from: vi.fn((table: string) => {
       let checkpoint = false;
@@ -74,7 +79,10 @@ function buildSupabaseMock(insertedJobs: Array<Record<string, unknown>>) {
         if (table === 'packaging_jobs') insertedJobs.push(payload);
         return { select: () => ({ single: async () => ({ data: { id: `${table}-created-1` }, error: null }) }) };
       });
-      builder.update = vi.fn(() => ({ eq: async () => ({ error: null }) }));
+      builder.update = vi.fn((payload: unknown) => {
+        if (table === 'auto_update_history') updateHistory(payload);
+        return { eq: async () => ({ error: null }) };
+      });
       return builder;
     }),
   };
@@ -82,9 +90,10 @@ function buildSupabaseMock(insertedJobs: Array<Record<string, unknown>>) {
 
 const sentConfig = (job: Record<string, unknown>) => job.package_config as Record<string, unknown>;
 
-describe('automatic updates keep x64Only (#2164)', () => {
+describe.each(['hosted', 'self-hosted'])('%s automatic updates keep x64Only', (backend) => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.hasX64OnlyDeployment.mockReset().mockResolvedValue(false);
     mocks.ensureQaDemand.mockResolvedValue({
       state: 'passed', candidateId: 'cand-1',
       identity: { executionProfileSha256: 'exec-sha', presentationProfileSha256: 'pres-sha' },
@@ -93,53 +102,76 @@ describe('automatic updates keep x64Only (#2164)', () => {
     mocks.readWin32AllowAvailableUninstall.mockResolvedValue({ status: 'not_found' });
   });
 
-  const runHosted = async (policy: AppUpdatePolicy) => {
+  const runUpdate = async (policy: AppUpdatePolicy) => {
+    const info = makeUpdateInfo();
     const insertedJobs: Array<Record<string, unknown>> = [];
-    vi.mocked(createClient).mockReturnValue(buildSupabaseMock(insertedJobs) as never);
-    const result = await new AutoUpdateTrigger('https://sb.test', 'key').triggerAutoUpdate(policy, makeUpdateInfo(), { skipRateLimits: true });
-    expect(result.success).toBe(true);
-    return sentConfig(insertedJobs[0]);
+    const updateHistory = vi.fn();
+    if (backend === 'hosted') {
+      vi.mocked(createClient).mockReturnValue(buildSupabaseMock(insertedJobs, updateHistory) as never);
+      const result = await new AutoUpdateTrigger('https://sb.test', 'key').triggerAutoUpdate(policy, info, { skipRateLimits: true });
+      return { result, insertedJobs, updateHistory };
+    }
+    const db = {
+      jobs: {
+        getApprovalFailures: async () => [],
+        hasX64OnlyDeployment: mocks.hasX64OnlyDeployment,
+        create: async (job: Record<string, unknown>) => {
+          insertedJobs.push(job);
+          return { id: 'sqlite-job' };
+        },
+      },
+      autoUpdateHistory: {
+        create: async () => ({ id: 'sqlite-hist' }),
+        update: async (_id: string, payload: unknown) => updateHistory(payload),
+      },
+      updatePolicies: { update: async () => undefined },
+    };
+    const result = await triggerSqliteAutoUpdate(db as never, policy, info, { skipRateLimits: true });
+    return { result, insertedJobs, updateHistory };
   };
 
-  it('writes x64Only true into the hosted auto-update job when the policy has it', async () => {
-    expect((await runHosted(makePolicy({ x64Only: true }))).x64Only).toBe(true);
+  it('keeps x64Only from the current Intune app history when the policy lacks it', async () => {
+    mocks.hasX64OnlyDeployment.mockResolvedValue(true);
+    const { result, insertedJobs } = await runUpdate(makePolicy());
+    expect(result.success).toBe(true);
+    expect(sentConfig(insertedJobs[0]).x64Only).toBe(true);
+    expect(mocks.hasX64OnlyDeployment).toHaveBeenCalledWith('tenant-1', SOURCE_APP_UUID);
+    if (backend === 'hosted') {
+      const job = insertedJobs[0] as Parameters<typeof storedJobItem>[0];
+      expect(buildStoredJobWorkflowInputs(job, storedJobItem(job), {
+        callbackUrl: 'https://example.test/callback', qaOverride: false, sanitizeAssignments: true,
+      }).x64Only).toBe(true);
+    }
   });
 
-  it.each([undefined, false])('writes no x64Only key when the policy has %s', async (value) => {
-    expect(await runHosted(makePolicy({ x64Only: value }))).not.toHaveProperty('x64Only');
+  it.each([undefined, false])('omits x64Only with no matching history and policy value %s', async (value) => {
+    const { result, insertedJobs } = await runUpdate(makePolicy({ x64Only: value }));
+    expect(result.success).toBe(true);
+    expect(sentConfig(insertedJobs[0])).not.toHaveProperty('x64Only');
   });
 
-  it('keeps x64Only in the hosted and self-hosted job when the policy architecture is unset', async () => {
-    const { architecture: _unset, ...config } = makePolicy({ x64Only: true }).deployment_config;
-    const policy = { ...makePolicy(), deployment_config: config as DeploymentConfig };
-    expect((await runHosted(policy)).x64Only).toBe(true);
-
-    const created: Array<Record<string, unknown>> = [];
-    const db = {
-      jobs: { getApprovalFailures: async () => [], create: async (job: Record<string, unknown>) => { created.push(job); return { id: 'sqlite-job' }; } },
-      autoUpdateHistory: { create: async () => ({ id: 'sqlite-hist' }), update: async () => undefined },
-      updatePolicies: { update: async () => undefined },
-    };
-    await triggerSqliteAutoUpdate(db as never, policy, { ...makeUpdateInfo(), installCommand: '/S', uninstallCommand: '/U' }, { skipRateLimits: true });
-    expect(sentConfig(created[0]).x64Only).toBe(true);
+  it.each(['x64', undefined] as const)('keeps the explicit policy opt-in with architecture %s', async (architecture) => {
+    const { result, insertedJobs } = await runUpdate(makePolicy({ architecture, x64Only: true }));
+    expect(result.success).toBe(true);
+    expect(sentConfig(insertedJobs[0]).x64Only).toBe(true);
+    expect(mocks.hasX64OnlyDeployment).not.toHaveBeenCalled();
   });
 
-  it('does not write x64Only for a non x64 policy', async () => {
-    expect(await runHosted(makePolicy({ architecture: 'arm64', x64Only: true }))).not.toHaveProperty('x64Only');
+  it.each(['arm64', 'x86'] as const)('omits x64Only for architecture %s', async (architecture) => {
+    mocks.hasX64OnlyDeployment.mockResolvedValue(true);
+    const { result, insertedJobs } = await runUpdate(makePolicy({ architecture, x64Only: true }));
+    expect(result.success).toBe(true);
+    expect(sentConfig(insertedJobs[0])).not.toHaveProperty('x64Only');
+    expect(mocks.hasX64OnlyDeployment).not.toHaveBeenCalled();
   });
 
-  it('writes x64Only true into the self-hosted auto-update job', async () => {
-    const created: Array<Record<string, unknown>> = [];
-    const db = {
-      jobs: { getApprovalFailures: async () => [], create: async (job: Record<string, unknown>) => { created.push(job); return { id: 'sqlite-job' }; } },
-      autoUpdateHistory: { create: async () => ({ id: 'sqlite-hist' }), update: async () => undefined },
-      updatePolicies: { update: async () => undefined },
-    };
-    const info = { ...makeUpdateInfo(), installCommand: '/S', uninstallCommand: '/U' };
-    await triggerSqliteAutoUpdate(db as never, makePolicy({ x64Only: true }), info, { skipRateLimits: true });
-    await triggerSqliteAutoUpdate(db as never, makePolicy(), info, { skipRateLimits: true });
-    expect(sentConfig(created[0]).x64Only).toBe(true);
-    expect(sentConfig(created[1])).not.toHaveProperty('x64Only');
+  it('records a failed update and creates no job if deployment history cannot be read', async () => {
+    const error = 'Deployment history unavailable';
+    mocks.hasX64OnlyDeployment.mockRejectedValue(new Error(error));
+    const { result, insertedJobs, updateHistory } = await runUpdate(makePolicy());
+    expect(result).toMatchObject({ success: false, error });
+    expect(insertedJobs).toHaveLength(0);
+    expect(updateHistory).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', error_message: error }));
   });
 });
 
