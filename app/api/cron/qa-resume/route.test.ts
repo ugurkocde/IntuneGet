@@ -705,7 +705,7 @@ describe('GET /api/cron/qa-resume', () => {
       expect(vi.mocked(updates[0].builder.is)).toHaveBeenCalledWith('qa_resume_due_at', null);
     });
 
-    it('reports a failed reschedule together with the loop error that ended the tick', async () => {
+    it('reports a job error together with a failed reschedule', async () => {
       const waitingFirst = passedJob('due-waiting', 'tenant-a', 'Vendor.A');
       const claimFails = passedJob('due-claim', 'tenant-b', 'Vendor.B');
       vi.mocked(holdCustomerUpstreamJob).mockRejectedValueOnce(new Error('evidence unavailable'));
@@ -717,12 +717,12 @@ describe('GET /api/cron/qa-resume', () => {
       const failure = await GET(request()).then(() => null, (error: unknown) => error);
       expect(failure).toBeInstanceOf(AggregateError);
       const errors = (failure as AggregateError).errors as Array<{ message?: string }>;
-      // The claim error is the original loop error; the reschedule write failure is not dropped.
+      // The claim error and the failed reschedule are both reported.
       expect(errors).toHaveLength(2);
       expect(errors[0]).toMatchObject({ message: 'synthetic write failure' });
       expect(String(errors[1].message)).toContain('synthetic write failure');
       expect(errors[1]).not.toBe(errors[0]);
-      expect(updates.map(entry => entry.id)).toEqual(['due-claim', 'due-waiting']);
+      expect(updates.map(entry => entry.id)).toEqual(['due-claim', 'due-waiting', 'due-claim']);
     });
 
     it('builds each waiting reschedule inside its own guard so one failure never skips the rest', async () => {
@@ -2724,7 +2724,20 @@ describe('GET /api/cron/qa-resume', () => {
     expect(failedUpdate.update).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'queued' }));
     expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledWith(job.id, 'failed', licenceError.message);
   });
-  it.each([{malicious:0,mode:'hold'},{malicious:1,mode:'hold'},{malicious:2,mode:'hold'},{malicious:0,mode:'failed-result'},{malicious:2,mode:'failed-result'},{malicious:0,mode:'read-error'},{malicious:2,mode:'read-error'},{malicious:0,mode:'wrong-profile'},{malicious:2,mode:'wrong-profile'},{malicious:2,mode:'changed-identity'}])('classifies pretest hold only with exact evidence %j', async ({malicious,mode}) => {
+  it.each([
+    { malicious: 0, mode: 'hold' },
+    { malicious: 1, mode: 'hold' },
+    { malicious: 2, mode: 'hold' },
+    { malicious: 0, mode: 'failed-result' },
+    { malicious: 2, mode: 'failed-result' },
+    { malicious: 1, mode: 'failed-result', summary: 'VirusTotal: 1 engine flagged, rechecking daily' },
+    { malicious: 2, mode: 'failed-result', summary: 'VirusTotal refused execution for this installer hash.' },
+    { malicious: 0, mode: 'read-error' },
+    { malicious: 2, mode: 'read-error' },
+    { malicious: 0, mode: 'wrong-profile' },
+    { malicious: 2, mode: 'wrong-profile' },
+    { malicious: 2, mode: 'changed-identity' },
+  ])('classifies pretest hold only with exact evidence %j', async ({ malicious, mode, summary }) => {
     getFeatureFlagsMock.mockReturnValue({ localPackager: false });
     const hash = 'A'.repeat(64), profile = 'B'.repeat(64);
     const job = { id: 'security-job', status: 'awaiting_qa', tenant_id: 'tenant-1', winget_id: 'Example.App', version: '1.0',
@@ -2732,7 +2745,7 @@ describe('GET /api/cron/qa-resume', () => {
       package_config: { sourceType: 'winget', architecture: 'x64', installerSha256: hash }, error_code: null,
       cancelled_at: null, archived_at: null, github_run_id: null, intune_app_id: null, updated_at: '2026-11-10T00:00:00Z' };
     const candidate = { id: job.qa_candidate_id, status: 'error', phase: 'scanning_installer', github_run_id: '42',
-      failure_summary: 'reputation check stopped', winget_id: job.winget_id, version: job.version,
+      failure_summary: summary ?? 'reputation check stopped', winget_id: job.winget_id, version: job.version,
       architecture: job.architecture, installer_sha256: hash, package_profile_sha256: profile };
     if(mode === 'wrong-profile') candidate.package_profile_sha256 = 'C'.repeat(64);
     const store = jobStore(job); let calls = 0;
@@ -2785,6 +2798,56 @@ describe('GET /api/cron/qa-resume', () => {
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
     expect(ensureQaDemandMock).not.toHaveBeenCalled();
     expect(from.mock.calls.some(([name]) => name === 'qa_installer_security_holds')).toBe(false);
+  });
+
+  it.each([
+    { summary: 'VirusTotal: 1 engine flagged, rechecking daily', status: 'awaiting_qa' },
+    { summary: 'VirusTotal flagged this exact installer hash (1 malicious verdicts); QA execution refused.', status: 'awaiting_qa' },
+    { summary: 'VirusTotal refused execution for this installer hash.', status: 'failed' },
+    { summary: 'VirusTotal flagged this exact installer hash (2 malicious verdicts); QA execution refused.', status: 'failed' },
+    { summary: 'VirusTotal flagged this exact installer hash (12 malicious verdicts); QA execution refused.', status: 'failed' },
+    { summary: 'Installer remained interactive.', status: 'qa_failed' },
+  ])('classifies a linked candidate error for the customer: $summary', async ({ summary, status }) => {
+    const job = {
+      id: 'legacy-candidate-error', status: 'awaiting_qa', winget_id: 'Example.App', version: '1.0',
+      architecture: 'x64', qa_candidate_id: 'candidate-error', error_code: null,
+      package_config: { sourceType: 'winget', architecture: 'x64' },
+    };
+    const store = jobStore(job);
+    let reads = 0;
+    createServerClientMock.mockReturnValue({ from: vi.fn((table: string) => {
+      if (table === 'packaging_jobs') {
+        return ++reads === 1 ? chain({ data: [structuredClone(store.row)], error: null }) : store.updateQuery();
+      }
+      if (table === 'qa_candidates') {
+        return candidateQuery([{ id: job.qa_candidate_id, status: 'error', phase: null, failure_summary: summary }]);
+      }
+      throw new Error('Unexpected table ' + table);
+    }) });
+
+    const response = await GET(new Request('https://example.test/api/cron/qa-resume', {
+      headers: { authorization: 'Bearer secret' },
+    }));
+
+    const held = status === 'awaiting_qa';
+    expect(await response.json()).toMatchObject({ resumed: 0, failed: held ? 0 : 1, held: held ? 1 : 0 });
+    expect(store.row.status).toBe(status);
+    if (held) {
+      expect(store.row.error_code).toBeNull();
+      expect(store.row.status_message).toBe('Installer security review is in progress. Packaging remains on hold.');
+      expect(store.row).not.toHaveProperty('completed_at');
+      expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+    } else {
+      expect(store.row.error_code).toBe(status === 'failed' ? 'QA_SECURITY_FLAGGED_CURRENT_VERSION' : 'QA_FAILED_EXECUTION_PROFILE');
+      const message = status === 'failed' ? 'VirusTotal refused execution for this installer hash.' : summary;
+      expect(store.row.status_message).toBe(message);
+      if (status === 'failed') {
+        expect(store.row.qa_completed_at).toBeNull();
+        expect(store.row.completed_at).toEqual(expect.any(String));
+      }
+      expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledWith(job.id, 'failed', message);
+    }
+    expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
   });
 
   it('fails closed when resuming a hosted job with allowAvailableUninstall=true while hosted support is disabled', async () => {

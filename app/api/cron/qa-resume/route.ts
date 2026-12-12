@@ -4,7 +4,12 @@ import { buildQaPackageIdentityFromWorkflowInput } from '@/lib/qa/package-profil
 import { resolveWingetPackageDependencies, WingetDependencyCompatibilityError } from '@/lib/winget-dependencies';
 import { storedJobItem, buildStoredJobWorkflowInputs, resolveStoredJobInstallCommand } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
-import { loadInstallerSecurityHolds, installerSecurityReason } from '@/lib/qa/installer-security-holds';
+import {
+  classifyInstallerSecuritySummary,
+  INSTALLER_SECURITY_REVIEW_MESSAGE,
+  installerSecurityReason,
+  loadInstallerSecurityHolds,
+} from '@/lib/qa/installer-security-holds';
 import { loadVerifiedSecurityHoldSkip } from '@/lib/qa/security-hold-skip';
 import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
 import { reopenSupersededQaFailures } from '@/lib/qa/customer-failure-recovery';
@@ -85,16 +90,15 @@ export async function GET(request: Request) {
   // The turn lane's first guarded job gets the whole probe limit (see resumeProbeShares).
   let turnPending = true;
 
-  let loopFailed = false;
-  let loopError: unknown;
-  try {
-    for (const job of jobs || []) {
-      if (Date.now() - startedAt >= 45_000) {
-        budgetExhausted = true;
-        deferred += (jobs?.length || 0) - visited;
-        break;
-      }
-      visited++;
+  const jobErrors: unknown[] = [];
+  for (const job of jobs) {
+    if (Date.now() - startedAt >= 45_000) {
+      budgetExhausted = true;
+      deferred += jobs.length - visited;
+      break;
+    }
+    visited++;
+    try {
       try {
         if (await holdCustomerUpstreamJob(supabase, job)) { held++; continue; }
       } catch {
@@ -481,6 +485,7 @@ export async function GET(request: Request) {
 
 
       let pretestSecurityRefusal: string | null = null;
+      let pretestHasFailedResult = false;
       if (!skipCandidateQa && isExactPretestCandidate(candidate, {
         candidateId: observed.qa_candidate_id, wingetId: job.winget_id, version: job.version,
         architecture: observedConfig?.architecture || observed.architecture || 'x64',
@@ -495,7 +500,8 @@ export async function GET(request: Request) {
               .eq('tested_version', job.version).eq('architecture', candidate.architecture!)
               .eq('installer_sha256', candidate.installer_sha256!).eq('outcome', 'Failed').limit(1).maybeSingle();
             if (failedError) throw new Error('Security hold evidence unavailable');
-            if (!failedResult) {
+            pretestHasFailedResult = Boolean(failedResult);
+            if (!pretestHasFailedResult) {
               if (hold.reason === installerSecurityReason(2)) {
                 pretestSecurityRefusal = hold.reason;
               } else {
@@ -516,24 +522,41 @@ export async function GET(request: Request) {
         }
       }
 
-      if (pretestSecurityRefusal) {
+      // Older candidates can record a scanner stop without the pretest metadata.
+      // An exact Failed result takes precedence over that summary.
+      const candidateSecurityStatus = !skipCandidateQa && !pretestHasFailedResult && candidateStatus === 'error'
+        ? classifyInstallerSecuritySummary(candidateFailureSummary)
+        : null;
+      const securityRefusal = pretestSecurityRefusal ??
+        (candidateSecurityStatus === 'refused' ? installerSecurityReason(2) : null);
+      if (securityRefusal) {
         const { data: refusedJob, error: refusalError } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
-          status: 'failed', status_message: pretestSecurityRefusal, error_message: pretestSecurityRefusal,
+          status: 'failed', status_message: securityRefusal, error_message: securityRefusal,
           error_code: 'QA_SECURITY_FLAGGED_CURRENT_VERSION', error_stage: 'validation', error_category: 'installer',
           qa_completed_at: null, completed_at: new Date().toISOString(),
-        }).eq('id', job.id).eq('status', 'awaiting_qa')).select('id').maybeSingle();
+        }).eq('id', job.id).eq('status', 'awaiting_qa'), !pretestSecurityRefusal).select('id').maybeSingle();
         if (refusalError) { waitingIds.push(job.id); waiting++; }
         else if (refusedJob) {
           failed++;
-          await handleAutoUpdateJobCompletion(job.id, 'failed', pretestSecurityRefusal);
+          await handleAutoUpdateJobCompletion(job.id, 'failed', securityRefusal);
         }
+        continue;
+      }
+
+      if (candidateSecurityStatus === 'hold') {
+        const { data: heldJob, error: holdError } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
+          status_message: INSTALLER_SECURITY_REVIEW_MESSAGE,
+          qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),
+        }).eq('id', job.id).eq('status', 'awaiting_qa'), true).select('id').maybeSingle();
+        if (holdError) throw new Error('Could not preserve the customer installer security hold');
+        if (heldJob) held++;
         continue;
       }
 
       if (!skipCandidateQa && (!candidateStatus || ['failed', 'error'].includes(candidateStatus))) {
         const now = new Date().toISOString();
         const failureReason = candidateFailureSummary?.trim() || 'The required installation test could not complete.';
-        const { data: updated } = await supabase
+        const { data: updated, error: candidateFailureWriteError } = await supabase
           .from('packaging_jobs')
           .update({
             status: 'qa_failed',
@@ -549,6 +572,7 @@ export async function GET(request: Request) {
           .eq('status', 'awaiting_qa')
           .select('id')
           .maybeSingle();
+        if (candidateFailureWriteError) throw candidateFailureWriteError;
         if (updated) {
           failed++;
           await handleAutoUpdateJobCompletion(
@@ -675,7 +699,7 @@ export async function GET(request: Request) {
             waiting++;
             continue;
           }
-          const { data: failedJob } = await supabase
+          const { data: failedJob, error: licenceWriteError } = await supabase
             .from('packaging_jobs')
             .update({
               status: 'failed',
@@ -690,6 +714,7 @@ export async function GET(request: Request) {
             .eq('status', 'awaiting_qa')
             .select('id')
             .maybeSingle();
+          if (licenceWriteError) throw licenceWriteError;
           if (failedJob) await handleAutoUpdateJobCompletion(job.id, 'failed', error.message);
           failed++;
           continue;
@@ -752,7 +777,10 @@ export async function GET(request: Request) {
             const { error: rotateError } = await (job.qa_resume_due_at == null
               ? rotate.is('qa_resume_due_at', null)
               : rotate.eq('qa_resume_due_at', job.qa_resume_due_at));
-            if (rotateError) approvalWriteFailed = true;
+            if (rotateError) {
+              approvalWriteFailed = true;
+              waitingIds.push(job.id);
+            }
           }
           continue;
         }
@@ -770,6 +798,7 @@ export async function GET(request: Request) {
         if (holdError) {
           // One failed hold write must not stop the rest of the batch. It is reported after the tick.
           approvalWriteFailed = true;
+          waitingIds.push(job.id);
           continue;
         }
         held++;
@@ -881,7 +910,7 @@ export async function GET(request: Request) {
             completed_at: new Date().toISOString(),
           }).eq('id', job.id).eq('status', 'awaiting_qa').is('callback_run_id', null).is('github_run_id', null)
             .is('cancelled_at', null).is('archived_at', null), true).select('id').maybeSingle();
-          if (writeError) waiting++;
+          if (writeError) { waitingIds.push(job.id); waiting++; }
           if (changed) {
             failed++;
             try { await handleAutoUpdateJobCompletion(job.id, 'failed', message); }
@@ -1001,7 +1030,7 @@ export async function GET(request: Request) {
           if (heldJob) held++;
           continue;
         }
-        const { data: failedJob } = await guardObservedIdentity(supabase
+        const { data: failedJob, error: dispatchFailureWriteError } = await guardObservedIdentity(supabase
           .from('packaging_jobs')
           .update({
             status: 'failed',
@@ -1022,6 +1051,7 @@ export async function GET(request: Request) {
           .is('cancelled_at', null).is('archived_at', null), !claimedPackaging, !claimedPackaging)
           .select('id')
           .maybeSingle();
+        if (dispatchFailureWriteError) throw dispatchFailureWriteError;
         if (failedJob) {
           failed++;
           await handleAutoUpdateJobCompletion(
@@ -1031,38 +1061,37 @@ export async function GET(request: Request) {
           );
         }
       }
-    }
-  } catch (error) {
-    loopFailed = true;
-    loopError = error;
-    throw error;
-  } finally {
-    // Save waiting reschedules even when the loop aborts. Each update, including
-    // building its query, is attempted on its own and every failure is kept.
-    const rescheduleFailures: unknown[] = [];
-    const waitingSet = new Set(waitingIds);
-    for (const job of jobs ?? []) {
-      if (!waitingSet.has(job.id)) continue;
-      try {
-        // Preserve a newer retry or approval hold saved by another invocation.
-        let reschedule = supabase.from('packaging_jobs').update({
-          qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),
-        }).eq('id', job.id).eq('status', 'awaiting_qa');
-        reschedule = job.qa_resume_due_at == null
-          ? reschedule.is('qa_resume_due_at', null)
-          : reschedule.eq('qa_resume_due_at', job.qa_resume_due_at);
-        const { error: waitError } = await reschedule;
-        if (waitError) rescheduleFailures.push(new Error(`Could not save a waiting QA reschedule: ${waitError.message}`));
-      } catch (error) {
-        rescheduleFailures.push(error);
-      }
-    }
-    if (rescheduleFailures.length) {
-      // Throwing here replaces the loop error, so report both together.
-      throw new AggregateError(loopFailed ? [loopError, ...rescheduleFailures] : rescheduleFailures,
-        loopFailed ? 'The QA resume loop failed and waiting QA jobs could not be scheduled' : 'Could not schedule waiting QA jobs');
+    } catch (error) {
+      // Keep later jobs moving and rotate this job if it is still awaiting QA.
+      jobErrors.push(error);
+      waitingIds.push(job.id);
     }
   }
+
+  const rescheduleFailures: unknown[] = [];
+  const waitingSet = new Set(waitingIds);
+  for (const job of jobs) {
+    if (!waitingSet.has(job.id)) continue;
+    try {
+      // Preserve a newer retry or approval hold saved by another invocation.
+      let reschedule = supabase.from('packaging_jobs').update({
+        qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),
+      }).eq('id', job.id).eq('status', 'awaiting_qa');
+      reschedule = job.qa_resume_due_at == null
+        ? reschedule.is('qa_resume_due_at', null)
+        : reschedule.eq('qa_resume_due_at', job.qa_resume_due_at);
+      const { error: waitError } = await reschedule;
+      if (waitError) rescheduleFailures.push(new Error(`Could not save a waiting QA reschedule: ${waitError.message}`));
+    } catch (error) {
+      rescheduleFailures.push(error);
+    }
+  }
+  if (rescheduleFailures.length) {
+    throw new AggregateError([...jobErrors, ...rescheduleFailures],
+      jobErrors.length ? 'QA resume jobs failed and waiting QA jobs could not be scheduled' : 'Could not schedule waiting QA jobs');
+  }
+  if (jobErrors.length === 1) throw jobErrors[0];
+  if (jobErrors.length > 1) throw new AggregateError(jobErrors, 'Multiple QA resume jobs could not be processed');
   if (approvalWriteFailed) throw new Error('Could not schedule approval verification retry');
   // Existing waiting jobs get the full batch first. Recovered failures enter the
   // same guarded path on the next invocation, never a separate dispatch path.
