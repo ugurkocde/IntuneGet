@@ -241,17 +241,10 @@ describe('retired customer run callback fences', () => {
     const fresh = { ...state.job, callback_run_id: '43', updated_at: '2026-11-10T10:00:01Z' };
     state.get.mockResolvedValueOnce({ ...state.job }).mockResolvedValueOnce(fresh).mockResolvedValueOnce(fresh);
     state.update.mockResolvedValue(null);
-    const result = { intuneAppId: 'fixture-app', heartbeatAt: '2026-11-10T10:00:02Z' };
-    const response = await send('43', '43-1', 'deployed', result);
-    expect(response.status).toBe(503);
-    expect(await response.json()).toMatchObject({ success: false, reason: 'job_changed_during_callback' });
+    expect(await (await send('43', '43-1', 'deployed', { intuneAppId: 'fixture-app' })).json())
+      .toMatchObject({ success: false, job: { status: 'packaging' } });
     expect(state.history).not.toHaveBeenCalled();
     expect(state.completed).not.toHaveBeenCalled();
-
-    state.get.mockResolvedValue(fresh);
-    state.update.mockImplementation(async (_id, patch) => ({ ...fresh, ...patch }));
-    expect((await send('43', '43-1', 'deployed', result)).status).toBe(200);
-    expect(state.completed).toHaveBeenCalledOnce();
   });
   it.each(['deployed', 'failed', 'duplicate_skipped'])('retries one eligible %s transition against a freshly read revision', async status => {
     const fresh = { ...state.job, updated_at: '2026-11-10T10:00:05Z' };

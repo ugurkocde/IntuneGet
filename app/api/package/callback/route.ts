@@ -176,22 +176,20 @@ export async function POST(request: NextRequest) {
 
     if (!updatedJob) {
       let latestJob = await db.jobs.getById(data.jobId);
-      const previousJob = currentJob;
-      const terminal = terminalPackageStatuses.has(data.status);
       // Same-run progress can advance the status and database clock before a
       // terminal callback lands. Recheck eligibility and fence the retry by
       // the fresh owner and revision before running terminal side effects.
-      const canRetryAgainst = (latest: typeof latestJob): latest is typeof previousJob =>
-        Boolean(latest && (terminal || (!previousJob.callback_run_id && !latest.callback_run_id))
-          && (latest.status === previousJob.status || (terminal && latest.callback_run_id === incomingRun))
-          && ((latest.callback_run_id ?? null) === (previousJob.callback_run_id ?? null)
-            || (!previousJob.callback_run_id && latest.callback_run_id === incomingRun))
-          && (!previousJob.callback_run_id || latest.github_run_id === previousJob.github_run_id)
-          && latest.infrastructure_retry_run_id === previousJob.infrastructure_retry_run_id
-          && binding(latest) === binding(previousJob)
-          && !isRetiredRunCallback(latest.infrastructure_retry_run_id, data.runId, data.attemptId)
-          && shouldApplyCallback(latest.status, data.status, latest.updated_at));
-      if (canRetryAgainst(latestJob)) {
+      if (latestJob && (terminalPackageStatuses.has(data.status)
+        || (!currentJob.callback_run_id && !latestJob.callback_run_id))
+        && (latestJob.status === currentJob.status
+          || (terminalPackageStatuses.has(data.status) && latestJob.callback_run_id === incomingRun))
+        && ((latestJob.callback_run_id ?? null) === (currentJob.callback_run_id ?? null)
+          || (!currentJob.callback_run_id && latestJob.callback_run_id === incomingRun))
+        && (!currentJob.callback_run_id || latestJob.github_run_id === currentJob.github_run_id)
+        && latestJob.infrastructure_retry_run_id === currentJob.infrastructure_retry_run_id
+        && binding(latestJob) === binding(currentJob)
+        && !isRetiredRunCallback(latestJob.infrastructure_retry_run_id, data.runId, data.attemptId)
+        && shouldApplyCallback(latestJob.status, data.status, latestJob.updated_at)) {
         updatedJob = await db.jobs.update(data.jobId, {
           ...updateData,
           status_message: data.message ?? latestJob.status_message,
@@ -200,13 +198,6 @@ export async function POST(request: NextRequest) {
         else latestJob = await db.jobs.getById(data.jobId);
       }
       if (!updatedJob) {
-        // The workflow retries non-2xx responses. Acknowledging a still
-        // eligible terminal result here can leave the job open until timeout.
-        if (terminal && canRetryAgainst(latestJob)
-          && shouldApplyCallback(latestJob.status, data.status, latestJob.updated_at, data.heartbeatAt)) {
-          console.warn('[Callback] Terminal result write conflicted; retry requested', { jobId: data.jobId, runId: incomingRun });
-          return NextResponse.json({ success: false, ignored: true, reason: 'job_changed_during_callback' }, { status: 503 });
-        }
         return NextResponse.json({
           success: latestJob?.callback_run_id === incomingRun
             && !isRetiredRunCallback(latestJob.infrastructure_retry_run_id, data.runId, data.attemptId)
