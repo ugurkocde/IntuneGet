@@ -666,6 +666,9 @@ const ARVIS_USER_SCOPE_RELEASE_RETRY_TARGETS = [
 ] as const;
 
 const TOOLCHAIN_TERMINAL_RETRY_TARGETS: Readonly<Record<string, readonly string[]>> = {
+  get '785d8933a52452aa0cc46c5c48258e0ff5d37a0c'() {
+    return [...terminalToolchainRetryTargets('37cbdcdbbaedf092b39e18777c44c8d613725e14')];
+  },
   get '37cbdcdbbaedf092b39e18777c44c8d613725e14'() {
     // Carry the fixed target list only; hook activation authorizes no new replay.
     return [...terminalToolchainRetryTargets('1cc5fb513cf3c23120f2b0741d66f11ee435d409')];
