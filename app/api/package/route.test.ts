@@ -3032,6 +3032,15 @@ describe('POST /api/package (workflow dispatch)', () => {
         expect(await response.json()).toMatchObject({ code: 'private-code', retryable: true });
         expect(log.mock.calls).toEqual([['[package-unavailable]', { stage, reason: 'retryable_installer_validation' }]]);
         expect(JSON.stringify(log.mock.calls)).not.toMatch(/private|tenant-1|user@example|Test.App|test-token/);
+        const warningMessage = stage === 'manifest'
+          ? 'Installer selection blocked before dispatch'
+          : 'Installer preflight blocked before dispatch';
+        expect(warn).toHaveBeenCalledWith(warningMessage, expect.objectContaining({
+          wingetId: 'Test.App',
+          code: 'private-code',
+          retryable: true,
+        }));
+        expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private\.invalid|private-token|tenant-1|user-1|user@example\.com|test-token/);
         expect(createMock).not.toHaveBeenCalled();
         expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
       } finally { log.mockRestore(); warn.mockRestore(); }
