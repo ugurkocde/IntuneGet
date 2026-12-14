@@ -682,6 +682,13 @@ export async function POST(request: NextRequest) {
         const failedItem = win32Items[i + failedIndex];
         const error = failed.reason;
         if (error instanceof InstallerPreflightError) {
+          console.warn('Installer preflight blocked before dispatch', {
+            requestId: request.headers.get('x-vercel-id'),
+            wingetId: failedItem.wingetId,
+            version: failedItem.version,
+            code: error.code,
+            retryable: error.retryable,
+          });
           if (error.retryable) {
             console.error('[package-unavailable]', { stage: 'installer_preflight', reason: 'retryable_installer_validation' });
           }
