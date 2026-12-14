@@ -250,6 +250,8 @@ export async function GET(request: Request) {
           detectionRules: item.detectionRules ? JSON.stringify(item.detectionRules) : undefined,
           priority: job.is_auto_update ? QA_PRIORITY_DEMAND : QA_PRIORITY_CUSTOMER,
           demandSource: job.is_auto_update ? 'auto_update' : 'customer',
+          // An unlinked customer job needs its own execution profile in the queue.
+          requireExactProfile: !job.is_auto_update && !job.qa_candidate_id,
           });
         } catch {
           // A transient manifest or demand read must not stop unrelated jobs.

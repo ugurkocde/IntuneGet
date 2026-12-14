@@ -2,6 +2,7 @@ import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config
 import { createHash } from 'node:crypto';
 import { buildQaPackageIdentityFromWorkflowInput } from '@/lib/qa/package-profile';
 import { buildStoredJobWorkflowInputs } from '@/lib/auto-update/stored-job-workflow-inputs';
+import type { PackagedWingetDependency } from '@/lib/winget-dependencies';
 const dependencyResolverMock = vi.hoisted(() => vi.fn().mockResolvedValue([]));
 vi.mock('@/lib/winget-dependencies', async original => ({ ...(await original<typeof import('@/lib/winget-dependencies')>()), resolveWingetPackageDependencies: dependencyResolverMock }));
 import { NextRequest } from 'next/server';
@@ -1935,7 +1936,91 @@ describe('GET /api/cron/qa-resume', () => {
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
   });
 
-  it('releases an unlinked upload immediately when the app payload already passed QA', async () => {
+  it('links unlinked customer jobs to one exact QA candidate when only an older profile passed', async () => {
+    const { ensureQaDemand } = await vi.importActual<typeof import('@/lib/qa/demand')>('@/lib/qa/demand');
+    ensureQaDemandMock.mockImplementationOnce(ensureQaDemand).mockImplementationOnce(ensureQaDemand);
+    const dependencies: PackagedWingetDependency[] = [{
+      packageIdentifier: 'Vendor.Prerequisite', version: '1.0', architecture: 'x64',
+      installerUrl: 'https://example.test/dependency.exe', installerSha256: 'C'.repeat(64),
+      installerType: 'exe', silentArgs: '/quiet', successCodes: [0],
+      rebootCodes: [3010], fileName: 'dependency.exe', order: 1, depth: 1,
+    }];
+    dependencyResolverMock.mockResolvedValueOnce(dependencies).mockResolvedValueOnce(dependencies);
+    const job = {
+      id: 'unlinked-job', winget_id: 'Vendor.App', version: '1.0', status: 'awaiting_qa',
+      display_name: 'Vendor App', publisher: 'Vendor', is_auto_update: false,
+      qa_candidate_id: null, qa_resume_due_at: null, architecture: 'x64',
+      installer_url: 'https://example.test/app.exe', installer_sha256: 'B'.repeat(64),
+      installer_type: 'exe', install_command: '/S', install_scope: 'machine',
+      package_config: { sourceType: 'winget', architecture: 'x64', installCommand: '/S' },
+      execution_profile_sha256: '',
+    };
+    const inputs = buildStoredJobWorkflowInputs(job as never, job.package_config as never, {
+      callbackUrl: 'https://example.test/api/package/callback', qaOverride: false, sanitizeAssignments: false,
+    });
+    const profileInput = { ...inputs, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG) };
+    const oldProfile = buildQaPackageIdentityFromWorkflowInput({ ...profileInput, packageDependencies: [] });
+    const currentProfile = buildQaPackageIdentityFromWorkflowInput({
+      ...profileInput, packageDependencies: dependencies,
+    });
+    job.execution_profile_sha256 = currentProfile.executionProfileSha256;
+    const payload = {
+      winget_id: job.winget_id, architecture: job.architecture, installer_sha256: job.installer_sha256,
+    };
+    const oldResult = {
+      ...payload, tested_version: job.version, outcome: 'Passed',
+      package_profile_sha256: oldProfile.executionProfileSha256,
+    };
+    const candidates: Record<string, unknown>[] = [{
+      ...payload, version: job.version, id: 'old-candidate', status: 'passed',
+      package_profile_sha256: oldProfile.executionProfileSha256,
+    }];
+    const rpc = vi.fn(async (_name: string, { p_candidate }: { p_candidate: Record<string, unknown> }) => {
+      const candidate = { ...p_candidate, id: 'current-candidate' };
+      candidates.push(candidate);
+      return { data: { outcome: 'inserted', candidate }, error: null };
+    });
+
+    for (const id of [job.id, 'second-unlinked-job']) {
+      const store = jobStore({ ...job, id });
+      let readingJobs = true;
+      createServerClientMock.mockReturnValue({ rpc, from: vi.fn((table: string) => {
+        if (table === 'packaging_jobs') {
+          if (!readingJobs) return store.updateQuery();
+          readingJobs = false;
+          return chain({ data: [structuredClone(store.row)], error: null });
+        }
+        if (table === 'qa_candidates') return candidateQuery(candidates);
+        if (table === 'qa_package_results') return candidateQuery([oldResult]);
+        if (table === 'package_eligibility_blocks') return chain({ data: [], error: null });
+        if (table === 'catalog_file_reputation') return chain({ data: [{
+          sha256: dependencies[0].installerSha256.toLowerCase(), status: 'found',
+          malicious: 0, suspicious: 0, total_engines: 72, engine_count_version: 2,
+          checked_at: new Date(Date.now() - 8 * 86_400_000).toISOString(),
+          analyzed_at: new Date(Date.now() - 8 * 86_400_000).toISOString(),
+          retry_after: new Date(Date.now() - 86_400_000).toISOString(),
+        }], error: null });
+        throw new Error(`Unexpected table ${table}`);
+      }) });
+      const response = await GET(new Request('https://example.test/api/cron/qa-resume', {
+        headers: { authorization: 'Bearer secret' },
+      }));
+      expect(await response.json()).toMatchObject({ waiting: 1, resumed: 0, failed: 0 });
+      expect({ candidateId: store.row.qa_candidate_id, enqueued: rpc.mock.calls.length }).toEqual({
+        candidateId: 'current-candidate', enqueued: 1,
+      });
+      expect(store.row.status).toBe('awaiting_qa');
+    }
+
+    expect(rpc).toHaveBeenCalledWith('insert_qa_candidate_if_absent', { p_candidate: expect.objectContaining({
+      ...payload, version: job.version, package_profile_sha256: currentProfile.executionProfileSha256,
+      status: 'queued', priority: QA_PRIORITY_CUSTOMER, demand_source: 'customer',
+    }) });
+    expect(enforceQaGateMock).not.toHaveBeenCalled();
+    expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+  });
+
+  it('releases an unlinked upload immediately when its exact execution profile already passed QA', async () => {
     const job = {
       tenant_id: 'tenant-1', id: 'job-already-passed',
       qa_candidate_id: null,
@@ -1960,7 +2045,7 @@ describe('GET /api/cron/qa-resume', () => {
       state: 'passed',
       candidateId: null,
       identity: {
-        executionProfileSha256: 'B'.repeat(64),
+        executionProfileSha256: job.execution_profile_sha256,
         presentationProfileSha256: 'D'.repeat(64),
       },
     });
@@ -1985,6 +2070,7 @@ describe('GET /api/cron/qa-resume', () => {
 
     expect(response.status).toBe(200);
     expect(body).toMatchObject({ resumed: 1, failed: 0, waiting: 0 });
+    expect(ensureQaDemandMock).toHaveBeenCalledWith(client, expect.objectContaining({ requireExactProfile: true }));
     expect(claimUpdate.update).toHaveBeenCalledWith(expect.objectContaining({
       status: 'queued',
       qa_completed_at: expect.any(String),
