@@ -22,6 +22,7 @@ interface PackageConfig {
 
 /**
  * Clean up auto-update tracking when a packaging job reaches a terminal state.
+ * Returns false when required tracking fails. Dashboard dismissal is best effort.
  * This function is idempotent -- if the auto_update_history record is already
  * in a terminal state, policy tracking updates are skipped to prevent
  * double-counting failures.
@@ -39,13 +40,13 @@ export async function handleAutoUpdateJobCompletion(
   jobId: string,
   terminalStatus: TerminalStatus,
   errorMessage?: string
-): Promise<void> {
+): Promise<boolean> {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
   if (!supabaseUrl || !supabaseServiceKey) {
     console.error('[AutoUpdate Cleanup] Missing Supabase configuration');
-    return;
+    return false;
   }
 
   const supabase = createClient(supabaseUrl, supabaseServiceKey);
@@ -59,12 +60,12 @@ export async function handleAutoUpdateJobCompletion(
 
   if (fetchError || !job) {
     console.error('[AutoUpdate Cleanup] Failed to fetch job:', fetchError?.message);
-    return;
+    return false;
   }
 
   // Guard: not an auto-update job
   if (!job.is_auto_update || !job.auto_update_policy_id) {
-    return;
+    return true;
   }
 
   // A failed lookup cannot prove that dispatch never started. Record the
@@ -84,66 +85,66 @@ export async function handleAutoUpdateJobCompletion(
     console.warn(
       `[AutoUpdate Cleanup] No historyId found in package_config for job ${jobId} -- cannot verify idempotency, skipping`
     );
-    return;
+    return true;
   }
 
   const isSuccess = terminalStatus === 'deployed' || terminalStatus === 'duplicate_skipped';
 
   // Idempotency check: if the history record is already in a terminal state,
   // cleanup has already run. Skip policy updates to avoid double-counting.
-  if (historyId) {
-    const { data: historyRecord } = await supabase
-      .from('auto_update_history')
-      .select('status')
-      .eq('id', historyId)
-      .single();
-
-    if (historyRecord && TERMINAL_HISTORY_STATUSES.includes(historyRecord.status)) {
-      return;
-    }
+  const { data: historyRecord, error: historyReadError } = await supabase
+    .from('auto_update_history')
+    .select('status')
+    .eq('id', historyId)
+    .single();
+  if (historyReadError) {
+    console.error('[AutoUpdate Cleanup] Failed to read history:', historyReadError.message);
+    return false;
+  }
+  if (historyRecord && TERMINAL_HISTORY_STATUSES.includes(historyRecord.status)) {
+    return true;
   }
 
-  // Update auto_update_history record
-  if (historyId) {
-    if (isSuccess) {
-      await supabase
-        .from('auto_update_history')
-        .update({
-          status: 'completed',
-          completed_at: new Date().toISOString(),
-        })
-        .eq('id', historyId);
-    } else {
-      const historyStatus = terminalStatus === 'cancelled' ? 'cancelled' : 'failed';
-      await supabase
-        .from('auto_update_history')
-        .update({
-          status: historyStatus,
-          error_message: errorMessage || `Job ${terminalStatus}`,
-          completed_at: new Date().toISOString(),
-        })
-        .eq('id', historyId);
-    }
+  const historyStatus = isSuccess ? 'completed' : terminalStatus === 'cancelled' ? 'cancelled' : 'failed';
+  const { error: historyWriteError } = await supabase
+    .from('auto_update_history')
+    .update({
+      status: historyStatus,
+      completed_at: new Date().toISOString(),
+      ...(!isSuccess && { error_message: errorMessage || `Job ${terminalStatus}` }),
+    })
+    .eq('id', historyId);
+  if (historyWriteError) {
+    console.error('[AutoUpdate Cleanup] Failed to update history:', historyWriteError.message);
+    return false;
   }
 
   // Update the policy tracking
   if (isSuccess) {
     // Reset failure counter on success
-    await supabase
+    const { error: policyError } = await supabase
       .from('app_update_policies')
       .update({
         consecutive_failures: 0,
         updated_at: new Date().toISOString(),
       })
       .eq('id', policyId);
+    if (policyError) {
+      console.error('[AutoUpdate Cleanup] Failed to update policy:', policyError.message);
+      return false;
+    }
   } else {
     // Preserve the marker for an uncertain dispatch without a known run.
     // Other failures clear it; all failures increment the circuit-breaker count.
-    const { data: policy } = await supabase
+    const { data: policy, error: policyReadError } = await supabase
       .from('app_update_policies')
       .select('consecutive_failures, policy_type, is_enabled, user_id, winget_id, tenant_id')
       .eq('id', policyId)
       .single();
+    if (policyReadError) {
+      console.error('[AutoUpdate Cleanup] Failed to read policy:', policyReadError.message);
+      return false;
+    }
 
     const newFailureCount = (policy?.consecutive_failures ?? 0) + 1;
     const shouldDisable = policy?.policy_type === 'auto_update' &&
@@ -163,7 +164,11 @@ export async function handleAutoUpdateJobCompletion(
     }
 
     const { error: policyError } = await supabase.from('app_update_policies').update(updates).eq('id', policyId);
-    if (!policyError && policy?.is_enabled && shouldDisable) {
+    if (policyError) {
+      console.error('[AutoUpdate Cleanup] Failed to update policy:', policyError.message);
+      return false;
+    }
+    if (policy?.is_enabled && shouldDisable) {
       await notifyAutoUpdatePaused({ userId: policy.user_id, policyId, wingetId: policy.winget_id, tenantId: policy.tenant_id, failures: newFailureCount, lastError: errorMessage });
     }
   }
@@ -175,15 +180,15 @@ export async function handleAutoUpdateJobCompletion(
       if (preserveDispatchCheckpoint) {
         const { error } = await supabase.from('packaging_jobs')
           .update({ archived_at: new Date().toISOString() }).eq('id', jobId);
-        if (error) console.error('[AutoUpdate Cleanup] Dispatch checkpoint archive failed');
-        return;
+        if (error) console.warn('[AutoUpdate Cleanup] Dispatch checkpoint archive failed');
+        return true;
       }
       // Dismissing an approval failure must not erase the retained-app checkpoint.
       if (isIntuneApprovalFailure(job)) {
         const { error } = await supabase.from('packaging_jobs')
           .update({ archived_at: new Date().toISOString() }).eq('id', jobId);
-        if (error) console.error('[AutoUpdate Cleanup] Approval checkpoint archive failed');
-        return;
+        if (error) console.warn('[AutoUpdate Cleanup] Approval checkpoint archive failed');
+        return true;
       }
       // Clear FK reference in msp_batch_deployment_items before deleting
       const { error: fkClearError } = await supabase
@@ -192,8 +197,8 @@ export async function handleAutoUpdateJobCompletion(
         .eq('packaging_job_id', jobId);
 
       if (fkClearError) {
-        console.error('[AutoUpdate Cleanup] Failed to clear FK before delete:', fkClearError.message);
-        return;
+        console.warn('[AutoUpdate Cleanup] Failed to clear FK before delete:', fkClearError.message);
+        return true;
       }
 
       const { error: jobDeleteError } = await supabase
@@ -202,11 +207,12 @@ export async function handleAutoUpdateJobCompletion(
         .eq('id', jobId);
 
       if (jobDeleteError) {
-        console.error('[AutoUpdate Cleanup] Failed to delete job row:', jobDeleteError.message);
+        console.warn('[AutoUpdate Cleanup] Failed to delete job row:', jobDeleteError.message);
       }
     } catch (deleteError) {
       // Non-critical: tracking data is already persisted, dashboard will self-clean after 7 days
-      console.error('[AutoUpdate Cleanup] Failed to auto-dismiss job from dashboard:', deleteError);
+      console.warn('[AutoUpdate Cleanup] Failed to auto-dismiss job from dashboard:', deleteError);
     }
   }
+  return true;
 }

@@ -59,7 +59,7 @@ export async function sendDeploymentWaitingNotices(supabase: SupabaseClient, now
         if (jobs.length < 500) break;
         if (page === 1) {
           result.truncated = true;
-          console.error('[DeploymentWaiting] Waiting notification scan reached its branch limit');
+          console.warn('[DeploymentWaiting] Waiting notification scan reached its branch limit');
           break;
         }
         const last = jobs[jobs.length - 1];
@@ -75,7 +75,7 @@ export async function sendDeploymentWaitingNotices(supabase: SupabaseClient, now
   }
   if (result.errors.length) {
     result.error = result.errors[0];
-    console.error('[DeploymentWaiting]', result.error);
+    console.warn('[DeploymentWaiting]', result.error);
   }
   return result;
 }
