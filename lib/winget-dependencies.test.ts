@@ -127,6 +127,86 @@ describe('resolveWingetPackageDependencies', () => {
     ]);
   });
 
+  describe('Microsoft Edge WebView2 Runtime', () => {
+    const packageIdentifier = 'Microsoft.EdgeWebView2Runtime';
+    const version = '159.0.4402.55';
+    const url = 'https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/43207df9-e138-4c66-b6d4-73b5f82d6702/MicrosoftEdgeWebView2RuntimeInstallerX64.exe';
+    const sha256 = '00E9D4B9A1FC262393234092F4AA5EC565479CAED2801D2DF01634A7429674EB';
+    const orcaSlicer = {
+      wingetId: 'SoftFever.OrcaSlicer',
+      version: '2.5.3',
+      architecture: 'x64',
+      installerSha256: ROOT_SHA,
+      installScope: 'machine',
+    };
+
+    function webView2Io(
+      dependencyId: string,
+      overrides: Partial<NormalizedInstaller> = {}
+    ): WingetDependencyResolverIo {
+      return fixtureIo(
+        {
+          'SoftFever.OrcaSlicer@2.5.3': [installer({
+            packageDependencies: [{ packageIdentifier: dependencyId }],
+          })],
+          [`${dependencyId}@${version}`]: [installer({
+            url,
+            sha256,
+            silentArgs: '/silent /install',
+            ...overrides,
+          })],
+        },
+        { [dependencyId]: [version] }
+      );
+    }
+
+    it.each([
+      { installerSuccessCodes: [-2147219416, -2147219187], successCodes: [-2147219416, -2147219187, 0] },
+      { installerSuccessCodes: undefined, successCodes: [0] },
+    ])('bundles the pinned x64 dependency with success codes $successCodes', async ({
+      installerSuccessCodes, successCodes,
+    }) => {
+      const io = webView2Io(packageIdentifier, { installerSuccessCodes });
+
+      await expect(resolveWingetPackageDependencies(orcaSlicer, io)).resolves.toEqual([
+        expect.objectContaining({
+          packageIdentifier,
+          version,
+          architecture: 'x64',
+          installerType: 'exe',
+          installerUrl: url,
+          installerSha256: sha256,
+          silentArgs: '/silent /install',
+          successCodes,
+        }),
+      ]);
+    });
+
+    it.each([
+      'Microsoft.EdgeWebView2Runtime.Evil',
+      'Contoso.EdgeWebView2Runtime',
+    ])('rejects the unreviewed lookalike %s', async (dependencyId) => {
+      const io = webView2Io(dependencyId);
+
+      await expect(resolveWingetPackageDependencies(orcaSlicer, io)).rejects.toMatchObject({
+        blockCode: 'unreviewed_dependency',
+        message: expect.stringContaining('not in the reviewed redistribution allowlist'),
+      });
+    });
+
+    it('rejects a WebView2 Runtime installer type outside the reviewed policy', async () => {
+      const io = webView2Io(packageIdentifier, {
+        type: 'msi',
+        url: 'https://example.invalid/WebView2Runtime.msi',
+        silentArgs: '/qn',
+      });
+
+      await expect(resolveWingetPackageDependencies(orcaSlicer, io)).rejects.toThrow(
+        `No compatible installer was found for WinGet dependency ${packageIdentifier}.`
+      );
+    });
+  });
+
   it('selects the newest version satisfying the declared minimum', async () => {
     const io = fixtureIo(
       {

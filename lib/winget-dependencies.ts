@@ -65,6 +65,10 @@ const REVIEWED_DEPENDENCY_POLICIES: readonly ReviewedDependencyPolicy[] = [
     installerTypes: new Set<WingetInstallerType>(['exe', 'burn']),
   },
   {
+    packagePattern: /^Microsoft\.EdgeWebView2Runtime$/i,
+    installerTypes: new Set<WingetInstallerType>(['exe']),
+  },
+  {
     packagePattern: /^Microsoft\.PowerShell$/i,
     installerTypes: new Set<WingetInstallerType>(['msi', 'wix']),
   },
