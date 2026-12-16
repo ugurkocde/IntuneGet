@@ -2,6 +2,7 @@ import { createElement, Fragment, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ReleaseHistoryFilters, ReleaseHistoryResult } from './release-history';
+import { rememberHistoryTotal } from './release-history-capacity';
 const state = vi.hoisted(() => ({
   result:null as ReleaseHistoryResult|null,
   getReleaseHistory:vi.fn<(filters: ReleaseHistoryFilters) => Promise<ReleaseHistoryResult|null>>(async () => state.result),
@@ -19,18 +20,39 @@ vi.mock('@/components/AppIcon',()=>({AppIcon:()=>null}));
 import Page from '../../app/(marketing)/apps/releases/page';
 afterEach(()=>{state.result=null;vi.clearAllMocks();});
 
-it('redirects a cold out-of-range request using the first-page total',async()=>{
+it('returns not found for a cold out-of-range request using the first-page total',async()=>{
   state.result={rows:[],total:161,apps:0,firstTracked:0,months:[],coverageStart:null,sync:null};
   await expect(Page({searchParams:Promise.resolve({page:'1484',q:'fixture'})}))
-    .rejects.toMatchObject({digest:expect.stringContaining('/apps/releases?q=fixture&page=5')});
+    .rejects.toMatchObject({digest:'NEXT_HTTP_ERROR_FALLBACK;404'});
   expect(state.getReleaseHistory).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({query:'fixture',page:1}));
 });
 
-it('rejects a request above the history cap before reading the catalog',async()=>{
-  await expect(Page({searchParams:Promise.resolve({page:'2143'})}))
+it('returns not found above the actual last page without reading the requested deep page',async()=>{
+  state.result={rows:[],total:88_000,apps:0,firstTracked:0,months:[],coverageStart:null,sync:null};
+  await expect(Page({searchParams:Promise.resolve({page:'2500',q:'fixture'})}))
+    .rejects.toMatchObject({digest:'NEXT_HTTP_ERROR_FALLBACK;404'});
+  expect(state.getReleaseHistory).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({query:'fixture',page:1}));
+  expect(state.countReleaseHistory).not.toHaveBeenCalled();
+});
+
+it('uses a known total to return not found without a page read',async()=>{
+  const filters={query:'known total fixture',month:'',kind:'all' as const,page:1};
+  rememberHistoryTotal(filters,4_000);
+  await expect(Page({searchParams:Promise.resolve({page:'101',q:filters.query})}))
     .rejects.toMatchObject({digest:'NEXT_HTTP_ERROR_FALLBACK;404'});
   expect(state.getReleaseHistory).not.toHaveBeenCalled();
-  expect(state.countReleaseHistory).not.toHaveBeenCalled();
+});
+
+it.each([1484,2143])('renders production-depth page %i and links to the actual last page',async page=>{
+  state.result={rows:[],total:88_000,apps:0,firstTracked:0,months:[],coverageStart:null,sync:null};
+  state.getReleaseHistory.mockResolvedValueOnce(state.result).mockResolvedValueOnce({
+    ...state.result,
+    rows:[{winget_id:'Fixture.Deep',name:'Deep Release Fixture',publisher:null,version:'1',previous_version:null,detected_at:'2026-11-21T01:00:00Z',release_date:null}],
+  });
+  const html=renderToStaticMarkup(await Page({searchParams:Promise.resolve({page:String(page),q:'fixture'})}));
+  expect(html).toContain('Deep Release Fixture');
+  expect(html).toContain('href="/apps/releases?q=fixture&amp;page=2200"');
+  expect(state.getReleaseHistory.mock.calls.map(([filters])=>filters.page)).toEqual([1,page]);
 });
 
 it('loads an in-range cold deep page after checking the first-page total',async()=>{
