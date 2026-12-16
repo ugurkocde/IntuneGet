@@ -8,12 +8,13 @@ import {
 import { terminalToolchainRetryTargets } from './toolchain-backfill';
 
 const oldPin = '1cc5fb513cf3c23120f2b0741d66f11ee435d409';
+const cursorPin = '785d8933a52452aa0cc46c5c48258e0ff5d37a0c';
 const newPin = '37cbdcdbbaedf092b39e18777c44c8d613725e14';
-function check(config = {}, sourceType = 'exe', nestedType = '', priorPin = oldPin) {
+function check(config = {}, sourceType = 'exe', nestedType = '', priorPin = oldPin, wingetId = 'Synthetic.Hook', uninstallCommand = 'REGISTRY_UNINSTALL:Fixture') {
   const current = buildQaPackageIdentity({
-    profileKind: 'deployment-config', wingetId: 'Synthetic.Hook', displayName: 'Fixture',
+    profileKind: 'deployment-config', wingetId, displayName: 'Fixture',
     publisher: 'Fixture', version: '1.0', architecture: 'x64', installerSha256: 'a'.repeat(64),
-    sourceInstallerType: sourceType, silentArgs: '/S', uninstallCommand: 'REGISTRY_UNINSTALL:Fixture',
+    sourceInstallerType: sourceType, silentArgs: '/S', uninstallCommand,
     installScope: 'machine', nestedInstallerType: nestedType, nestedInstallerFiles: [],
     psadtConfig: { ...DEFAULT_PSADT_CONFIG, ...config }, detectionRules: [],
   });
@@ -23,16 +24,27 @@ function check(config = {}, sourceType = 'exe', nestedType = '', priorPin = oldP
   return validateCompatiblePassedDeploymentQaProfile({
     prior: { testConfig: { profileKind: 'deployment-config', packageProfileCanonicalJson: canonical,
       packageProfileSha256: hash }, candidatePackageProfileSha256: hash,
-      candidateWingetId: 'Synthetic.Hook', candidateVersion: '1.0', candidateArchitecture: 'x64',
+      candidateWingetId: wingetId, candidateVersion: '1.0', candidateArchitecture: 'x64',
       candidateInstallerSha256: 'a'.repeat(64) },
     currentCanonicalJson: current.canonicalJson, currentPackageProfileSha256: current.packageProfileSha256,
   });
 }
 describe('coupled hook activation compatibility', () => {
   it('keeps the predecessor and the new current release ordered once', () => {
-    expect(QA_PSADT_TOOLCHAIN.packagerCommit).toBe(newPin);
-    expect(QA_PACKAGER_RELEASE_HISTORY.slice(-2)).toEqual([oldPin, newPin]);
+    expect(QA_PSADT_TOOLCHAIN.packagerCommit).toBe(cursorPin);
+    expect(QA_PACKAGER_RELEASE_HISTORY.slice(-3)).toEqual([oldPin, newPin, cursorPin]);
     expect(new Set(QA_PACKAGER_RELEASE_HISTORY).size).toBe(QA_PACKAGER_RELEASE_HISTORY.length);
+  });
+  it('requires fresh coverage for Cursor and double-brace Inno identities', () => {
+    for (const [app, command] of [
+      ['Anysphere.Cursor', 'REGISTRY_UNINSTALL:Cursor'],
+      ['Synthetic.Key', 'REGISTRY_UNINSTALL_KEY:{FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF}}_is1:Fixture'],
+    ]) {
+      expect(check({}, 'inno', '', newPin, app, command)).toEqual({ valid: false, reason: 'compatible-uninstall-identity-changed' });
+      expect(check({}, 'inno', '', cursorPin, app, command)).toMatchObject({ valid: true });
+    }
+    expect(check({}, 'inno', '', newPin)).toMatchObject({ valid: true });
+    expect(terminalToolchainRetryTargets(cursorPin)).toEqual(terminalToolchainRetryTargets(newPin));
   });
   it.each(['postInstallPowerShell', 'postUninstallPowerShell'])('rejects old passes with identical nonempty %s', field => {
     expect(check({ [field]: "Write-Output 'fixture'" })).toEqual({ valid: false, reason: 'compatible-powershell-hook-changed' });
