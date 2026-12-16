@@ -3,6 +3,7 @@ vi.mock('./history-transport', () => ({ isolatedHistoryFetch: (...args: Paramete
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { afterEach, expect, it, vi } from 'vitest';
 import { withHistoryCapacity } from './release-history-capacity';
+import type { ReleaseHistoryResult } from './release-history';
 // Next initializes these stores from the server runtime global.
 Object.assign(globalThis, { AsyncLocalStorage });
 const { unstable_cache } = await import('next/cache');
@@ -116,7 +117,7 @@ it('bounds keepalive even for an abort-ignoring transport without releasing its 
 });
 
 
-it('does not cache a refresh when the total deadline interrupts reputation enrichment', async () => {
+it('does not cache incomplete history when the total deadline interrupts reputation enrichment', async () => {
   vi.useFakeTimers();
   const {SupabaseCatalogSource}=await import('./supabase-source');
   const {createHistoryLoader}=await import('./release-history-cache');
@@ -130,7 +131,7 @@ it('does not cache a refresh when the total deadline interrupts reputation enric
     return new Promise<Response>((_,reject)=>{cleanup=()=>reject(new DOMException('Fixture cancellation','AbortError'));reputationSignal!.addEventListener('abort',cleanup,{once:true});});
   }));
   const lastGood={rows:[row],total:1};
-  const cache={generateSimpleCacheKey:async(key:string)=>key,get:vi.fn(async()=>({isStale:true,value:{kind:'FETCH',data:{body:JSON.stringify(lastGood)}}})),set:vi.fn(async()=>{})};
+  const cache={generateSimpleCacheKey:async(key:string)=>key,get:vi.fn(async()=>({isStale:true,value:{kind:'FETCH',data:{body:JSON.stringify(lastGood)}}})),set:vi.fn<(key:string,value:{data:{body:string}})=>Promise<void>>(async()=>{})};
   vi.stubGlobal('__incrementalCache',cache);vi.spyOn(console,'warn').mockImplementation(()=>{});vi.spyOn(console,'error').mockImplementation(()=>{});
   const kept:Promise<unknown>[]=[];const source=new SupabaseCatalogSource();
   const store={nextFetchId:1,route:'/apps/releases',pendingRevalidates:{},isStaticGeneration:false,afterContext:{after:(p:Promise<unknown>)=>kept.push(p)}};
@@ -140,7 +141,8 @@ it('does not cache a refresh when the total deadline interrupts reputation enric
     await vi.advanceTimersByTimeAsync(0);expect(reputationSignal).toBeDefined();
     await vi.advanceTimersByTimeAsync(9000);expect(reputationSignal!.aborted).toBe(true);
     await Promise.all(kept);await Promise.all(Object.values(store.pendingRevalidates));
-    expect(cache.set).not.toHaveBeenCalled();
+    expect(cache.set).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(cache.set.mock.calls[0][1].data.body)).toEqual({retryAt:expect.any(Number)});
   } finally {cleanup();await vi.advanceTimersByTimeAsync(20000);await Promise.allSettled(Object.values(store.pendingRevalidates));vi.useRealTimers();vi.unstubAllEnvs();}
 });
 
@@ -213,13 +215,49 @@ it.each(['partial', 'missing_metadata', 'reputation_failure'] as const)(
   },
 );
 
+it('warns without a Next error when a first-page refresh exhausts the budget and there is no usable retained result', async () => {
+  vi.useFakeTimers();
+  try {
+    const {createHistoryLoader,HISTORY_RETAINED_MAX_AGE_MS}=await import('./release-history-cache');
+    const filters={query:'',month:'',kind:'all' as const,page:1};
+    const old={rows:[],total:1,loadedAt:Date.now()-HISTORY_RETAINED_MAX_AGE_MS};
+    let body=JSON.stringify(old), stale=true;
+    vi.stubGlobal('__incrementalCache',{
+      generateSimpleCacheKey:async(key:string)=>key,
+      get:async()=>({isStale:stale,value:{kind:'FETCH',data:{body}}}),
+      set:async(_key:string,value:{data:{body:string}})=>{body=value.data.body;stale=false;},
+    });
+    const warn=vi.spyOn(console,'warn').mockImplementation(()=>{});
+    const error=vi.spyOn(console,'error').mockImplementation(()=>{});
+    const load=vi.fn<() => Promise<ReleaseHistoryResult>>(async()=>{
+      throw new Error('Catalog history unavailable',{cause:new DOMException('History budget expired','TimeoutError')});
+    });
+    const callback=createHistoryLoader(load);
+    const run=async()=>{
+      const store={nextFetchId:1,route:'/apps/releases',pendingRevalidates:{},isStaticGeneration:false};
+      try { return await workAsyncStorage.run(store as never,()=>callback(filters)); }
+      finally { await Promise.all(Object.values(store.pendingRevalidates)); }
+    };
+    await expect(run()).resolves.toBeNull();
+    expect(warn).toHaveBeenCalledWith('Catalog history budget expired, serving fallback');
+    expect(error).not.toHaveBeenCalled();
+    expect(load).toHaveBeenCalledTimes(1);
+    await expect(run()).resolves.toBeNull();
+    const fresh={rows:[],total:2,apps:0,firstTracked:0,months:[],coverageStart:null,sync:null};
+    load.mockResolvedValue(fresh);
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(run()).resolves.toMatchObject(fresh);
+    expect(load).toHaveBeenCalledTimes(2);
+  } finally {vi.useRealTimers();}
+});
+
 it('renews the cache TTL after a failed refresh without extending the source age, then expires retained service', async () => {
   vi.useFakeTimers();
   const {createHistoryLoader,HISTORY_CACHE_SECONDS,HISTORY_RETAINED_MAX_AGE_MS}=await import('./release-history-cache');
   const loadedAt=Date.now();
   const original={rows:[{winget_id:'Fixture.Private',detailsUnavailable:true}],total:1,loadedAt};
   let body=JSON.stringify(original),stale=false,cold=false,fail=true;
-  const sourceError=new Error('Catalog history unavailable',{cause:new DOMException('History budget expired','TimeoutError')});
+  const sourceError=new Error('Catalog history unavailable',{cause:new Error('source unavailable')});
   const load=vi.fn(async()=>{if(fail)throw sourceError;return {rows:[],total:0} as never;});
   const cache={generateSimpleCacheKey:async(key:string)=>key,
     get:vi.fn(async()=>cold?null:({isStale:stale,value:{kind:'FETCH',data:{body}}})),

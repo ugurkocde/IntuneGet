@@ -1,9 +1,13 @@
 import { createElement, Fragment, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ReleaseHistoryResult } from './release-history';
-const state = vi.hoisted(() => ({result:null as ReleaseHistoryResult|null}));
-vi.mock('@/lib/catalog', () => ({getCatalogSource:()=>({getReleaseHistory:async()=>state.result,countReleaseHistory:async()=>0})}));
+import type { ReleaseHistoryFilters, ReleaseHistoryResult } from './release-history';
+const state = vi.hoisted(() => ({
+  result:null as ReleaseHistoryResult|null,
+  getReleaseHistory:vi.fn<(filters: ReleaseHistoryFilters) => Promise<ReleaseHistoryResult|null>>(async () => state.result),
+  countReleaseHistory:vi.fn(async () => 0),
+}));
+vi.mock('@/lib/catalog', () => ({getCatalogSource:()=>state}));
 vi.mock('./release-history-cache', () => ({createHistoryLoader:(load:unknown)=>load}));
 vi.mock('next/cache',()=>({unstable_cache:(load:unknown)=>load}));
 vi.mock('gt-next/server',()=>({getGT:async()=>(text:string)=>text}));
@@ -13,7 +17,35 @@ vi.mock('@/components/landing/sections/Footer',()=>({Footer:()=>null}));
 vi.mock('@/components/landing/ReleaseFeedDialog',()=>({ReleaseFeedDialog:()=>null}));
 vi.mock('@/components/AppIcon',()=>({AppIcon:()=>null}));
 import Page from '../../app/(marketing)/apps/releases/page';
-afterEach(()=>{state.result=null;});
+afterEach(()=>{state.result=null;vi.clearAllMocks();});
+
+it('redirects a cold out-of-range request using the first-page total',async()=>{
+  state.result={rows:[],total:161,apps:0,firstTracked:0,months:[],coverageStart:null,sync:null};
+  await expect(Page({searchParams:Promise.resolve({page:'1484',q:'fixture'})}))
+    .rejects.toMatchObject({digest:expect.stringContaining('/apps/releases?q=fixture&page=5')});
+  expect(state.getReleaseHistory).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({query:'fixture',page:1}));
+});
+
+it('rejects a request above the history cap before reading the catalog',async()=>{
+  await expect(Page({searchParams:Promise.resolve({page:'2143'})}))
+    .rejects.toMatchObject({digest:'NEXT_HTTP_ERROR_FALLBACK;404'});
+  expect(state.getReleaseHistory).not.toHaveBeenCalled();
+  expect(state.countReleaseHistory).not.toHaveBeenCalled();
+});
+
+it('loads an in-range cold deep page after checking the first-page total',async()=>{
+  state.result={rows:[],total:6040,apps:0,firstTracked:0,months:[],coverageStart:null,sync:null};
+  await Page({searchParams:Promise.resolve({page:'151',q:'fixture'})});
+  expect(state.getReleaseHistory.mock.calls.map(([filters])=>filters.page)).toEqual([1,151]);
+});
+
+it('renders the existing fallback when the first-page read times out',async()=>{
+  state.getReleaseHistory.mockRejectedValueOnce(new Error('Catalog history unavailable', {
+    cause:new DOMException('History budget expired','TimeoutError'),
+  }));
+  const html=renderToStaticMarkup(await Page({searchParams:Promise.resolve({})}));
+  expect(html).toContain('History is temporarily unavailable');
+});
 it('renders the retained history notice and preserves unavailable scan details',async()=>{
   state.result={loadedAt:Date.parse('2026-11-21T02:00:00Z'),refreshFailedAt:Date.parse('2026-11-21T02:05:00Z'),rows:[{winget_id:'Fixture.App',name:'Fixture',publisher:null,version:'1',previous_version:null,detected_at:'2026-11-21T01:00:00Z',release_date:null,detailsUnavailable:true}],total:1,apps:1,firstTracked:1,months:['2026-11'],coverageStart:null,sync:null};
   const html=renderToStaticMarkup(await Page({searchParams:Promise.resolve({})}));
