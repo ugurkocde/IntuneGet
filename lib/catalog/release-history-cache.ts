@@ -12,9 +12,9 @@ type HistoryLoader = (filters: ReleaseHistoryFilters) => Promise<ReleaseHistoryR
 function isHistoryTimeout(error: unknown): boolean {
   const cause = error instanceof Error ? error.cause ?? error : error;
   if (typeof cause !== 'object' || cause === null) return false;
-  return (cause instanceof Error && cause.name === 'TimeoutError')
+  return ('name' in cause && cause.name === 'TimeoutError')
     || ('code' in cause && cause.code === '57014')
-    || ('message' in cause && typeof cause.message === 'string' && /statement timeout/i.test(cause.message));
+    || ('message' in cause && typeof cause.message === 'string' && /statement timeout|TimeoutError/i.test(cause.message));
 }
 
 /** Counts only, best effort once per TTL per loader/serverless instance across
@@ -36,7 +36,7 @@ export function createHistoryCacheLoader(load: HistoryLoader): HistoryLoader {
   };
 }
 
-export function createHistoryLoader(load: HistoryLoader): (filters: ReleaseHistoryFilters) => Promise<ReleaseHistoryResult | null> {
+export function createHistoryLoader(load: HistoryLoader): HistoryLoader {
   const retained = new Map<string, ReleaseHistoryResult>();
   const pending = new Map<string, Promise<ReleaseHistoryResult>>();
   let nextFailureWarningAt = -Infinity;
@@ -70,23 +70,22 @@ export function createHistoryLoader(load: HistoryLoader): (filters: ReleaseHisto
       } catch (error) {
         const previous = retained.get(key);
         const now = Date.now();
-        if (isHistoryTimeout(error)) {
-          if (now >= nextFailureWarningAt) {
+        const budgetExpired = isHistoryTimeout(error);
+        // Never extend the age of retained results through repeated failures.
+        if (!previous || !usable(previous, now)) {
+          if (budgetExpired && now >= nextFailureWarningAt) {
             nextFailureWarningAt = now + HISTORY_CACHE_SECONDS * 1000;
             console.warn('Catalog history budget expired, serving fallback');
           }
-          // A rejected refresh leaves the shared entry untouched and eligible for retry.
           throw error;
         }
-        // Never extend the age of retained results through repeated failures.
-        if (!previous || !usable(previous, now)) throw error;
         if (now >= nextFailureWarningAt) {
           nextFailureWarningAt = now + HISTORY_CACHE_SECONDS * 1000;
           console.warn('Catalog history refresh failed, serving retained result', {
-            ageSeconds: Math.floor((now - previous.loadedAt!) / 1000), budgetExpired: false,
+            ageSeconds: Math.floor((now - previous.loadedAt!) / 1000), budgetExpired,
           });
         }
-        return { ...previous, refreshFailedAt: now };
+        return { ...previous, refreshFailedAt: new Date(now).toISOString() };
       }
     }).finally(() => { if (pending.get(key) === operation) pending.delete(key); });
     pending.set(key, operation);
@@ -95,7 +94,7 @@ export function createHistoryLoader(load: HistoryLoader): (filters: ReleaseHisto
   const cached = unstable_cache((filters: ReleaseHistoryFilters) => refresh(filters), ['catalog-release-history-v10'], {
     revalidate: HISTORY_CACHE_SECONDS,
   });
-  const read = async (filters: ReleaseHistoryFilters) => {
+  return async filters => {
     // Next serves stale data before its background refresh settles. Retaining
     // that served value lets this instance return it when the refresh fails.
     let result = await cached(filters);
@@ -121,15 +120,5 @@ export function createHistoryLoader(load: HistoryLoader): (filters: ReleaseHisto
       remember(key, result);
     }
     return result;
-  };
-  return async filters => {
-    try {
-      return await read(filters);
-    } catch (error) {
-      if (!isHistoryTimeout(error)) throw error;
-      const previous = retained.get(keyOf(filters));
-      const now = Date.now();
-      return previous && usable(previous, now) ? { ...previous, refreshFailedAt: now } : null;
-    }
   };
 }

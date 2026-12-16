@@ -5,7 +5,7 @@ import type { ReleaseHistoryFilters, ReleaseHistoryResult } from './release-hist
 import { rememberHistoryTotal } from './release-history-capacity';
 const state = vi.hoisted(() => ({
   result:null as ReleaseHistoryResult|null,
-  getReleaseHistory:vi.fn<(filters: ReleaseHistoryFilters) => Promise<ReleaseHistoryResult|null>>(async () => state.result),
+  getReleaseHistory:vi.fn<(filters: ReleaseHistoryFilters) => Promise<ReleaseHistoryResult|null>>(async (): Promise<ReleaseHistoryResult|null> => state.result),
   countReleaseHistory:vi.fn(async () => 0),
 }));
 vi.mock('@/lib/catalog', () => ({getCatalogSource:()=>state}));
@@ -19,6 +19,13 @@ vi.mock('@/components/landing/ReleaseFeedDialog',()=>({ReleaseFeedDialog:()=>nul
 vi.mock('@/components/AppIcon',()=>({AppIcon:()=>null}));
 import Page from '../../app/(marketing)/apps/releases/page';
 afterEach(()=>{state.result=null;vi.clearAllMocks();});
+
+it('returns not found for page 10001 without a history read', async () => {
+  await expect(Page({ searchParams: Promise.resolve({ page: '10001' }) }))
+    .rejects.toMatchObject({ digest: 'NEXT_HTTP_ERROR_FALLBACK;404' });
+  expect(state.getReleaseHistory).not.toHaveBeenCalled();
+  expect(state.countReleaseHistory).not.toHaveBeenCalled();
+});
 
 it('returns not found for a cold out-of-range request using the first-page total',async()=>{
   state.result={rows:[],total:161,apps:0,firstTracked:0,months:[],coverageStart:null,sync:null};

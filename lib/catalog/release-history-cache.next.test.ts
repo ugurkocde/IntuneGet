@@ -2,7 +2,7 @@ vi.mock('./history-transport', () => ({ isolatedHistoryFetch: (...args: Paramete
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { afterEach, expect, it, vi } from 'vitest';
-import { withHistoryCapacity } from './release-history-capacity';
+import { HISTORY_TOTAL_MS, withHistoryCapacity } from './release-history-capacity';
 import type { ReleaseHistoryResult } from './release-history';
 // Next initializes these stores from the server runtime global.
 Object.assign(globalThis, { AsyncLocalStorage });
@@ -214,6 +214,59 @@ it.each(['partial', 'missing_metadata', 'reputation_failure'] as const)(
   },
 );
 
+it('classifies a real getReleaseHistory RPC abort as a history timeout', async () => {
+  const { SupabaseCatalogSource } = await import('./supabase-source');
+  const { createHistoryLoader } = await import('./release-history-cache');
+  vi.useFakeTimers();
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://catalog.example.invalid');
+  vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'synthetic-fixture-key');
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  let rpcSignal: AbortSignal | undefined;
+  const fetch = vi.fn<typeof globalThis.fetch>((_input, init) => new Promise((_resolve, reject) => {
+    const signal = init!.signal!;
+    rpcSignal = signal;
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }));
+  vi.stubGlobal('fetch', fetch);
+  vi.stubGlobal('__incrementalCache', {
+    generateSimpleCacheKey: async (key: string) => key,
+    get: async () => null,
+    set: vi.fn(),
+  });
+  const source = new SupabaseCatalogSource();
+  const load = createHistoryLoader(filters => source.getReleaseHistory(filters));
+  const store = { nextFetchId: 1, route: '/apps/releases', pendingRevalidates: {}, isStaticGeneration: false };
+  try {
+    const settled = Promise.allSettled([workAsyncStorage.run(store as never, () =>
+      load({ query: '', month: '', kind: 'all', page: 1 }))]);
+    await vi.advanceTimersByTimeAsync(HISTORY_TOTAL_MS);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(String(fetch.mock.calls[0][0])).toContain('/rpc/get_catalog_release_history_v2');
+    expect(rpcSignal?.aborted).toBe(true);
+    const [result] = await settled;
+    expect(warn).toHaveBeenCalledWith('Catalog history budget expired, serving fallback');
+    expect(result).toMatchObject({ status: 'rejected', reason: { cause: expect.any(DOMException) } });
+    if (result.status === 'rejected') expect(result.reason.cause).toBe(rpcSignal?.reason);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
+});
+
+it('throws a TimeoutError on a cold history-cache miss', async () => {
+  const { createHistoryLoader } = await import('./release-history-cache');
+  const timeout = new DOMException('History budget expired', 'TimeoutError');
+  const cache = { generateSimpleCacheKey: async (key: string) => key, get: async () => null, set: vi.fn() };
+  vi.stubGlobal('__incrementalCache', cache);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const load = createHistoryLoader(async () => { throw timeout; });
+  const store = { nextFetchId: 1, route: '/apps/releases', pendingRevalidates: {}, isStaticGeneration: false };
+
+  await expect(workAsyncStorage.run(store as never, () =>
+    load({ query: '', month: '', kind: 'all', page: 1 }))).rejects.toBe(timeout);
+  expect(cache.set).not.toHaveBeenCalled();
+});
+
 it('retries immediately when a first-page refresh exhausts the budget and there is no usable retained result', async () => {
   vi.useFakeTimers();
   try {
@@ -229,16 +282,15 @@ it('retries immediately when a first-page refresh exhausts the budget and there 
     vi.stubGlobal('__incrementalCache',cache);
     const warn=vi.spyOn(console,'warn').mockImplementation(()=>{});
     vi.spyOn(console,'error').mockImplementation(()=>{});
-    const load=vi.fn<() => Promise<ReleaseHistoryResult>>(async()=>{
-      throw new Error('Catalog history unavailable',{cause:new DOMException('History budget expired','TimeoutError')});
-    });
+    const timeout=new Error('Catalog history unavailable',{cause:new DOMException('History budget expired','TimeoutError')});
+    const load=vi.fn<() => Promise<ReleaseHistoryResult>>().mockRejectedValue(timeout);
     const callback=createHistoryLoader(load);
     const run=async()=>{
       const store={nextFetchId:1,route:'/apps/releases',pendingRevalidates:{},isStaticGeneration:false};
       try { return await workAsyncStorage.run(store as never,()=>callback(filters)); }
       finally { await Promise.all(Object.values(store.pendingRevalidates)); }
     };
-    await expect(run()).resolves.toBeNull();
+    await expect(run()).rejects.toBe(timeout);
     expect(cache.set).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith('Catalog history budget expired, serving fallback');
     expect(load).toHaveBeenCalledTimes(1);
@@ -250,10 +302,14 @@ it('retries immediately when a first-page refresh exhausts the budget and there 
   } finally {vi.useRealTimers();}
 });
 
-it.each(['direct', 'wrapped'] as const)('handles a %s plain PostgREST statement timeout on a cold deep read', async shape => {
+it.each([
+  ['direct statement timeout', { code: '57014', message: 'canceling statement due to statement timeout' }, false],
+  ['wrapped statement timeout', { code: '57014', message: 'canceling statement due to statement timeout' }, true],
+  ['wrapped TimeoutError message', { code: '', message: 'TypeError: fetch failed (TimeoutError: History budget expired)' }, true],
+  ['wrapped TimeoutError name', { name: 'TimeoutError', message: 'History budget expired' }, true],
+] as const)('classifies a %s on a cold deep read', async (_label, postgrestError, wrapped) => {
   const {createHistoryLoader}=await import('./release-history-cache');
-  const postgrestError={code:'57014',message:'canceling statement due to statement timeout'};
-  const failure=shape==='wrapped' ? new Error('Catalog history unavailable',{cause:postgrestError}) : postgrestError;
+  const failure=wrapped ? new Error('Catalog history unavailable',{cause:postgrestError}) : postgrestError;
   const fresh={rows:[],total:88_000,apps:0,firstTracked:0,months:[],coverageStart:null,sync:null};
   const cache={
     generateSimpleCacheKey:async(key:string)=>key,
@@ -267,17 +323,20 @@ it.each(['direct', 'wrapped'] as const)('handles a %s plain PostgREST statement 
   const filters={query:'',month:'',kind:'all' as const,page:2143};
   const run=()=>workAsyncStorage.run({nextFetchId:1,route:'/apps/releases',pendingRevalidates:{},isStaticGeneration:false} as never,()=>callback(filters));
 
-  await expect(run()).resolves.toBeNull();
+  const settled=await Promise.allSettled([run()]);
   expect(warn).toHaveBeenCalledWith('Catalog history budget expired, serving fallback');
+  expect(settled).toEqual([{status:'rejected',reason:failure}]);
   expect(cache.set).not.toHaveBeenCalled();
   await expect(run()).resolves.toMatchObject(fresh);
   expect(load).toHaveBeenCalledTimes(2);
   expect(cache.set).toHaveBeenCalledTimes(1);
 });
 
-it('keeps the last good shared value when a timeout interrupts a stale refresh', async () => {
+it('renews the warm cache TTL without logging an error when a TimeoutError interrupts refresh', async () => {
   const {createHistoryLoader}=await import('./release-history-cache');
-  const lastGood={rows:[],total:1,loadedAt:Date.now()};
+  const now=Date.now();
+  vi.spyOn(Date,'now').mockReturnValue(now);
+  const lastGood={rows:[],total:1,loadedAt:now-300_000};
   const fresh={rows:[],total:2,apps:0,firstTracked:0,months:[],coverageStart:null,sync:null};
   let stale=false;
   let body=JSON.stringify(lastGood);
@@ -288,7 +347,7 @@ it('keeps the last good shared value when a timeout interrupts a stale refresh',
   };
   vi.stubGlobal('__incrementalCache',cache);
   vi.spyOn(console,'warn').mockImplementation(()=>{});
-  vi.spyOn(console,'error').mockImplementation(()=>{});
+  const error=vi.spyOn(console,'error').mockImplementation(()=>{});
   const timeout=new Error('Catalog history unavailable',{cause:new DOMException('History budget expired','TimeoutError')});
   const load=vi.fn<() => Promise<ReleaseHistoryResult>>().mockRejectedValueOnce(timeout).mockResolvedValue(fresh);
   const callback=createHistoryLoader(load);
@@ -303,9 +362,14 @@ it('keeps the last good shared value when a timeout interrupts a stale refresh',
   await expect(run()).resolves.toEqual(lastGood);
   stale=true;
   await expect(run()).resolves.toEqual(lastGood);
-  expect(cache.set).not.toHaveBeenCalled();
-  expect(JSON.parse(body)).toEqual(lastGood);
-  await expect(run()).resolves.toEqual(lastGood);
+  expect(error).not.toHaveBeenCalled();
+  expect(cache.set).toHaveBeenCalledTimes(1);
+  const retained=JSON.parse(body);
+  expect(retained).toEqual({...lastGood,refreshFailedAt:new Date(now).toISOString()});
+  await expect(run()).resolves.toEqual(retained);
+  expect(load).toHaveBeenCalledTimes(1);
+  stale=true;
+  await expect(run()).resolves.toEqual(retained);
   expect(load).toHaveBeenCalledTimes(2);
   await expect(run()).resolves.toMatchObject(fresh);
 });
@@ -330,7 +394,7 @@ it('renews the cache TTL after a failed refresh without extending the source age
     expect(load).not.toHaveBeenCalled();
     stale=true;await run();
     expect(load).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(body)).toMatchObject({...original,refreshFailedAt:loadedAt});
+    expect(JSON.parse(body)).toMatchObject({...original,refreshFailedAt:new Date(loadedAt).toISOString()});
     expect(cache.set.mock.calls[0][1].revalidate).toBe(HISTORY_CACHE_SECONDS);
     await run();await run();expect(load).toHaveBeenCalledTimes(1);
     stale=true;await run();expect(warn).toHaveBeenCalledTimes(1);
@@ -432,7 +496,7 @@ it('does not retain unknown-age entries and bounds remembered filter keys to 200
   for(let i=0;i<201;i++)await run(String(i));
   cold=true;
   await expect(run('0')).rejects.toBe(sourceError);
-  expect((await run('200')).refreshFailedAt).toBeTypeOf('number');
+  expect((await run('200')).refreshFailedAt).toBeTypeOf('string');
   cold=false;unknownAge=true;await run('legacy');cold=true;
   await expect(run('legacy')).rejects.toBe(sourceError);
 });
