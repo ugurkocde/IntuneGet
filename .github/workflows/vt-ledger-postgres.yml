@@ -51,3 +51,7 @@ jobs:
         run: |
           python3 scripts/ci/catalog-recent-probe.test.py
           python3 scripts/ci/catalog-recent-update-count-postgres.py
+      - name: Check VT quarantine lookup index
+        env:
+          PG_TEST_CONTAINER: ${{ job.services.postgres.id }}
+        run: python3 scripts/ci/qa-vt-claim-lookup-indexes-postgres.py
