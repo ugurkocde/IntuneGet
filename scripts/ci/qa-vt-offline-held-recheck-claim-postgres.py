@@ -81,7 +81,7 @@ def build_fixture_sql():
     )
     assert count == 1
     statements += [baseline['claimant'].rstrip() + ';\n', reporter.rstrip() + ';\n']
-    statements += [read_migration(name) for name in PREREQUISITES]
+    statements += [read_migration(name).rstrip().rstrip(';') + ';' for name in PREREQUISITES]
     return '\n'.join(statements)
 
 
