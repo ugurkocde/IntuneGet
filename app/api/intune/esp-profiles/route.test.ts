@@ -62,6 +62,24 @@ describe('ESP access error responses', () => {
     expect(JSON.stringify([...error.mock.calls, ...warn.mock.calls])).not.toMatch(/private-tenant|fixture@example/);
     expect(error).not.toHaveBeenCalled();
   });
+  it('returns 422 for Graph 400 without logging tenant or response body details', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetch = vi.fn().mockResolvedValue(new Response('private Graph error body', { status: 400 }));
+    vi.stubGlobal('fetch', fetch);
+
+    const response = await GET(request());
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({
+      error: 'Intune rejected the ESP profile request for this tenant. Check that Intune is set up and licensed for this tenant.',
+      code: 'esp_graph_bad_request',
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(error).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledExactlyOnceWith('[ESP Profiles] list rejected', { status: 400 });
+    expect(JSON.stringify([...error.mock.calls, ...warn.mock.calls])).not.toMatch(/fixture-tenant|private Graph error body/);
+  });
   it('keeps other failures at 500 with a fixed response and safe log', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const fetch = vi.fn().mockRejectedValue(new Error('private-tenant fixture@example.invalid'));

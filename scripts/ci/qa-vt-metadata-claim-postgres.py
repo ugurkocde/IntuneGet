@@ -11,8 +11,10 @@ FIXTURE = ROOT / 'supabase/tests/qa_vt_metadata_claim_inline_helpers.sql'
 MIGRATION = '20261217020000_qa_vt_metadata_claim_inline_helpers'
 SELECTOR_MIGRATION = '20261217040611_qa_vt_bound_metadata_selector'
 CACHE_MIGRATION = '20261217060550_qa_vt_metadata_claim_cache_probe'
+PREFILTER_MIGRATION = '20261217081500_qa_vt_metadata_claim_prefilter'
 TIMING_ROWS = 2_000
 PROFILE_ROWS = 200
+SUBMISSION_HISTORY_ROWS = 5_500
 BASELINE = (
     '20261018044857_qa_vt_terminal_metadata_admission',
     '20261018104456_qa_vt_terminal_newer_index',
@@ -158,6 +160,42 @@ def contracts(t):
             print('PASS four metadata-only claims used indexed cache lookups without a table scan',
                   flush=True)
 
+        def check_public_submission_prefilter():
+            output = sql("set track_functions = 'all';set role fixture_owner;"
+                         + setup(SUBMISSION_HISTORY_ROWS + 1, True) + """
+                update public.qa_candidates
+                set installer_sha256=repeat('a',56)||lpad(to_hex(github_run_id::int),8,'0');
+                insert into public.qa_vt_submission_intents(sha256,candidate_id,winget_id,version,
+                  architecture,manifest_installer_url,execution_installer_url,preflight_cache_key,
+                  verified_at,dispatch_started_at,dispatch_attempt,profile_sha256,github_run_id,outcome)
+                select installer_sha256,id,winget_id,version,architecture,installer_url,installer_url,
+                  'qa-vt-terminal:fixture',
+                  case when github_run_id='1' then now()-interval '2 hours'
+                    when github_run_id='2' then now()+interval '1 hour'
+                    when github_run_id::int%2=0 then now()-interval '2 hours'
+                    else now()-interval '7 hours' end,
+                  dispatched_at,attempts,package_profile_sha256,github_run_id,
+                  case when github_run_id::int>2 and github_run_id::int%2=0 then 'too_large'
+                    else 'pending' end
+                from public.qa_candidates;
+                analyze public.qa_vt_submission_intents;
+                set local role anon;
+                """ + claim(', true') + """
+                reset role;
+                select coalesce(sum(calls),0) from pg_stat_xact_user_functions
+                where funcid='public.qa_vt_submission_admissible(text)'::regprocedure;
+                rollback;
+                """, role=None).stdout
+            result, calls = map(json.loads, output.splitlines())
+            expected_submission = {
+                'candidateId': candidate_id(1), 'sha256': 'a' * 56 + '00000001',
+                'installerUrl': 'https://example.invalid/installer',
+            }
+            assert result == stop | {'nextSubmission': expected_submission}, result
+            assert calls == 1, f'Expected 1 submission admissibility call, got {calls:,}'
+            print(f'PASS public claim offered the eligible intent with {calls} admissibility call '
+                  f'and {SUBMISSION_HISTORY_ROWS:,} ineligible intents', flush=True)
+
         def lookup(n):
             return {'candidateId': candidate_id(n), 'sha256': f'{n:x}'.rjust(64, 'a'),
                     'lease': '<uuid>', 'reservationId': '<uuid>'}
@@ -233,6 +271,7 @@ def contracts(t):
               'winner and honored supersession and the active preflight lease', flush=True)
 
         sql(migration(CACHE_MIGRATION))
+        sql(migration(PREFILTER_MIGRATION))
         assert sql(boundary).stdout == original_boundary
         assert sql(identity).stdout == original_identity
         green = sql(setup(TIMING_ROWS, True) + "set local role anon;\n"
@@ -250,6 +289,7 @@ def contracts(t):
             check_headroom(capability)
         print('PASS both overloads refuse at 300 rolling-24h hash_lookup reservations', flush=True)
         check_metadata_cache_drain()
+        check_public_submission_prefilter()
     finally:
         sql('drop database ' + database + ' with (force)', database='postgres', role=None)
 
