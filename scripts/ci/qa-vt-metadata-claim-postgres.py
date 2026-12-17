@@ -9,6 +9,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / 'supabase/tests/qa_vt_metadata_claim_inline_helpers.sql'
 MIGRATION = '20261217020000_qa_vt_metadata_claim_inline_helpers'
+SELECTOR_MIGRATION = '20261217040611_qa_vt_bound_metadata_selector'
 TIMING_ROWS = 2_000
 PROFILE_ROWS = 200
 BASELINE = (
@@ -70,22 +71,23 @@ def contracts(t):
                          + claim(capability) * 5 + "rollback;").stdout
             return [normalize(json.loads(line)) for line in output.splitlines()]
 
-        def profile_claim():
+        def profile_claim(extra_setup='', expected_winner=1):
             # Read transaction-local counters immediately, with no stats flush or
-            # wall-clock threshold. The two SQL helpers have SET clauses, so
+            # wall-clock threshold. The SQL helpers have SET clauses, so
             # PostgreSQL records their calls instead of inlining them itself.
             output = sql("set track_functions = 'all';set role fixture_owner;"
-                         + setup(PROFILE_ROWS, True) + "set local role anon;\n"
+                         + setup(PROFILE_ROWS, True) + extra_setup + "set local role anon;\n"
                          + claim(', true') + """
                          reset role;
                          select json_build_array(
                            coalesce(sum(calls) filter (where funcname='qa_vt_terminal_public_source'),0),
-                           coalesce(sum(calls) filter (where funcname='qa_vt_post_analysis_hash_recheck_ready'),0))
+                           coalesce(sum(calls) filter (where funcname='qa_vt_post_analysis_hash_recheck_ready'),0),
+                           coalesce(sum(calls) filter (where funcname='qa_vt_terminal_identity'),0))
                          from pg_stat_xact_user_functions where schemaname='public';
                          rollback;
                          """, role=None).stdout
             result, counts = map(json.loads, output.splitlines())
-            assert result.get('nextPreflight', {}).get('candidateId') == candidate_id(1), result
+            assert result.get('nextPreflight', {}).get('candidateId') == candidate_id(expected_winner), result
             return counts
 
         def check_headroom(capability):
@@ -150,7 +152,7 @@ def contracts(t):
 
         # Due rows exclude the two active-lease rows in every group of twenty.
         due = PROFILE_ROWS - 2 * (PROFILE_ROWS // 20)
-        legacy_public, legacy_post_analysis = profile_claim()
+        legacy_public, legacy_post_analysis, _ = profile_claim()
         assert legacy_public >= due and legacy_post_analysis >= due, (
             legacy_public, legacy_post_analysis, due)
         print(f'RED legacy anon claim with {due} due rows made '
@@ -163,9 +165,35 @@ def contracts(t):
         # The public-source guard still rechecks the winning row before it
         # mutates the lease. Neither helper should run for the due-row scan.
         migrated_counts = profile_claim()
-        assert migrated_counts == [1, 0], migrated_counts
+        assert migrated_counts[:2] == [1, 0], migrated_counts
         print('GREEN migrated anon claim made 1 public-source call for the winner '
               'and 0 post-analysis helper calls', flush=True)
+
+        # Queue row 1 is superseded by candidate 2. Queue row 3 is due and
+        # first by retry time, but candidate 19 owns its active preflight lease.
+        ownership_fixture = f"""
+            update public.qa_candidates set winget_id='Fixture.Claim1', enqueued_at=now()
+            where id='{candidate_id(2)}';
+            update public.qa_candidates set installer_sha256=lpad(to_hex(19),64,'a')
+            where id='{candidate_id(3)}';
+            update public.qa_vt_metadata_rechecks
+            set sha256=lpad(to_hex(19),64,'a'), retry_at=now()-interval '2 minutes'
+            where candidate_id='{candidate_id(3)}';
+        """
+        _, _, before_identity_calls = profile_claim(ownership_fixture, expected_winner=2)
+        assert before_identity_calls >= due - 2, before_identity_calls
+        print(f'RED metadata selector made {before_identity_calls} terminal identity calls '
+              f'with {due} due rows', flush=True)
+
+        sql(migration(SELECTOR_MIGRATION))
+        assert sql(boundary).stdout == original_boundary
+        assert sql(identity).stdout == original_identity
+        # The preflight winner still gets the fresh-snapshot source and identity
+        # checks. The due rows must add no further identity helper calls.
+        ownership_counts = profile_claim(ownership_fixture, expected_winner=2)
+        assert ownership_counts == [1, 0, 1], ownership_counts
+        print('GREEN metadata selector made 1 terminal identity call for the preflight '
+              'winner and honored supersession and the active preflight lease', flush=True)
 
         green = sql(setup(TIMING_ROWS, True) + "set local role anon;\n"
                     + "set local statement_timeout='3s';\n\\timing on\n"
