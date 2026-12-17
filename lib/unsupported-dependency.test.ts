@@ -25,9 +25,10 @@ describe('unsupported dependency customer wording', () => {
       .toBe('This app requires a dependency that is not supported yet. Automated deployment is blocked.');
   });
   it('round trips the real resolver error without changing its policy or executing dependencies', async () => {
+    const packageIdentifier = 'Microsoft.WindowsAppRuntime.2';
     const installer: NormalizedInstaller = { architecture: 'x64', url: 'https://example.test/setup.exe',
       sha256: 'A'.repeat(64), type: 'exe', silentArgs: '/S',
-      packageDependencies: [{ packageIdentifier: 'Microsoft.EdgeWebView2Runtime' }] };
+      packageDependencies: [{ packageIdentifier }] };
     let lookups = 0;
     try {
       await resolveWingetPackageDependencies({ wingetId: 'Example.App', version: '1.0', architecture: 'x64', installerSha256: 'A'.repeat(64) }, {
@@ -37,7 +38,7 @@ describe('unsupported dependency customer wording', () => {
     } catch (error) {
       expect(error).toMatchObject({ blockCode: 'unreviewed_dependency' });
       const block = error as { blockCode: 'unreviewed_dependency'; message: string };
-      expect(unsupportedDependencyMessage({ code: block.blockCode, detail: block.message })).toContain('requires Microsoft.EdgeWebView2Runtime');
+      expect(unsupportedDependencyMessage({ code: block.blockCode, detail: block.message })).toContain(`requires ${packageIdentifier}`);
       expect(lookups).toBe(1);
     }
   });
