@@ -2591,17 +2591,22 @@ describe('GET /api/cron/qa-resume', () => {
       expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledWith('retry-job', 'failed', store.row.error_message);
     });
 
-    it.each([null, '2026-10-01T00:00:00Z'])('holds a retryable preflight failure and restores QA completion %s', async priorCompletion => {
+    it.each([
+      { code: 'PREFLIGHT_UNAVAILABLE', retryable: true, priorCompletion: null },
+      { code: 'PREFLIGHT_UNAVAILABLE', retryable: true, priorCompletion: '2026-10-01T00:00:00Z' },
+      { code: 'INSTALLER_NOT_FOUND', retryable: false, priorCompletion: null },
+      { code: 'INSTALLER_ACCESS_DENIED', retryable: false, priorCompletion: '2026-10-01T00:00:00Z' },
+    ])('holds the $code preflight failure and restores QA completion $priorCompletion', async ({ code, retryable, priorCompletion }) => {
       const { store, run } = setup();
       store.row.qa_completed_at = priorCompletion;
-      triggerPackagingWorkflowMock.mockRejectedValue(new InstallerPreflightError('PREFLIGHT_UNAVAILABLE', 'socket hang up', true));
+      triggerPackagingWorkflowMock.mockRejectedValue(new InstallerPreflightError(code, 'Synthetic preflight failure', retryable));
       const started = Date.now();
       expect(await (await run()).json()).toMatchObject({ held: 1, failed: 0, resumed: 0 });
       expect(store.row).toMatchObject({ status: 'awaiting_qa', qa_completed_at: priorCompletion, packaging_started_at: null, github_run_id: null });
       expect(Date.parse(store.row.qa_resume_due_at as string)).toBeGreaterThanOrEqual(started + 60_000);
       expect(Date.parse(store.row.qa_resume_due_at as string)).toBeLessThanOrEqual(Date.now() + 60_000);
       for (const key of ['completed_at', 'error_code', 'error_message']) expect(store.row).not.toHaveProperty(key);
-      expect(JSON.stringify(store.row)).not.toContain('socket hang up');
+      expect(JSON.stringify(store.row)).not.toContain('Synthetic preflight failure');
       expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
       expect(triggerPackagingWorkflowMock).toHaveBeenCalledOnce();
     });

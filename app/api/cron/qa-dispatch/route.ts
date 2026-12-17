@@ -8,7 +8,7 @@ import { QA_PSADT_TOOLCHAIN } from '@/lib/qa/package-profile';
 import { getQaPipelineControl, isQaPackagerReleaseReady } from '@/lib/qa/pipeline-control';
 import { qaTimeoutRecoveryUpdate } from '@/lib/qa/recovery';
 import { buildQaCandidatePreflightRequest } from '@/lib/qa/candidate-preflight';
-import { diagnoseInstallerSource, InstallerPreflightError } from '@/lib/installer-preflight';
+import { diagnoseInstallerSource, InstallerPreflightError, isRetryableForBackgroundDispatch } from '@/lib/installer-preflight';
 import { loadStaleQaCatalogCandidateIds, orderQaQueue, qaQueueCandidateReason } from '@/lib/qa/queue-selection';
 import { loadInstallerSecurityHolds } from '@/lib/qa/installer-security-holds';
 import { getGitHubActionsHealth } from '@/lib/qa/github-actions-health';
@@ -454,7 +454,8 @@ export async function GET(request: Request) {
         });
       } catch (error) {
         console.error(`QA dispatch failed for candidate ${claimed.id}:`, error);
-        if (error instanceof InstallerPreflightError && !error.retryable) {
+        const retryablePreflight = error instanceof InstallerPreflightError && isRetryableForBackgroundDispatch(error);
+        if (error instanceof InstallerPreflightError && !retryablePreflight) {
           const quarantinedAt = new Date().toISOString();
           const summary = `Installer source quarantined before QA: ${error.code}. ${error.message}`
             .slice(0, 1000);
@@ -483,7 +484,7 @@ export async function GET(request: Request) {
           // high-priority candidate cannot starve unrelated applications.
           continue;
         }
-        if (error instanceof InstallerPreflightError && error.retryable) {
+        if (retryablePreflight) {
           const deferredAt = new Date().toISOString();
           const attempts = Number.isInteger(claimed.attempts)
             ? claimed.attempts
