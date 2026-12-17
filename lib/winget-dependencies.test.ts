@@ -161,16 +161,29 @@ describe('resolveWingetPackageDependencies', () => {
     }
 
     it.each([
-      { installerSuccessCodes: [-2147219416, -2147219187], successCodes: [-2147219416, -2147219187, 0] },
-      { installerSuccessCodes: undefined, successCodes: [0] },
-    ])('bundles the pinned x64 dependency with success codes $successCodes', async ({
-      installerSuccessCodes, successCodes,
+      {
+        dependencyId: packageIdentifier,
+        installerSuccessCodes: [-2147219416, -2147219187],
+        successCodes: [-2147219416, -2147219187, 0],
+      },
+      {
+        dependencyId: packageIdentifier,
+        installerSuccessCodes: undefined,
+        successCodes: [-2147219416, -2147219187, 0],
+      },
+      {
+        dependencyId: 'microsoft.edgewebview2runtime',
+        installerSuccessCodes: undefined,
+        successCodes: [-2147219416, -2147219187, 0],
+      },
+    ])('bundles the pinned x64 dependency ($dependencyId) with success codes $successCodes', async ({
+      dependencyId, installerSuccessCodes, successCodes,
     }) => {
-      const io = webView2Io(packageIdentifier, { installerSuccessCodes });
+      const io = webView2Io(dependencyId, { installerSuccessCodes });
 
       await expect(resolveWingetPackageDependencies(orcaSlicer, io)).resolves.toEqual([
         expect.objectContaining({
-          packageIdentifier,
+          packageIdentifier: dependencyId,
           version,
           architecture: 'x64',
           installerType: 'exe',
@@ -194,15 +207,45 @@ describe('resolveWingetPackageDependencies', () => {
       });
     });
 
-    it('rejects a WebView2 Runtime installer type outside the reviewed policy', async () => {
-      const io = webView2Io(packageIdentifier, {
-        type: 'msi',
+    it.each([
+      {
+        type: 'msi' as const,
         url: 'https://example.invalid/WebView2Runtime.msi',
         silentArgs: '/qn',
-      });
+      },
+      {
+        type: 'burn' as const,
+        url,
+        silentArgs: '/silent /install',
+      },
+    ])('rejects a WebView2 Runtime installer type ($type) outside the reviewed policy', async (overrides) => {
+      const io = webView2Io(packageIdentifier, overrides);
 
       await expect(resolveWingetPackageDependencies(orcaSlicer, io)).rejects.toThrow(
         `No compatible installer was found for WinGet dependency ${packageIdentifier}.`
+      );
+    });
+
+    it('rejects a non-HTTPS URL for WebView2 Runtime', async () => {
+      const io = webView2Io(packageIdentifier, {
+        url: url.replace(/^https:/, 'http:'),
+      });
+
+      await expect(resolveWingetPackageDependencies(orcaSlicer, io)).rejects.toThrow(
+        `WinGet dependency ${packageIdentifier} is missing a trusted HTTPS URL or SHA-256.`
+      );
+    });
+
+    it.each([
+      '',
+      'not-a-valid-sha256',
+    ])('rejects missing or invalid SHA-256 (%j) for WebView2 Runtime', async (badSha256) => {
+      const io = webView2Io(packageIdentifier, {
+        sha256: badSha256,
+      });
+
+      await expect(resolveWingetPackageDependencies(orcaSlicer, io)).rejects.toThrow(
+        `WinGet dependency ${packageIdentifier} is missing a trusted HTTPS URL or SHA-256.`
       );
     });
   });
