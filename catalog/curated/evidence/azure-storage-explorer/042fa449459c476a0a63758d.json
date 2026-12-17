@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+    "runId": "50014098752",
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "runAttempt": "1",
+    "websiteCommit": "36ce90b3e927f759be0c3f637d67036143c4df96",
+    "workflowCommit": "205ba4fbadef3f832832e46133ccc0250dc394c1"
+  },
+  "candidate": {
+    "appId": "azure-storage-explorer",
+    "version": "1.48.0",
+    "installerUrl": "https://github.com/microsoft/AzureStorageExplorer/releases/download/v1.48.0/StorageExplorer-windows-x64.exe",
+    "vendorSha256": "27cd31e5d511c3b55fb5bb25bf7a85c7584952a3f144b48dd9b53ea9a72a6022",
+    "releaseNotesUrl": "https://github.com/microsoft/AzureStorageExplorer/releases/tag/v1.48.0",
+    "discoveredAt": "2026-12-15T21:16:55.777Z",
+    "id": "042fa449459c476a0a63758d"
+  },
+  "previous": {
+    "appId": "azure-storage-explorer",
+    "version": "1.47.1",
+    "installerUrl": "https://github.com/microsoft/AzureStorageExplorer/releases/download/v1.47.1/StorageExplorer-windows-x64.exe",
+    "vendorSha256": "6c248ed66b69ff8867ebd07bb0f86f741cd91ca4a9caeb01b755ed0656abebce",
+    "releaseNotesUrl": "https://github.com/microsoft/AzureStorageExplorer/releases/tag/v1.47.1",
+    "discoveredAt": "2026-11-06T22:40:15.79Z",
+    "id": "6094a7b4640d57ac369f58d9"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "042fa449459c476a0a63758d",
+      "installerSha256": "27cd31e5d511c3b55fb5bb25bf7a85c7584952a3f144b48dd9b53ea9a72a6022",
+      "sourceUrl": "https://github.com/microsoft/AzureStorageExplorer/releases/download/v1.48.0/StorageExplorer-windows-x64.exe",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "publisher": "Microsoft Corporation",
+        "status": "valid"
+      },
+      "security": {
+        "scannedAt": "2026-12-17T09:27:50.381538Z",
+        "installerSha256": "27cd31e5d511c3b55fb5bb25bf7a85c7584952a3f144b48dd9b53ea9a72a6022",
+        "status": "clean",
+        "suspicious": 0,
+        "signatureVersion": "1.467.37.0",
+        "scanner": "defender",
+        "engineVersion": "1.1.26110.10",
+        "malicious": 0
+      }
+    },
+    "previous": {
+      "candidateId": "6094a7b4640d57ac369f58d9",
+      "installerSha256": "6c248ed66b69ff8867ebd07bb0f86f741cd91ca4a9caeb01b755ed0656abebce",
+      "sourceUrl": "https://github.com/microsoft/AzureStorageExplorer/releases/download/v1.47.1/StorageExplorer-windows-x64.exe",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "publisher": "Microsoft Corporation",
+        "status": "valid"
+      },
+      "security": {
+        "scannedAt": "2026-12-17T09:31:27.9497421Z",
+        "installerSha256": "6c248ed66b69ff8867ebd07bb0f86f741cd91ca4a9caeb01b755ed0656abebce",
+        "status": "clean",
+        "suspicious": 0,
+        "signatureVersion": "1.467.37.0",
+        "scanner": "defender",
+        "engineVersion": "1.1.26110.10",
+        "malicious": 0
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "042fa449459c476a0a63758d",
+    "packageId": "IntuneGet.Curated.AzureStorageExplorer",
+    "installerUrl": "https://github.com/microsoft/AzureStorageExplorer/releases/download/v1.48.0/StorageExplorer-windows-x64.exe",
+    "installerSha256": "27cd31e5d511c3b55fb5bb25bf7a85c7584952a3f144b48dd9b53ea9a72a6022",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.AzureStorageExplorer",
+      "displayName": "Microsoft Azure Storage Explorer",
+      "publisher": "Microsoft Corporation",
+      "version": "1.48.0",
+      "architecture": "x64",
+      "installerSha256": "27cd31e5d511c3b55fb5bb25bf7a85c7584952a3f144b48dd9b53ea9a72a6022",
+      "installerType": "inno",
+      "installScope": "machine",
+      "silentSwitches": "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /ALLUSERS",
+      "uninstallCommand": "REGISTRY_UNINSTALL_KEY:{746B270C-5E45-41AA-BB5E-E81793FBD404}_is1:Microsoft Azure Storage Explorer",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_AzureStorageExplorer\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"1.48.0\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_AzureStorageExplorer\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"1.48.0\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "5B73BC77297BD1EC2657E2AFC97F6D159DF82340C1E478AABF96866F6207274D",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.AzureStorageExplorer\",\"publisher\":\"IntuneGet QA\",\"version\":\"1.48.0\",\"wingetId\":\"IntuneGet.Curated.AzureStorageExplorer\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"1.48.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_AzureStorageExplorer\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"59E54D8C077BFED3CA5A3E1FE8E04DBD015605BEAA5CD017E516FCB6E982171B\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"27CD31E5D511C3B55FB5BB25BF7A85C7584952A3F144B48DD9B53EA9A72A6022\",\"silentArgs\":\"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /ALLUSERS\",\"sourceType\":\"inno\",\"uninstallCommand\":\"REGISTRY_UNINSTALL_KEY:{746B270C-5E45-41AA-BB5E-E81793FBD404}_is1:Microsoft Azure Storage Explorer\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"1.48.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_AzureStorageExplorer\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"DAD0230B60C35FA4472C010619B151682F3DF7645871A4EF60BB8E0F3C6BBA9A\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"f48b417972d5b37d6d9f7271e5ddaec17f22ad8b\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "dad0230b60c35fa4472c010619b151682f3df7645871a4ef60bb8e0f3c6bba9a",
+    "packagerCommit": "f48b417972d5b37d6d9f7271e5ddaec17f22ad8b",
+    "approvalRequired": true
+  },
+  "qa": {
+    "previousInstallerSha256": "6c248ed66b69ff8867ebd07bb0f86f741cd91ca4a9caeb01b755ed0656abebce",
+    "installerVersion": "1.48.0",
+    "packagerCommit": "f48b417972d5b37d6d9f7271e5ddaec17f22ad8b",
+    "architecture": "x64",
+    "upgradeFromVersion": "1.47.1",
+    "executionProfileSha256": "5B73BC77297BD1EC2657E2AFC97F6D159DF82340C1E478AABF96866F6207274D",
+    "installerSha256": "27cd31e5d511c3b55fb5bb25bf7a85c7584952a3f144b48dd9b53ea9a72a6022",
+    "candidateId": "042fa449459c476a0a63758d",
+    "testedAt": "2026-12-17T09:46:33.662774Z",
+    "executionContext": "LocalSystem",
+    "phases": {
+      "upgrade": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "install": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "uninstall": {
+        "passed": true,
+        "finalUninstallExitCode": 0,
+        "cleanUninstallExitCode": 0
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "testLevel": "psadt-package"
+  },
+  "verifiedAt": "2026-12-17T09:46:39.5394609Z",
+  "authenticatedArtifact": {
+    "id": 17101960795,
+    "sha256": "e1be20a58decb3fe8430c1c1e6e31761edb57dc81a030b52a9b7f34c90664c75"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-17T11:41:41.647Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}
