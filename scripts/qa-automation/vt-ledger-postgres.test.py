@@ -180,6 +180,40 @@ def transaction(text, application, role="service_role"):
             session.communicate(timeout=5)
 
 
+def terminal_admission_dispatch_lock_contract():
+    for name in ('20261213065131_qa_vt_hold_metadata_admission',
+                 '20261213090000_qa_vt_revert_hold_metadata_admission'):
+        sql(migration(name))
+
+    sql("truncate public.qa_vt_upload_url_recovery_grants, public.qa_vt_requests, "
+        "public.qa_vt_metadata_rechecks, public.qa_vt_submission_intents, public.qa_vt_dependency_rechecks;"
+        "delete from public.packaging_jobs;delete from public.qa_candidates;")
+    candidate(status="error")
+    queue_count = "select count(*) from public.qa_vt_metadata_rechecks"
+    admission = "select public.admit_qa_vt_terminal_metadata_rechecks(" + literal(SECRET) + ")"
+
+    def admit_while_dispatch_is_locked():
+        with transaction("select pg_advisory_xact_lock(hashtextextended('intuneget-qa-dispatch',0))",
+                         "vt-terminal-admission-dispatch"):
+            return sql("\n\\set VERBOSITY verbose\nset lock_timeout='1s';" + admission,
+                       role="service_role", check=False)
+
+    before = admit_while_dispatch_is_locked()
+    assert before.returncode != 0 and "55P03: canceling statement due to lock timeout" in before.stderr, before
+    print("FAIL before try-lock migration (expected): " + before.stderr.splitlines()[0])
+    assert value(queue_count) == 0
+
+    sql(migration('20261217130000_qa_vt_admission_try_lock'))
+    after = admit_while_dispatch_is_locked()
+    assert after.returncode == 0 and after.stdout.strip() == "0", after
+    assert value(queue_count) == 0
+    assert value(admission, role="service_role") == 1
+    assert value(queue_count) == 1
+    assert value(admission, role="service_role") == 0
+    print("PASS after try-lock migration: contention returned 0 under a 1s lock timeout; "
+          "uncontended admission returned 1, then 0 on retry")
+
+
 def contracts():
     assert 170000 <= value("select current_setting('server_version_num')::int") < 180000
     assert value("select not rolsuper from pg_roles where rolname='fixture_owner'")
@@ -566,6 +600,7 @@ def contracts():
     for role in ('anon', 'authenticated'):
         assert value("select has_function_privilege('" + role + "','public.reserve_qa_vt_request(text,text,boolean)','EXECUTE')") is False
     print('PASS shared 300-request recheck cutoff and 450-request candidate limit')
+    terminal_admission_dispatch_lock_contract()
     print("LIMIT: CI cannot observe unmetered production callers; fresh live S3 caller-drain proof remains required.")
 
 
