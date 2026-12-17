@@ -53,6 +53,14 @@ export async function GET(request: NextRequest) {
       fetchingCategories && error instanceof Error && 'status' in error && typeof error.status === 'number'
         ? error.status
         : undefined;
+    if (graphStatus === 400) {
+      console.warn('[Intune Categories] list rejected', { status: 400 });
+      return NextResponse.json(
+        { error: 'Intune rejected the app category request for this tenant. Check that Intune is set up and licensed for this tenant.', code: 'categories_graph_bad_request' },
+        { status: 422 }
+      );
+    }
+
     console.error({
       errorClass: error instanceof Error ? error.constructor.name : 'Unknown',
       ...(graphStatus === undefined ? {} : { graphStatus }),

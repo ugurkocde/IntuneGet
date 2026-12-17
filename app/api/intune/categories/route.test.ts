@@ -79,6 +79,26 @@ describe('GET /api/intune/categories', () => {
     expect(logError.mock.calls).toEqual([[{ errorClass: 'Error', graphStatus: status }]]);
   });
 
+  it('returns 422 for Graph 400 without logging tenant or response body details', async () => {
+    const responseBody = `private Graph error body for ${tenantId}`;
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(responseBody, { status: 400 })));
+    const logError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const response = await GET(createRequest());
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({
+      error: 'Intune rejected the app category request for this tenant. Check that Intune is set up and licensed for this tenant.',
+      code: 'categories_graph_bad_request',
+    });
+    expect(logError).not.toHaveBeenCalled();
+    expect(logWarn).toHaveBeenCalledExactlyOnceWith('[Intune Categories] list rejected', { status: 400 });
+    const logs = JSON.stringify([...logError.mock.calls, ...logWarn.mock.calls]);
+    expect(logs).not.toContain(tenantId);
+    expect(logs).not.toContain(responseBody);
+  });
+
   it('returns the generic 500 and logs only the error class when the status is unknown', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(
       new TypeError(`Request failed for ${tenantId}, ${userId} and ${graphToken}`)
