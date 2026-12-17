@@ -81,6 +81,13 @@ export class InstallerPreflightError extends Error {
   }
 }
 
+/** Background QA rechecks publisher HTTP failures on its own schedule. */
+export function isRetryableForBackgroundDispatch(error: InstallerPreflightError): boolean {
+  return error.retryable ||
+    error.code === 'INSTALLER_NOT_FOUND' ||
+    error.code === 'INSTALLER_ACCESS_DENIED';
+}
+
 const memoryHealth = new Map<string, InstallerHealthRow>();
 const inFlight = new Map<string, Promise<InstallerPreflightResult>>();
 let healthClient: SupabaseClient | null | undefined;

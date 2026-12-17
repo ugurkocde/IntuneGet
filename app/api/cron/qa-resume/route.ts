@@ -29,7 +29,7 @@ import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
 import { ensureQaDemand } from '@/lib/qa/demand';
 import { isDeferredCustomerQaEnabled } from '@/lib/qa/continuity';
 import { QA_PRIORITY_CUSTOMER, QA_PRIORITY_DEMAND } from '@/lib/qa/constants';
-import { InstallerPreflightError } from '@/lib/installer-preflight';
+import { InstallerPreflightError, isRetryableForBackgroundDispatch } from '@/lib/installer-preflight';
 import { fetchAvailableVersionsLive, getLiveInstallers } from '@/lib/manifest-api';
 import { resolveListedWingetVersion } from '@/lib/winget-version';
 import { reconcileCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
@@ -1013,7 +1013,7 @@ export async function GET(request: Request) {
           continue;
         }
         // Preflight failures can occur before a deferred retry claims the job.
-        if (error instanceof InstallerPreflightError && error.retryable) {
+        if (error instanceof InstallerPreflightError && isRetryableForBackgroundDispatch(error)) {
           const { data: heldJob, error: holdError } = await guardObservedIdentity(supabase
             .from('packaging_jobs')
             .update({
