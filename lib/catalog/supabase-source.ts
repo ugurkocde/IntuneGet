@@ -196,7 +196,7 @@ export class SupabaseCatalogSource implements CatalogSource {
     const inflightAtStart = historyInflight++;
     try {
       const { data, error } = await client.rpc(rpcName, args).abortSignal(signal);
-      if (error || signal.aborted) throw new Error('Catalog history unavailable', { cause: error ?? signal.reason });
+      if (error || signal.aborted) throw new Error('Catalog history unavailable', { cause: signal.aborted ? signal.reason : error });
       success = true;
       return data as T;
     } finally {

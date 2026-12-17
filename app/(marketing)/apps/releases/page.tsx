@@ -3,7 +3,7 @@ import { ReleaseFeedDialog } from "@/components/landing/ReleaseFeedDialog";
 import type { Metadata } from "next";
 import { unstable_cache } from "next/cache";
 import Link from "next/link";
-import { redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import { cache } from "react";
 import { getGT } from "gt-next/server";
 import { createHistoryLoader } from "@/lib/catalog/release-history-cache";
@@ -41,11 +41,24 @@ type Props = {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
 const PAGE_SIZE = 40;
+// Match the history RPC's page limit.
+const MAX_HISTORY_PAGE = 10_000;
+const historyPageCount = (total: number) => Math.min(MAX_HISTORY_PAGE, Math.max(1, Math.ceil(total / PAGE_SIZE)));
 const loadHistory = createHistoryLoader(filters => getCatalogSource().getReleaseHistory(filters));
 // cache() shares one in-flight load between generateMetadata and the page. Filters are
 // serialized because cache() compares arguments by identity.
-const loadHistoryOrPartial = cache((key: string) =>
-  loadHistory(JSON.parse(key) as ReleaseHistoryFilters).catch(() => null));
+const loadHistoryOrPartial = cache(async (key: string) => {
+  const filters = JSON.parse(key) as ReleaseHistoryFilters;
+  if (filters.page > 1 && knownLastHistoryPage(filters) === null) {
+    // Reuse the cached shallow result to check the total before asking for a deep page.
+    const first = await loadHistory({ ...filters, page: 1 }).catch(() => null);
+    if (!first) return null;
+    if (filters.page > historyPageCount(first.total)) notFound();
+  }
+  const result = await loadHistory(filters).catch(() => null);
+  if (result && filters.page > historyPageCount(result.total)) notFound();
+  return result;
+});
 const loadRecentUpdates = unstable_cache(
   (from: string) => getCatalogSource().countReleaseHistory({ query: "", month: "", kind: "updated", page: 1, from }),
   ["catalog-release-history-recent-v1"],
@@ -53,9 +66,11 @@ const loadRecentUpdates = unstable_cache(
 );
 
 function boundedHistoryFilters(params: Record<string, string | string[] | undefined>) {
+  const requestedPage = typeof params.page === "string" ? Number(params.page) : 1;
+  if (Number.isInteger(requestedPage) && requestedPage > MAX_HISTORY_PAGE) notFound();
   const filters = parseHistoryFilters(params);
   const lastPage = knownLastHistoryPage(filters);
-  if (lastPage !== null && filters.page > lastPage) redirect(historyUrl(filters, lastPage));
+  if (lastPage !== null && filters.page > lastPage) notFound();
   return filters;
 }
 
@@ -197,10 +212,7 @@ export default async function CatalogReleasesPage({ searchParams }: Props) {
     // Global activity for the unfiltered overview only; the tile is dropped if this fails.
     !filters.app && !filtered ? loadRecentUpdates(weekStart).catch(() => null) : null,
   ]);
-  const pages = Math.max(1, Math.ceil((result?.total ?? 0) / PAGE_SIZE));
-  if (result && filters.page > pages) {
-    redirect(historyUrl(filters, pages));
-  }
+  const pages = historyPageCount(result?.total ?? 0);
   const groups = new Map<string, NonNullable<typeof result>["rows"]>();
   for (const row of result?.rows ?? []) {
     const day = new Date(row.detected_at).toISOString().slice(0, 10);
