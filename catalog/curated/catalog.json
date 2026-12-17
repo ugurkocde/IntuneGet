@@ -1,8 +1,8 @@
 {
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": "2026-12-14T08:26:54.213Z",
-    "expiresAt": "2026-12-21T08:26:54.213Z",
+    "generatedAt": "2026-12-16T23:13:18.279Z",
+    "expiresAt": "2026-12-23T23:13:18.279Z",
     "definitionsSha256": "077a12a8a8e02d3632ed6d63e5842387c704b0c1e7fcbcf443daae41bd1dacec",
     "releases": [
       {
@@ -18280,6 +18280,270 @@
             "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/mattermost/0a2473563514b275848e14a8.json"
           }
         }
+      },
+      {
+        "id": "vscode:2168a8fd829d1aa74dafa23a",
+        "candidate": {
+          "appId": "vscode",
+          "version": "1.151.0",
+          "installerUrl": "https://vscode.download.prss.microsoft.com/dbazure/download/stable/b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97/VSCodeSetup-x64-1.151.0.exe",
+          "vendorSha256": "e679f09593b6cb65f278ba9d71a82731e650545e487bd554365961d3b907a044",
+          "releaseNotesUrl": "https://code.visualstudio.com/",
+          "discoveredAt": "2026-12-15T11:17:18.089Z",
+          "id": "2168a8fd829d1aa74dafa23a"
+        },
+        "installerSha256": "e679f09593b6cb65f278ba9d71a82731e650545e487bd554365961d3b907a044",
+        "executionProfileSha256": "E7092F16F1C082A445C004F626161FAD077A1099769591362DBDA623F816C6F8",
+        "preparedBy": "github-actions:ugurkocde/IntuneGet-Workflows/.github/workflows/curated-catalog-verification.yml",
+        "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+        "approvedAt": "2026-12-16T23:13:18.279Z",
+        "evidence": {
+          "verifiedAt": "2026-12-15T20:15:38.6091102Z",
+          "installerSha256": "e679f09593b6cb65f278ba9d71a82731e650545e487bd554365961d3b907a044",
+          "installerVersion": "1.151.0",
+          "architecture": "x64",
+          "sourceReviewedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+          "sourceReportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/vscode/2168a8fd829d1aa74dafa23a.json",
+          "signature": {
+            "publisher": "Microsoft Corporation",
+            "status": "valid"
+          },
+          "provenance": {
+            "repository": "ugurkocde/IntuneGet-Workflows",
+            "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+            "workflowCommit": "50b14349077576599d7e6db8f8a76f1720739a83",
+            "websiteCommit": "736e8440d9242bc6092f9cf1042754cd538067ba",
+            "runId": "49612481571",
+            "runAttempt": 1,
+            "artifactId": "16924858758",
+            "artifactSha256": "cb5bef7ebae5d258e765e2999028ed032275391e494b899aa5f017963f5218e9"
+          },
+          "security": {
+            "malicious": 0,
+            "suspicious": 0,
+            "scanner": "defender",
+            "status": "clean",
+            "installerSha256": "e679f09593b6cb65f278ba9d71a82731e650545e487bd554365961d3b907a044",
+            "signatureVersion": "1.467.11.0",
+            "engineVersion": "1.1.26110.10",
+            "scannedAt": "2026-12-15T19:20:52.1957968Z",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/vscode/2168a8fd829d1aa74dafa23a.json"
+          },
+          "qa": {
+            "upgradeFromVersion": "1.150.0",
+            "installerVersion": "1.151.0",
+            "previousInstallerSha256": "5a1c2d31bb091e879e107c948893d541a474b7ddb068f2248488ce54a3b31b68",
+            "testedAt": "2026-12-15T20:15:08.6382708Z",
+            "executionContext": "LocalSystem",
+            "testLevel": "psadt-package",
+            "phases": {
+              "upgrade": {
+                "exitCode": 0,
+                "passed": true
+              },
+              "detectionAfterUpgrade": {
+                "passed": true
+              },
+              "install": {
+                "exitCode": 0,
+                "passed": true
+              },
+              "detectionAfterInstall": {
+                "passed": true
+              },
+              "uninstall": {
+                "cleanUninstallExitCode": 0,
+                "finalUninstallExitCode": 0,
+                "passed": true
+              },
+              "detectionAfterUninstall": {
+                "passed": true
+              }
+            },
+            "candidateId": "2168a8fd829d1aa74dafa23a",
+            "installerSha256": "e679f09593b6cb65f278ba9d71a82731e650545e487bd554365961d3b907a044",
+            "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+            "architecture": "x64",
+            "executionProfileSha256": "E7092F16F1C082A445C004F626161FAD077A1099769591362DBDA623F816C6F8",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/vscode/2168a8fd829d1aa74dafa23a.json"
+          }
+        }
+      },
+      {
+        "id": "firefox:942ef4a1d9aa9dbc0d9fd412",
+        "candidate": {
+          "appId": "firefox",
+          "version": "162.0.1",
+          "installerUrl": "https://archive.mozilla.org/pub/firefox/releases/162.0.1/win64/en-US/Firefox%20Setup%20162.0.1.msi",
+          "vendorSha256": "5ef75945897424f9d7a1f69f2f5a60776594e34a6916d70572f040687907c37a",
+          "releaseNotesUrl": "https://www.firefox.com/",
+          "discoveredAt": "2026-12-15T14:19:14.017Z",
+          "id": "942ef4a1d9aa9dbc0d9fd412"
+        },
+        "installerSha256": "5ef75945897424f9d7a1f69f2f5a60776594e34a6916d70572f040687907c37a",
+        "executionProfileSha256": "E032D857926B71E80C547E932671E5839425A734A2B284C69798D912DF3AFC18",
+        "preparedBy": "github-actions:ugurkocde/IntuneGet-Workflows/.github/workflows/curated-catalog-verification.yml",
+        "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+        "approvedAt": "2026-12-16T23:13:18.279Z",
+        "evidence": {
+          "verifiedAt": "2026-12-15T22:12:25.8385344Z",
+          "installerSha256": "5ef75945897424f9d7a1f69f2f5a60776594e34a6916d70572f040687907c37a",
+          "installerVersion": "162.0.1",
+          "architecture": "x64",
+          "sourceReviewedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+          "sourceReportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/firefox/942ef4a1d9aa9dbc0d9fd412.json",
+          "signature": {
+            "publisher": "Mozilla Corporation",
+            "status": "valid"
+          },
+          "provenance": {
+            "repository": "ugurkocde/IntuneGet-Workflows",
+            "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+            "workflowCommit": "83ca0c0f681c03c32972be3fcbab337453f06f89",
+            "websiteCommit": "736e8440d9242bc6092f9cf1042754cd538067ba",
+            "runId": "49646244793",
+            "runAttempt": 1,
+            "artifactId": "16935562509",
+            "artifactSha256": "473d6a3fa6052641f2c1a01117dceb45dc2ccf7bc8dfe4b5eadbe3e23309e058"
+          },
+          "security": {
+            "signatureVersion": "1.467.11.0",
+            "installerSha256": "5ef75945897424f9d7a1f69f2f5a60776594e34a6916d70572f040687907c37a",
+            "status": "clean",
+            "scanner": "defender",
+            "engineVersion": "1.1.26110.10",
+            "suspicious": 0,
+            "malicious": 0,
+            "scannedAt": "2026-12-15T21:55:50.3685932Z",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/firefox/942ef4a1d9aa9dbc0d9fd412.json"
+          },
+          "qa": {
+            "executionProfileSha256": "E032D857926B71E80C547E932671E5839425A734A2B284C69798D912DF3AFC18",
+            "testLevel": "psadt-package",
+            "installerVersion": "162.0.1",
+            "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+            "installerSha256": "5ef75945897424f9d7a1f69f2f5a60776594e34a6916d70572f040687907c37a",
+            "executionContext": "LocalSystem",
+            "previousInstallerSha256": "33c00ea437bf102883e9d0eb199e203cbe44641fc2624da92353e8dca60a2f68",
+            "testedAt": "2026-12-15T22:12:00.1404679Z",
+            "architecture": "x64",
+            "candidateId": "942ef4a1d9aa9dbc0d9fd412",
+            "upgradeFromVersion": "162.0",
+            "phases": {
+              "upgrade": {
+                "passed": true,
+                "exitCode": 0
+              },
+              "detectionAfterUpgrade": {
+                "passed": true
+              },
+              "install": {
+                "passed": true,
+                "exitCode": 0
+              },
+              "detectionAfterInstall": {
+                "passed": true
+              },
+              "uninstall": {
+                "finalUninstallExitCode": 0,
+                "passed": true,
+                "cleanUninstallExitCode": 0
+              },
+              "detectionAfterUninstall": {
+                "passed": true
+              }
+            },
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/firefox/942ef4a1d9aa9dbc0d9fd412.json"
+          }
+        }
+      },
+      {
+        "id": "libreoffice:f8eb053d8a2f160dea0450cd",
+        "candidate": {
+          "appId": "libreoffice",
+          "version": "26.8.3",
+          "installerUrl": "https://download.documentfoundation.org/libreoffice/stable/26.8.3/win/x86_64/LibreOffice_26.8.3_Win_x86-64.msi",
+          "vendorSha256": "0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94",
+          "releaseNotesUrl": "https://www.libreoffice.org/download/release-notes/",
+          "discoveredAt": "2026-11-24T14:16:29.091Z",
+          "id": "f8eb053d8a2f160dea0450cd"
+        },
+        "installerSha256": "0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94",
+        "executionProfileSha256": "33728247ED5AC75E74A0EF5ED4F4ABA516B5C14BB805D10304C50FF7A44BC65F",
+        "preparedBy": "github-actions:ugurkocde/IntuneGet-Workflows/.github/workflows/curated-catalog-verification.yml",
+        "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+        "approvedAt": "2026-12-16T23:13:18.279Z",
+        "evidence": {
+          "verifiedAt": "2026-12-16T23:07:43.3106121Z",
+          "installerSha256": "0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94",
+          "installerVersion": "26.8.3",
+          "architecture": "x64",
+          "sourceReviewedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+          "sourceReportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/libreoffice/f8eb053d8a2f160dea0450cd.json",
+          "signature": {
+            "publisher": "The Document Foundation",
+            "status": "valid"
+          },
+          "provenance": {
+            "repository": "ugurkocde/IntuneGet-Workflows",
+            "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+            "workflowCommit": "74c936a2950d4f10fd8f74bc3d46463ae85c7323",
+            "websiteCommit": "80e5ec1e9e8c111dfbf83e091d608da164b08069",
+            "runId": "49919109766",
+            "runAttempt": 1,
+            "artifactId": "17058584158",
+            "artifactSha256": "054d9bf2e526e54623c37b12f6e9a4eb3321930183d6e6721cc758fead9fb1a4"
+          },
+          "security": {
+            "engineVersion": "1.1.26110.10",
+            "malicious": 0,
+            "scanner": "defender",
+            "scannedAt": "2026-12-16T22:40:47.4255382Z",
+            "signatureVersion": "1.467.31.0",
+            "suspicious": 0,
+            "installerSha256": "0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94",
+            "status": "clean",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/libreoffice/f8eb053d8a2f160dea0450cd.json"
+          },
+          "qa": {
+            "previousInstallerSha256": "ff4b911403b67ee9e6249f820f9782c44bb32c94fdaa45b0da53a8e419e5307a",
+            "installerVersion": "26.8.3",
+            "installerSha256": "0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94",
+            "testLevel": "psadt-package",
+            "architecture": "x64",
+            "upgradeFromVersion": "26.8.2",
+            "executionContext": "LocalSystem",
+            "candidateId": "f8eb053d8a2f160dea0450cd",
+            "executionProfileSha256": "33728247ED5AC75E74A0EF5ED4F4ABA516B5C14BB805D10304C50FF7A44BC65F",
+            "testedAt": "2026-12-16T23:07:35.31449Z",
+            "phases": {
+              "upgrade": {
+                "exitCode": 0,
+                "passed": true
+              },
+              "detectionAfterUpgrade": {
+                "passed": true
+              },
+              "install": {
+                "exitCode": 0,
+                "passed": true
+              },
+              "detectionAfterInstall": {
+                "passed": true
+              },
+              "uninstall": {
+                "passed": true,
+                "cleanUninstallExitCode": 0,
+                "finalUninstallExitCode": 0
+              },
+              "detectionAfterUninstall": {
+                "passed": true
+              }
+            },
+            "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/libreoffice/f8eb053d8a2f160dea0450cd.json"
+          }
+        }
       }
     ],
     "withdrawnReleaseIds": [
@@ -18289,5 +18553,5 @@
     ]
   },
   "keyId": "curated-2026-10-03-1791049821613",
-  "signature": "kI5bHL7YtIWP3K9prgFS6vhA+K8Zoos7rHsh9b8FgDv2hTOHmvm+HHLgSA45+vLT2z/xct6cN39+wVmv+znuAA=="
+  "signature": "Yx3eq12PJ/gcE49y8NAfk5xGHj6DS6pIBjtEMOUQUgp+jvxuek2Ly7hOZ1Pm3Yx5ENIrF80jpy+GEAnIkuAKDA=="
 }
