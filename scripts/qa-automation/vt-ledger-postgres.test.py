@@ -675,6 +675,7 @@ def main():
     try:
         runpy.run_path(str(ROOT / 'scripts/ci/catalog-sync-schema-postgres.py'))['contracts'](sql)
         runpy.run_path(str(ROOT / 'scripts/ci/qa-vt-offline-held-recheck-claim-postgres.py'))['contracts'](sql)
+        runpy.run_path(str(ROOT / 'scripts/ci/qa-vt-offline-lease-reservation-postgres.py'))['contracts'](sql)
         sql("create schema extensions authorization fixture_owner;create extension pgcrypto with schema extensions", role=None)
         contracts()
         candidate_deferral_contracts()
