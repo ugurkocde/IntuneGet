@@ -211,9 +211,10 @@ foreach ($dependency in $PackageDependencies) {
     $isVCRedistributable = $dependencyIdentifier -match '^Microsoft\.VCRedist\.[A-Za-z0-9+.-]+\.(x86|x64|arm64)$'
     $isDotNetDesktopRuntime = $dependencyIdentifier -match '^Microsoft\.DotNet\.DesktopRuntime\.\d+$'
     $isDotNetAspNetCoreRuntime = $dependencyIdentifier -match '^Microsoft\.DotNet\.AspNetCore\.\d+$'
+    $isEdgeWebView2Runtime = $dependencyIdentifier -eq 'Microsoft.EdgeWebView2Runtime'
     $isPowerShell = $dependencyIdentifier -eq 'Microsoft.PowerShell'
     $isVCLibsDesktop = $dependencyIdentifier -eq 'Microsoft.VCLibs.Desktop.14'
-    if (-not ($isVCRedistributable -or $isDotNetDesktopRuntime -or $isDotNetAspNetCoreRuntime -or $isPowerShell -or $isVCLibsDesktop)) {
+    if (-not ($isVCRedistributable -or $isDotNetDesktopRuntime -or $isDotNetAspNetCoreRuntime -or $isEdgeWebView2Runtime -or $isPowerShell -or $isVCLibsDesktop)) {
         throw "Package dependency is not in the reviewed redistribution allowlist: $(ConvertTo-LogSafeText $dependency.packageIdentifier)"
     }
     $reviewedInstallerTypes = if ($isPowerShell) {
@@ -221,6 +222,9 @@ foreach ($dependency in $PackageDependencies) {
     }
     elseif ($isVCLibsDesktop) {
         @('zip')
+    }
+    elseif ($isEdgeWebView2Runtime) {
+        @('exe')
     }
     else {
         @('exe', 'burn')
