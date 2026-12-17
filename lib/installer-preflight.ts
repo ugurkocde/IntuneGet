@@ -10,6 +10,7 @@ import {
   type InstallerSourceDiagnostic,
   hashesEqual,
   InstallerDownloadDeadlineError,
+  InstallerDownloadHttpError,
   InstallerDownloadSizeLimitError,
   isLikelyMutableInstallerUrl,
 } from '@/lib/installer-download';
@@ -21,6 +22,7 @@ import type { NormalizedInstaller } from '@/types/winget';
 const HEALTHY_MUTABLE_TTL_MS = 5 * 60 * 1000;
 const HEALTHY_VERSIONED_TTL_MS = 6 * 60 * 60 * 1000;
 const ERROR_TTL_MS = 60 * 1000;
+const PUBLISHER_HTTP_ERROR_TTL_MS = 15 * 60 * 1000;
 const SIZE_LIMIT_TTL_MS = 24 * 60 * 60 * 1000;
 const MANIFEST_CHANGED_TTL_MS = 6 * 60 * 60 * 1000;
 const PREFLIGHT_CACHE_SCHEMA_VERSION = '4';
@@ -161,7 +163,13 @@ function throwForRow(row: InstallerHealthRow): never {
   throw new InstallerPreflightError(
     row.reason_code || 'INSTALLER_QUARANTINED',
     row.reason_message || 'This installer tuple is quarantined and cannot be dispatched',
-    row.status === 'error' && !['MANIFEST_CHANGED', 'MANIFEST_UNAVAILABLE', 'INSTALLER_TOO_LARGE'].includes(row.reason_code || ''),
+    row.status === 'error' && ![
+      'MANIFEST_CHANGED',
+      'MANIFEST_UNAVAILABLE',
+      'INSTALLER_TOO_LARGE',
+      'INSTALLER_NOT_FOUND',
+      'INSTALLER_ACCESS_DENIED',
+    ].includes(row.reason_code || ''),
     row.actual_sha256 || undefined,
   );
 }
@@ -392,6 +400,24 @@ async function performLivePreflight(
         expires_at: new Date(Date.now() + SIZE_LIMIT_TTL_MS).toISOString(),
       }));
       throw normalized;
+    }
+    if (error instanceof InstallerDownloadHttpError) {
+      const { status } = error;
+      const notFound = status === 404 || status === 410;
+      const accessDenied = status === 401 || status === 403;
+      if (notFound || accessDenied) {
+        const description = notFound ? 'could not find the installer' : 'denied access to the installer';
+        const normalized = new InstallerPreflightError(
+          notFound ? 'INSTALLER_NOT_FOUND' : 'INSTALLER_ACCESS_DENIED',
+          `The publisher ${description} for ${input.wingetId} ${input.version} (HTTP ${status}). Choose another version or check back after the WinGet manifest is updated.`,
+        );
+        await writeHealth(buildHealthRow(cacheKey, input, 'error', {
+          reason_code: normalized.code,
+          reason_message: normalized.message,
+          expires_at: new Date(Date.now() + PUBLISHER_HTTP_ERROR_TTL_MS).toISOString(),
+        }));
+        throw normalized;
+      }
     }
     if (error instanceof InstallerPreflightError && !error.retryable) throw error;
 

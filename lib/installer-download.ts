@@ -25,6 +25,13 @@ export interface InstallerHashResult {
   verificationMethod?: 'content-hash' | 'publisher-checksum';
 }
 
+export class InstallerDownloadHttpError extends Error {
+  constructor(public readonly status: number) {
+    super(`Installer download returned HTTP ${status}`);
+    this.name = 'InstallerDownloadHttpError';
+  }
+}
+
 export class InstallerDownloadSizeLimitError extends Error {
   constructor(public readonly maxBytes: number, public readonly observedBytes?: number) {
     super(`The installer is larger than the ${maxBytes} byte limit IntuneGet can verify before packaging.`);
@@ -853,7 +860,7 @@ async function hashUrl(
   return new Promise<InstallerHashResult>((resolve, reject) => {
       if (status < 200 || status >= 300) {
         response.resume();
-        reject(new Error(`Installer download returned HTTP ${status}`));
+        reject(new InstallerDownloadHttpError(status));
         return;
       }
 

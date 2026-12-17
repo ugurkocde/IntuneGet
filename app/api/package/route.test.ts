@@ -3047,17 +3047,22 @@ describe('POST /api/package (workflow dispatch)', () => {
     },
   );
 
-  it.each(['manifest', 'installer_preflight'] as const)(
-    'does not report a nonretryable %s rejection as a packaging 503', async stage => {
+  it.each([
+    ['manifest', 'HASH_MISMATCH', 'Installer remains quarantined'],
+    ['installer_preflight', 'HASH_MISMATCH', 'Installer remains quarantined'],
+    ['installer_preflight', 'INSTALLER_NOT_FOUND', 'The publisher could not find the installer.'],
+    ['installer_preflight', 'INSTALLER_ACCESS_DENIED', 'The publisher denied access to the installer.'],
+  ] as const)(
+    'returns 409 without a packaging 503 log for a nonretryable %s rejection with code %s', async (stage, code, message) => {
       const log = vi.spyOn(console, 'error').mockImplementation(() => {});
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
-        const error = new InstallerPreflightError('HASH_MISMATCH', 'Installer remains quarantined', false);
+        const error = new InstallerPreflightError(code, message, false);
         if (stage === 'manifest') getLiveInstallersMock.mockRejectedValueOnce(error);
         else enforceInstallerPreflightMock.mockRejectedValueOnce(error);
         const response = await postSingleItem();
         expect(response.status).toBe(409);
-        expect(await response.json()).toMatchObject({ code: 'HASH_MISMATCH', retryable: false });
+        expect(await response.json()).toMatchObject({ code, message, retryable: false });
         expect(log).not.toHaveBeenCalled();
         expect(createMock).not.toHaveBeenCalled();
         expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
