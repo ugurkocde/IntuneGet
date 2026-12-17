@@ -4,8 +4,8 @@ import { classifyRunnerLoss, isExactPackagingRun, type RunnerLossJob } from './r
 import { handleAutoUpdateJobCompletion } from './auto-update/cleanup';
 
 /** One bounded pass through existing customer jobs, never an Actions rerun. */
-export async function reconcileRunnerLosses(supabase: SupabaseClient): Promise<{ reconciled: number; deferred: boolean }> {
-  const result = { reconciled: 0, deferred: false };
+export async function reconcileRunnerLosses(supabase: SupabaseClient) {
+  const result = { reconciled: 0, deferred: false, autoUpdateCleanupFailures: 0 };
   if (!isGitHubActionsConfigured()) return result;
   const started = Date.now();
   const deadline = started + 20_000;
@@ -78,7 +78,15 @@ export async function reconcileRunnerLosses(supabase: SupabaseClient): Promise<{
       const { data: changed, error: writeError } = await update.select('id');
       if (writeError || changed?.length !== 1) continue;
       result.reconciled++;
-      if (!retry && job.is_auto_update) await handleAutoUpdateJobCompletion(job.id, 'failed', message);
+      if (!retry && job.is_auto_update) {
+        const cleaned = await handleAutoUpdateJobCompletion(job.id, 'failed', message).catch(error => {
+          console.error(`[CronCleanup] Auto-update cleanup failed for job ${job.id}:`, error);
+          return false;
+        });
+        if (cleaned === false) {
+          result.autoUpdateCleanupFailures++;
+        }
+      }
     } catch (e) {
       if (e instanceof WorkflowReadRateLimitError) { result.deferred = true; break; }
       // Unavailable evidence never authorizes retry or a guessed terminal write.
