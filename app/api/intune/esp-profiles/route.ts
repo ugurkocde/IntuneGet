@@ -86,6 +86,13 @@ export async function GET(request: NextRequest) {
         { status: 403 }
       );
     }
+    if (err instanceof EspProfileListError && err.status === 400) {
+      console.warn('[ESP Profiles] list rejected', { status: 400 });
+      return NextResponse.json(
+        { error: 'Intune rejected the ESP profile request for this tenant. Check that Intune is set up and licensed for this tenant.', code: 'esp_graph_bad_request' },
+        { status: 422 }
+      );
+    }
     console.error('[ESP Profiles] list failed', { status: err instanceof EspProfileListError ? err.status : 500 });
     if (err instanceof EspProfileListError && isRetryableGraphStatus(err.status)) {
       return NextResponse.json(
