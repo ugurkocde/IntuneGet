@@ -26,6 +26,8 @@ const DOTNET_DESKTOP_RUNTIME_PACKAGE_PATTERN =
   /^Microsoft\.DotNet\.DesktopRuntime\.\d+$/i;
 const DOTNET_ASPNETCORE_RUNTIME_PACKAGE_PATTERN =
   /^Microsoft\.DotNet\.AspNetCore\.\d+$/i;
+const EDGE_WEBVIEW2_RUNTIME_PACKAGE_PATTERN =
+  /^Microsoft\.EdgeWebView2Runtime$/i;
 const VCLIBS_DESKTOP_PACKAGE_PATTERN = /^Microsoft\.VCLibs\.Desktop\.14$/i;
 
 interface PackageDependencyReference {
@@ -63,6 +65,10 @@ const REVIEWED_DEPENDENCY_POLICIES: readonly ReviewedDependencyPolicy[] = [
   {
     packagePattern: DOTNET_ASPNETCORE_RUNTIME_PACKAGE_PATTERN,
     installerTypes: new Set<WingetInstallerType>(['exe', 'burn']),
+  },
+  {
+    packagePattern: EDGE_WEBVIEW2_RUNTIME_PACKAGE_PATTERN,
+    installerTypes: new Set<WingetInstallerType>(['exe']),
   },
   {
     packagePattern: /^Microsoft\.PowerShell$/i,
@@ -214,6 +220,12 @@ function dependencySuccessCodes(packageIdentifier: string, installer: Normalized
     // is already installed. Both are successful idempotent outcomes.
     codes.add(1638);
     codes.add(-2147023258);
+  }
+  if (EDGE_WEBVIEW2_RUNTIME_PACKAGE_PATTERN.test(packageIdentifier)) {
+    // Edge WebView2 Runtime returns already-installed HRESULTs (-2147219416,
+    // -2147219187) when the same or a newer runtime is already installed.
+    codes.add(-2147219416);
+    codes.add(-2147219187);
   }
   return Array.from(codes).sort((left, right) => left - right);
 }
