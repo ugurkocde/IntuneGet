@@ -1,5 +1,10 @@
 -- Expose metadata eligibility predicates to the planner for the due queue.
 begin;
+set local lock_timeout = '2s';
+
+create index if not exists qa_package_blocks_normalized_tuple_idx
+  on public.qa_package_blocks (lower(winget_id), version, architecture, lower(installer_sha256));
+
 CREATE OR REPLACE FUNCTION public.claim_qa_vt_metadata_recheck(p_secret text, p_public_capable boolean)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -152,6 +157,7 @@ begin
     update public.qa_vt_claim_lane set last_lane='metadata',updated_at=stamp where id=true;
     return jsonb_build_object('cached',true,'candidateId',item.candidate_id);
   end if;
+  -- Recheck the selected row against a fresh snapshot before updating its lease.
   if p_public_capable and item.last_http_status=404 and item.state='pending' and item.preflight_completed_at is null
     and item.preflight_attempts<2 and item.attempts<6
     and public.qa_vt_terminal_public_source(item.candidate_id)
@@ -169,7 +175,7 @@ begin
   end if;
   if item.last_http_status=404 and not public.qa_vt_post_analysis_hash_recheck_ready(
       item.candidate_id,item.sha256,item.run_id,item.profile_sha256,stamp) then continue;end if;
-  reservation := public.reserve_qa_vt_request(item.sha256,'hash_lookup');
+  reservation := public.reserve_qa_vt_request(item.sha256,'hash_lookup',true);
   if reservation->>'reservationId' is null then
     update public.qa_vt_metadata_rechecks set state='pending',lease=null,lease_expires_at=null,
       retry_at=greatest(retry_at,(reservation->>'retryAt')::timestamptz) where candidate_id=item.candidate_id and run_id=item.run_id;
@@ -189,8 +195,6 @@ begin
 end;
 $function$;
 
-revoke all on function public.claim_qa_vt_metadata_recheck(text,boolean) from public,anon,authenticated,service_role;
-grant execute on function public.claim_qa_vt_metadata_recheck(text,boolean) to anon,service_role;
 -- The hosted caller has full public capability. Keep its existing owner and ACL.
 CREATE OR REPLACE FUNCTION public.claim_qa_vt_metadata_recheck(p_secret text)
  RETURNS jsonb

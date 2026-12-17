@@ -8,8 +8,9 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / 'supabase/tests/qa_vt_metadata_claim_inline_helpers.sql'
-MIGRATION = '20261216222308_qa_vt_metadata_claim_inline_helpers'
+MIGRATION = '20261217020000_qa_vt_metadata_claim_inline_helpers'
 TIMING_ROWS = 2_000
+PROFILE_ROWS = 200
 BASELINE = (
     '20261018044857_qa_vt_terminal_metadata_admission',
     '20261018104456_qa_vt_terminal_newer_index',
@@ -17,7 +18,13 @@ BASELINE = (
     '20261018183000_qa_vt_upload_url_recovery',
     '20261018230638_qa_vt_post_analysis_hash_recheck',
     '20261019024840_qa_vt_post_upload_priority',
+    '20261019105229_qa_dependency_execution_receipts',
+    '20261019125457_qa_vt_dependency_lookup',
     '20261024002955_qa_vt_metadata_public_capability',
+    '20261212213455_qa_vt_dependency_recheck_reopen',
+    '20261212213844_qa_vt_recheck_headroom',
+    '20261213065131_qa_vt_hold_metadata_admission',
+    '20261213090000_qa_vt_revert_hold_metadata_admission',
     '20261216134040_qa_vt_claim_lookup_indexes',
 )
 
@@ -50,21 +57,67 @@ def contracts(t):
         # stream to terminate their final statement.
         sql('\n;\n'.join(migration(name) for name in (*t['LEDGER'], *BASELINE)))
 
-        def claim_case(capability, timing=False, check=True):
-            args = "'local-fixture-only'" + capability
-            claim = f'select public.claim_qa_vt_metadata_recheck({args});\n'
-            # Fixtures and mutations roll back together. The timeout covers each
-            # RPC statement individually, with the same role as PostgREST.
-            setup = (f"\n\\set fixture_size {TIMING_ROWS if timing else 7}\n"
-                     f"\\set timing {'true' if timing else 'false'}\n"
-                     "\\set VERBOSITY verbose\nbegin;\n" + FIXTURE.read_text())
-            return sql(setup + "\nset local role anon;\n"
-                       + ("set local statement_timeout='3s';\n\\timing on\n" if timing else "")
-                       + claim * (1 if timing else 5) + 'rollback;', check=check)
+        def setup(size, timing):
+            return (f"\n\\set fixture_size {size}\n"
+                    f"\\set timing {'true' if timing else 'false'}\n"
+                    "begin;\n" + FIXTURE.read_text() + "\n")
+
+        def claim(capability):
+            return f"select public.claim_qa_vt_metadata_recheck('local-fixture-only'{capability});\n"
 
         def results(capability):
-            output = claim_case(capability).stdout
+            output = sql(setup(15, False) + "set local role anon;\n"
+                         + claim(capability) * 5 + "rollback;").stdout
             return [normalize(json.loads(line)) for line in output.splitlines()]
+
+        def profile_claim():
+            # Read transaction-local counters immediately, with no stats flush or
+            # wall-clock threshold. The two SQL helpers have SET clauses, so
+            # PostgreSQL records their calls instead of inlining them itself.
+            output = sql("set track_functions = 'all';set role fixture_owner;"
+                         + setup(PROFILE_ROWS, True) + "set local role anon;\n"
+                         + claim(', true') + """
+                         reset role;
+                         select json_build_array(
+                           coalesce(sum(calls) filter (where funcname='qa_vt_terminal_public_source'),0),
+                           coalesce(sum(calls) filter (where funcname='qa_vt_post_analysis_hash_recheck_ready'),0))
+                         from pg_stat_xact_user_functions where schemaname='public';
+                         rollback;
+                         """, role=None).stdout
+            result, counts = map(json.loads, output.splitlines())
+            assert result.get('nextPreflight', {}).get('candidateId') == candidate_id(1), result
+            return counts
+
+        def check_headroom(capability):
+            # Leave two eligible rows, with 299 reservations outside the
+            # 60-second allowance and one expired reservation outside 24 hours.
+            # The first claim consumes the last recheck slot. The second must
+            # refuse with the retry time of the oldest counted reservation.
+            output = sql("set role fixture_owner;" + setup(15, False) + """
+                delete from public.qa_vt_metadata_rechecks where run_id not in ('5','6');
+                delete from public.qa_vt_requests;
+                delete from public.qa_vt_submission_intents;
+                update public.qa_vt_metadata_rechecks set retry_at=now() where run_id='5';
+                insert into public.qa_vt_requests(sha256,operation,reserved_at)
+                select lpad(to_hex(n),64,'d'),'hash_lookup',
+                  now()-case when n=300 then interval '25 hours' else interval '2 hours' end
+                from generate_series(1,300) n;
+                set local role anon;
+                """ + claim(capability) * 2 + """
+                reset role;
+                select json_build_object(
+                  'reservations',count(*) filter (where reserved_at>now()-interval '24 hours'),
+                  'retryAt', now()+interval '22 hours',
+                  'pending', (select state='pending' and lease is null and attempts=0
+                    and retry_at=now()+interval '22 hours'
+                    from public.qa_vt_metadata_rechecks where run_id='5'))
+                from public.qa_vt_requests where operation='hash_lookup';
+                rollback;
+                """, role=None).stdout
+            allowed, refused, state = map(json.loads, output.splitlines())
+            assert normalize(allowed) == lookup(6), allowed
+            assert refused == {'reservationId': None, 'retryAt': state['retryAt']}, refused
+            assert state['reservations'] == 300 and state['pending'] is True, state
 
         def lookup(n):
             return {'candidateId': candidate_id(n), 'sha256': f'{n:x}'.rjust(64, 'a'),
@@ -90,26 +143,44 @@ def contracts(t):
         order by oid"""
         original_boundary = sql(boundary).stdout
 
-        red = claim_case(', true', timing=True, check=False)
-        if red.returncode:
-            assert '57014: canceling statement due to statement timeout' in red.stderr, red.stderr
-            print(f'RED legacy anon claim with {TIMING_ROWS:,} due rows: '
-                  '57014: canceling statement due to statement timeout', flush=True)
-        else:
-            # Hardware may run the baseline within budget. The migrated call
-            # still has to meet the same hard PostgreSQL deadline.
-            print(f'Legacy claim completed on this runner: {red.stdout.splitlines()[1]}', flush=True)
+        for capability in expected:
+            check_headroom(capability)
+        identity = "select pg_get_functiondef('public.qa_vt_terminal_identity(uuid)'::regprocedure)"
+        original_identity = sql(identity).stdout
+
+        # Due rows exclude the two active-lease rows in every group of twenty.
+        due = PROFILE_ROWS - 2 * (PROFILE_ROWS // 20)
+        legacy_public, legacy_post_analysis = profile_claim()
+        assert legacy_public >= due and legacy_post_analysis >= due, (
+            legacy_public, legacy_post_analysis, due)
+        print(f'RED legacy anon claim with {due} due rows made '
+              f'{legacy_public} public-source and {legacy_post_analysis} post-analysis helper calls',
+              flush=True)
 
         sql(migration(MIGRATION))
         assert sql(boundary).stdout == original_boundary
-        green = claim_case(', true', timing=True)
+        assert sql(identity).stdout == original_identity
+        # The public-source guard still rechecks the winning row before it
+        # mutates the lease. Neither helper should run for the due-row scan.
+        migrated_counts = profile_claim()
+        assert migrated_counts == [1, 0], migrated_counts
+        print('GREEN migrated anon claim made 1 public-source call for the winner '
+              'and 0 post-analysis helper calls', flush=True)
+
+        green = sql(setup(TIMING_ROWS, True) + "set local role anon;\n"
+                    + "set local statement_timeout='3s';\n\\timing on\n"
+                    + claim(', true') + 'rollback;')
         result, duration, *_ = green.stdout.splitlines()
         assert json.loads(result).get('nextPreflight', {}).get('candidateId') == candidate_id(1), result
-        print(f'PASS anon claim with {TIMING_ROWS:,} due rows and a 3s timeout: {duration}', flush=True)
+        print(f'GREEN anon claim met the 3s deadline with {TIMING_ROWS:,} queued rows: {duration}', flush=True)
+
         after = {capability: results(capability) for capability in expected}
         assert after == before, after
-        print('PASS cached verdict, public preflight, post-analysis readiness, leased SHA, '
-              'recent request and awaiting_qa order match both legacy overloads', flush=True)
+        print('PASS claim parity for both overloads, including quarantine, package block, '
+              'private or invalid URL, and active security hold exclusions', flush=True)
+        for capability in expected:
+            check_headroom(capability)
+        print('PASS both overloads refuse at 300 rolling-24h hash_lookup reservations', flush=True)
     finally:
         sql('drop database ' + database + ' with (force)', database='postgres', role=None)
 
