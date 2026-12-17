@@ -111,11 +111,18 @@ it('fails soft on query and CHECK errors without exposing the raw error', async 
 
 it('uses a timestamp and id keyset across tied dates and reports a full branch cap', async () => {
   jobs = Array.from({ length: 1001 }, (_, i) => job(i + 1, { created_at: '2026-10-01T12:00:00+00:00' }));
-  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-  expect(await sendDeploymentWaitingNotices(client(), now)).toMatchObject({ scanned: 1000, inserted: 1000, truncated: true });
-  expect(notices.size).toBe(1000);
-  const pages = requests.filter(u => u.pathname.endsWith('/packaging_jobs') && u.searchParams.get('qa_requested_at') === 'is.null');
-  expect(pages).toHaveLength(2);
-  expect(pages[1].searchParams.get('or')).toContain('created_at.lt."2026-10-01T12:00:00+00:00"');
-  expect(log).toHaveBeenCalled();
+  const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const warningLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(await sendDeploymentWaitingNotices(client(), now)).toMatchObject({ scanned: 1000, inserted: 1000, truncated: true });
+    expect(notices.size).toBe(1000);
+    const pages = requests.filter(u => u.pathname.endsWith('/packaging_jobs') && u.searchParams.get('qa_requested_at') === 'is.null');
+    expect(pages).toHaveLength(2);
+    expect(pages[1].searchParams.get('or')).toContain('created_at.lt."2026-10-01T12:00:00+00:00"');
+    expect(warningLog).toHaveBeenCalledWith('[DeploymentWaiting] Waiting notification scan reached its branch limit');
+    expect(errorLog).not.toHaveBeenCalled();
+  } finally {
+    errorLog.mockRestore();
+    warningLog.mockRestore();
+  }
 });
