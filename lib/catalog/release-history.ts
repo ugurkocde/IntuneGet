@@ -32,7 +32,8 @@ export interface CatalogRelease {
 export interface ReleaseHistoryResult {
   /** Original successful source load; retained refreshes must not reset it. */
   loadedAt?: number;
-  refreshFailedAt?: number;
+  /** ISO timestamp. Older cache entries may store milliseconds. */
+  refreshFailedAt?: string | number;
   rows: CatalogRelease[];
   total: number;
   apps: number;
