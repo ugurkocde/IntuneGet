@@ -55,3 +55,7 @@ jobs:
         env:
           PG_TEST_CONTAINER: ${{ job.services.postgres.id }}
         run: python3 scripts/ci/qa-vt-claim-lookup-indexes-postgres.py
+      - name: Check VT metadata claim deadline and result parity
+        env:
+          PG_TEST_CONTAINER: ${{ job.services.postgres.id }}
+        run: python3 scripts/ci/qa-vt-metadata-claim-postgres.py
