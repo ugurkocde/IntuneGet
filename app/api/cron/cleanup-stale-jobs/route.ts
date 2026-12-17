@@ -48,7 +48,9 @@ export async function GET(request: Request) {
 async function runStaleCleanup(supabase: SupabaseClient) {
   try {
     const { localPackager } = getFeatureFlags();
-    const early = localPackager ? { reconciled: 0, deferred: false } : await reconcileRunnerLosses(supabase);
+    const { autoUpdateCleanupFailures: earlyCleanupFailures, ...reconciliation } = localPackager
+      ? { reconciled: 0, deferred: false, autoUpdateCleanupFailures: 0 }
+      : await reconcileRunnerLosses(supabase);
     const cutoffTime = new Date(
       Date.now() - STALE_JOB_TIMEOUT_MINUTES * 60 * 1000
     ).toISOString();
@@ -104,11 +106,12 @@ async function runStaleCleanup(supabase: SupabaseClient) {
 
     if (confirmedStaleJobs.length === 0) {
       return NextResponse.json({
-        success: true,
+        success: earlyCleanupFailures === 0,
         message: 'No stale jobs found',
         cleaned: 0,
-        ...early,
-      });
+        ...reconciliation,
+        ...(earlyCleanupFailures > 0 && { autoUpdateCleanupFailures: earlyCleanupFailures }),
+      }, { status: earlyCleanupFailures > 0 ? 500 : 200 });
     }
 
     const now = new Date().toISOString();
@@ -139,6 +142,7 @@ async function runStaleCleanup(supabase: SupabaseClient) {
 
     // Clean up auto-update tracking for stale auto-update jobs
     const autoUpdateJobs = failedJobs.filter(({ job }) => job.is_auto_update);
+    let autoUpdateCleanupFailures = earlyCleanupFailures;
     if (autoUpdateJobs.length > 0) {
       const cleanupResults = await Promise.allSettled(
         autoUpdateJobs.map(({ job, patch }) =>
@@ -149,10 +153,13 @@ async function runStaleCleanup(supabase: SupabaseClient) {
       for (let i = 0; i < cleanupResults.length; i++) {
         const result = cleanupResults[i];
         if (result.status === 'rejected') {
+          autoUpdateCleanupFailures++;
           console.error(
             `[CronCleanup] Auto-update cleanup failed for job ${autoUpdateJobs[i].job.id}:`,
             result.reason
           );
+        } else if (result.value === false) {
+          autoUpdateCleanupFailures++;
         }
       }
     }
@@ -165,16 +172,17 @@ async function runStaleCleanup(supabase: SupabaseClient) {
     }
 
     return NextResponse.json({
-      success: true,
+      success: autoUpdateCleanupFailures === 0,
       message: `Marked ${failedJobs.length} stale job(s) as failed`,
       cleaned: failedJobs.length,
-      ...early,
+      ...reconciliation,
+      ...(autoUpdateCleanupFailures > 0 && { autoUpdateCleanupFailures }),
       jobs: failedJobs.map(({ job }) => ({
         id: job.id,
         previousStatus: job.status,
         wingetId: job.winget_id,
       })),
-    });
+    }, { status: autoUpdateCleanupFailures > 0 ? 500 : 200 });
   } catch (error) {
     const errorMessage =
       error instanceof Error ? error.message : 'Unknown error';

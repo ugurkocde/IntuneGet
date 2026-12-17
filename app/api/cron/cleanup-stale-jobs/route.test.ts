@@ -140,6 +140,28 @@ describe('cleanup stale jobs cron', () => {
     expect(await response.json()).toMatchObject({ cleaned: empty ? 0 : 1, deploymentWaiting: { error: expect.any(String) } });
   });
 
+  it.each(['rejected', 'reported'])('returns a failed response when auto-update tracking cleanup is %s', async failure => {
+    state.localPackager = true;
+    state.staleJobs = [{ id: 'fixture-stale', status: 'packaging', tenant_id: null,
+      updated_at: '2026-01-01T00:00:00Z', github_run_id: null, is_auto_update: true }];
+    if (failure === 'rejected') state.cleanup.mockRejectedValue(new Error('synthetic tracking failure'));
+    else state.cleanup.mockResolvedValue(false);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const response = await call();
+      expect(response.status).toBe(500);
+      expect(await response.json()).toMatchObject({
+        success: false,
+        cleaned: 1,
+        autoUpdateCleanupFailures: 1,
+        deploymentWaiting: { inserted: 0 },
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('recovers an eligible job ahead of a null-start Store upload using the real query builder', async () => {
     const { createClient } = await vi.importActual<typeof import('@supabase/supabase-js')>('@supabase/supabase-js');
     const { reconcileRunnerLosses } = await import('@/lib/runner-loss-reconciliation');
@@ -483,6 +505,19 @@ describe('once-only runner recovery integration', () => {
     expect(await (await call()).json()).toMatchObject({ reconciled: 1 });
     expect(state.queries.find(q => q.kind === 'update')?.data).toMatchObject({ status: 'failed', error_code: 'WORKFLOW_RUNNER_LOST' });
     expect(state.cleanup).toHaveBeenCalledTimes(1);
+  });
+  it('reports an auto-update cleanup failure during runner-loss reconciliation', async () => {
+    state.recentJobs[0].infrastructure_retry_count = 1;
+    state.cleanup.mockResolvedValue(false);
+
+    const response = await call();
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({
+      success: false,
+      reconciled: 1,
+      cleaned: 0,
+      autoUpdateCleanupFailures: 1,
+    });
   });
   it('does not clean up or report a retry when a concurrent callback wins the CAS', async () => {
     state.changedRows = false;
