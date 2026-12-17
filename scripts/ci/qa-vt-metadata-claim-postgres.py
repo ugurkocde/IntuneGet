@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / 'supabase/tests/qa_vt_metadata_claim_inline_helpers.sql'
 MIGRATION = '20261217020000_qa_vt_metadata_claim_inline_helpers'
 SELECTOR_MIGRATION = '20261217040611_qa_vt_bound_metadata_selector'
+CACHE_MIGRATION = '20261217060550_qa_vt_metadata_claim_cache_probe'
 TIMING_ROWS = 2_000
 PROFILE_ROWS = 200
 BASELINE = (
@@ -121,6 +122,42 @@ def contracts(t):
             assert refused == {'reservationId': None, 'retryAt': state['retryAt']}, refused
             assert state['reservations'] == 300 and state['pending'] is True, state
 
+        def check_metadata_cache_drain():
+            # Most queued rows are 404s and unrelated to the reputation cache.
+            # The fourth metadata claim should stop after three cached offers.
+            output = sql(setup(TIMING_ROWS, True) + """
+                update public.qa_candidates
+                set installer_sha256=repeat('a',56)||lpad(to_hex(github_run_id::int),8,'0');
+                update public.qa_vt_metadata_rechecks q set sha256=c.installer_sha256
+                from public.qa_candidates c where c.id=q.candidate_id;
+                insert into public.catalog_file_reputation(sha256,status,malicious,suspicious,
+                  total_engines,analyzed_at,checked_at,retry_after,engine_count_version)
+                select repeat(case when n<=4 then 'a' else 'b' end,56)||lpad(to_hex(n),8,'0'),
+                  'found',0,0,70,now()-interval '1 hour',now(),
+                  now()+case when n=4 then interval '-1 minute' else interval '1 day' end,2
+                from generate_series(1,12000) n;
+                update public.qa_vt_metadata_rechecks set last_http_status=null
+                where candidate_id='87400000-0000-4000-8000-000000000004';
+                analyze public.catalog_file_reputation;
+                set local role anon;
+                set local statement_timeout='3s';
+                """ + claim(', false') * 4 + """
+                reset role;
+                select json_build_array(seq_scan,idx_scan)
+                from pg_stat_xact_user_tables
+                where relid='public.catalog_file_reputation'::regclass;
+                select count(*) from public.qa_vt_requests;
+                rollback;
+                """).stdout
+            *offers, scans, reservations = map(json.loads, output.splitlines())
+            expected_offers = [{'cached': True, 'candidateId': candidate_id(n)} for n in (1, 2, 3)]
+            assert offers == expected_offers + [stop], offers
+            assert reservations == 0, reservations
+            sequential_scans, index_scans = scans
+            assert sequential_scans == 0 and index_scans > 0, scans
+            print('PASS four metadata-only claims used indexed cache lookups without a table scan',
+                  flush=True)
+
         def lookup(n):
             return {'candidateId': candidate_id(n), 'sha256': f'{n:x}'.rjust(64, 'a'),
                     'lease': '<uuid>', 'reservationId': '<uuid>'}
@@ -195,6 +232,9 @@ def contracts(t):
         print('GREEN metadata selector made 1 terminal identity call for the preflight '
               'winner and honored supersession and the active preflight lease', flush=True)
 
+        sql(migration(CACHE_MIGRATION))
+        assert sql(boundary).stdout == original_boundary
+        assert sql(identity).stdout == original_identity
         green = sql(setup(TIMING_ROWS, True) + "set local role anon;\n"
                     + "set local statement_timeout='3s';\n\\timing on\n"
                     + claim(', true') + 'rollback;')
@@ -209,6 +249,7 @@ def contracts(t):
         for capability in expected:
             check_headroom(capability)
         print('PASS both overloads refuse at 300 rolling-24h hash_lookup reservations', flush=True)
+        check_metadata_cache_drain()
     finally:
         sql('drop database ' + database + ' with (force)', database='postgres', role=None)
 

@@ -17,7 +17,7 @@ import type { PackagedWingetDependency } from '@/lib/winget-dependencies';
 
 export const QA_PSADT_TOOLCHAIN = {
   packagerRepository: 'ugurkocde/IntuneGet',
-  packagerCommit: '37cbdcdbbaedf092b39e18777c44c8d613725e14',
+  packagerCommit: 'f48b417972d5b37d6d9f7271e5ddaec17f22ad8b',
   packagerScriptPath: '.github/scripts/Create-PSADTPackage.ps1',
   psadtVersion: '4.1.8',
   templateUrl:
@@ -650,8 +650,9 @@ export const QA_PACKAGER_RELEASE_HISTORY = [
   // failure path that no passing package could have exercised.
   '665d6f4ec65d457edbd455605a54b4b223392457',
   // Preserve the preceding release for unchanged execution profiles. Hook and
-  // MSI override behavior changed at the current release and is excluded below.
+  // MSI override behavior changed at 37cbdcdb and is excluded below.
   '1cc5fb513cf3c23120f2b0741d66f11ee435d409',
+  '37cbdcdbbaedf092b39e18777c44c8d613725e14',
   QA_PSADT_TOOLCHAIN.packagerCommit,
 ] as const;
 
