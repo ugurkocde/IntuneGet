@@ -1,0 +1,5 @@
+{
+  "title": "Resume deployments after installation validation",
+  "summary": "Waiting deployments can reuse the matching completed installation test on the next retry. Deployments deferred when the approval check budget runs low keep their place in the queue.",
+  "type": "fixed"
+}

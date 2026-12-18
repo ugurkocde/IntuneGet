@@ -56,7 +56,6 @@ export async function GET(request: Request) {
   const probesSpent = { priority: 0, due: 0 };
   const probeShares = resumeProbeShares(startedAt);
   const approvalCache = new Map<string, IntuneApprovalBlock[]>();
-  const waitingIds: string[] = [];
   const supabase = createServerClient();
   const dueBefore = new Date(startedAt).toISOString();
   const decidedRead = loadDecidedResumeJobs(supabase, dueBefore);
@@ -87,6 +86,7 @@ export async function GET(request: Request) {
   let deferred = 0;
   let budgetExhausted = false;
   let visited = 0;
+  const keepDueIds = new Set<string>();
   // The turn lane's first guarded job gets the whole probe limit (see resumeProbeShares).
   let turnPending = true;
 
@@ -98,11 +98,12 @@ export async function GET(request: Request) {
       break;
     }
     visited++;
+    const jobStartedAt = Date.now();
     try {
       try {
         if (await holdCustomerUpstreamJob(supabase, job)) { held++; continue; }
       } catch {
-        waitingIds.push(job.id); waiting++; continue;
+        waiting++; continue;
       }
       const skipCustomerQa = !job.is_auto_update && isQaMaintenanceMode();
       let item = storedJobItem(job);
@@ -132,7 +133,6 @@ export async function GET(request: Request) {
           .eq('id', job.qa_candidate_id)
           .maybeSingle();
         if (candidateError) {
-          waitingIds.push(job.id);
           waiting++;
           continue;
         }
@@ -181,7 +181,7 @@ export async function GET(request: Request) {
           ['package_config->>installerSha256', item?.installerSha256], ['package_config->>architecture', item?.architecture],
         ] as const) update = value == null ? update.is(field, null) : update.eq(field, value);
         const result = await update.select('id').maybeSingle();
-        if (result.error) { waitingIds.push(job.id); waiting++; return; }
+        if (result.error) { waiting++; return; }
         if (result.data) {
           failed++;
           await handleAutoUpdateJobCompletion(job.id, 'failed', MANIFEST_FAILURE_MESSAGE);
@@ -215,7 +215,7 @@ export async function GET(request: Request) {
           } catch (error) {
             const terminal = error instanceof InstallerPreflightError && !error.retryable && TERMINAL_MANIFEST_CODES.has(error.code);
             if (!terminal) {
-              waitingIds.push(job.id); waiting++; continue;
+              waiting++; continue;
             }
             await failUnchangedManifestJob(error.code);
             continue;
@@ -255,8 +255,7 @@ export async function GET(request: Request) {
           });
         } catch {
           // A transient manifest or demand read must not stop unrelated jobs.
-          // Keep this job behind the existing guarded waiting-job backoff.
-          waitingIds.push(job.id); waiting++; continue;
+          waiting++; continue;
         }
         candidateStatus = demand.state === 'waiting' ? 'queued' : demand.state;
         candidateFailureSummary = demand.failureSummary || null;
@@ -291,7 +290,6 @@ export async function GET(request: Request) {
           // Demand can reuse a completed run awaiting publication. Read its
           // actual state before continuity decides whether packaging may start.
           if (!demand.candidateId) {
-            waitingIds.push(job.id);
             waiting++;
             continue;
           }
@@ -301,7 +299,6 @@ export async function GET(request: Request) {
             .eq('id', demand.candidateId)
             .maybeSingle();
           if (candidateError || !data) {
-            waitingIds.push(job.id);
             waiting++;
             continue;
           }
@@ -330,7 +327,6 @@ export async function GET(request: Request) {
       } catch {
         // An unavailable lookup is not evidence of eligibility. Keep this job
         // waiting while allowing unrelated verified jobs in the batch to proceed.
-        waitingIds.push(job.id);
         waiting++;
         continue;
       }
@@ -396,7 +392,7 @@ export async function GET(request: Request) {
           error_code: unavailable.code, error_stage: 'validation', error_category: 'validation',
           qa_completed_at: null, completed_at: new Date().toISOString(),
         }).eq('id', job.id).eq('status', 'awaiting_qa')).select('id').maybeSingle();
-        if (unavailableError) { waitingIds.push(job.id); waiting++; }
+        if (unavailableError) { waiting++; }
         else if (changed) { failed++; await handleAutoUpdateJobCompletion(job.id, 'failed', unavailable.message); }
         continue;
       }
@@ -463,7 +459,7 @@ export async function GET(request: Request) {
               failed++;
               await handleAutoUpdateJobCompletion(job.id, 'failed', demand.failureSummary || 'The required installation test could not complete.');
             } else if (changed.data) {
-              waitingIds.push(job.id); waiting++;
+              waiting++;
             }
             // No claim or dispatch in the requalification cycle. The next tick
             // observes the new candidate through all existing security gates.
@@ -481,7 +477,7 @@ export async function GET(request: Request) {
           customerResultRecovered = true;
           customerResultDependencies = packageDependencies;
         } catch {
-          waitingIds.push(job.id); waiting++; continue;
+          waiting++; continue;
         }
       }
 
@@ -520,7 +516,7 @@ export async function GET(request: Request) {
             }
           }
         } catch {
-          waitingIds.push(job.id); waiting++; continue;
+          waiting++; continue;
         }
       }
 
@@ -537,7 +533,7 @@ export async function GET(request: Request) {
           error_code: 'QA_SECURITY_FLAGGED_CURRENT_VERSION', error_stage: 'validation', error_category: 'installer',
           qa_completed_at: null, completed_at: new Date().toISOString(),
         }).eq('id', job.id).eq('status', 'awaiting_qa'), !pretestSecurityRefusal).select('id').maybeSingle();
-        if (refusalError) { waitingIds.push(job.id); waiting++; }
+        if (refusalError) { waiting++; }
         else if (refusedJob) {
           failed++;
           await handleAutoUpdateJobCompletion(job.id, 'failed', securityRefusal);
@@ -590,7 +586,6 @@ export async function GET(request: Request) {
         Boolean(candidateStatus && ['queued', 'dispatched', 'running'].includes(candidateStatus))
       );
       if (candidateStatus !== 'passed' && !qaDeferred) {
-        waitingIds.push(job.id);
         waiting++;
         continue;
       }
@@ -606,7 +601,6 @@ export async function GET(request: Request) {
         // A failed receipt read is not a verdict: keep this job waiting so one bad
         // job cannot abort the tick before the waiting reschedules are saved.
         if (resultError || result?.outcome !== 'Passed') {
-          waitingIds.push(job.id);
           waiting++;
           continue;
         }
@@ -684,7 +678,6 @@ export async function GET(request: Request) {
           failed++;
           await handleAutoUpdateJobCompletion(job.id, 'failed', message);
         } else {
-          waitingIds.push(job.id);
           waiting++;
         }
         continue;
@@ -697,7 +690,6 @@ export async function GET(request: Request) {
           await assertCuratedLicenceAccepted(job.tenant_id, job.winget_id);
         } catch (error) {
           if (!(error instanceof CuratedLicenceError)) {
-            waitingIds.push(job.id);
             waiting++;
             continue;
           }
@@ -729,9 +721,10 @@ export async function GET(request: Request) {
       let blocks = approvalCache.get(cacheKey);
       if (!blocks && job.tenant_id) {
         if (Date.now() - startedAt >= 30_000 || approvalSignal.aborted) {
+          if (visited > 1 && Date.now() - jobStartedAt < 30_000) keepDueIds.add(job.id);
           budgetExhausted = true;
           deferred += (jobs?.length || 0) - visited + 1;
-          break; // Unreached jobs retain their due time and lead the next cycle.
+          break;
         }
         // A lane may spend what the other lane has not reserved. The other lane's
         // reserve is released once none of its jobs is left to visit. The guard
@@ -764,11 +757,12 @@ export async function GET(request: Request) {
         probeBudget.remaining -= spent;
         probesSpent[lane] += spent;
         if (laneBudget.exhausted && !approvalSignal.aborted) {
-          // Running out of probes only defers this job. It is neither held nor
-          // cached. A partial budget keeps its due time so it leads the next cycle.
+          // Running out of probes defers this job without caching a hold.
           budgetExhausted = true;
           deferred++;
-          if (probesBefore >= RESUME_PROBE_LIMIT) {
+          if (probesBefore < RESUME_PROBE_LIMIT) {
+            keepDueIds.add(job.id);
+          } else {
             // The full limit was not enough, so this job would block every later
             // passed job on each tick. Move it back by ten minutes (one or two cron
             // slots); its status and message stay unchanged. The write matches the
@@ -779,10 +773,7 @@ export async function GET(request: Request) {
             const { error: rotateError } = await (job.qa_resume_due_at == null
               ? rotate.is('qa_resume_due_at', null)
               : rotate.eq('qa_resume_due_at', job.qa_resume_due_at));
-            if (rotateError) {
-              approvalWriteFailed = true;
-              waitingIds.push(job.id);
-            }
+            if (rotateError) approvalWriteFailed = true;
           }
           continue;
         }
@@ -800,7 +791,6 @@ export async function GET(request: Request) {
         if (holdError) {
           // One failed hold write must not stop the rest of the batch. It is reported after the tick.
           approvalWriteFailed = true;
-          waitingIds.push(job.id);
           continue;
         }
         held++;
@@ -845,7 +835,6 @@ export async function GET(request: Request) {
           .select('id')
           .maybeSingle();
         if (unsupportedError) {
-          waitingIds.push(job.id);
           waiting++;
         } else if (unsupportedJob) {
           failed++;
@@ -912,7 +901,7 @@ export async function GET(request: Request) {
             completed_at: new Date().toISOString(),
           }).eq('id', job.id).eq('status', 'awaiting_qa').is('callback_run_id', null).is('github_run_id', null)
             .is('cancelled_at', null).is('archived_at', null), true).select('id').maybeSingle();
-          if (writeError) { waitingIds.push(job.id); waiting++; }
+          if (writeError) { waiting++; }
           if (changed) {
             failed++;
             try { await handleAutoUpdateJobCompletion(job.id, 'failed', message); }
@@ -955,8 +944,7 @@ export async function GET(request: Request) {
               const { data: won, error: writeError } = await guardObservedIdentity(supabase.from('packaging_jobs').update(patch)
                 .eq('id', job.id).eq('status', 'awaiting_qa').is('github_run_id', null).is('callback_run_id', null)
                 .is('cancelled_at', null).is('archived_at', null), true).select('id').maybeSingle();
-              // Keep the existing due time and pinned identity for the next cron check.
-              // A failed reconciliation write never proves the dispatch failed.
+              // A failed reconciliation write keeps the pinned identity for the next cron check.
               if (writeError) throw new WorkflowDispatchRetryStopped();
               if (won && found) resumed++;
               else if (won && hold) held++;
@@ -1066,28 +1054,22 @@ export async function GET(request: Request) {
     } catch (error) {
       // Keep later jobs moving and rotate this job if it is still awaiting QA.
       jobErrors.push(error);
-      waitingIds.push(job.id);
     }
   }
 
-  const rescheduleFailures: unknown[] = [];
-  const waitingSet = new Set(waitingIds);
-  for (const job of jobs) {
-    if (!waitingSet.has(job.id)) continue;
-    try {
-      // Preserve a newer retry or approval hold saved by another invocation.
-      let reschedule = supabase.from('packaging_jobs').update({
-        qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),
-      }).eq('id', job.id).eq('status', 'awaiting_qa');
-      reschedule = job.qa_resume_due_at == null
-        ? reschedule.is('qa_resume_due_at', null)
-        : reschedule.eq('qa_resume_due_at', job.qa_resume_due_at);
-      const { error: waitError } = await reschedule;
-      if (waitError) rescheduleFailures.push(new Error(`Could not save a waiting QA reschedule: ${waitError.message}`));
-    } catch (error) {
-      rescheduleFailures.push(error);
-    }
-  }
+  // Jobs deferred for a fresh approval budget keep their place. Rotate the
+  // other visited jobs still on their original schedule with guarded writes.
+  const rotateJobs = jobs.slice(0, visited).filter(job => !keepDueIds.has(job.id));
+  const reschedules = await Promise.allSettled(rotateJobs.map(async job => {
+    const reschedule = supabase.from('packaging_jobs').update({
+      qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),
+    }).eq('id', job.id).eq('status', 'awaiting_qa');
+    const { error } = await (job.qa_resume_due_at == null
+      ? reschedule.is('qa_resume_due_at', null)
+      : reschedule.eq('qa_resume_due_at', job.qa_resume_due_at));
+    if (error) throw new Error(`Could not save a waiting QA reschedule: ${error.message}`);
+  }));
+  const rescheduleFailures = reschedules.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
   if (rescheduleFailures.length) {
     throw new AggregateError([...jobErrors, ...rescheduleFailures],
       jobErrors.length ? 'QA resume jobs failed and waiting QA jobs could not be scheduled' : 'Could not schedule waiting QA jobs');

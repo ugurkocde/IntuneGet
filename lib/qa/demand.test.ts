@@ -1475,18 +1475,38 @@ describe('ensureQaDemand app-version evidence reuse', () => {
     });
   });
 
-  it('reuses a prior pass for the same app payload regardless of PSADT configuration', async () => {
+  it.each([
+    { change: {}, candidateId: 'passed-candidate' },
+    { change: { package_profile_sha256: 'C'.repeat(64) }, candidateId: null },
+    { change: { installer_sha256: 'D'.repeat(64) }, candidateId: null },
+    { change: { test_level: 'install-only' }, candidateId: null },
+    { change: { status: 'failed' }, candidateId: null },
+  ])('links only a candidate matching the prior pass: $change', async ({ change, candidateId }) => {
     const input = demandInput();
+    const profile = 'B'.repeat(64);
+    const candidate: Record<string, unknown> = {
+      id: 'passed-candidate', winget_id: input.wingetId, version: input.version,
+      architecture: 'x64', installer_sha256: input.installerSha256,
+      package_profile_sha256: profile, test_level: 'psadt-package', status: 'passed', ...change,
+    };
+    const candidateLookup = query({ data: null, error: null });
+    const matches = vi.fn(async () => ({
+      data: vi.mocked(candidateLookup.eq as (column: string, value: unknown) => unknown).mock.calls
+        .every(([column, value]) => candidate[column] === value) ? { id: candidate.id } : null,
+      error: null,
+    }));
+    candidateLookup.maybeSingle = matches;
     const client = {
       from: vi.fn((table: string) => {
         if (table === 'qa_package_results') {
           return {
             select: vi.fn(() => query({
-              data: { package_profile_sha256: 'B'.repeat(64), virustotal_status: 'clean', virustotal_malicious: 0, virustotal_suspicious: 0, virustotal_total_engines: 72 },
+              data: { package_profile_sha256: profile, virustotal_status: 'clean', virustotal_malicious: 0, virustotal_suspicious: 0, virustotal_total_engines: 72 },
               error: null,
             })),
           };
         }
+        if (table === 'qa_candidates') return candidateLookup;
         throw new Error(`Unexpected table: ${table}`);
       }),
     };
@@ -1494,8 +1514,8 @@ describe('ensureQaDemand app-version evidence reuse', () => {
     const result = await ensureQaDemand(withCandidateRpc(client), input);
 
     expect(result.state).toBe('passed');
-    expect(result.candidateId).toBeNull();
-    expect(client.from).toHaveBeenCalledTimes(2);
+    expect(result.candidateId).toBe(candidateId);
+    expect(result.identity.executionProfileSha256).not.toBe(profile);
   });
 
   it('attaches another upload configuration to an active app-version test', async () => {
@@ -1659,7 +1679,12 @@ describe('ensureQaDemand app-version evidence reuse', () => {
             });
           }
           const result = (): QueryResult => {
-            if (table === 'qa_candidates') return { data: options.active ?? null, error: null };
+            if (table === 'qa_candidates') {
+              const candidate = filters.status === 'passed'
+                ? (options.existing?.status === 'passed' ? options.existing : null)
+                : options.active;
+              return { data: candidate ?? null, error: null };
+            }
             if (table === 'qa_installer_security_holds') return { data: options.hold ? [{
               sha256: 'a'.repeat(64), next_check_at: '2099-01-01T00:00:00Z', malicious_verdicts: 1,
             }] : [], error: null };
@@ -1754,7 +1779,7 @@ describe('ensureQaDemand app-version evidence reuse', () => {
       const { client } = fixture(clean);
       await expect(ensureQaDemand(client as never, demandInput())).resolves.toMatchObject({ state: 'passed', candidateId: null });
       expect(client.rpc).not.toHaveBeenCalled();
-      expect(client.from.mock.calls.some(([table]) => table === 'qa_candidates')).toBe(false);
+      expect(client.from.mock.calls.filter(([table]) => table === 'qa_candidates')).toHaveLength(1);
     });
     it.each([
       [{ ...clean, virustotal_malicious: 1 }, {}],
@@ -1772,9 +1797,11 @@ describe('ensureQaDemand app-version evidence reuse', () => {
       await expect(ensureQaDemand(client as never, demandInput())).resolves.toMatchObject({ state: 'waiting', candidateId: 'active' });
       expect(client.rpc).not.toHaveBeenCalled(); expect(updates).toEqual([]);
     });
-    it.each(['passed', 'failed', 'error', 'superseded'])('does not reset or attach a terminal %s collision', async status => {
+    it.each(['passed', 'failed', 'error', 'superseded'])('leaves a terminal %s collision intact and links only a passed candidate', async status => {
       const { client, updates } = fixture({ ...clean, virustotal_total_engines: null }, { existing: { id: 'terminal', status, priority: 2000 } });
-      await expect(ensureQaDemand(client as never, demandInput())).resolves.toMatchObject({ state: 'passed', candidateId: null });
+      await expect(ensureQaDemand(client as never, demandInput())).resolves.toMatchObject({
+        state: 'passed', candidateId: status === 'passed' ? 'terminal' : null,
+      });
       expect(client.rpc).toHaveBeenCalledTimes(1); expect(updates).toEqual([]); expect(enforceInstallerPreflightMock).not.toHaveBeenCalled();
     });
     it('reuses a real completed run awaiting publication without reactivation', async () => {

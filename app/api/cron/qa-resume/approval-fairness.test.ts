@@ -275,6 +275,31 @@ describe('approval holds and fair QA release', () => {
     vi.setSystemTime(epoch + 300_000); mocks.guard.mockResolvedValue([]);
     expect(await cycle()).toMatchObject({ resumed: 1 });
   });
+  it('lets a job deferred with a partial probe budget lead the next tick under a backlog', async () => {
+    const rows = Array.from({ length: 60 }, (_, i) => job(i, { tenant_id: `tenant-${i}` }));
+    const partial = rows[1];
+    const originalDue = partial.qa_resume_due_at;
+    database(rows);
+    mocks.guard.mockImplementation(async ({ tenantId }, { probeBudget }) => {
+      const needs = tenantId === partial.tenant_id ? 2 : 19;
+      if (probeBudget.remaining < needs) {
+        probeBudget.remaining = 0;
+        probeBudget.exhausted = true;
+      } else {
+        probeBudget.remaining -= needs;
+      }
+      return blocked();
+    });
+
+    expect(await cycle()).toMatchObject({ held: 1, deferred: 24 });
+    vi.setSystemTime(epoch + 300_000);
+    mocks.guard.mockClear().mockResolvedValue([]);
+    expect(await cycle()).toMatchObject({ resumed: 25 });
+    expect(mocks.guard).toHaveBeenNthCalledWith(1,
+      expect.objectContaining({ tenantId: partial.tenant_id }), expect.anything());
+    expect(partial.qa_resume_due_at).toBe(originalDue);
+    expect(partial.status).toBe('queued');
+  });
   it('holds missing tenant and guard exceptions while other jobs progress', async () => {
     const rows = [job(1, { tenant_id: null }), job(2), job(3, { tenant_id: 'other' })]; database(rows);
     mocks.guard.mockRejectedValueOnce(new Error('private diagnostic')).mockResolvedValueOnce([]);
