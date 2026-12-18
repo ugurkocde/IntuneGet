@@ -944,7 +944,26 @@ catch
     return sanitized;
   }
 
+  private usesShortEclipseRoot(job: PackagingJob): boolean {
+    return job.installer_type.toLowerCase() === 'zip' && this.isPortableInstaller(job) &&
+      job.install_scope !== 'user' && job.winget_id.toLowerCase() === 'eclipsefoundation.eclipse.jee' &&
+      job.display_name === 'Eclipse IDE for Enterprise Java and Web Developers';
+  }
+
   private getPortableInstallPathLine(job: PackagingJob): string {
+    if (this.usesShortEclipseRoot(job)) {
+      return `$installPath = Join-Path $env:ProgramFiles 'IntuneGet.Eclipse.JEE'
+    if (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Eclipse IDE for Enterprise Java and Web Developers') -ErrorAction Stop) {
+        throw 'Remove the legacy Eclipse JEE installation before changing folders.'
+    }
+    if (Test-Path -LiteralPath $installPath -ErrorAction Stop) {
+        $root = Get-Item -LiteralPath $installPath -Force -ErrorAction Stop
+        if (($root.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            -not (Test-Path -LiteralPath (Join-Path $installPath '.intuneget-eclipse-jee') -PathType Leaf -ErrorAction Stop)) {
+            throw 'Refusing to replace or remove an unmanaged Eclipse JEE folder.'
+        }
+    }`;
+    }
     const folderName = psSingleQuotedContent(this.getPortableFolderName(job));
     return job.install_scope === 'user'
       ? `$installPath = Join-Path $env:LOCALAPPDATA 'Programs\\${folderName}'`
@@ -1868,7 +1887,9 @@ ${nestedPath ? `        $declaredNestedPath = [System.IO.Path]::GetFullPath((Joi
             ((Get-Item -LiteralPath $installPath).Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
             throw 'Portable install destination must not be a reparse point.'
         }
-        $replacementStarted = $true
+${this.usesShortEclipseRoot(job) ? `        if (-not (Test-Path -LiteralPath (Join-Path $portableStageDir 'eclipse\\eclipse.exe') -PathType Leaf -ErrorAction Stop)) { throw 'Missing Eclipse JEE launcher.' }
+        $null = New-Item -Path (Join-Path $portableStageDir '.intuneget-eclipse-jee') -ItemType File -ErrorAction Stop
+` : ''}        $replacementStarted = $true
         if (Test-Path -LiteralPath $installPath) { Remove-Item -LiteralPath $installPath -Recurse -Force -ErrorAction Stop }
         Move-Item -LiteralPath $portableStageDir -Destination $installPath -Force
         Write-ADTLogEntry -Message "Portable archive installed to: $installPath" -Severity 'Success' -Source 'Install-ADTDeployment'

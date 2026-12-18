@@ -59,6 +59,52 @@ function uninstallScript(job: PackagingJob): string {
 }
 
 describe('nested portable PSADT generation', () => {
+  it.runIf(process.platform === 'win32')('keeps Eclipse JEE paths short and refuses legacy or unmanaged folders', () => {
+    const job = packagingJob({
+      winget_id: 'EclipseFoundation.Eclipse.JEE',
+      display_name: 'Eclipse IDE for Enterprise Java and Web Developers',
+      package_config: {},
+    });
+    const install = installScript(job);
+    const guard = install.slice(0, install.indexOf('$installParent =')).trim();
+    expect(guard).toContain("Join-Path $env:ProgramFiles 'IntuneGet.Eclipse.JEE'");
+    expect(261 - job.display_name.length + 'IntuneGet.Eclipse.JEE'.length).toBeLessThan(260);
+    expect(uninstallScript(job)).toContain(guard);
+    expect(generator.getPostInstallVerificationBlock(job, job.display_name)).toContain(guard);
+    expect(install).toMatch(/Missing Eclipse JEE launcher[\s\S]+New-Item[^\n]+\.intuneget-eclipse-jee[\s\S]+\$replacementStarted = \$true/);
+    for (const other of [{ winget_id: 'EclipseFoundation.Eclipse.Java' }, { display_name: 'Other' }, { install_scope: 'user' as const }]) {
+      expect(installScript({ ...job, ...other })).not.toContain('IntuneGet.Eclipse.JEE');
+    }
+
+    // Execute the QA and GitHub Actions generator's actual selector, then exercise
+    // its emitted guard against simulated directory states without touching disk.
+    const source = readFileSync(new URL('../../.github/scripts/Create-PSADTPackage.ps1', import.meta.url), 'utf8');
+    const selector = source.slice(source.indexOf('$isNestedPortable ='), source.indexOf('# Check if uninstall command uses special handling'));
+    const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', `
+      $ErrorActionPreference = 'Stop'
+      function ConvertTo-PSSingleQuotedContent($Value) { return $Value }
+      $WingetId = '${job.winget_id}'
+      $DisplayName = '${job.display_name}'
+      $installerTypeLower = 'zip'
+      ${selector}
+      $guard = [scriptblock]::Create($portableInstallPathLine)
+      function Test-Path($LiteralPath, $PathType, $ErrorAction) {
+        if ($LiteralPath.EndsWith($DisplayName)) { return $state -eq 'legacy' }
+        if ($LiteralPath.EndsWith('.intuneget-eclipse-jee')) { return $state -eq 'owned' }
+        return $state -ne 'absent'
+      }
+      function Get-Item($LiteralPath, [switch]$Force, $ErrorAction) { return @{Attributes=16} }
+      $states = foreach ($state in 'absent','legacy','unmanaged','owned') {
+        try { & $guard; 'allowed' } catch { 'refused' }
+      }
+      @{guard=$portableInstallPathLine; states=$states} | ConvertTo-Json -Compress
+    `], { encoding: 'utf8' });
+    expect(result.status, result.stderr).toBe(0);
+    const output = JSON.parse(result.stdout);
+    expect(output.guard.trim().replace(/\r/g, '')).toEqual(guard);
+    expect(output.states).toEqual(['allowed', 'refused', 'refused', 'allowed']);
+  });
+
   it.runIf(process.platform === 'win32')('executes the same exact Wacom silent-removal adapter in standalone packages', () => {
     const script = uninstallScript(packagingJob({
       winget_id: 'Wacom.WacomTabletDriver', display_name: 'Wacom Tablet',
