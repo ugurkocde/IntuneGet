@@ -1,11 +1,11 @@
 create or replace function public.qa_vt_installed_dependency_entries(p_candidate_id uuid)
 returns table(run_id text,run_attempt integer,profile_sha256 text,sha256 text,package_identifier text,dep_order integer)
-language plpgsql stable security invoker set search_path='' as $$
+language plpgsql stable set search_path='' as $$
 declare c public.qa_candidates%rowtype; r public.qa_dependency_execution_receipts%rowtype;
   canonical jsonb; entry jsonb; dep jsonb; transport jsonb; position integer;
 begin
   select * into c from public.qa_candidates where id=p_candidate_id;
-  if not found or not public.qa_vt_terminal_identity(c.id)
+  if not found or c.phase is distinct from 'publishing' or not public.qa_vt_terminal_identity(c.id)
     or (c.finished_at<statement_timestamp()-interval '14 days'
       and not (c.status='passed' and exists(
         select 1 from public.qa_package_results p
