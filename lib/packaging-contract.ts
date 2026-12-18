@@ -32,6 +32,12 @@ export interface PackagingContractInput {
   silentArgs: string;
   nestedInstallerType?: string;
   nestedInstallerFiles?: readonly string[];
+  /**
+   * Where the request came from. A reviewed application adapter is keyed by
+   * WinGet ID and was reviewed against the trusted catalog manifest, so a
+   * 'custom' source (arbitrary URL, caller-chosen ID) never inherits it.
+   */
+  sourceType?: string;
 }
 
 const KNOWN_TYPES = new Set([
@@ -108,7 +114,8 @@ export function evaluatePackagingContract(
   if (
     executesPlainExe &&
     !args &&
-    !hasReviewedApplicationInstallContract(input.wingetId)
+    (input.sourceType === 'custom' ||
+      !hasReviewedApplicationInstallContract(input.wingetId))
   ) {
     return {
       valid: false,

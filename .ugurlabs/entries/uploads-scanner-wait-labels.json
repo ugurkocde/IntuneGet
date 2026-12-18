@@ -1,0 +1,5 @@
+{
+  "title": "Clearer scanner status in upload history",
+  "summary": "Upload history now identifies installer security holds and explains whether a past job recorded a pending VirusTotal scan or a single engine flag. Installation failures still show their diagnostic code.",
+  "type": "fixed"
+}

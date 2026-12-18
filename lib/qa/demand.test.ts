@@ -1404,13 +1404,13 @@ describe('ensureQaDemand app-version evidence reuse', () => {
     ]);
   });
 
-  it('keeps a manifest quarantine waiting while the live recheck is temporarily unavailable', async () => {
+  it.each([
+    { code: 'PREFLIGHT_STATE_UNAVAILABLE', retryable: true },
+    { code: 'INSTALLER_NOT_FOUND', retryable: false },
+    { code: 'INSTALLER_ACCESS_DENIED', retryable: false },
+  ])('keeps a manifest quarantine waiting when the live recheck returns $code', async ({ code, retryable }) => {
     const input = { ...demandInput(), installScope: 'user' as const };
-    enforceInstallerPreflightMock.mockRejectedValueOnce(new InstallerPreflightError(
-      'PREFLIGHT_STATE_UNAVAILABLE',
-      'Installer health state is unavailable',
-      true,
-    ));
+    enforceInstallerPreflightMock.mockRejectedValueOnce(new InstallerPreflightError(code, 'Live recheck failed', retryable));
     const updates: Array<Record<string, unknown>> = [];
 
     const result = await ensureQaDemand(

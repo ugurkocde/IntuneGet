@@ -82,6 +82,7 @@ process.env.SUPABASE_SERVICE_ROLE_KEY = 'service';
 
 import { GET } from './route';
 import { WorkflowReadRateLimitError } from '@/lib/github-actions';
+import { storeJobBlocksRepeat } from '@/lib/store-deploy-recovery';
 
 const call = () => GET(new Request('http://localhost/api/cron/cleanup-stale-jobs', {
   headers: { authorization: 'Bearer secret' },
@@ -137,6 +138,28 @@ describe('cleanup stale jobs cron', () => {
     const response = await call();
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ cleaned: empty ? 0 : 1, deploymentWaiting: { error: expect.any(String) } });
+  });
+
+  it.each(['rejected', 'reported'])('returns a failed response when auto-update tracking cleanup is %s', async failure => {
+    state.localPackager = true;
+    state.staleJobs = [{ id: 'fixture-stale', status: 'packaging', tenant_id: null,
+      updated_at: '2026-01-01T00:00:00Z', github_run_id: null, is_auto_update: true }];
+    if (failure === 'rejected') state.cleanup.mockRejectedValue(new Error('synthetic tracking failure'));
+    else state.cleanup.mockResolvedValue(false);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const response = await call();
+      expect(response.status).toBe(500);
+      expect(await response.json()).toMatchObject({
+        success: false,
+        cleaned: 1,
+        autoUpdateCleanupFailures: 1,
+        deploymentWaiting: { inserted: 0 },
+      });
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('recovers an eligible job ahead of a null-start Store upload using the real query builder', async () => {
@@ -308,6 +331,42 @@ describe('cleanup stale jobs cron', () => {
     expect(update?.filters).toContainEqual(['is', 'callback_run_id', null]);
   });
 
+  describe('Store jobs (#2245)', () => {
+    const storeRow = (fields: Record<string, unknown>) => ({
+      id: 'store-stale', status: 'uploading', tenant_id: null, app_source: 'store', error_code: null,
+      updated_at: '2026-01-01T00:00:00Z', created_at: '2026-01-01T00:00:00Z', github_run_id: null, ...fields,
+    });
+    const updates = () => state.queries.filter(query => query.kind === 'update');
+
+    it('fails a stale Store job with a blocking outcome-unknown code and leaves Win32 jobs plain', async () => {
+      state.localPackager = true;
+      state.staleJobs = [storeRow({}), storeRow({ id: 'win32-stale', app_source: 'win32', status: 'packaging' })];
+      expect(await (await call()).json()).toMatchObject({ cleaned: 2 });
+      const store = updates().find(query => query.filters.some(([op, column, ids]) => op === 'in' && column === 'id' && (ids as string[]).includes('store-stale')))!;
+      expect(store.data).toMatchObject({ status: 'failed', error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN', error_category: 'intune_api' });
+      expect(storeJobBlocksRepeat({ status: 'failed', ...store.data })).toBe(true);
+      const win32 = updates().find(query => query.filters.some(([op, column, ids]) => op === 'in' && column === 'id' && (ids as string[]).includes('win32-stale')))!;
+      expect(win32.data).not.toHaveProperty('error_code');
+      expect(win32.filters.find(([op, column]) => op === 'in' && column === 'id')?.[2]).toEqual(['win32-stale']);
+    });
+
+    it('does not overwrite a Store job that already recorded a terminal code', async () => {
+      state.localPackager = true;
+      state.staleJobs = [storeRow({ error_code: 'STORE_APP_ASSIGN_FAILED' })];
+      expect(await (await call()).json()).toMatchObject({ cleaned: 1 });
+      expect(updates()[0].data).not.toHaveProperty('error_code');
+    });
+
+    it('writes the code on the owner fenced path as well', async () => {
+      state.localPackager = true;
+      state.staleJobs = [storeRow({ callback_run_id: '43' })];
+      state.getWorkflowRun.mockResolvedValue({ status: 'completed' });
+      expect(await (await call()).json()).toMatchObject({ cleaned: 1 });
+      expect(updates()[0].filters).toContainEqual(['eq', 'callback_run_id', '43']);
+      expect(updates()[0].data).toMatchObject({ error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN' });
+    });
+  });
+
   it('does not fail a stale row based on a different captured run while its callback owner is active', async () => {
     state.staleJobs[0].callback_run_id = '43';
     state.staleJobs[0].is_auto_update = true;
@@ -317,6 +376,27 @@ describe('cleanup stale jobs cron', () => {
     expect(state.cancelWorkflowRun).not.toHaveBeenCalled();
     expect(state.cleanup).not.toHaveBeenCalled();
     expect(state.queries.some(query => query.kind === 'update')).toBe(false);
+  });
+
+  it.each([
+    ['packaging', null, null, 0, 'WORKFLOW_START_UNCONFIRMED', 'unknown', 'could not confirm'],
+    ['packaging', '43', null, 0, 'WORKFLOW_INITIAL_CALLBACK_TIMEOUT', 'unknown', 'first progress update'],
+    ['packaging', '43', null, 25, 'WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', 'package', 'during packaging'],
+    ['packaging', '43', '43', 25, 'WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', 'package', 'during packaging'],
+    ['uploading', '43', '43', 85, 'WORKFLOW_UPLOAD_CALLBACK_TIMEOUT', 'upload', 'during the Intune upload'],
+  ])('records the stale stage for %s with run %s, owner %s and progress %s', async (status, run, owner, progress, code, stage, message) => {
+    Object.assign(state.staleJobs[0], { status, github_run_id: run, callback_run_id: owner, progress_percent: progress, is_auto_update: true });
+    state.getWorkflowRun.mockResolvedValue({ status: 'completed' });
+    expect(await (await call()).json()).toMatchObject({ cleaned: 1 });
+    const update = state.queries.find(query => query.kind === 'update')!;
+    expect(update.data).toMatchObject({
+      status: 'failed',
+      error_code: code,
+      error_stage: stage,
+      error_message: expect.stringContaining(message),
+      status_message: expect.stringContaining(message),
+    });
+    expect(state.cleanup).toHaveBeenCalledWith('stuck', 'failed', update.data?.error_message);
   });
 
   it.each([null, '42'])('does not fail a stale row when its observed callback owner %s changes without a clock change', async owner => {
@@ -425,6 +505,19 @@ describe('once-only runner recovery integration', () => {
     expect(await (await call()).json()).toMatchObject({ reconciled: 1 });
     expect(state.queries.find(q => q.kind === 'update')?.data).toMatchObject({ status: 'failed', error_code: 'WORKFLOW_RUNNER_LOST' });
     expect(state.cleanup).toHaveBeenCalledTimes(1);
+  });
+  it('reports an auto-update cleanup failure during runner-loss reconciliation', async () => {
+    state.recentJobs[0].infrastructure_retry_count = 1;
+    state.cleanup.mockResolvedValue(false);
+
+    const response = await call();
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({
+      success: false,
+      reconciled: 1,
+      cleaned: 0,
+      autoUpdateCleanupFailures: 1,
+    });
   });
   it('does not clean up or report a retry when a concurrent callback wins the CAS', async () => {
     state.changedRows = false;

@@ -11,13 +11,28 @@ const mocks = vi.hoisted(() => ({
   getApprovalFailures: vi.fn().mockResolvedValue([]),
   getServicePrincipalToken: vi.fn(),
   readWin32AllowAvailableUninstall: vi.fn(),
+  getAppDescription: vi.fn(),
 }));
+
+// Job creation looks up a catalog description (#2163); keep it off the real catalog.
+vi.mock('@/lib/catalog', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/catalog')>();
+  return {
+    ...actual,
+    getCatalogSource: () => Object.assign(Object.create(actual.getCatalogSource()), {
+      getAppDescription: mocks.getAppDescription,
+    }),
+  };
+});
 
 vi.mock('@supabase/supabase-js', () => ({ createClient: vi.fn() }));
 vi.mock('@/lib/notification-service', () => ({ notifyAutoUpdatePaused: mocks.notifyPaused }));
 vi.mock('@/lib/qa/demand', () => ({ ensureQaDemand: mocks.ensureQaDemand }));
 vi.mock('@/lib/db/supabase-adapter', () => ({
-  supabaseDb: { jobs: { getApprovalFailures: mocks.getApprovalFailures } },
+  supabaseDb: { jobs: {
+    getApprovalFailures: mocks.getApprovalFailures,
+    hasX64OnlyDeployment: vi.fn().mockResolvedValue(false),
+  } },
 }));
 vi.mock('@/lib/intune/graph-client', () => ({
   getServicePrincipalToken: mocks.getServicePrincipalToken,
@@ -131,6 +146,7 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.getAppDescription.mockResolvedValue(undefined);
     process.env.HOSTED_ALLOW_AVAILABLE_UNINSTALL_ENABLED = 'true';
     mocks.ensureQaDemand.mockResolvedValue({
       state: 'passed',
@@ -254,6 +270,7 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
     const db = {
       jobs: {
         getApprovalFailures: async () => [],
+        hasX64OnlyDeployment: async () => false,
         create: async (j: Record<string, unknown>) => { createdJobs.push(j); return { id: 'sqlite-job-1' }; },
       },
       autoUpdateHistory: {

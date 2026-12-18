@@ -23,21 +23,36 @@ import { getAppConfig } from '@/lib/config';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { getFeatureFlags } from '@/lib/features';
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
+import {
+  hasStoredX64OnlyOptIn, isX64Architecture, validateX64Only,
+  X64_ONLY_ARCHITECTURE_MISMATCH_MESSAGE, X64_ONLY_SAME_APP_REVERT_MESSAGE,
+} from '@/lib/x64-only';
 import { isValidInstallerUrl, isValidSha256 } from '@/lib/custom-app';
 import { verifyTenantConsent } from '@/lib/msp/consent-verification';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { checkStoredConsent } from '@/lib/msp/consent-cache';
 import { extractSilentSwitches, isExplicitInstallCommandOverride } from '@/lib/msp/silent-switches';
 import { buildIntuneAppDescription } from '@/lib/intune-description';
+import { isCustomPackage, needsCatalogDescription, resolveCatalogDescriptions } from '@/lib/catalog-description';
+import { INTUNE_DISPLAY_NAME_RULE_MESSAGE, normalizeIntuneDisplayName } from '@/lib/intune-display-name';
 import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
 import { acquireGraphToken } from '@/lib/graph-token';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
-import { deployStoreApp } from '@/lib/store-app-deploy';
+import { deployStoreApp, StoreDeployError, storeDeployErrorCode, storeDeployFailureFields } from '@/lib/store-app-deploy';
+import {
+  STORE_ID_MISMATCH_MESSAGE,
+  STORE_REPEAT_BLOCKED_CODE,
+  STORE_REPEAT_CHECK_UNAVAILABLE_CODE,
+  STORE_REPEAT_BLOCKED_MESSAGE,
+  STORE_TOKEN_FAILURE_MESSAGE,
+  canonicalStoreId,
+  storeDeployUserMessage,
+} from '@/lib/store-deploy-recovery';
 import {
   STALE_JOB_TIMEOUT_MINUTES,
   INTERMEDIATE_STATES,
-  STALE_JOB_ERROR_MESSAGE,
   keepActuallyStaleJobs,
+  staleJobFailurePatch,
 } from '@/lib/stale-jobs';
 import type { PackagingJob } from '@/lib/db/types';
 import type { CartItem, Win32CartItem, StoreCartItem } from '@/types/upload';
@@ -52,11 +67,13 @@ import { QaGateNotPassedError, describeQaGateError, isQaGateError } from '@/lib/
 import { isDeferredCustomerQaEnabled } from '@/lib/qa/continuity';
 import {
   applyApplicationPackagingAdapter,
+  stripCallerReviewedInstallFields,
   resolveApplicationInstallScope,
 } from '@/lib/packaging-adapters';
 import { normalizeCatalogDetectionRules } from '@/lib/catalog-detection';
 import { inferSavedCustomMarkerPath } from '@/lib/registry-marker';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
+import { withoutTenantCompanyMarker } from '@/lib/package-defaults';
 import { reconcileCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
 import { evaluatePackagingContract } from '@/lib/packaging-contract';
 import type { NormalizedInstaller } from '@/types/winget';
@@ -91,7 +108,14 @@ interface PackagingJobRecord {
   created_at: string;
 }
 
+/**
+ * Store publish waits and assign retries must stop this long before maxDuration,
+ * leaving time for categories, ESP profiles, job finalization and Win32 dispatch (#2231).
+ */
+const STORE_DEPLOY_RESERVE_MS = 60_000;
+
 export async function POST(request: NextRequest) {
+  const requestStartedAt = Date.now();
   try {
     const user = await parseAccessToken(request.headers.get('Authorization'));
     if (!user) {
@@ -104,6 +128,23 @@ export async function POST(request: NextRequest) {
     const userId = user.userId;
     const userEmail = user.userEmail;
     const tokenTenantId = user.tenantId;
+
+    // One canonical Store id (#2245). The repeat guard, the job record and the Graph payload
+    // all read it, so a Store item whose wingetId and packageIdentifier differ is refused first,
+    // before any tenant, consent or database read, job write or Graph call.
+    const rawBody: unknown = await request.json();
+    const rawItems = rawBody && typeof rawBody === 'object' ? (rawBody as PackageRequestBody).items : undefined;
+    if (Array.isArray(rawItems)) {
+      for (const item of rawItems) {
+        if (!item || typeof item !== 'object' || Array.isArray(item) || !isStoreCartItem(item)) continue;
+        const storeId = canonicalStoreId(item.wingetId, item.packageIdentifier);
+        if (!storeId) {
+          return NextResponse.json({ error: 'Invalid Microsoft Store app', message: STORE_ID_MISMATCH_MESSAGE }, { status: 400 });
+        }
+        item.wingetId = storeId;
+        item.packageIdentifier = storeId;
+      }
+    }
 
     // Check for MSP tenant override header and enforce tenant access checks
     // (membership, managed tenant consent, and customer-only access mode)
@@ -179,8 +220,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Parse request body
-    const body: unknown = await request.json();
-    const { items, forceCreate } = (body && typeof body === 'object' ? body : {}) as PackageRequestBody;
+    const { items, forceCreate } = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as PackageRequestBody;
 
     if (!Array.isArray(items) || items.length === 0) {
       return NextResponse.json(
@@ -203,6 +243,21 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Invalid package item' }, { status: 400 });
       }
       const binding = item as unknown as Record<string, unknown>;
+      // Custom Intune app name (#2162). Blank keeps the catalog name. It is stored
+      // in package_config for the owner's retries; the tenant-wide job list
+      // omits it on other users' jobs (withoutCustomIntuneName). Win32 packaging
+      // keeps the catalog displayName for PSADT, detection and QA identity.
+      if ('intuneDisplayName' in binding) {
+        const intuneDisplayName = normalizeIntuneDisplayName(binding.intuneDisplayName);
+        if (!intuneDisplayName.ok) {
+          return NextResponse.json({ error: 'Invalid custom Intune app name', message: INTUNE_DISPLAY_NAME_RULE_MESSAGE }, { status: 400 });
+        }
+        if (intuneDisplayName.value === undefined) {
+          delete binding.intuneDisplayName;
+        } else {
+          binding.intuneDisplayName = intuneDisplayName.value;
+        }
+      }
       const sameApp = binding.updateMode === 'sameApp';
       if ((binding.updateMode !== undefined && binding.updateMode !== 'create' && !sameApp) ||
           (!sameApp && binding.targetIntuneAppId !== undefined) ||
@@ -226,9 +281,32 @@ export async function POST(request: NextRequest) {
           );
         }
       }
+      // x64 devices only (#2164): a boolean, and true only for x64 Win32 apps.
+      // Allowed on same-app updates too; the workflow applies it to the PATCH.
+      const x64OnlyError = validateX64Only(
+        binding.x64Only,
+        binding.sourceType === 'custom' ? binding.architecture || 'x64' : binding.architecture,
+        !isStoreCartItem(item)
+      );
+      if (x64OnlyError) {
+        return NextResponse.json({ error: x64OnlyError }, { status: 400 });
+      }
+      // A custom app without an architecture is packaged as x64, and validation
+      // above accepted the opt-in on that basis. Store the same value so the
+      // self-hosted packager, which needs an explicit x64, applies it.
+      if (binding.sourceType === 'custom' && binding.x64Only === true && !binding.architecture) {
+        binding.architecture = 'x64';
+      }
       const psadtConfig = (item as unknown as { psadtConfig?: unknown }).psadtConfig;
       if (psadtConfig !== undefined && (psadtConfig === null || typeof psadtConfig !== 'object' || Array.isArray(psadtConfig))) {
         return NextResponse.json({ error: 'Invalid PSADT settings' }, { status: 400 });
+      }
+      if (psadtConfig !== undefined) {
+        // Reviewed install arguments come only from the adapter table. Drop any
+        // caller-supplied value before the config is adapted, stored or
+        // dispatched; only the adapter table may write them afterwards.
+        (item as unknown as { psadtConfig: object }).psadtConfig =
+          stripCallerReviewedInstallFields(psadtConfig as object);
       }
       for (const field of ['postInstallPowerShell', 'postUninstallPowerShell'] as const) {
         const value = (psadtConfig as Record<string, unknown> | undefined)?.[field];
@@ -293,6 +371,39 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Repeat guard (#2245), independent of browser state. An earlier Store job for this tenant and
+    // Store app id that is still running, or failed after the create step, may have left the app
+    // in Intune, so a second deployment is refused before any job row or Graph write.
+    // The lookup is tenant scoped, indexed and limited to one row. Neither forceCreate nor a
+    // missing browser block bypasses it. A pre-create failure is not matched and stays retryable.
+    for (const wingetId of new Set(storeItems.map(item => item.wingetId))) {
+      let earlier: Awaited<ReturnType<typeof db.jobs.getUnresolvedStoreJob>>;
+      try {
+        earlier = await db.jobs.getUnresolvedStoreJob(tenantId, wingetId);
+      } catch {
+        // Nothing has been created yet, so this is a retryable refusal before dispatch, and only a
+        // fixed line is logged.
+        console.warn(`[Package] Store repeat check unavailable for ${logValue(wingetId, 64)} (status: 503, code: ${STORE_REPEAT_CHECK_UNAVAILABLE_CODE})`);
+        return NextResponse.json({
+          error: 'Microsoft Store deployment check unavailable',
+          code: STORE_REPEAT_CHECK_UNAVAILABLE_CODE,
+          message: 'The deployment could not be checked right now. Nothing was sent to Intune. Please try again in a moment.',
+          retryable: true,
+        }, { status: 503 });
+      }
+      if (!earlier) continue;
+      const blocked = storeItems.find(item => item.wingetId === wingetId)!;
+      console.warn(`[Package] Store repeat refused for ${logValue(wingetId, 64)} (status: 409, code: ${STORE_REPEAT_BLOCKED_CODE})`);
+      return NextResponse.json({
+        error: 'Microsoft Store deployment already attempted',
+        code: STORE_REPEAT_BLOCKED_CODE,
+        message: STORE_REPEAT_BLOCKED_MESSAGE,
+        jobId: earlier.id,
+        package: { wingetId, displayName: blocked.displayName, version: blocked.version },
+        retryable: false,
+      }, { status: 409 });
+    }
+
     // Retry safely re-posts the stored item here, so history and Graph must be
     // checked anew for the current authenticated user and resolved tenant.
     for (const item of win32Items) {
@@ -318,10 +429,37 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ error: 'Update target is not the expected Win32 app', code: 'SAME_APP_TARGET_MISSING' }, { status: 409 });
         }
         item.targetIntuneAppId = deployed.intune_app_id!.toLowerCase();
+        const previousName = (deployed.package_config as Partial<Win32CartItem> | null)?.intuneDisplayName;
+        const inheritedName = normalizeIntuneDisplayName(previousName);
+        if (!item.intuneDisplayName && inheritedName.ok && inheritedName.value) {
+          item.intuneDisplayName = inheritedName.value;
+        }
+        // The workflow only ever adds the x64-only restriction to an existing
+        // app (#2164); it cannot lift it. Keep the stored record equal to the
+        // restriction Intune keeps: carry the previous opt-in forward when the
+        // request is silent, and refuse an explicit opt-out or a non-x64 installer
+        // it cannot apply.
+        // Dismissal archives the opt-in job, so a record that survives only as an
+        // archived row still counts.
+        if (hasStoredX64OnlyOptIn(deployed.package_config) || await db.jobs.hasX64OnlyDeployment(tenantId, target)) {
+          if (!isX64Architecture(item.architecture)) {
+            return NextResponse.json({ error: X64_ONLY_ARCHITECTURE_MISMATCH_MESSAGE,
+              code: 'X64_ONLY_ARCHITECTURE_MISMATCH' }, { status: 400 });
+          }
+          if (item.x64Only === false) {
+            return NextResponse.json({ error: X64_ONLY_SAME_APP_REVERT_MESSAGE,
+              code: 'X64_ONLY_CANNOT_BE_REVERTED' }, { status: 400 });
+          }
+          item.x64Only = true;
+        }
       } catch {
         return NextResponse.json({ error: 'Could not verify the update target',
           code: 'SAME_APP_TARGET_UNAVAILABLE', retryable: true }, { status: 503 });
       }
+    }
+    // Persist the opt-in only when it is on, so apps that never opted in carry no key.
+    for (const item of win32Items) {
+      if (item.x64Only !== true) delete item.x64Only;
     }
     if (win32Items.some(item => item.updateMode === 'sameApp') && getFeatureFlags().localPackager) {
       return NextResponse.json({ error: 'Content replacement requires GitHub Actions packaging' }, { status: 400 });
@@ -394,7 +532,7 @@ export async function POST(request: NextRequest) {
     // require HTTPS. Preserve HTTP support for trusted catalog sources, whose
     // manifest and hash are verified separately before dispatch.
     for (const item of win32Items) {
-      const isCustom = item.sourceType === 'custom' || (typeof item.wingetId === 'string' && item.wingetId.startsWith('Custom.'));
+      const isCustom = isCustomPackage(item);
       if (!isValidInstallerUrl(item.installerUrl, { allowHttp: !isCustom })) {
         return NextResponse.json(
           {
@@ -425,6 +563,7 @@ export async function POST(request: NextRequest) {
       if (item.sourceType === 'custom') {
         const packagingContract = evaluatePackagingContract({
           wingetId: item.wingetId,
+          sourceType: item.sourceType,
           installerType: item.installerType,
           silentArgs: extractSilentSwitches(
             item.installCommand,
@@ -543,6 +682,13 @@ export async function POST(request: NextRequest) {
         const failedItem = win32Items[i + failedIndex];
         const error = failed.reason;
         if (error instanceof InstallerPreflightError) {
+          console.warn('Installer preflight blocked before dispatch', {
+            requestId: request.headers.get('x-vercel-id'),
+            wingetId: failedItem.wingetId,
+            version: failedItem.version,
+            code: error.code,
+            retryable: error.retryable,
+          });
           if (error.retryable) {
             console.error('[package-unavailable]', { stage: 'installer_preflight', reason: 'retryable_installer_validation' });
           }
@@ -565,7 +711,10 @@ export async function POST(request: NextRequest) {
     }
 
     const jobs: PackagingJobRecord[] = [];
-    const errors: { wingetId: string; error: string; code?: string }[] = [];
+    const errors: { wingetId: string; itemId?: string; error: string; code?: string; jobId?: string }[] = [];
+    // Store results already have their own redacted log line (#2245). The generic loop below
+    // would add the job id, version, status or the customer message, so it skips these entries.
+    const storeLogged = new Set<object>();
 
     // ========================================================================
     // Handle Store apps - deploy synchronously via Graph API (no packaging)
@@ -576,18 +725,26 @@ export async function POST(request: NextRequest) {
         const tokenResult = await acquireGraphToken(tenantId);
         accessToken = tokenResult.accessToken;
       } catch (error) {
-        // If token fails, mark all store items as errors
+        // The upstream failure text can carry tenant details, so nothing from it is logged.
+        console.error(`[Package] Store token acquisition failed for ${storeItems.map(item => logValue(item.wingetId, 64)).join(', ')} (code: STORE_TOKEN_FAILED)`);
+        // If token fails, mark all store items as errors with a fixed message
         for (const item of storeItems) {
-          errors.push({
+          const tokenError = {
             wingetId: item.wingetId,
-            error: `Token acquisition failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
-          });
+            itemId: item.id,
+            error: STORE_TOKEN_FAILURE_MESSAGE,
+          };
+          storeLogged.add(tokenError);
+          errors.push(tokenError);
         }
       }
 
       if (accessToken) {
+        // Item index -> job id for Store deployments that failed after their job was recorded.
+        // Such a failure may have left an Intune app behind, so the response names the job.
+        const failedStoreJobIds = new Map<number, string>();
         const storeResults = await Promise.allSettled(
-          storeItems.map(async (item) => {
+          storeItems.map(async (item, itemIndex) => {
             const jobId = crypto.randomUUID();
 
             // Create job record (store apps have no installer fields)
@@ -610,7 +767,9 @@ export async function POST(request: NextRequest) {
 
             try {
               // Deploy via Graph API
-              const result = await deployStoreApp(item, accessToken!);
+              const result = await deployStoreApp(item, accessToken!, {
+                deadline: requestStartedAt + maxDuration * 1000 - STORE_DEPLOY_RESERVE_MS,
+              });
 
               // Mark as deployed
               await db.jobs.update(jobId, {
@@ -618,6 +777,7 @@ export async function POST(request: NextRequest) {
                 progress_percent: 100,
                 intune_app_id: result.intuneAppId,
                 intune_app_url: result.intuneAppUrl,
+                ...(result.warnings?.length ? { warnings: result.warnings } : {}),
                 completed_at: new Date().toISOString(),
               });
 
@@ -641,11 +801,12 @@ export async function POST(request: NextRequest) {
                 createdAt: jobRecord.created_at || new Date().toISOString(),
               };
             } catch (deployError) {
+              failedStoreJobIds.set(itemIndex, jobId);
               // Mark job as failed so it doesn't stay stuck in 'uploading'
               await db.jobs.update(jobId, {
                 status: 'failed',
                 progress_percent: 0,
-                error_message: deployError instanceof Error ? deployError.message : 'Deployment failed',
+                ...storeDeployFailureFields(deployError),
                 completed_at: new Date().toISOString(),
               }).catch(() => {}); // Best-effort cleanup
               throw deployError;
@@ -657,7 +818,7 @@ export async function POST(request: NextRequest) {
           const result = storeResults[i];
           if (result.status === 'fulfilled') {
             const { jobId, item, createdAt } = result.value;
-            jobs.push({
+            const deployedJob: PackagingJobRecord = {
               id: jobId,
               user_id: userId,
               tenant_id: tenantId,
@@ -668,12 +829,28 @@ export async function POST(request: NextRequest) {
               status: 'deployed',
               package_config: item,
               created_at: createdAt,
-            });
+            };
+            storeLogged.add(deployedJob);
+            jobs.push(deployedJob);
+            // Only the Store app id and the HTTP status. No job id, version or internal status.
+            console.info(`[Package] Store deploy succeeded for ${logValue(item.wingetId, 64)} (status: 200)`);
           } else {
-            errors.push({
+            const failedJobId = failedStoreJobIds.get(i);
+            const failedCode = storeDeployErrorCode(result.reason);
+            // Only the Store app id, code and Graph status are logged. No body, tenant or user detail.
+            const failedStatus = result.reason instanceof StoreDeployError ? result.reason.graphStatus : undefined;
+            console.error(`[Package] Store deploy failed for ${logValue(storeItems[i]?.wingetId ?? 'unknown', 64)} (code: ${failedCode}, status: ${failedStatus ?? 'none'})`);
+            const storeError = {
               wingetId: storeItems[i]?.wingetId || 'unknown',
-              error: result.reason instanceof Error ? result.reason.message : 'Unknown error',
-            });
+              // The cart marks only this item, since user and system variants share a wingetId.
+              itemId: storeItems[i]?.id,
+              // A fixed message per code, never the upstream detail.
+              error: failedJobId ? storeDeployUserMessage(failedCode) : 'The Microsoft Store deployment could not be started. Try again.',
+              // The stored code tells the cart whether the Intune app may already exist.
+              ...(failedJobId ? { code: failedCode, jobId: failedJobId } : {}),
+            };
+            storeLogged.add(storeError);
+            errors.push(storeError);
           }
         }
       }
@@ -709,6 +886,17 @@ export async function POST(request: NextRequest) {
           jobId: string;
           createdAt: string;
         }[] = [];
+
+        // Items built without a description (e.g. from a search result) get the
+        // catalog one (#2163). Resolved once for the whole cart, in parallel under a
+        // single short deadline, so a slow catalog never delays dispatch: ids that
+        // have not answered keep the generic text. Same-app updates keep their
+        // current payload and custom apps have no catalog entry.
+        const catalogDescriptions = await resolveCatalogDescriptions(
+          win32Items
+            .filter((item) => needsCatalogDescription(item.description, item))
+            .map((item) => item.wingetId)
+        );
 
         // Phase 1: Create all win32 job records
         for (const item of win32Items) {
@@ -751,6 +939,12 @@ export async function POST(request: NextRequest) {
                 { ...effectivePsadtConfig, detectionRules }
               );
             }
+            // Stored on the job (item is the package_config) so held jobs and
+            // retries send the same text.
+            if (needsCatalogDescription(item.description, item)) {
+              const description = catalogDescriptions.get(item.wingetId);
+              if (description !== undefined) item.description = description;
+            }
             const jobId = crypto.randomUUID();
             const installerSha256 = item.installerSha256?.trim() || '';
             const qaDemand = isQaMaintenanceMode() || item.sourceType === 'custom' || !supabaseServerConfigured
@@ -775,7 +969,7 @@ export async function POST(request: NextRequest) {
                   installerSuccessCodes: item.installerSuccessCodes,
                   uninstallCommand: item.uninstallCommand,
                   installScope: item.installScope,
-                  psadtConfig: JSON.stringify(item.psadtConfig),
+                  psadtConfig: JSON.stringify(withoutTenantCompanyMarker(item.psadtConfig)),
                   detectionRules: JSON.stringify(item.detectionRules || []),
                   priority: QA_PRIORITY_CUSTOMER,
                   demandSource: 'customer',
@@ -906,6 +1100,7 @@ export async function POST(request: NextRequest) {
               tenantId,
               wingetId: item.wingetId,
               displayName: item.displayName,
+              ...(item.intuneDisplayName ? { intuneDisplayName: item.intuneDisplayName } : {}),
               description: buildIntuneAppDescription({
                 description: item.description,
                 fallback: `Deployed via IntuneGet from Winget: ${item.wingetId}`,
@@ -928,7 +1123,7 @@ export async function POST(request: NextRequest) {
               installerSuccessCodes: item.installerSuccessCodes,
               uninstallCommand: item.uninstallCommand,
               callbackUrl,
-              psadtConfig: item.psadtConfig ? JSON.stringify(item.psadtConfig) : undefined,
+              psadtConfig: item.psadtConfig ? JSON.stringify(withoutTenantCompanyMarker(item.psadtConfig)) : undefined,
               detectionRules: item.detectionRules ? JSON.stringify(item.detectionRules) : undefined,
               requirementRules: item.requirementRules ? JSON.stringify(item.requirementRules) : undefined,
               assignments: item.updateMode !== 'sameApp' && item.assignments
@@ -948,6 +1143,7 @@ export async function POST(request: NextRequest) {
               allowAvailableUninstall: item.updateMode !== 'sameApp' && typeof item.allowAvailableUninstall === 'boolean'
                 ? item.allowAvailableUninstall
                 : undefined,
+              x64Only: item.x64Only === true ? true : undefined,
               forceCreate: item.forceCreate || forceCreate,
               qaOverride: item.sourceType === 'curated' ? false : isQaMaintenanceMode() || item.qaOverride,
               sourceType: item.sourceType,
@@ -1078,11 +1274,13 @@ export async function POST(request: NextRequest) {
     // Record each deployment start and failure in the server log so operators
     // can trace actions that change Intune without opening the web UI.
     for (const job of jobs) {
+      if (storeLogged.has(job)) continue;
       console.info(
         `[Package] Deployment job ${logValue(job.id)} created for ${logValue(job.winget_id)} ${logValue(job.version)} (status: ${logValue(job.status)})`
       );
     }
     for (const failure of errors) {
+      if (storeLogged.has(failure)) continue;
       console.error(`[Package] Deployment of ${logValue(failure.wingetId)} failed: ${logValue(failure.error)}`);
     }
 
@@ -1144,46 +1342,37 @@ async function healStaleJobs(
   }
 
   const now = new Date().toISOString();
-  const results = await Promise.all(
-    staleJobs.map((job) =>
-      db.jobs
-        .update(job.id, {
-          status: 'failed',
-          error_message: STALE_JOB_ERROR_MESSAGE,
-          completed_at: now,
-          updated_at: now,
-        }, { status: job.status, updated_at: job.updated_at, callback_run_id: job.callback_run_id ?? null })
-        .catch((error) => {
-          console.error(`Failed to heal stale job ${job.id}:`, error);
-          return null;
-        })
-    )
-  );
-
-  const healedIds = new Set(
-    staleJobs.filter((_, index) => results[index] !== null).map((job) => job.id)
-  );
-
-  if (healedIds.size === 0) {
-    return jobs;
-  }
-
-  return jobs.map((job) =>
-    healedIds.has(job.id)
-      ? {
-          ...job,
-          status: 'failed',
-          error_message: STALE_JOB_ERROR_MESSAGE,
-          completed_at: now,
-          updated_at: now,
-        }
-      : job
-  );
+  const { localPackager } = getFeatureFlags();
+  const healedById = new Map<string, PackagingJob>();
+  await Promise.all(staleJobs.map(async (job) => {
+    const patch = staleJobFailurePatch(job, now, localPackager);
+    try {
+      const updated = await db.jobs.update(job.id, patch, {
+        status: job.status, updated_at: job.updated_at, callback_run_id: job.callback_run_id ?? null,
+      });
+      if (updated) healedById.set(job.id, { ...job, ...patch });
+    } catch (error) {
+      console.error(`Failed to heal stale job ${job.id}:`, error);
+    }
+  }));
+  return jobs.map((job) => healedById.get(job.id) ?? job);
 }
 
 /**
  * GET handler for checking job status
  */
+// The tenant-wide job list (#2162) leaves out the custom Intune app name on
+// other users' jobs: a failed job may carry a proposed name that never reached
+// Intune. The caller's own jobs keep it so a retry from All activity uses it.
+function withoutCustomIntuneName<T>(job: T, callerUserId: string): T {
+  if ((job as { user_id?: unknown }).user_id === callerUserId) return job;
+  const config = (job as { package_config?: unknown }).package_config;
+  if (!config || typeof config !== 'object' || !('intuneDisplayName' in config)) return job;
+  const rest = { ...(config as Record<string, unknown>) };
+  delete rest.intuneDisplayName;
+  return { ...job, package_config: rest };
+}
+
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const jobId = searchParams.get('jobId');
@@ -1242,7 +1431,7 @@ export async function GET(request: NextRequest) {
       }
 
       const tenantJobs = await db.jobs.getByTenantId(tenantId, 50);
-      return NextResponse.json({ jobs: await enrichCustomerQaStatus(tenantJobs), scope: 'tenant' });
+      return NextResponse.json({ jobs: (await enrichCustomerQaStatus(tenantJobs)).map((job) => withoutCustomIntuneName(job, user.userId)), scope: 'tenant' });
     }
 
     const jobs = await db.jobs.getByUserId(user.userId, 50);

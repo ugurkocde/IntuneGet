@@ -2649,6 +2649,39 @@ ${merge}
   );
 
   it.runIf(canRunWindowsPowerShellPackager)(
+    'passes only the reviewed Google Earth Pro property to the installer, once',
+    () => {
+      const generate = (silentSwitches: string) => generateRegistryUninstallPackage(
+        'exe',
+        'Google Earth Pro',
+        [],
+        { reviewedInstallArguments: ['OMAHA=1'] },
+        [],
+        'Google.EarthPro',
+        'Google Earth Pro',
+        '7.3.7',
+        'REGISTRY_UNINSTALL:Google Earth Pro',
+        silentSwitches
+      );
+      const argumentLists = (generated: string) =>
+        [...generated.matchAll(/-ArgumentList '([^']*)'/g)].map((match) => match[1]);
+
+      // Catalog default: the dispatched argument tail is empty.
+      const catalogScript = generate('');
+      const catalogDefault = argumentLists(catalogScript);
+      expect(catalogDefault).toContain('OMAHA=1');
+      expect(catalogDefault.every((value) => value === 'OMAHA=1')).toBe(true);
+
+      // Explicit customer override that already carries the property: the
+      // reviewed argument is skipped, so the property is not duplicated.
+      const overrideScript = generate('OMAHA=1');
+      expect(argumentLists(overrideScript).every((value) => value === 'OMAHA=1')).toBe(true);
+      expect(overrideScript.match(/OMAHA=1/g)?.length)
+        .toBe(catalogScript.match(/OMAHA=1/g)?.length);
+    }
+  );
+
+  it.runIf(canRunWindowsPowerShellPackager)(
     'appends bounded reviewed install arguments to the synthesized vendor command',
     () => {
       const generated = generateRegistryUninstallPackage(
@@ -2959,6 +2992,67 @@ describe('PSADT offline dependency contract', () => {
       );
     },
     30_000
+  );
+
+  it.runIf(canRunWindowsPowerShellPackager)(
+    'installs the reviewed Microsoft Edge WebView2 Runtime exe dependency and rejects burn or msi',
+    () => {
+      const dependencySha256 = createHash('sha256')
+        .update('dependency-fixture')
+        .digest('hex')
+        .toUpperCase();
+      const generated = generateRegistryUninstallPackage(
+        'inno',
+        'WebView2 Dependency Contract App',
+        [],
+        {},
+        [{
+          packageIdentifier: 'Microsoft.EdgeWebView2Runtime',
+          version: '159.0.4402.55',
+          fileName: 'Microsoft.EdgeWebView2Runtime-MicrosoftEdgeWebView2RuntimeInstallerX64.exe',
+          installerSha256: dependencySha256,
+          installerType: 'exe',
+          silentArgs: '/silent /install',
+          successCodes: [-2147219416, -2147219187, 0],
+          rebootCodes: [1641, 3010],
+          order: 1,
+        }]
+      );
+
+      expect(generated).toContain(
+        'Install offline WinGet dependency: Microsoft.EdgeWebView2Runtime 159.0.4402.55'
+      );
+      expect(generated).toContain(
+        '-SuccessExitCodes @(-2147219416, -2147219187, 0) -RebootExitCodes @(1641, 3010)'
+      );
+      expect(generated).toContain('/silent /install');
+      expect(generated.indexOf('Install offline WinGet dependency')).toBeLessThan(
+        generated.indexOf('# Snapshot uninstall entries')
+      );
+
+      for (const disallowedType of ['burn', 'msi']) {
+        expect(() =>
+          generateRegistryUninstallPackage(
+            'inno',
+            'WebView2 Disallowed Type Contract App',
+            [],
+            {},
+            [{
+              packageIdentifier: 'microsoft.edgewebview2runtime',
+              version: '159.0.4402.55',
+              fileName: `Microsoft.EdgeWebView2Runtime-setup.${disallowedType === 'msi' ? 'msi' : 'exe'}`,
+              installerSha256: dependencySha256,
+              installerType: disallowedType,
+              silentArgs: '/silent /install',
+              successCodes: [-2147219416, -2147219187, 0],
+              rebootCodes: [1641, 3010],
+              order: 1,
+            }]
+          )
+        ).toThrow(/unreviewed installer type/i);
+      }
+    },
+    60_000
   );
 
   it.runIf(canRunWindowsPowerShellPackager)(

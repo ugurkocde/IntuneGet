@@ -185,6 +185,22 @@ export function extractAllowAvailableUninstall(packageConfig: unknown): boolean 
   return undefined;
 }
 
+/**
+ * Opt-in x64-only targeting (#2164): only an explicit boolean true on an x64 app.
+ * Intune then gets applicableArchitectures "none" plus allowedArchitectures "x64",
+ * which keeps ARM64 devices that run x64 emulation out of scope.
+ */
+export function extractX64Only(packageConfig: unknown, architecture: string | undefined): boolean {
+  return (
+    typeof packageConfig === 'object' &&
+    packageConfig !== null &&
+    !Array.isArray(packageConfig) &&
+    (packageConfig as Record<string, unknown>).x64Only === true &&
+    typeof architecture === 'string' &&
+    architecture.toLowerCase() === 'x64'
+  );
+}
+
 function extractSourceIntuneAppId(packageConfig: unknown): string | undefined {
   if (typeof packageConfig === 'object' && packageConfig !== null && !Array.isArray(packageConfig)) {
     const value = (packageConfig as Record<string, unknown>).sourceIntuneAppId;
@@ -319,6 +335,11 @@ export class IntuneUploader {
     this.logger = createLogger('IntuneUploader');
   }
 
+  private getIntuneDisplayName(job: PackagingJob): string {
+    const name = this.asRecord(job.package_config)?.intuneDisplayName;
+    return (typeof name === 'string' && name.trim()) || job.display_name;
+  }
+
   /**
    * Upload .intunewin package to Intune
    */
@@ -335,7 +356,7 @@ export class IntuneUploader {
     // Step 0: Tenant-wide duplicate guard. Fail closed on Graph errors so an
     // unavailable check cannot create an unintended second app.
     if (!extractForceCreate(job.package_config)) {
-      const duplicate = await findDuplicateIntuneApp(graphClient, job);
+      const duplicate = await findDuplicateIntuneApp(graphClient, job, this.getIntuneDisplayName(job));
       if (duplicate) {
         throw new DuplicateAppError(duplicate);
       }
@@ -499,7 +520,7 @@ export class IntuneUploader {
     const largeIcon = await this.fetchLargeIcon(job);
     const appBody: Record<string, unknown> = {
       '@odata.type': '#microsoft.graph.win32LobApp',
-      displayName: job.display_name,
+      displayName: this.getIntuneDisplayName(job),
       description,
       publisher: job.publisher,
       displayVersion: job.version,
@@ -526,6 +547,13 @@ export class IntuneUploader {
 
     if (largeIcon) {
       appBody.largeIcon = largeIcon;
+    }
+
+    // A custom job can be stored without an architecture; mapArchitecture above
+    // already treats that as x64, so the opt-in must too.
+    if (extractX64Only(job.package_config, job.architecture || 'x64')) {
+      appBody.applicableArchitectures = 'none';
+      appBody.allowedArchitectures = 'x64';
     }
 
     const allowAvailableUninstall = await this.resolveAllowAvailableUninstall(graphClient, job);

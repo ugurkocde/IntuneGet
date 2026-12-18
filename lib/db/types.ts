@@ -23,6 +23,12 @@ export interface AutoUpdateHistoryQuery {
   offset: number;
 }
 
+export interface UploadHistoryFilter {
+  /** null selects catalog-name deployments. Omit to include all names. */
+  intuneDisplayName?: string | null;
+  packagingJobId?: string;
+}
+
 /**
  * A detected available update for a deployed app.
  */
@@ -216,6 +222,9 @@ export interface DatabaseAdapter {
     /** Most recently completed, unarchived deployment within an exact owner and tenant. */
     getLatestDeployed(userId: string, tenantId: string, wingetId: string, intuneAppId?: string): Promise<PackagingJob | null>;
 
+    /** True when any successful job, archived or not, set x64Only for this Intune app in this tenant. */
+    hasX64OnlyDeployment(tenantId: string, intuneAppId: string): Promise<boolean>;
+
     /**
      * Get jobs by user ID
      */
@@ -225,6 +234,12 @@ export interface DatabaseAdapter {
      * Get jobs for every user in a tenant (tenant-wide deployments view)
      */
     getByTenantId(tenantId: string, limit?: number): Promise<PackagingJob[]>;
+
+    /**
+     * One earlier Store job in this exact tenant for this Store app id that may have left the
+     * Intune app behind (in progress, or failed after the create step). Bounded: limit 1.
+     */
+    getUnresolvedStoreJob(tenantId: string, wingetId: string): Promise<PackagingJob | null>;
 
     /** Failed and cancelled approval checkpoints include dismissed jobs and every user/version in the tenant. */
     getApprovalFailures(tenantId: string, wingetId: string,
@@ -298,7 +313,12 @@ export interface DatabaseAdapter {
      * Get the newest deployment of one app for a user in a tenant, filtered in
      * the query rather than a fixed window so old deployments are found.
      */
-    getLatest(userId: string, tenantId: string, wingetId: string): Promise<UploadHistoryRecord | null>;
+    getLatest(
+      userId: string,
+      tenantId: string,
+      wingetId: string,
+      filter?: UploadHistoryFilter,
+    ): Promise<UploadHistoryRecord | null>;
 
     /**
      * Every recorded deployment, newest first. Used by the update check to scan

@@ -1106,6 +1106,32 @@ describe('GET /api/cron/qa-dispatch', () => {
     }));
   });
 
+  it.each(['INSTALLER_NOT_FOUND', 'INSTALLER_ACCESS_DENIED'])('backs off the publisher source for %s without quarantining it', async code => {
+    const row = candidate('catalog-default');
+    const { client, supersededIds, rollbackPayloads } = createSupabaseStub([row]);
+    createServerClientMock.mockReturnValue(client);
+    dispatchQaCandidateMock.mockRejectedValueOnce(new InstallerPreflightError(code, 'Publisher rejected the download', false));
+
+    const response = await GET(cronRequest());
+
+    expect(await response.json()).toMatchObject({
+      dispatched: false,
+      reason: 'installer_unavailable',
+      candidateId: row.id,
+      code,
+      superseded: 0,
+    });
+    expect(client.rpc).toHaveBeenCalledWith('record_qa_source_failure', expect.objectContaining({
+      p_candidate_id: row.id,
+      p_attempt: 1,
+    }));
+    expect(rollbackPayloads).toContainEqual(expect.objectContaining({
+      status: 'queued',
+      next_retry_at: '2026-09-24T12:30:00.000Z',
+    }));
+    expect(supersededIds).toEqual([]);
+  });
+
   it('returns after a preflight wall-clock deadline so Vercel can release the claim', async () => {
     const unavailable = candidate('catalog-default');
     unavailable.id = testUuid(54);

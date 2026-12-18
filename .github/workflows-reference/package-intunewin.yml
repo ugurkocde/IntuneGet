@@ -24,10 +24,12 @@ jobs:
       CALLBACK_URL: ${{ github.event.client_payload.job.callbackUrl }}
       WINGET_ID: ${{ github.event.client_payload.app.wingetId }}
       DISPLAY_NAME: ${{ github.event.client_payload.app.displayName }}
+      INTUNE_DISPLAY_NAME: ${{ github.event.client_payload.app.intuneDisplayName }}
       DESCRIPTION: ${{ github.event.client_payload.app.description }}
       PUBLISHER: ${{ github.event.client_payload.app.publisher }}
       VERSION: ${{ github.event.client_payload.app.version }}
       ARCHITECTURE: ${{ github.event.client_payload.app.architecture }}
+      X64_ONLY_JSON: ${{ toJSON(github.event.client_payload.config.x64Only) }}
       INSTALLER_URL: ${{ github.event.client_payload.installer.url }}
       INSTALLER_SHA256: ${{ github.event.client_payload.installer.sha256 }}
       HASH_VALIDATION_MODE: ${{ github.event.client_payload.installer.hashValidationMode }}
@@ -1344,7 +1346,7 @@ jobs:
         env:
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          INPUT_DISPLAY_NAME: ${{ github.event.client_payload.app.displayName }}
+          INPUT_DISPLAY_NAME: ${{ github.event.client_payload.app.intuneDisplayName || github.event.client_payload.app.displayName }}
           INPUT_WINGET_ID: ${{ github.event.client_payload.app.wingetId }}
           INPUT_FORCE_CREATE: ${{ github.event.client_payload.config.forceCreate }}
         run: |
@@ -1441,13 +1443,25 @@ jobs:
           }
 
           $inputArchitecture = ($env:ARCHITECTURE ?? '').ToLowerInvariant()
+          # toJSON keeps the payload type: only the JSON string "true" opts in (boolean true is 'true', absent is 'null').
+          $x64OnlyRequested = [string]::Equals($env:X64_ONLY_JSON, '"true"', [System.StringComparison]::Ordinal)
+          # switch and -ne compare culture-aware, so Unicode near-matches of 'x64' reach the x64 case; the opt-in needs an ordinal match.
+          $isCanonicalX64 = [string]::Equals($inputArchitecture, 'x64', [System.StringComparison]::Ordinal)
           $mappedApplicableArchitecture = 'x64'
           $mappedAllowedArchitecture = $null
 
           switch ($inputArchitecture) {
             # x86 binaries run on x64 Windows; restricting to x86 blocks the common case
             'x86' { $mappedApplicableArchitecture = 'x86,x64' }
-            'x64' { $mappedApplicableArchitecture = 'x64' }
+            'x64' {
+              if ($x64OnlyRequested -and $isCanonicalX64) {
+                # Opt-in: legacy applicableArchitectures='x64' also applies to ARM64 devices.
+                $mappedApplicableArchitecture = 'none'
+                $mappedAllowedArchitecture = 'x64'
+              } else {
+                $mappedApplicableArchitecture = 'x64'
+              }
+            }
             'arm64' {
               # Use modern field for ARM64 targeting; Graph sets applicableArchitectures to none.
               $mappedApplicableArchitecture = 'none'
@@ -1467,6 +1481,10 @@ jobs:
               }
               $mappedApplicableArchitecture = 'x64'
             }
+          }
+
+          if ($x64OnlyRequested -and -not $isCanonicalX64) {
+            Write-Host 'x64Only is only supported for x64 packages; ignoring it for other architectures'
           }
 
           # Parse and convert detection rules to Graph API format
@@ -1680,9 +1698,10 @@ jobs:
           }
 
           # 1. Create the Win32 app in Intune
+          $intuneDisplayName = if ($env:INTUNE_DISPLAY_NAME) { $env:INTUNE_DISPLAY_NAME } else { $env:DISPLAY_NAME }
           $appBodyHash = @{
             "@odata.type" = "#microsoft.graph.win32LobApp"
-            displayName = $env:DISPLAY_NAME
+            displayName = $intuneDisplayName
             displayVersion = $env:VERSION
             publisher = $env:PUBLISHER
             notes = "IntuneGet deployment job: $env:JOB_ID"
@@ -1721,7 +1740,7 @@ jobs:
           $jobMarker = "IntuneGet deployment job: $env:JOB_ID"
           function Find-IntuneAppForJob {
             try {
-              $escapedDisplayName = $env:DISPLAY_NAME.Replace("'", "''")
+              $escapedDisplayName = $intuneDisplayName.Replace("'", "''")
               $filter = [System.Uri]::EscapeDataString("displayName eq '$escapedDisplayName'")
               # The collection is typed as mobileApp, so selecting a property
               # declared only on mobileLobApp/win32LobApp makes Graph reject the

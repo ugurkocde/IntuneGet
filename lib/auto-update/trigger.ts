@@ -18,6 +18,7 @@ import {
 } from '@/types/update-policies';
 import type { IntuneAppCategorySelection, PackageAssignment } from '@/types/upload';
 import { getCatalogSource } from '@/lib/catalog';
+import { resolveDescription } from '@/lib/catalog-description';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { findCuratedApp } from '@/lib/curated-catalog/definitions';
 import { assertCuratedInstaller, authorizeCuratedWorkflow, getApprovedCuratedRelease } from '@/lib/curated-catalog/server';
@@ -51,6 +52,7 @@ import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import { getServicePrincipalToken } from '@/lib/intune/graph-client';
 import { readWin32AllowAvailableUninstall } from '@/lib/intune-api';
 import { getFeatureFlags } from '@/lib/features';
+import { isX64Architecture, parseX64OnlyFromRecord } from '@/lib/x64-only';
 import {
   isHostedAllowAvailableUninstallEnabled,
   isValidUuid,
@@ -245,6 +247,11 @@ export class AutoUpdateTrigger {
       admitViaQaResume?: boolean;
       assignmentMigrationOverride?: DeploymentConfig['assignmentMigration'];
       allowAvailableUninstallOverride?: boolean;
+      /**
+       * Catalog descriptions already resolved for this pass (the cron run does
+       * one lookup under one deadline). Without it the job looks its own up.
+       */
+      catalogDescriptions?: ReadonlyMap<string, string>;
     }
   ): Promise<TriggerResult> {
     let historyId: string | undefined;
@@ -509,7 +516,8 @@ export class AutoUpdateTrigger {
         options?.admitViaQaResume === true,
         options?.assignmentMigrationOverride,
         hostedAllowAvailableUninstallSupported ? allowAvailableUninstallResolution.value : undefined,
-        hostedAllowAvailableUninstallSupported ? allowAvailableUninstallResolution.source : undefined
+        hostedAllowAvailableUninstallSupported ? allowAvailableUninstallResolution.source : undefined,
+        options?.catalogDescriptions
       );
 
       // Update history with job reference
@@ -1024,7 +1032,8 @@ export class AutoUpdateTrigger {
     admitViaQaResume = false,
     assignmentMigrationOverride?: DeploymentConfig['assignmentMigration'],
     resolvedAllowAvailableUninstall?: boolean,
-    resolvedAllowAvailableUninstallSource?: AllowAvailableUninstallSource
+    resolvedAllowAvailableUninstallSource?: AllowAvailableUninstallSource,
+    catalogDescriptions?: ReadonlyMap<string, string>
   ): Promise<{ id: string }> {
     const config = policy.deployment_config as DeploymentConfig;
     const assignments = normalizeAssignments(config);
@@ -1042,6 +1051,10 @@ export class AutoUpdateTrigger {
     };
     const sourceIntuneAppId = updateInfo.currentIntuneAppId || null;
     const autoSupersede = supersedePreviousApp && Boolean(sourceIntuneAppId);
+    const architecture = config.architecture ?? 'x64';
+    const x64Only = parseX64OnlyFromRecord(config, architecture) ||
+      (isX64Architecture(architecture) && sourceIntuneAppId &&
+        await supabaseDb.jobs.hasX64OnlyDeployment(policy.tenant_id, sourceIntuneAppId));
 
     // Get user email for the job
     const { data: userProfile } = await this.supabase
@@ -1070,6 +1083,7 @@ export class AutoUpdateTrigger {
       install_scope: updateInfo.installScope || config.installScope,
       detection_rules: config.detectionRules,
       package_config: {
+        ...(config.intuneDisplayName ? { intuneDisplayName: config.intuneDisplayName } : {}),
         sourceType: updateInfo.sourceType || config.sourceType,
         curatedReleaseId: updateInfo.curatedReleaseId,
         curatedSettingsMode: config.curatedSettingsMode,
@@ -1095,6 +1109,8 @@ export class AutoUpdateTrigger {
                 : {}),
             }
           : {}),
+        // Automatic updates keep the x64-only opt-in (#2164) of the original deployment.
+        ...(x64Only ? { x64Only: true } : {}),
         forceCreate: config.forceCreateNewApp !== false,
         sourceIntuneAppId,
         autoSupersede,
@@ -1104,7 +1120,10 @@ export class AutoUpdateTrigger {
           // Older copy policies derived removal from the copy checkbox.
           removeAssignmentsFromPreviousApp: false,
         },
-        description: config.description,
+        // Stored here so every dispatch path and retry sends the same text.
+        description: await resolveDescription(updateInfo.wingetId, config.description, {
+          sourceType: updateInfo.sourceType || config.sourceType,
+        }, catalogDescriptions),
         notes: config.notes,
         autoUpdateHistoryId: historyId,
       },

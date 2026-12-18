@@ -53,6 +53,10 @@ export async function POST(request: NextRequest) {
             'brandingLogoPath', 'brandingLogoDarkPath', 'brandingBannerPath', 'windowLocation'] as const) {
             if (key in presentation) Object.assign(defaultConfig, { [key]: presentation[key] });
           }
+          // The presentation split drops the editor-only tenant marker, so keep it with the name it describes.
+          if ('brandingCompanyName' in presentation && item.psadtConfig.brandingCompanyNameFromTenant !== undefined) {
+            defaultConfig.brandingCompanyNameFromTenant = item.psadtConfig.brandingCompanyNameFromTenant;
+          }
           defaultConfig.progressDialog = { ...defaults.progressDialog, ...(presentation.progressDialog as object) };
           return {
             itemId: item.id, status: error.status === 'unsupported' ? 'unavailable' : error.status === 'passed' ? 'requested' : error.status,

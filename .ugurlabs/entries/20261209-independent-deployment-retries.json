@@ -1,0 +1,5 @@
+{
+  "title": "Deployments keep moving during installation test lookups",
+  "summary": "When IntuneGet temporarily cannot read a deployment's installation test, it retries that deployment while other eligible deployments can start.",
+  "type": "fixed"
+}

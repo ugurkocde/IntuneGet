@@ -74,6 +74,41 @@ describe('optional approval cancellation and aggregate budgets', () => {
       checkRetainedApp: probe, probeBudget: { remaining } })).toMatchObject([{ reason: 'release_check_failed' }]);
     expect(probe).not.toHaveBeenCalled();
   });
+  it('marks the budget exhausted only when a needed probe was refused', async () => {
+    const probe = vi.fn().mockResolvedValue('absent');
+    const spent: { remaining: number; exhausted?: boolean } = { remaining: 1 };
+    expect(await findPendingApprovalBlocks(input, { db: dbFor(vi.fn().mockResolvedValue([row()])),
+      checkRetainedApp: probe, probeBudget: spent })).toEqual([]);
+    expect(spent.exhausted).toBeFalsy();
+    const empty: { remaining: number; exhausted?: boolean } = { remaining: 0 };
+    expect(await findPendingApprovalBlocks(input, { db: dbFor(vi.fn().mockResolvedValue([])),
+      checkRetainedApp: probe, probeBudget: empty })).toEqual([]);
+    expect(empty.exhausted).toBeFalsy();
+    expect(await findPendingApprovalBlocks(input, { db: dbFor(vi.fn().mockResolvedValue([row()])),
+      checkRetainedApp: probe, probeBudget: empty })).toMatchObject([{ reason: 'release_check_failed' }]);
+    expect(empty.exhausted).toBe(true);
+  });
+  it('marks the tick budget exhausted when the 21st unique app arrives with the budget spent', async () => {
+    const ids = Array.from({ length: 21 }, (_, index) => `${String(index).padStart(8, '0')}-1111-1111-1111-111111111111`);
+    const rows = ids.map((id, index) => row({ id: `failure-${index}`, error_details: { intuneAppId: id } }));
+    const probe = vi.fn().mockResolvedValue('absent');
+    const budget: { remaining: number; exhausted?: boolean } = { remaining: 20 };
+    expect(await findPendingApprovalBlocks(input, { db: dbFor(vi.fn().mockResolvedValue(rows)),
+      checkRetainedApp: probe, probeBudget: budget })).toMatchObject([{ reason: 'release_check_failed' }]);
+    expect(probe).toHaveBeenCalledTimes(20);
+    expect(budget).toEqual({ remaining: 0, exhausted: true });
+  });
+  it('keeps the per-call ceiling when the supplied budget is larger or absent', async () => {
+    const rows = Array.from({ length: 21 }, (_, index) => row({
+      id: `failure-${index}`, error_details: { intuneAppId: `${String(index).padStart(8, '0')}-1111-1111-1111-111111111111` } }));
+    for (const budget of [{ remaining: 50 } as { remaining: number; exhausted?: boolean }, undefined]) {
+      const probe = vi.fn().mockResolvedValue('absent');
+      expect(await findPendingApprovalBlocks(input, { db: dbFor(vi.fn().mockResolvedValue(rows)),
+        checkRetainedApp: probe, probeBudget: budget })).toMatchObject([{ reason: 'release_check_failed' }]);
+      expect(probe).toHaveBeenCalledTimes(20);
+      expect(budget?.exhausted).toBeFalsy();
+    }
+  });
   it('shares the budget across calls and does not charge duplicate app identities twice', async () => {
     const budget = { remaining: 1 }; const probe = vi.fn().mockResolvedValue('absent');
     const deps = { db: dbFor(vi.fn().mockResolvedValue([row(), row()])), checkRetainedApp: probe, probeBudget: budget };

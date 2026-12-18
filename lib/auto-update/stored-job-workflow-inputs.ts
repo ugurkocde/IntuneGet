@@ -4,6 +4,8 @@ import type { WorkflowInputs } from '@/lib/github-actions';
 import { buildIntuneAppDescription } from '@/lib/intune-description';
 import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
 import { extractSilentSwitches, isExplicitInstallCommandOverride } from '@/lib/msp/silent-switches';
+import { withoutTenantCompanyMarker } from '@/lib/package-defaults';
+import { parseX64OnlyFromRecord } from '@/lib/x64-only';
 
 type StoredPackagingJob = Database['public']['Tables']['packaging_jobs']['Row'];
 
@@ -75,6 +77,7 @@ export function buildStoredJobWorkflowInputs(
     tenantId: job.tenant_id || '',
     wingetId: job.winget_id,
     displayName: item.displayName || job.display_name,
+    ...(stored?.intuneDisplayName ? { intuneDisplayName: stored.intuneDisplayName } : {}),
     description: buildIntuneAppDescription({
       description: item.description,
       fallback: `Deployed via IntuneGet from Winget: ${job.winget_id}`,
@@ -97,7 +100,7 @@ export function buildStoredJobWorkflowInputs(
     installerSuccessCodes: item.installerSuccessCodes,
     uninstallCommand: item.uninstallCommand || job.uninstall_command || '',
     callbackUrl,
-    psadtConfig: item.psadtConfig ? JSON.stringify(item.psadtConfig) : undefined,
+    psadtConfig: item.psadtConfig ? JSON.stringify(withoutTenantCompanyMarker(item.psadtConfig)) : undefined,
     detectionRules: item.detectionRules ? JSON.stringify(item.detectionRules) : undefined,
     requirementRules: item.requirementRules ? JSON.stringify(item.requirementRules) : undefined,
     assignments: !sameApp && item.assignments ? JSON.stringify(sanitizeAssignments
@@ -110,6 +113,8 @@ export function buildStoredJobWorkflowInputs(
     allowAvailableUninstall: !sameApp && typeof item.allowAvailableUninstall === 'boolean'
       ? item.allowAvailableUninstall
       : undefined,
+    // Kept on same-app updates too: the workflow applies it to the PATCH.
+    x64Only: parseX64OnlyFromRecord(item, item.architecture || job.architecture || 'x64'),
     forceCreate: sameApp ? false : item.forceCreate,
     sourceIntuneAppId: sameApp ? undefined : autoUpdate?.sourceIntuneAppId,
     carryOverAssignments: sameApp ? false : autoUpdate?.assignmentMigration?.carryOverAssignments,

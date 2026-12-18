@@ -142,6 +142,9 @@ interface CartItemBase {
   // How the item was added to the cart; absent = winget catalog
   sourceType?: 'winget' | 'custom' | 'curated';
   displayName: string;
+  // Optional Intune app name for this deployment (#2162). Absent = displayName.
+  // Store apps only: Win32 packaging also uses displayName as package identity.
+  intuneDisplayName?: string;
   publisher: string;
   description?: string;
   version: string;
@@ -192,6 +195,12 @@ export interface Win32CartItem extends CartItemBase {
   // Win32-only Intune setting: allow users to uninstall an Available app from Company Portal.
   // Tri-state: undefined = omitted (Intune defaults to false on create; eligible for inheritance on auto-update).
   allowAvailableUninstall?: boolean;
+  // Opt-in: target x64 devices only, not ARM64 devices running x64 emulation (#2164).
+  // Only valid for x64 apps. Omitted = unchanged behaviour. Intune cannot switch this back in place.
+  x64Only?: boolean;
+  // Same-app update only: the target app already has the x64-only restriction, so the
+  // switch stays on and cannot be removed when the item is edited again (#2164).
+  x64OnlyTargetLocked?: boolean;
   curatedReleaseId?: string;
   curatedSettingsMode?: 'tested-defaults' | 'custom';
   // Server-set audit snapshot of the tenant's licence acceptance (curated apps)
@@ -219,6 +228,13 @@ export interface StoreCartItem extends CartItemBase {
   appSource: 'store';
   packageIdentifier: string; // Microsoft Store product ID, e.g. "9WZDNCRFJ3PZ"
   installExperience: 'user' | 'system';
+  /**
+   * Set client side after a coded Store failure. Intune may already hold the app, so the
+   * item is never sent again. Persisted with the cart so a reload keeps the block (#2237).
+   * `pending` is written just before the request is sent and cleared once the outcome is
+   * known to have created nothing, so a lost response or a reload keeps the item blocked.
+   */
+  storeBlock?: { jobId?: string; pending?: boolean };
 }
 
 // Discriminated union - use appSource to distinguish

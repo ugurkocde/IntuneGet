@@ -139,6 +139,49 @@ describe('detectWingetChanges', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the cursor and stored ETag when the head request hits a transient GitHub 503', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('No server is currently available', { status: 503 }));
+
+    await expect(
+      detectWingetChanges({ baseSha: BASE, etag: '"stored"', fetchImpl })
+    ).resolves.toMatchObject({
+      baseSha: BASE,
+      headSha: BASE,
+      changedFiles: 0,
+      changedPackageIds: [],
+      initialized: false,
+      etag: '"stored"',
+      rateLimitedUntil: null,
+      upstreamUnavailable: 'WinGet GitHub change feed unavailable (503); cursor kept for the next poll',
+    });
+  });
+
+  it('keeps the stored ETag when the comparison hits a transient GitHub 502', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([{ sha: HEAD }]), { status: 200, headers: { etag: '"new"' } })
+      )
+      .mockResolvedValueOnce(new Response('Bad gateway', { status: 502 }));
+
+    await expect(
+      detectWingetChanges({ baseSha: BASE, etag: '"stored"', fetchImpl })
+    ).resolves.toMatchObject({
+      baseSha: BASE,
+      headSha: BASE,
+      changedPackageIds: [],
+      etag: '"stored"',
+      upstreamUnavailable: 'WinGet GitHub change feed unavailable (502); cursor kept for the next poll',
+    });
+  });
+
+  it('still fails a transient 503 when no cursor exists to fall back to', async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(new Response('unavailable', { status: 503 }));
+    await expect(detectWingetChanges({ fetchImpl })).rejects.toThrow('WinGet change feed failed (503');
+  });
+
   it('does not call GitHub before a stored rate-limit reset', async () => {
     const fetchImpl = vi.fn();
     const future = new Date(Date.now() + 60_000).toISOString();

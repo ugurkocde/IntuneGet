@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "runId": "48170655732",
+    "runAttempt": "1",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+    "websiteCommit": "60045800a82185867ffb2ee95bcd495908e2e7a5",
+    "workflowCommit": "11e912d4602f6dad810061202354c35efbc477d0"
+  },
+  "candidate": {
+    "appId": "go",
+    "version": "1.27.5",
+    "installerUrl": "https://dl.google.com/go/go1.27.5.windows-amd64.msi",
+    "vendorSha256": "aa4ca18ae9a33bf7b2ef598cd761df627b8b20f1eca38b9e45ea57e65fd3d164",
+    "releaseNotesUrl": "https://go.dev/doc/devel/release",
+    "discoveredAt": "2026-12-08T17:14:19.042Z",
+    "id": "c4bc52abddcbb824d8a94a69"
+  },
+  "previous": {
+    "appId": "go",
+    "version": "1.27.4",
+    "installerUrl": "https://dl.google.com/go/go1.27.4.windows-amd64.msi",
+    "vendorSha256": "ae9e383a027ac83c227efd0be3173bf98bccfa5d966a206dff7998f4a3d8449c",
+    "releaseNotesUrl": "https://go.dev/doc/devel/release",
+    "discoveredAt": "2026-11-10T17:13:24.618Z",
+    "id": "d59f1c6581372c38a10f9f8b"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "c4bc52abddcbb824d8a94a69",
+      "installerSha256": "aa4ca18ae9a33bf7b2ef598cd761df627b8b20f1eca38b9e45ea57e65fd3d164",
+      "sourceUrl": "https://dl.google.com/go/go1.27.5.windows-amd64.msi",
+      "finalOrigin": "https://dl.google.com",
+      "signature": {
+        "status": "valid",
+        "publisher": "Google LLC"
+      },
+      "security": {
+        "installerSha256": "aa4ca18ae9a33bf7b2ef598cd761df627b8b20f1eca38b9e45ea57e65fd3d164",
+        "scanner": "defender",
+        "signatureVersion": "1.463.660.0",
+        "status": "clean",
+        "malicious": 0,
+        "engineVersion": "1.1.26100.4",
+        "suspicious": 0,
+        "scannedAt": "2026-12-08T22:06:45.0468391Z"
+      }
+    },
+    "previous": {
+      "candidateId": "d59f1c6581372c38a10f9f8b",
+      "installerSha256": "ae9e383a027ac83c227efd0be3173bf98bccfa5d966a206dff7998f4a3d8449c",
+      "sourceUrl": "https://dl.google.com/go/go1.27.4.windows-amd64.msi",
+      "finalOrigin": "https://dl.google.com",
+      "signature": {
+        "status": "valid",
+        "publisher": "Google LLC"
+      },
+      "security": {
+        "installerSha256": "ae9e383a027ac83c227efd0be3173bf98bccfa5d966a206dff7998f4a3d8449c",
+        "scanner": "defender",
+        "signatureVersion": "1.463.660.0",
+        "status": "clean",
+        "malicious": 0,
+        "engineVersion": "1.1.26100.4",
+        "suspicious": 0,
+        "scannedAt": "2026-12-08T22:06:49.2553163Z"
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "c4bc52abddcbb824d8a94a69",
+    "packageId": "IntuneGet.Curated.Go",
+    "installerUrl": "https://dl.google.com/go/go1.27.5.windows-amd64.msi",
+    "installerSha256": "aa4ca18ae9a33bf7b2ef598cd761df627b8b20f1eca38b9e45ea57e65fd3d164",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.Go",
+      "displayName": "Go",
+      "publisher": "Google LLC",
+      "version": "1.27.5",
+      "architecture": "x64",
+      "installerSha256": "aa4ca18ae9a33bf7b2ef598cd761df627b8b20f1eca38b9e45ea57e65fd3d164",
+      "installerType": "msi",
+      "installScope": "machine",
+      "silentSwitches": "/qn /norestart ALLUSERS=1",
+      "uninstallCommand": "REGISTRY_UNINSTALL:Go",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Go\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"1.27.5\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Go\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"1.27.5\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "D312E30F79876B1AC4BB77A8F3C0879F34B8D501CFDD9A9096B401D01176DDC2",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.Go\",\"publisher\":\"IntuneGet QA\",\"version\":\"1.27.5\",\"wingetId\":\"IntuneGet.Curated.Go\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"1.27.5\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Go\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"4C36442EDD5718B2260637FD7CEAC177C43C00635A1CF56B462FD98E67A3FD1D\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"AA4CA18AE9A33BF7B2EF598CD761DF627B8B20F1ECA38B9E45EA57E65FD3D164\",\"silentArgs\":\"/qn /norestart ALLUSERS=1\",\"sourceType\":\"msi\",\"uninstallCommand\":\"REGISTRY_UNINSTALL:Go\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"1.27.5\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Go\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"950246C6462008436F8BAA61F8C66B3BD83B31FC86E2BB939851220DF111833D\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "950246c6462008436f8baa61f8c66b3bd83b31fc86e2bb939851220df111833d",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "testedAt": "2026-12-08T22:19:09.5189934Z",
+    "executionContext": "LocalSystem",
+    "installerSha256": "aa4ca18ae9a33bf7b2ef598cd761df627b8b20f1eca38b9e45ea57e65fd3d164",
+    "previousInstallerSha256": "ae9e383a027ac83c227efd0be3173bf98bccfa5d966a206dff7998f4a3d8449c",
+    "installerVersion": "1.27.5",
+    "testLevel": "psadt-package",
+    "upgradeFromVersion": "1.27.4",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "executionProfileSha256": "D312E30F79876B1AC4BB77A8F3C0879F34B8D501CFDD9A9096B401D01176DDC2",
+    "phases": {
+      "install": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "passed": true,
+        "finalUninstallExitCode": 0,
+        "cleanUninstallExitCode": 0
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "architecture": "x64",
+    "candidateId": "c4bc52abddcbb824d8a94a69"
+  },
+  "verifiedAt": "2026-12-08T22:19:18.6698304Z",
+  "authenticatedArtifact": {
+    "id": 16223559207,
+    "sha256": "c5b0c557e19f7957a10c04ef0ee4a7dcbfe9c68b99431aa2966f3f02c44b64bd"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-10T14:21:49.325Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}

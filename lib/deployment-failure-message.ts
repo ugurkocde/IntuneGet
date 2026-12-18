@@ -1,9 +1,14 @@
+import { STORE_TOKEN_FAILURE_MESSAGE } from '@/lib/store-deploy-recovery';
+
 interface CartAppLabel {
+  /** Cart item id. An error that names an item id is matched to that item only. */
+  id?: string;
   wingetId: string;
   displayName: string;
 }
 
 const SAFE_REASONS = new Set([
+  STORE_TOKEN_FAILURE_MESSAGE,
   'Packaging pipeline not configured',
   'GitHub Actions packaging service not configured',
   'Failed to create job record',
@@ -25,9 +30,11 @@ export function describeDeploymentFailure(data: unknown, items: readonly CartApp
 
   const lines = result.errors.slice(0, MAX_LINES).map((value: unknown) => {
     const entry = value && typeof value === 'object'
-      ? value as { wingetId?: unknown; error?: unknown } : {};
-    const item = typeof entry.wingetId === 'string' && entry.wingetId.length > 0
-      ? items.find(app => app.wingetId === entry.wingetId) : undefined;
+      ? value as { wingetId?: unknown; itemId?: unknown; error?: unknown } : {};
+    const item = typeof entry.itemId === 'string' && entry.itemId.length > 0
+      ? items.find(app => app.id === entry.itemId)
+      : typeof entry.wingetId === 'string' && entry.wingetId.length > 0
+        ? items.find(app => app.wingetId === entry.wingetId) : undefined;
     // Only associate an error with an app that was actually in this request.
     const name = item
       ? (item.displayName || item.wingetId).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120)

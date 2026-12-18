@@ -3,6 +3,7 @@ import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { generateUninstallCommand } from '@/lib/detection-rules';
 import {
   applyApplicationPackagingAdapter,
+  hasReviewedApplicationInstallContract,
   resolveApplicationInstallScope,
   resolveApplicationInstallerSuccessCodes,
   resolveApplicationInstallerSelectionScope,
@@ -1690,6 +1691,19 @@ describe('application packaging adapters', () => {
 
     expect(adapted.reviewedInstallArguments).toEqual(['MY_SPECIAL_MODE=2']);
     expect(adapted.reviewedUninstallArguments).toEqual([]);
+  });
+
+  it('adds the manifest-declared Google Earth Pro silent property and nothing else', () => {
+    const adapted = applyApplicationPackagingAdapter(
+      'Google.EarthPro',
+      DEFAULT_PSADT_CONFIG
+    );
+
+    expect(adapted.reviewedInstallArguments).toEqual(['OMAHA=1']);
+    expect(adapted.reviewedInstallArgumentsOverride).toBeUndefined();
+    expect(adapted.reviewedUninstallArguments).toEqual([]);
+    expect(hasReviewedApplicationInstallContract('Google.EarthPro')).toBe(true);
+    expect(hasReviewedApplicationInstallContract('Google.EarthPro.Beta')).toBe(false);
   });
 
   it('stages Egnyte updates on boot when managed packaging suppresses reboot', () => {

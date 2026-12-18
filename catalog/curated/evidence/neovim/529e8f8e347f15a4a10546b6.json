@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "runAttempt": "1",
+    "websiteCommit": "575abd15e7841789abd67837d8e983f8c08d5dcc",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+    "runId": "48441094783",
+    "workflowCommit": "30e7ec9771db99ff233554c806a84058ba346a2f"
+  },
+  "candidate": {
+    "appId": "neovim",
+    "version": "0.13.0",
+    "installerUrl": "https://github.com/neovim/neovim/releases/download/v0.13.0/nvim-win64.msi",
+    "vendorSha256": "8a6df85c51457e44fb2f779a4591c1e26a9d5463a5e08d031a17a43b9cecafad",
+    "releaseNotesUrl": "https://github.com/neovim/neovim/releases/tag/v0.13.0",
+    "discoveredAt": "2026-12-09T18:19:18.057Z",
+    "id": "529e8f8e347f15a4a10546b6"
+  },
+  "previous": {
+    "appId": "neovim",
+    "version": "0.12.7",
+    "installerUrl": "https://github.com/neovim/neovim/releases/download/v0.12.7/nvim-win64.msi",
+    "vendorSha256": "b5fed1b8c478602eb83fab2c6cdfaf796a0d9d0d8dfee83abec5cc92961b1ad9",
+    "releaseNotesUrl": "https://github.com/neovim/neovim/releases/tag/v0.12.7",
+    "discoveredAt": "2026-12-01T13:45:27.606Z",
+    "id": "cb4504e4073b22690c54c4ae"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "529e8f8e347f15a4a10546b6",
+      "installerSha256": "8a6df85c51457e44fb2f779a4591c1e26a9d5463a5e08d031a17a43b9cecafad",
+      "sourceUrl": "https://github.com/neovim/neovim/releases/download/v0.13.0/nvim-win64.msi",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "publisher": null,
+        "status": "unsigned"
+      },
+      "security": {
+        "scannedAt": "2026-12-10T00:44:21.898341Z",
+        "scanner": "defender",
+        "engineVersion": "1.1.26110.6",
+        "malicious": 0,
+        "signatureVersion": "1.465.23.0",
+        "status": "clean",
+        "suspicious": 0,
+        "installerSha256": "8a6df85c51457e44fb2f779a4591c1e26a9d5463a5e08d031a17a43b9cecafad"
+      }
+    },
+    "previous": {
+      "candidateId": "cb4504e4073b22690c54c4ae",
+      "installerSha256": "b5fed1b8c478602eb83fab2c6cdfaf796a0d9d0d8dfee83abec5cc92961b1ad9",
+      "sourceUrl": "https://github.com/neovim/neovim/releases/download/v0.12.7/nvim-win64.msi",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "publisher": null,
+        "status": "unsigned"
+      },
+      "security": {
+        "scannedAt": "2026-12-10T00:44:35.133053Z",
+        "scanner": "defender",
+        "engineVersion": "1.1.26110.6",
+        "malicious": 0,
+        "signatureVersion": "1.465.23.0",
+        "status": "clean",
+        "suspicious": 0,
+        "installerSha256": "b5fed1b8c478602eb83fab2c6cdfaf796a0d9d0d8dfee83abec5cc92961b1ad9"
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "529e8f8e347f15a4a10546b6",
+    "packageId": "IntuneGet.Curated.Neovim",
+    "installerUrl": "https://github.com/neovim/neovim/releases/download/v0.13.0/nvim-win64.msi",
+    "installerSha256": "8a6df85c51457e44fb2f779a4591c1e26a9d5463a5e08d031a17a43b9cecafad",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.Neovim",
+      "displayName": "Neovim",
+      "publisher": "Neovim",
+      "version": "0.13.0",
+      "architecture": "x64",
+      "installerSha256": "8a6df85c51457e44fb2f779a4591c1e26a9d5463a5e08d031a17a43b9cecafad",
+      "installerType": "msi",
+      "installScope": "machine",
+      "silentSwitches": "/qn /norestart ALLUSERS=1",
+      "uninstallCommand": "REGISTRY_UNINSTALL:Neovim",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Neovim\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"0.13.0\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Neovim\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"0.13.0\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "63F7553998FFD19BC210DE8876C7EB3A5A5F838AC8995B67B538E4A166B6B5DD",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.Neovim\",\"publisher\":\"IntuneGet QA\",\"version\":\"0.13.0\",\"wingetId\":\"IntuneGet.Curated.Neovim\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"0.13.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Neovim\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"D726D0E232D2C72BD7586BE1039758DA9AA01F066791146A31BD343F9EE1EA78\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"8A6DF85C51457E44FB2F779A4591C1E26A9D5463A5E08D031A17A43B9CECAFAD\",\"silentArgs\":\"/qn /norestart ALLUSERS=1\",\"sourceType\":\"msi\",\"uninstallCommand\":\"REGISTRY_UNINSTALL:Neovim\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"0.13.0\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Neovim\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"19DD8C36A876DBCB312B2ADB0F7216E68A321540F9D42E3EEC6EB40215913B24\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "19dd8c36a876dbcb312b2adb0f7216e68a321540f9d42e3eec6eb40215913b24",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "installerVersion": "0.13.0",
+    "previousInstallerSha256": "b5fed1b8c478602eb83fab2c6cdfaf796a0d9d0d8dfee83abec5cc92961b1ad9",
+    "installerSha256": "8a6df85c51457e44fb2f779a4591c1e26a9d5463a5e08d031a17a43b9cecafad",
+    "testLevel": "psadt-package",
+    "candidateId": "529e8f8e347f15a4a10546b6",
+    "phases": {
+      "install": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "finalUninstallExitCode": 0,
+        "cleanUninstallExitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "executionContext": "LocalSystem",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "architecture": "x64",
+    "executionProfileSha256": "63F7553998FFD19BC210DE8876C7EB3A5A5F838AC8995B67B538E4A166B6B5DD",
+    "upgradeFromVersion": "0.12.7",
+    "testedAt": "2026-12-10T00:46:58.2153137Z"
+  },
+  "verifiedAt": "2026-12-10T00:47:06.6502626Z",
+  "authenticatedArtifact": {
+    "id": 16353110665,
+    "sha256": "6dbc705d872ecf391a4e0d89e6dc367678deb1ac73ca80968011b7319872db11"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-10T14:21:49.325Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}

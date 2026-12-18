@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FolderTree,
   Loader2,
@@ -29,11 +29,13 @@ export function CategoryConfig({ categories, onChange }: CategoryConfigProps) {
   const [availableCategories, setAvailableCategories] = useState<IntuneAppCategorySelection[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const hasAttemptedLoad = useRef(false);
 
   const { getAccessToken } = useMicrosoftAuth();
   const { isMspUser, selectedTenantId } = useMspOptional();
 
   const loadCategories = useCallback(async () => {
+    hasAttemptedLoad.current = true;
     setIsLoading(true);
     setError(null);
 
@@ -70,7 +72,11 @@ export function CategoryConfig({ categories, onChange }: CategoryConfigProps) {
   }, [getAccessToken, isMspUser, selectedTenantId]);
 
   useEffect(() => {
-    if (!enabled || availableCategories.length > 0 || isLoading) {
+    if (!enabled) {
+      hasAttemptedLoad.current = false;
+      return;
+    }
+    if (hasAttemptedLoad.current || availableCategories.length > 0 || isLoading) {
       return;
     }
     void loadCategories();

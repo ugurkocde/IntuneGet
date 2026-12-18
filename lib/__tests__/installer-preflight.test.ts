@@ -3,7 +3,8 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { getLiveInstallersMock, hashRemoteInstallerMock, requestMock } = vi.hoisted(() => ({
+const { createClientMock, getLiveInstallersMock, hashRemoteInstallerMock, requestMock } = vi.hoisted(() => ({
+  createClientMock: vi.fn(),
   getLiveInstallersMock: vi.fn(),
   hashRemoteInstallerMock: vi.fn(),
   requestMock: vi.fn(),
@@ -11,6 +12,11 @@ const { getLiveInstallersMock, hashRemoteInstallerMock, requestMock } = vi.hoist
 
 vi.mock('node:https', () => ({ request: requestMock }));
 vi.mock('node:dns/promises', () => ({ lookup: vi.fn().mockResolvedValue([{ address: '8.8.8.8', family: 4 }]) }));
+
+vi.mock('@supabase/supabase-js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@supabase/supabase-js')>(),
+  createClient: createClientMock,
+}));
 
 vi.mock('@/lib/manifest-api', () => ({
   getLiveInstallers: getLiveInstallersMock,
@@ -101,12 +107,86 @@ describe('installer dispatch preflight', () => {
     } finally { clock.mockRestore(); }
   });
 
-  it.each(['Installer download returned HTTP 403', 'Installer download returned HTTP 404', 'unable to verify the first certificate'])(
-    'keeps transport failures retryable: %s', async (message) => {
-      hashRemoteInstallerMock.mockRejectedValueOnce(new Error(message));
-      await expect(enforceInstallerPreflight(request)).rejects.toMatchObject({ code: 'PREFLIGHT_UNAVAILABLE', retryable: true });
-    },
-  );
+  it('keeps network errors retryable', async () => {
+    hashRemoteInstallerMock.mockRejectedValueOnce(new Error('unable to verify the first certificate'));
+    await expect(enforceInstallerPreflight(request)).rejects.toMatchObject({ code: 'PREFLIGHT_UNAVAILABLE', retryable: true });
+  });
+
+  describe('publisher HTTP failures', () => {
+    const maybeSingle = vi.fn();
+    const upsert = vi.fn();
+
+    beforeEach(() => {
+      vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://health.example.test');
+      vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-key');
+      maybeSingle.mockResolvedValue({ data: null, error: null });
+      upsert.mockResolvedValue({ error: null });
+      createClientMock.mockReturnValue({
+        from: () => ({ select: () => ({ eq: () => ({ maybeSingle }) }), upsert }),
+        rpc: vi.fn().mockResolvedValue({ data: true, error: null }),
+      });
+    });
+
+    it.each([
+      [404, 'INSTALLER_NOT_FOUND', false, 15],
+      [410, 'INSTALLER_NOT_FOUND', false, 15],
+      [401, 'INSTALLER_ACCESS_DENIED', false, 15],
+      [403, 'INSTALLER_ACCESS_DENIED', false, 15],
+      [408, 'PREFLIGHT_UNAVAILABLE', true, 1],
+      [429, 'PREFLIGHT_UNAVAILABLE', true, 1],
+      [503, 'PREFLIGHT_UNAVAILABLE', true, 1],
+    ])('classifies live HTTP %i as %s and caches it', async (status, code, retryable, ttlMinutes) => {
+      const now = Date.parse('2026-12-17T12:00:00Z');
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      try {
+        const downloader = await vi.importActual<typeof import('@/lib/installer-download')>('@/lib/installer-download');
+        hashRemoteInstallerMock.mockImplementationOnce(downloader.hashRemoteInstaller);
+        requestMock.mockImplementationOnce((_options, callback) => {
+          const transport = Object.assign(new EventEmitter(), {
+            setTimeout: () => {},
+            end: () => queueMicrotask(() => {
+              const response = Object.assign(new PassThrough(), { statusCode: status, headers: {} });
+              callback(response);
+              response.end();
+            }),
+          });
+          return transport;
+        });
+
+        await expect(enforceInstallerPreflight(request)).rejects.toMatchObject({
+          code,
+          retryable,
+          message: retryable
+            ? `Installer download returned HTTP ${status}`
+            : expect.stringMatching(new RegExp(`^[^–—-]*Example\\.App 1\\.2\\.3 \\(HTTP ${status}\\)[^–—-]*$`)),
+        });
+        expect(upsert).toHaveBeenCalledOnce();
+        expect(upsert).toHaveBeenCalledWith(expect.objectContaining({
+          status: 'error',
+          reason_code: code,
+          expires_at: new Date(now + ttlMinutes * 60 * 1000).toISOString(),
+        }), { onConflict: 'cache_key' });
+      } finally { clock.mockRestore(); }
+    });
+
+    it.each(['INSTALLER_NOT_FOUND', 'INSTALLER_ACCESS_DENIED'])('rethrows a fresh cached %s as nonretryable', async (code) => {
+      const message = 'The publisher could not serve the installer.';
+      maybeSingle.mockResolvedValueOnce({
+        data: {
+          status: 'error',
+          reason_code: code,
+          reason_message: message,
+          expires_at: new Date(Date.now() + 60 * 1000).toISOString(),
+        },
+        error: null,
+      });
+
+      await expect(enforceInstallerPreflight(request)).rejects.toMatchObject({ code, message, retryable: false });
+      expect(getLiveInstallersMock).not.toHaveBeenCalled();
+      expect(hashRemoteInstallerMock).not.toHaveBeenCalled();
+      expect(upsert).not.toHaveBeenCalled();
+    });
+  });
 
   it.each([
     { wingetId: 'Custom.Example.App', sourceType: 'custom' as const },

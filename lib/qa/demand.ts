@@ -33,7 +33,7 @@ import {
   buildQaCandidatePreflightRequest,
   type QaCandidatePreflightInput,
 } from '@/lib/qa/candidate-preflight';
-import { enforceInstallerPreflight, InstallerPreflightError } from '@/lib/installer-preflight';
+import { enforceInstallerPreflight, InstallerPreflightError, isRetryableForBackgroundDispatch } from '@/lib/installer-preflight';
 
 export type QaDemandSource = 'customer' | 'auto_update' | 'managed' | 'operator';
 export type QaDemandState = 'passed' | 'failed' | 'waiting';
@@ -80,7 +80,7 @@ async function recheckManifestQuarantine(
     }));
     return 'recovered';
   } catch (error) {
-    if (error instanceof InstallerPreflightError) return error.retryable ? 'retry' : 'quarantined';
+    if (error instanceof InstallerPreflightError) return isRetryableForBackgroundDispatch(error) ? 'retry' : 'quarantined';
     throw error;
   }
 }

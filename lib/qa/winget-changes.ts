@@ -27,6 +27,8 @@ export interface WingetChangeSet {
   etag: string | null;
   rateLimitedUntil: string | null;
   comparisonTruncated?: boolean;
+  /** Set when a transient GitHub 5xx deferred this poll; the cursor and ETag are unchanged. */
+  upstreamUnavailable?: string;
 }
 
 export interface DetectWingetChangesOptions {
@@ -42,6 +44,13 @@ class GitHubRateLimitError extends Error {
   constructor(public readonly resetAt: string | null) {
     super(`WinGet GitHub change feed is rate limited${resetAt ? ` until ${resetAt}` : ''}`);
     this.name = 'GitHubRateLimitError';
+  }
+}
+
+class GitHubUpstreamUnavailableError extends Error {
+  constructor(public readonly status: number, detail: string) {
+    super(`WinGet change feed failed (${status}): ${detail}`);
+    this.name = 'GitHubUpstreamUnavailableError';
   }
 }
 
@@ -84,6 +93,10 @@ async function githubJson<T>(
           ? new Date(resetEpoch * 1000).toISOString()
           : null;
       throw new GitHubRateLimitError(resetAt);
+    }
+
+    if ([500, 502, 503, 504].includes(response.status)) {
+      throw new GitHubUpstreamUnavailableError(response.status, detail || path);
     }
 
     const resetEpoch = Number(response.headers.get('x-ratelimit-reset'));
@@ -180,6 +193,47 @@ export async function detectWingetChanges({
     };
   }
 
+  try {
+    return await detectFromCursor({ token, baseSha, since, etag, fetchImpl });
+  } catch (error) {
+    // A transient GitHub outage must not fail the whole poll: with a stored
+    // cursor, keep it and the stored ETag so the next poll retries the same
+    // comparison and no manifest change is skipped.
+    if (error instanceof GitHubUpstreamUnavailableError && baseSha) {
+      console.warn(JSON.stringify({
+        level: 'warning',
+        message: 'qa_winget_github_upstream_unavailable',
+        route: '/api/cron/qa-enqueue',
+        status: error.status,
+      }));
+      return {
+        baseSha,
+        headSha: baseSha,
+        changedFiles: 0,
+        changedPackageIds: [],
+        initialized: false,
+        etag: etag || null,
+        rateLimitedUntil: null,
+        upstreamUnavailable: `WinGet GitHub change feed unavailable (${error.status}); cursor kept for the next poll`,
+      };
+    }
+    throw error;
+  }
+}
+
+async function detectFromCursor({
+  token,
+  baseSha,
+  since,
+  etag,
+  fetchImpl,
+}: {
+  token?: string;
+  baseSha?: string | null;
+  since: string;
+  etag?: string | null;
+  fetchImpl: typeof fetch;
+}): Promise<WingetChangeSet> {
   let latestResponse: Awaited<ReturnType<typeof githubJson<GitHubCommitSummary[]>>>;
   try {
     latestResponse = await githubJson<GitHubCommitSummary[]>(

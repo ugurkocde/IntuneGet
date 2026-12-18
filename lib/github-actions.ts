@@ -8,6 +8,8 @@ import { isExactPackagingRun } from './runner-loss';
 
 import { createHash, createHmac } from 'node:crypto';
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
+import { INTUNE_DISPLAY_NAME_RULE_MESSAGE, normalizeIntuneDisplayName } from '@/lib/intune-display-name';
+import { isX64Architecture } from '@/lib/x64-only';
 import { dispatchRateLimitError, WorkflowDispatchUnconfirmedError } from './workflow-dispatch-rate-limit';
 import { CuratedCatalogError, isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { authorizeCuratedWorkflow } from '@/lib/curated-catalog/server';
@@ -17,12 +19,16 @@ import { applyInstallerUrlOverride } from './installer-url-overrides';
 import { reconcileCatalogInstaller } from './catalog-installer-reconciliation';
 import { enforceInstallerPreflight, InstallerPreflightError } from './installer-preflight';
 import { enforceQaGate } from './qa/gate';
+import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import {
+  applyApplicationPackagingAdapter,
+  stripCallerReviewedInstallFields,
   resolveApplicationInstallScope,
   resolveApplicationInstallerSuccessCodes,
   resolveApplicationUninstallCommand,
 } from './packaging-adapters';
 import { assertPackagingContract } from './packaging-contract';
+import { extractSilentSwitches } from '@/lib/msp/silent-switches';
 import {
   normalizeQaWorkflowPackageInput,
   canonicalQaJson,
@@ -34,6 +40,7 @@ import {
 import type { Win32CartItem } from '@/types/upload';
 import type { NormalizedInstaller } from '@/types/winget';
 import { getDatabase } from '@/lib/db';
+import { stripTenantCompanyMarkerJson } from '@/lib/package-defaults';
 import { acquireGraphToken } from '@/lib/graph-token';
 
 export interface WorkflowInputs {
@@ -43,6 +50,7 @@ export interface WorkflowInputs {
   tenantId: string;
   wingetId: string;
   displayName: string;
+  intuneDisplayName?: string;
   description?: string;
   publisher: string;
   version: string;
@@ -66,6 +74,7 @@ export interface WorkflowInputs {
   relationships?: string; // JSON-serialized AppRelationship[]
   installScope?: 'machine' | 'user'; // Install scope for per-user vs per-machine
   allowAvailableUninstall?: boolean; // Win32-only; omitted when undefined or sameApp
+  x64Only?: boolean; // x64 apps only; emitted as config.x64Only 'true' when true, never otherwise
   forceCreate?: boolean; // Skip duplicate check and force create new app
   qaOverride?: boolean; // Server-side QA acknowledgement; never forwarded to GitHub
   sourceIntuneAppId?: string; // Previous app ID for assignment carry-over
@@ -129,6 +138,57 @@ export interface TriggerResult {
   runUrl?: string;
 }
 
+const REVIEWED_TAIL_REEXTRACTION_APP = 'google.earthpro';
+
+/**
+ * The workflow's silentSwitches input is an argument tail, never a command.
+ * Catalog reconciliation keeps a customer-supplied tail as it is but, when none
+ * was supplied, returns the generated FULL command (`"setup.exe" args`). For a
+ * plain EXE the generated command carries no arguments, so the file name would
+ * reach the packager as an argument and sit next to any reviewed property such
+ * as OMAHA=1. Re-extract the tail for that case only: a plain EXE whose
+ * reviewed adapter declares install arguments. Every other app, and every other
+ * installer type, keeps the value it was dispatched with byte for byte so its
+ * QA profile hash and dispatch identity do not change.
+ */
+function reconciledSilentSwitches(
+  wingetId: string,
+  requestedSwitches: string | undefined,
+  item: Pick<Win32CartItem, 'installCommand' | 'installerType' | 'nestedInstallerType'>,
+): string {
+  if (requestedSwitches?.trim()) return item.installCommand;
+  // Confined to the one adapter this contract was reviewed for. Other adapters
+  // (for example Visual Studio Build Tools) keep their dispatched value as is.
+  if (wingetId.toLowerCase() !== REVIEWED_TAIL_REEXTRACTION_APP) return item.installCommand;
+  const declaresReviewedArguments = (
+    applyApplicationPackagingAdapter(wingetId, DEFAULT_PSADT_CONFIG).reviewedInstallArguments || []
+  ).length > 0;
+  if (!declaresReviewedArguments) return item.installCommand;
+  const installerType = String(item.installerType || '').toLowerCase();
+  const nestedType = String(item.nestedInstallerType || '').toLowerCase();
+  const effectiveType = installerType === 'zip' && nestedType ? nestedType : installerType;
+  if (effectiveType !== 'exe') return item.installCommand;
+  return extractSilentSwitches(item.installCommand, installerType, item.nestedInstallerType);
+}
+
+/**
+ * A custom app has no reviewed application adapter, so the hosted generator
+ * must never append reviewed install arguments (or replace the command with a
+ * reviewed override) for it. Those fields would otherwise arrive straight from
+ * the caller's raw PSADT config. The explicit silent switches stay untouched.
+ */
+function customPsadtConfigJson(inputs: Pick<WorkflowInputs, 'psadtConfig' | 'sourceType' | 'wingetId'>): string {
+  const raw = inputs.psadtConfig || '{}';
+  if (inputs.sourceType !== 'custom' && !inputs.wingetId.startsWith('Custom.')) return raw;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return raw;
+    return JSON.stringify(stripCallerReviewedInstallFields(parsed));
+  } catch {
+    return raw;
+  }
+}
+
 /**
  * Trigger the packaging workflow via repository_dispatch to private workflows repo
  * Returns the workflow run ID if it can be captured
@@ -142,6 +202,9 @@ export async function triggerPackagingWorkflow(
   options?: { skipRunCapture?: boolean; requireQaPass?: boolean;
     newJobAdmission?: boolean; reconcileUnconfirmedDispatch?: boolean; beforeDispatch?: (identity: string) => Promise<void> }
 ): Promise<TriggerResult> {
+  const intuneDisplayName = normalizeIntuneDisplayName(inputs.intuneDisplayName);
+  if (!intuneDisplayName.ok) throw new Error(INTUNE_DISPLAY_NAME_RULE_MESSAGE);
+
   let sameAppOwner: string | undefined;
   // Bind explicit content replacement to an existing deployment.
   if (inputs.updateMode === 'sameApp') {
@@ -243,7 +306,7 @@ export async function triggerPackagingWorkflow(
         installerType: reconciled.item.installerType,
         nestedInstallerType: reconciled.item.nestedInstallerType,
         nestedInstallerPath: reconciled.item.nestedInstallerPath,
-        silentSwitches: reconciled.item.installCommand,
+        silentSwitches: reconciledSilentSwitches(inputs.wingetId, inputs.silentSwitches, reconciled.item),
         installerSuccessCodes: reconciled.item.installerSuccessCodes,
         uninstallCommand: reconciled.item.uninstallCommand,
         installScope: reconciled.item.installScope,
@@ -295,11 +358,15 @@ export async function triggerPackagingWorkflow(
   // the installer URL or any tenant-scoped packaging request.
   assertPackagingContract({
     wingetId: inputs.wingetId,
+    sourceType: inputs.sourceType,
     installerType: inputs.installerType,
     silentArgs: inputs.silentSwitches,
     nestedInstallerType: inputs.nestedInstallerType,
     nestedInstallerFiles: inputs.nestedInstallerPath ? [inputs.nestedInstallerPath] : [],
   });
+  if (inputs.psadtConfig) {
+    inputs = { ...inputs, psadtConfig: customPsadtConfigJson(inputs) };
+  }
   const packageDependencies = inputs.sourceType === 'custom'
     ? []
     : await resolveWingetPackageDependencies({
@@ -371,6 +438,7 @@ export async function triggerPackagingWorkflow(
         app: {
           wingetId: inputs.wingetId,
           displayName: inputs.displayName,
+          ...(intuneDisplayName.value ? { intuneDisplayName: intuneDisplayName.value } : {}),
           description: inputs.description,
           publisher: inputs.publisher,
           version: inputs.version,
@@ -391,7 +459,7 @@ export async function triggerPackagingWorkflow(
         },
         config: {
           ...(inputs.updateMode === 'sameApp' ? { updateMode: 'sameApp', targetIntuneAppId: inputs.targetIntuneAppId!.toLowerCase() } : {}),
-          psadtConfig: normalizedPackageInput?.psadtConfigJson || inputs.psadtConfig || '{}',
+          psadtConfig: normalizedPackageInput?.psadtConfigJson || stripTenantCompanyMarkerJson(inputs.psadtConfig || '{}'),
           detectionRules:
             normalizedPackageInput?.detectionRulesJson || inputs.detectionRules || '[]',
           requirementRules: inputs.requirementRules || '[]',
@@ -405,6 +473,8 @@ export async function triggerPackagingWorkflow(
             (inputs.allowAvailableUninstall === true || isHostedAllowAvailableUninstallEnabled())
             ? { allowAvailableUninstall: inputs.allowAvailableUninstall ? 'true' : 'false' }
             : {}),
+          // Absent unless true, so packages without the flag keep a byte-identical payload and dispatch identity.
+          ...(inputs.x64Only === true && isX64Architecture(inputs.architecture) ? { x64Only: 'true' } : {}),
           forceCreate: inputs.updateMode !== 'sameApp' && inputs.forceCreate ? 'true' : 'false',
           sourceIntuneAppId: inputs.updateMode === 'sameApp' ? '' : inputs.sourceIntuneAppId || '',
           carryOverAssignments: inputs.updateMode !== 'sameApp' && inputs.carryOverAssignments ? 'true' : 'false',

@@ -68,6 +68,14 @@ describe('advance curated settings verification', () => {
     const response = await call([{ ...item, psadtConfig: { ...DEFAULT_PSADT_CONFIG, brandingCompanyName: 'Example', processesToClose: [{ name: 'firefox' }] } }]);
     expect((await response.json()).items[0].defaultConfig).toMatchObject({ brandingCompanyName: 'Example', processesToClose: [] });
   });
+  it('keeps the tenant-copied marker with the company name it describes', async () => {
+    state.reconcile.mockRejectedValue(new CuratedConfigVerificationError('Waiting', 'requested'));
+    const psadtConfig = { ...DEFAULT_PSADT_CONFIG, brandingCompanyName: 'Contoso Ltd', brandingCompanyNameFromTenant: 'Contoso Ltd' };
+    const response = await call([{ ...item, psadtConfig }]);
+    expect((await response.json()).items[0].defaultConfig).toMatchObject({
+      brandingCompanyName: 'Contoso Ltd', brandingCompanyNameFromTenant: 'Contoso Ltd',
+    });
+  });
   it('fails closed on an unexpected outage without exposing internal details', async () => {
     state.reconcile.mockRejectedValue(new Error('Secret database diagnostic'));
     const response = await call();

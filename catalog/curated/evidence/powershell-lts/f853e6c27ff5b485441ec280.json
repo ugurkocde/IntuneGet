@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "runAttempt": "1",
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "workflowCommit": "24dbdc0931a32a9d34ef154cbf4eda62920f2a04",
+    "websiteCommit": "785d8933a52452aa0cc46c5c48258e0ff5d37a0c",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+    "runId": "48231747459"
+  },
+  "candidate": {
+    "appId": "powershell-lts",
+    "version": "7.6.11",
+    "installerUrl": "https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.msi",
+    "vendorSha256": "630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87",
+    "releaseNotesUrl": "https://github.com/PowerShell/PowerShell/releases/tag/v7.6.11",
+    "discoveredAt": "2026-12-09T02:43:01.266Z",
+    "id": "f853e6c27ff5b485441ec280"
+  },
+  "previous": {
+    "appId": "powershell-lts",
+    "version": "7.6.10",
+    "installerUrl": "https://github.com/PowerShell/PowerShell/releases/download/v7.6.10/PowerShell-7.6.10-win-x64.msi",
+    "vendorSha256": "7d8daea48b450d4d62fcd1ac4d6faa7ac2db5e11aba5061ee81b7496adca8c07",
+    "releaseNotesUrl": "https://github.com/PowerShell/PowerShell/releases/tag/v7.6.10",
+    "discoveredAt": "2026-11-10T20:40:14.16Z",
+    "id": "8277417e2c4b3c125a0b9171"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "f853e6c27ff5b485441ec280",
+      "installerSha256": "630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87",
+      "sourceUrl": "https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.msi",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "status": "valid",
+        "publisher": "Microsoft Corporation"
+      },
+      "security": {
+        "malicious": 0,
+        "engineVersion": "1.1.26110.6",
+        "status": "clean",
+        "scanner": "defender",
+        "suspicious": 0,
+        "signatureVersion": "1.465.8.0",
+        "scannedAt": "2026-12-09T05:04:11.7891506Z",
+        "installerSha256": "630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87"
+      }
+    },
+    "previous": {
+      "candidateId": "8277417e2c4b3c125a0b9171",
+      "installerSha256": "7d8daea48b450d4d62fcd1ac4d6faa7ac2db5e11aba5061ee81b7496adca8c07",
+      "sourceUrl": "https://github.com/PowerShell/PowerShell/releases/download/v7.6.10/PowerShell-7.6.10-win-x64.msi",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "status": "valid",
+        "publisher": "Microsoft Corporation"
+      },
+      "security": {
+        "malicious": 0,
+        "engineVersion": "1.1.26110.6",
+        "status": "clean",
+        "scanner": "defender",
+        "suspicious": 0,
+        "signatureVersion": "1.465.8.0",
+        "scannedAt": "2026-12-09T05:04:28.1916933Z",
+        "installerSha256": "7d8daea48b450d4d62fcd1ac4d6faa7ac2db5e11aba5061ee81b7496adca8c07"
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "f853e6c27ff5b485441ec280",
+    "packageId": "IntuneGet.Curated.PowerShellLTS",
+    "installerUrl": "https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.msi",
+    "installerSha256": "630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.PowerShellLTS",
+      "displayName": "PowerShell 7",
+      "publisher": "Microsoft Corporation",
+      "version": "7.6.11",
+      "architecture": "x64",
+      "installerSha256": "630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87",
+      "installerType": "msi",
+      "installScope": "machine",
+      "silentSwitches": "/qn /norestart USE_MU=0 ENABLE_MU=0 ALLUSERS=1",
+      "uninstallCommand": "REGISTRY_UNINSTALL:PowerShell 7",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_PowerShellLTS\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"7.6.11\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_PowerShellLTS\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"7.6.11\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "6E5A5593146DB71EF21DB2ECC4D6EA916AE9BCAF008AB2DFC58F670794EC01C3",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.PowerShellLTS\",\"publisher\":\"IntuneGet QA\",\"version\":\"7.6.11\",\"wingetId\":\"IntuneGet.Curated.PowerShellLTS\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"7.6.11\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_PowerShellLTS\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"87326A6912A8B146A0D78EE3107D8A334A1806463A94CF8DF3130C437C025E7B\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"630C66F5D33CC658B30A3D1DF597DA9A02324A8704F4A912D20A99A09AB9DB87\",\"silentArgs\":\"/qn /norestart USE_MU=0 ENABLE_MU=0 ALLUSERS=1\",\"sourceType\":\"msi\",\"uninstallCommand\":\"REGISTRY_UNINSTALL:PowerShell 7\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"7.6.11\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_PowerShellLTS\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"EDE6CB7E8248B49A0E863E7089A3B4ED3A1BCD9605AE6C918515D0DEE8D3E1D3\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"37cbdcdbbaedf092b39e18777c44c8d613725e14\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "ede6cb7e8248b49a0e863e7089a3b4ed3a1bcd9605ae6c918515d0dee8d3e1d3",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "approvalRequired": true
+  },
+  "qa": {
+    "architecture": "x64",
+    "executionContext": "LocalSystem",
+    "previousInstallerSha256": "7d8daea48b450d4d62fcd1ac4d6faa7ac2db5e11aba5061ee81b7496adca8c07",
+    "executionProfileSha256": "6E5A5593146DB71EF21DB2ECC4D6EA916AE9BCAF008AB2DFC58F670794EC01C3",
+    "upgradeFromVersion": "7.6.10",
+    "testedAt": "2026-12-09T05:07:08.5545427Z",
+    "packagerCommit": "37cbdcdbbaedf092b39e18777c44c8d613725e14",
+    "installerSha256": "630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87",
+    "candidateId": "f853e6c27ff5b485441ec280",
+    "testLevel": "psadt-package",
+    "phases": {
+      "install": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "upgrade": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "uninstall": {
+        "cleanUninstallExitCode": 0,
+        "finalUninstallExitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "installerVersion": "7.6.11"
+  },
+  "verifiedAt": "2026-12-09T05:07:15.1656094Z",
+  "authenticatedArtifact": {
+    "id": 16250609745,
+    "sha256": "8311d9270ab2027a5cea5047512b21b8b8c7ea0215a7c6ab3c329732150d3dd7"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-10T14:21:49.325Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}

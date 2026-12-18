@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   afterSelect: null as null | ((table: string) => void),
   triggerAutoUpdate: vi.fn(),
   getLatestInstallerInfo: vi.fn(),
+  getAppDescription: vi.fn(),
 }));
 
 // Longest `in` filter value list the fake accepts, like a URL length limit.
@@ -29,6 +30,7 @@ function query(table: string) {
   let limit: number | null = null;
   let orderBy: string | null = null;
   let inFilterChars = 0;
+  let matchesNamedJob = (row: Row) => row.intuneDisplayName != null;
   const eqPairs: string[] = [];
   const rows = () => (state.tables[table] ??= []);
 
@@ -70,6 +72,27 @@ function query(table: string) {
     eq: (column: string, value: unknown) => {
       eqPairs.push(`${column}=${String(value)}`);
       filters.push((row) => row[column] === value);
+      return builder;
+    },
+    filter: (column: string, operator: string, value: unknown) => {
+      if (column === 'named_job') {
+        expect(operator).toBe('is');
+        expect(value).toBeNull();
+        filters.push((row) => !matchesNamedJob(row));
+      } else {
+        expect(column).toBe('named_job.package_config->>intuneDisplayName');
+        expect(operator).toBe('eq');
+        matchesNamedJob = (row) => row.intuneDisplayName === value;
+      }
+      return builder;
+    },
+    not: (column: string, operator: string, value: null) => {
+      // Embedded filters constrain the joined job until the top-level
+      // named_job null check applies the join to upload_history.
+      expect(operator).toBe('is');
+      expect(value).toBeNull();
+      if (column === 'named_job') filters.push((row) => matchesNamedJob(row));
+      else expect(column).toBe('named_job.package_config->>intuneDisplayName');
       return builder;
     },
     in: (column: string, values: unknown[]) => {
@@ -130,10 +153,14 @@ vi.mock('@/lib/auto-update/trigger', () => ({
   getLatestInstallerInfo: state.getLatestInstallerInfo,
 }));
 vi.mock('@/lib/catalog', () => ({
-  getCatalogSource: () => ({ getAllLatestVersions: async () => state.catalog }),
+  getCatalogSource: () => ({
+    getAllLatestVersions: async () => state.catalog,
+    getAppDescription: state.getAppDescription,
+  }),
 }));
 
 import { GET } from './route';
+import { CATALOG_DESCRIPTION_BATCH_DEADLINE_MS } from '@/lib/catalog-description';
 
 const NOTIFIED_AT = '2026-10-01T04:00:00.000Z';
 const recent = () => new Date(Date.now() - 60 * 60 * 1000).toISOString();
@@ -202,6 +229,8 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     state.failEq = null;
     state.afterSelect = null;
     state.triggerAutoUpdate.mockReset();
+    state.getAppDescription.mockReset();
+    state.getAppDescription.mockResolvedValue(undefined);
     state.getLatestInstallerInfo.mockReset();
     state.catalog = [
       { winget_id: 'Own.Outdated', latest_version: '2.0.0' },
@@ -422,6 +451,32 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     }
   });
 
+  it('updates the Intune app named by the policy once even when a sibling was deployed later', async () => {
+    const intuneDisplayName = 'Update Only - Outdated';
+    const namedUpload = {
+      ...deployment('h-named', 'Own.Outdated', 'intune-named', '1.0.0'),
+      intuneDisplayName,
+      deployed_at: '2026-02-01T00:00:00.000Z',
+    };
+    const catalogUpload = deployment('h-default', 'Own.Outdated', 'intune-default', '1.1.0', '2026-03-01T00:00:00.000Z');
+    state.tables.upload_history = [catalogUpload, namedUpload];
+    state.tables.app_update_policies = [{
+      id: 'policy-auto', user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Own.Outdated',
+      policy_type: 'auto_update', is_enabled: true, deployment_config: { intuneDisplayName },
+    }];
+    state.getLatestInstallerInfo.mockResolvedValue({ ok: true, info: { latestVersion: '2.0.0' } });
+    state.triggerAutoUpdate.mockResolvedValue({ success: true });
+
+    await runCron();
+
+    expect(state.triggerAutoUpdate).toHaveBeenCalledOnce();
+    expect(state.triggerAutoUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ deployment_config: { intuneDisplayName } }),
+      expect.objectContaining({ currentIntuneAppId: 'intune-named', currentVersion: '1.0.0' }),
+      expect.anything(),
+    );
+  });
+
   it('reads every existing row past the PostgREST row cap', async () => {
     state.catalog.push({ winget_id: 'Bulk.App', latest_version: '9.0.0' });
     for (let index = 0; index < 1100; index += 1) {
@@ -622,11 +677,71 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     expect(body.updatesFound).toBe(600);
     expect(body.autoUpdates).toMatchObject({ triggered: 1, failed: 0 });
     expect(state.triggerAutoUpdate).toHaveBeenCalledOnce();
-    expect(state.triggerAutoUpdate.mock.calls[0][2]).toEqual({ admitViaQaResume: true });
+    expect(state.triggerAutoUpdate.mock.calls[0][2]).toEqual({
+      admitViaQaResume: true,
+      catalogDescriptions: expect.any(Map),
+    });
     expect(state.triggerAutoUpdate.mock.calls[0][1]).toMatchObject({
       currentVersion: '1.0.0',
       currentIntuneAppId: 'intune-599',
     });
+  });
+
+  describe('catalog descriptions for auto-updates (#2163)', () => {
+    function seedPolicies(wingetIds: string[], configFor: (id: string) => Record<string, unknown> = () => ({})) {
+      state.catalog = wingetIds.map((id) => ({ winget_id: id, latest_version: '2.0.0' }));
+      state.tables.notification_preferences = [];
+      state.tables.upload_history = wingetIds.map((id, index) => deployment(`h-${index}`, id, `intune-${index}`, '1.0.0'));
+      state.tables.app_update_policies = wingetIds.map((id, index) => ({
+        id: `policy-${index}`,
+        user_id: 'user-1',
+        tenant_id: 'tenant-1',
+        winget_id: id,
+        policy_type: 'auto_update',
+        is_enabled: true,
+        deployment_config: configFor(id),
+      }));
+      state.getLatestInstallerInfo.mockResolvedValue({ ok: true, info: { version: '2.0.0' } });
+      state.triggerAutoUpdate.mockResolvedValue({ success: true });
+    }
+
+    it('looks each distinct eligible id up once for the whole pass and hands the result to every job', async () => {
+      seedPolicies(['Vendor.One', 'Vendor.Two', 'Vendor.Custom']);
+      // Declared custom by config, so it must not be looked up.
+      (state.tables.app_update_policies[2].deployment_config as Record<string, unknown>).sourceType = 'custom';
+      (state.tables.app_update_policies[1].deployment_config as Record<string, unknown>).description = 'Our own';
+      state.getAppDescription.mockImplementation(async (id: string) => `Description of ${id}`);
+
+      await runCron();
+
+      expect(state.getAppDescription.mock.calls.map(([id]) => id)).toEqual(['Vendor.One']);
+      expect(state.triggerAutoUpdate).toHaveBeenCalledTimes(3);
+      for (const call of state.triggerAutoUpdate.mock.calls) {
+        expect((call[2].catalogDescriptions as Map<string, string>).get('Vendor.One'))
+          .toBe('Description of Vendor.One\nWinget: Vendor.One');
+      }
+    });
+
+    it('lets several stalled lookups cost the pass one deadline, and still triggers every job', async () => {
+      const ids = ['Stall.One', 'Stall.Two', 'Stall.Three', 'Stall.Four'];
+      seedPolicies(ids);
+      state.getAppDescription.mockImplementation(() => new Promise(() => {}));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const started = Date.now();
+
+      const body = await runCron();
+
+      const elapsed = Date.now() - started;
+      warn.mockRestore();
+      expect(body.autoUpdates).toMatchObject({ triggered: 4, failed: 0 });
+      expect(state.triggerAutoUpdate).toHaveBeenCalledTimes(4);
+      // Four serial deadlines would be four times the batch deadline.
+      expect(elapsed).toBeLessThan(CATALOG_DESCRIPTION_BATCH_DEADLINE_MS * 2);
+      expect(state.getAppDescription).toHaveBeenCalledTimes(4);
+      for (const call of state.triggerAutoUpdate.mock.calls) {
+        expect((call[2].catalogDescriptions as Map<string, string>).size).toBe(0);
+      }
+    }, 15_000);
   });
 
   describe('access is checked again before an auto-update runs', () => {

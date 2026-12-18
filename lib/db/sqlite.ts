@@ -35,6 +35,7 @@ import type {
 } from '@/types/update-policies';
 import { runSqliteMigrations } from './sqlite-migrations';
 import { INTUNE_APPROVAL_CHECKPOINT_STATUSES } from '@/lib/intune-approval';
+import { STORE_JOB_IN_PROGRESS_STATUS, STORE_POST_CREATE_FAILURE_CODES, storeRepeatBlockCutoff } from '@/lib/store-deploy-recovery';
 
 // Singleton database instance
 let db: Database.Database | null = null;
@@ -272,6 +273,14 @@ export const sqliteDb: DatabaseAdapter = {
       return row ? parseJobRow(row) : null;
     },
 
+    async hasX64OnlyDeployment(tenantId, intuneAppId) {
+      return Boolean(getDb().prepare(`
+        SELECT 1 FROM packaging_jobs
+        WHERE tenant_id = ? AND intune_app_id = ? AND status = 'deployed'
+          AND json_extract(package_config, '$.x64Only') = 1 LIMIT 1
+      `).get(tenantId, intuneAppId));
+    },
+
     async getByUserId(userId: string, limit: number = 50): Promise<PackagingJob[]> {
       const database = getDb();
       // Return the most recent jobs for the user with no age cutoff, so the
@@ -310,6 +319,23 @@ export const sqliteDb: DatabaseAdapter = {
       `);
       const rows = stmt.all(tenantId, limit) as Record<string, unknown>[];
       return rows.map(parseJobRow);
+    },
+
+    async getUnresolvedStoreJob(tenantId, wingetId) {
+      // Mirrors storeJobBlocksRepeat. Filters by tenant_id and winget_id and returns one row.
+      // Earlier rows may hold the id in lowercase or padded, so the id match ignores case and spaces.
+      const row = getDb().prepare(`
+        SELECT * FROM packaging_jobs
+        WHERE tenant_id = ? AND upper(trim(winget_id)) = ? AND app_source = 'store' AND archived_at IS NULL
+          AND created_at >= ?
+          AND (status = ?
+            OR (status = 'failed' AND (
+              error_code IN (${STORE_POST_CREATE_FAILURE_CODES.map(() => '?').join(',')})
+              OR (error_code = 'STORE_APP_CREATE_FAILED' AND (error_category IS NULL OR error_category <> 'permission'))
+            )))
+        ORDER BY created_at DESC, id DESC LIMIT 1
+      `).get(tenantId, wingetId.trim().toUpperCase(), storeRepeatBlockCutoff(), STORE_JOB_IN_PROGRESS_STATUS, ...STORE_POST_CREATE_FAILURE_CODES) as Record<string, unknown> | undefined;
+      return row ? parseJobRow(row) : null;
     },
 
     async getApprovalFailures(tenantId, wingetId, cursor) {
@@ -642,16 +668,32 @@ export const sqliteDb: DatabaseAdapter = {
       return stmt.all(userId, limit) as UploadHistoryRecord[];
     },
 
-    async getLatest(userId: string, tenantId: string, wingetId: string): Promise<UploadHistoryRecord | null> {
+    async getLatest(userId, tenantId, wingetId, filter): Promise<UploadHistoryRecord | null> {
       const database = getDb();
+      const filters = ['history.user_id = ?', 'history.intune_tenant_id = ?', 'history.winget_id = ?'];
+      const params = [userId, tenantId, wingetId];
+      if (filter?.packagingJobId !== undefined) {
+        filters.push('history.packaging_job_id = ?');
+        params.push(filter.packagingJobId);
+      }
+      if (filter?.intuneDisplayName !== undefined) {
+        const name = "json_extract(job.package_config, '$.intuneDisplayName')";
+        if (filter.intuneDisplayName === null) {
+          filters.push(`${name} IS NULL`);
+        } else {
+          filters.push(`${name} = ?`);
+          params.push(filter.intuneDisplayName);
+        }
+      }
       const row = database
         .prepare(
-          `SELECT * FROM upload_history
-           WHERE user_id = ? AND intune_tenant_id = ? AND winget_id = ?
-           ORDER BY deployed_at DESC
+          `SELECT history.* FROM upload_history AS history
+           LEFT JOIN packaging_jobs AS job ON job.id = history.packaging_job_id
+           WHERE ${filters.join(' AND ')}
+           ORDER BY history.deployed_at DESC
            LIMIT 1`
         )
-        .get(userId, tenantId, wingetId) as UploadHistoryRecord | undefined;
+        .get(...params) as UploadHistoryRecord | undefined;
       return row ?? null;
     },
 

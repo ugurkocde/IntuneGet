@@ -1,12 +1,15 @@
 import { NextRequest } from 'next/server';
-import { STALE_JOB_TIMEOUT_MINUTES, STALE_JOB_ERROR_MESSAGE } from '@/lib/stale-jobs';
+import { STALE_JOB_TIMEOUT_MINUTES } from '@/lib/stale-jobs';
 import type { PackagingJob } from '@/lib/db/types';
+import { storeJobBlocksRepeat } from '@/lib/store-deploy-recovery';
 import { buildStoredJobWorkflowInputs } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { WorkflowDispatchRateLimitError, WorkflowDispatchUnconfirmedError } from '@/lib/workflow-dispatch-rate-limit';
+import { CATALOG_DESCRIPTION_BATCH_DEADLINE_MS } from '@/lib/catalog-description';
 
 const {
   getDatabaseMock,
   getLatestDeployedMock,
+  hasX64OnlyDeploymentMock,
   getByUserIdMock,
   enrichQaMock,
   getByTenantIdMock,
@@ -28,15 +31,18 @@ const {
   getPackageEligibilityBlocksMock,
   getPackageCompatibilityBlockMock,
   isSupabaseServerConfiguredMock,
+  getAppDescriptionMock,
   curatedState,
   actualDispatch,
   reputationFetch,
 } = vi.hoisted(() => ({
+  getAppDescriptionMock: vi.fn(),
   actualDispatch: { realSupabase: false, run: null as typeof import('@/lib/github-actions').triggerPackagingWorkflow | null },
   reputationFetch: vi.fn(),
   curatedState: { envelope: {} as Record<string, unknown> },
   getDatabaseMock: vi.fn(),
   getLatestDeployedMock: vi.fn(),
+  hasX64OnlyDeploymentMock: vi.fn(),
   getByUserIdMock: vi.fn(),
   enrichQaMock: vi.fn(async (jobs: PackagingJob[]) => jobs),
   getByTenantIdMock: vi.fn(),
@@ -75,6 +81,10 @@ vi.mock('@/lib/db', () => ({
   getDatabase: getDatabaseMock,
 }));
 vi.mock('@/lib/customer-qa-status', () => ({ enrichCustomerQaStatus: enrichQaMock }));
+
+vi.mock('@/lib/catalog', () => ({
+  getCatalogSource: () => ({ getAppDescription: getAppDescriptionMock }),
+}));
 
 vi.mock('@/lib/auth-utils', () => ({
   parseAccessToken: parseAccessTokenMock,
@@ -131,7 +141,8 @@ vi.mock('@/lib/graph-token', () => ({
   acquireGraphToken: vi.fn(),
 }));
 
-vi.mock('@/lib/store-app-deploy', () => ({
+vi.mock('@/lib/store-app-deploy', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/store-app-deploy')>()),
   deployStoreApp: vi.fn(),
 }));
 
@@ -171,6 +182,7 @@ function minutesAgo(minutes: number): string {
 describe('GET /api/package (userId listing)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    getFeatureFlagsMock.mockReturnValue({ localPackager: false });
     enrichQaMock.mockImplementation(async jobs => jobs);
     delete process.env.QA_MAINTENANCE_MODE;
     delete process.env.QA_DEFERRED_CUSTOMER_UPLOADS_UNTIL;
@@ -226,6 +238,7 @@ describe('GET /api/package (userId listing)', () => {
     const staleJob = makeJob({
       id: 'job-stale',
       status: 'packaging',
+      github_run_id: '43',
       updated_at: minutesAgo(STALE_JOB_TIMEOUT_MINUTES + 5),
     });
     getByUserIdMock.mockResolvedValue([staleJob]);
@@ -236,16 +249,43 @@ describe('GET /api/package (userId listing)', () => {
 
     expect(response.status).toBe(200);
     expect(updateMock).toHaveBeenCalledTimes(1);
-    expect(updateMock).toHaveBeenCalledWith('job-stale', {
+    expect(updateMock).toHaveBeenCalledWith('job-stale', expect.objectContaining({
       status: 'failed',
-      error_message: STALE_JOB_ERROR_MESSAGE,
+      error_code: 'WORKFLOW_INITIAL_CALLBACK_TIMEOUT',
+      error_stage: 'unknown',
+      error_message: expect.stringContaining('first progress update'),
       completed_at: expect.any(String),
       updated_at: expect.any(String),
-    }, { status: staleJob.status, updated_at: staleJob.updated_at, callback_run_id: null });
+    }), { status: staleJob.status, updated_at: staleJob.updated_at, callback_run_id: null });
     expect(body.jobs).toHaveLength(1);
     expect(body.jobs[0].status).toBe('failed');
-    expect(body.jobs[0].error_message).toBe(STALE_JOB_ERROR_MESSAGE);
+    expect(body.jobs[0]).toMatchObject({
+      error_code: 'WORKFLOW_INITIAL_CALLBACK_TIMEOUT',
+      error_message: expect.stringContaining('first progress update'),
+      status_message: expect.stringContaining('first progress update'),
+    });
     expect(body.jobs[0].completed_at).toEqual(expect.any(String));
+  });
+
+  it('fails a stale Store job with a blocking outcome-unknown code (#2245)', async () => {
+    const staleJob = makeJob({
+      id: 'job-store-stale',
+      status: 'uploading',
+      app_source: 'store',
+      updated_at: minutesAgo(STALE_JOB_TIMEOUT_MINUTES + 5),
+    });
+    getByUserIdMock.mockResolvedValue([staleJob]);
+
+    const response = await GET(new NextRequest('http://localhost:3000/api/package?userId=user-1'));
+    const body = await response.json();
+
+    expect(updateMock).toHaveBeenCalledWith('job-store-stale', expect.objectContaining({
+      status: 'failed',
+      error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN',
+      error_category: 'intune_api',
+    }), { status: 'uploading', updated_at: staleJob.updated_at, callback_run_id: null });
+    expect(storeJobBlocksRepeat(updateMock.mock.calls[0][1])).toBe(true);
+    expect(body.jobs[0]).toMatchObject({ status: 'failed', error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN' });
   });
 
   it('leaves fresh intermediate jobs untouched', async () => {
@@ -402,11 +442,13 @@ describe('POST /api/package (workflow dispatch)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     getLatestDeployedMock.mockResolvedValue(null);
+    hasX64OnlyDeploymentMock.mockResolvedValue(false);
     delete process.env.QA_MAINTENANCE_MODE;
     delete process.env.QA_DEFERRED_CUSTOMER_UPLOADS_UNTIL;
     getDatabaseMock.mockReturnValue({
       jobs: {
         getLatestDeployed: getLatestDeployedMock,
+        hasX64OnlyDeployment: hasX64OnlyDeploymentMock,
         create: createMock,
         update: updateMock,
         getApprovalFailures: getApprovalFailuresMock,
@@ -916,6 +958,208 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(triggerPackagingWorkflowMock.mock.calls[0][0].relationships).toBeUndefined();
   });
 
+  describe('x64Only (#2164)', () => {
+    const post = (item: Record<string, unknown>) => POST(new NextRequest('http://localhost:3000/api/package', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [item] }),
+    }));
+    const storeItem = {
+      appSource: 'store', wingetId: '9WZDNCRFJ3PZ', packageIdentifier: '9WZDNCRFJ3PZ', displayName: 'Store App',
+      publisher: 'Contoso', version: '1.0.0', installExperience: 'user',
+    };
+
+    it.each([['a string', 'true'], ['a number', 1], ['null', null], ['an object', {}]])('rejects x64Only that is %s', async (_label, value) => {
+      const response = await post(makeWin32Item({ x64Only: value }));
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toMatch(/x64Only must be a boolean/);
+      expect(createMock).not.toHaveBeenCalled();
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['x86', 'arm64'])('rejects x64Only true for a %s app', async (architecture) => {
+      const response = await post(makeWin32Item({ architecture, x64Only: true }));
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toMatch(/only supported for x64/);
+      expect(createMock).not.toHaveBeenCalled();
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    });
+
+    it('rejects x64Only true for a Store app', async () => {
+      const response = await post({ ...storeItem, x64Only: true });
+      expect(response.status).toBe(400);
+      expect(createMock).not.toHaveBeenCalled();
+    });
+
+    it('forwards x64Only true for an x64 app and leaves it undefined otherwise', async () => {
+      expect((await post(makeWin32Item({ x64Only: true }))).status).toBe(200);
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0].x64Only).toBe(true);
+
+      triggerPackagingWorkflowMock.mockClear();
+      expect((await post(makeWin32Item({ x64Only: false }))).status).toBe(200);
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0].x64Only).toBeUndefined();
+      expect(createMock.mock.calls.at(-1)![0].package_config).not.toHaveProperty('x64Only');
+
+      triggerPackagingWorkflowMock.mockClear();
+      expect((await post(makeWin32Item())).status).toBe(200);
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0].x64Only).toBeUndefined();
+    });
+
+    it('forwards x64Only true on a same-app update', async () => {
+      const target = '11111111-1111-4111-8111-111111111111';
+      getLatestDeployedMock.mockResolvedValue(makeJob({ user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Test.App', intune_app_id: target, status: 'deployed', archived_at: null }));
+      vi.mocked(acquireGraphToken).mockResolvedValue({ accessToken: 'fake-token' } as Awaited<ReturnType<typeof acquireGraphToken>>);
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: target, '@odata.type': '#microsoft.graph.win32LobApp' }), { status: 200 })));
+      try {
+        const response = await post(makeWin32Item({ updateMode: 'sameApp', targetIntuneAppId: target, x64Only: true }));
+        expect(response.status).toBe(200);
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(
+          expect.objectContaining({ updateMode: 'sameApp', targetIntuneAppId: target, x64Only: true }), undefined, expect.anything());
+      } finally { vi.unstubAllGlobals(); }
+    });
+
+    describe('same-app update keeps the restriction Intune keeps', () => {
+      const target = '11111111-1111-4111-8111-111111111111';
+      const sameApp = (extra: Record<string, unknown> = {}) =>
+        makeWin32Item({ updateMode: 'sameApp', targetIntuneAppId: target, ...extra });
+      const withPrevious = (packageConfig: Record<string, unknown> | null, architecture = 'x64') => {
+        getLatestDeployedMock.mockResolvedValue(makeJob({
+          user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Test.App', intune_app_id: target, status: 'deployed',
+          archived_at: null, architecture, package_config: packageConfig,
+        }));
+        vi.mocked(acquireGraphToken).mockResolvedValue({ accessToken: 'fake-token' } as Awaited<ReturnType<typeof acquireGraphToken>>);
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: target, '@odata.type': '#microsoft.graph.win32LobApp' }), { status: 200 })));
+      };
+      afterEach(() => { vi.unstubAllGlobals(); });
+
+      it('carries the previous opt-in into the stored record and the dispatch when the request is silent', async () => {
+        withPrevious({ x64Only: true, architecture: 'x64' });
+        expect((await post(sameApp())).status).toBe(200);
+        expect(createMock).toHaveBeenCalledWith(expect.objectContaining({
+          package_config: expect.objectContaining({ updateMode: 'sameApp', x64Only: true }),
+        }));
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(
+          expect.objectContaining({ updateMode: 'sameApp', x64Only: true }), undefined, expect.anything());
+      });
+
+      it('keeps the saved custom name and the x64-only restriction together on a same-app replacement', async () => {
+        withPrevious({ x64Only: true, architecture: 'x64', intuneDisplayName: 'Contoso Firefox x64' });
+        const expected = { updateMode: 'sameApp', x64Only: true, intuneDisplayName: 'Contoso Firefox x64' };
+
+        expect((await post(sameApp())).status).toBe(200);
+        expect(createMock).toHaveBeenCalledWith(expect.objectContaining({
+          package_config: expect.objectContaining(expected),
+        }));
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(
+          expect.objectContaining(expected), undefined, expect.anything());
+      });
+
+      it('lets a new custom name replace the saved one while keeping x64-only', async () => {
+        withPrevious({ x64Only: true, architecture: 'x64', intuneDisplayName: 'Old Name' });
+
+        expect((await post(sameApp({ intuneDisplayName: 'New Name' }))).status).toBe(200);
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(
+          expect.objectContaining({ x64Only: true, intuneDisplayName: 'New Name' }), undefined, expect.anything());
+      });
+
+      it('still refuses a non-x64 replacement when a custom name was saved', async () => {
+        withPrevious({ x64Only: true, architecture: 'x64', intuneDisplayName: 'Contoso Firefox x64' });
+
+        const response = await post(sameApp({ architecture: 'arm64' }));
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ code: 'X64_ONLY_ARCHITECTURE_MISMATCH' });
+        expect(createMock).not.toHaveBeenCalled();
+        expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      });
+
+      it('refuses an explicit false that the workflow cannot apply and creates nothing', async () => {
+        withPrevious({ x64Only: true, architecture: 'x64' });
+        const response = await post(sameApp({ x64Only: false }));
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ code: 'X64_ONLY_CANNOT_BE_REVERTED', error: expect.stringContaining('Create a new app') });
+        expect(createMock).not.toHaveBeenCalled();
+        expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['no stored config', null],
+        ['a record without the opt-in', { architecture: 'x64' }],
+        ['a record with the opt-in off', { x64Only: false, architecture: 'x64' }],
+      ])('adds nothing when the previous record has %s', async (_label, previous) => {
+        withPrevious(previous);
+        expect((await post(sameApp({ x64Only: false }))).status).toBe(200);
+        expect(createMock.mock.calls[0][0].package_config).not.toHaveProperty('x64Only');
+        expect(triggerPackagingWorkflowMock.mock.calls[0][0].x64Only).toBeUndefined();
+      });
+
+      it.each(['x86', 'arm64'])('refuses a %s replacement for an app that opted in and creates nothing', async (architecture) => {
+        for (const extra of [{}, { x64Only: false }]) {
+          withPrevious({ x64Only: true, architecture: 'x64' });
+          const response = await post(sameApp({ architecture, ...extra }));
+          expect(response.status).toBe(400);
+          expect(await response.json()).toMatchObject({
+            code: 'X64_ONLY_ARCHITECTURE_MISMATCH', error: expect.stringContaining('create a new app'),
+          });
+        }
+        expect(createMock).not.toHaveBeenCalled();
+        expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      });
+
+      it('still enforces an opt-in that survives only on an archived job', async () => {
+        withPrevious({ architecture: 'x64' });
+        hasX64OnlyDeploymentMock.mockResolvedValue(true);
+        const refused = await post(sameApp({ architecture: 'arm64' }));
+        expect(refused.status).toBe(400);
+        expect(await refused.json()).toMatchObject({ code: 'X64_ONLY_ARCHITECTURE_MISMATCH' });
+        expect(createMock).not.toHaveBeenCalled();
+
+        withPrevious({ architecture: 'x64' });
+        expect((await post(sameApp())).status).toBe(200);
+        expect(hasX64OnlyDeploymentMock).toHaveBeenCalledWith('tenant-1', target);
+        expect(createMock.mock.calls[0][0].package_config).toMatchObject({ x64Only: true });
+        expect(triggerPackagingWorkflowMock.mock.calls[0][0].x64Only).toBe(true);
+      });
+
+      it('still honours a new opt-in on an app that did not have one', async () => {
+        withPrevious({ architecture: 'x64' });
+        expect((await post(sameApp({ x64Only: true }))).status).toBe(200);
+        expect(createMock.mock.calls[0][0].package_config).toMatchObject({ x64Only: true });
+        expect(triggerPackagingWorkflowMock.mock.calls[0][0].x64Only).toBe(true);
+      });
+    });
+
+    it('stores x64 for a custom app opt-in without an architecture so the self-hosted packager applies it', async () => {
+      isSupabaseServerConfiguredMock.mockReturnValue(false);
+      getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: true });
+      const { architecture: _omitted, ...custom } = makeWin32Item({ wingetId: 'Custom.Example.App', sourceType: 'custom', x64Only: true });
+      expect(_omitted).toBe('x64');
+      expect((await post(custom)).status).toBe(200);
+      expect(createMock).toHaveBeenCalledWith(expect.objectContaining({
+        architecture: 'x64', status: 'queued',
+        package_config: expect.objectContaining({ architecture: 'x64', x64Only: true }),
+      }));
+    });
+
+    it('does not invent an architecture for a custom app that did not opt in', async () => {
+      isSupabaseServerConfiguredMock.mockReturnValue(false);
+      getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: true });
+      const { architecture: _omitted, ...custom } = makeWin32Item({ wingetId: 'Custom.Example.App', sourceType: 'custom' });
+      expect(_omitted).toBe('x64');
+      expect((await post(custom)).status).toBe(200);
+      expect(createMock.mock.calls[0][0].architecture).toBeUndefined();
+    });
+
+    it('keeps x64Only in the queued job for the self-hosted packager', async () => {
+      isSupabaseServerConfiguredMock.mockReturnValue(false);
+      getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: true });
+      expect((await post(makeWin32Item({ x64Only: true }))).status).toBe(200);
+      expect(createMock).toHaveBeenCalledWith(expect.objectContaining({
+        status: 'queued', package_config: expect.objectContaining({ x64Only: true }),
+      }));
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    });
+  });
+
   function postSingleItem(overrides: Record<string, unknown> = {}) {
     return POST(new NextRequest('http://localhost:3000/api/package', {
       method: 'POST',
@@ -927,6 +1171,23 @@ describe('POST /api/package (workflow dispatch)', () => {
     }));
   }
 
+  it.each(['  Update Only - Test App  ', '   ', undefined])(
+    'keeps Win32 custom naming separate from package identity (%j)', async (intuneDisplayName) => {
+      const expected = intuneDisplayName?.trim() || undefined;
+      const response = await postSingleItem({ intuneDisplayName });
+      expect(response.status).toBe(200);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledOnce();
+      const stored = createMock.mock.calls[0][0];
+      const inputs = triggerPackagingWorkflowMock.mock.calls[0][0];
+      expect(stored.display_name).toBe('Test App');
+      expect(inputs.displayName).toBe('Test App');
+      for (const data of [stored.package_config, inputs]) {
+        if (expected) expect(data.intuneDisplayName).toBe(expected);
+        else expect(data).not.toHaveProperty('intuneDisplayName');
+      }
+    },
+  );
+
   it('preserves exact hook text in stored configuration and workflow inputs', async () => {
     const hooks = { postInstallPowerShell: "  Write-ADTLogEntry -Message 'synthetic'\r\n", postUninstallPowerShell: "Write-ADTLogEntry -Message 'removed'" };
     const response = await postSingleItem({ psadtConfig: hooks });
@@ -934,6 +1195,170 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(JSON.parse(triggerPackagingWorkflowMock.mock.calls[0][0].psadtConfig)).toMatchObject(hooks);
     const stored = createMock.mock.calls[0][0];
     expect(stored.package_config.psadtConfig).toMatchObject(hooks);
+  });
+
+  describe('catalog description (#2163)', () => {
+    const GENERIC = 'Deployed via IntuneGet from Winget: Test.App\nSource: IntuneGet.com';
+
+    beforeEach(() => { getAppDescriptionMock.mockReset(); });
+
+    it.each([undefined, '', '   '])('sends the catalog description when the cart item description is %j', async (description) => {
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      const response = await postSingleItem(description === undefined ? {} : { description });
+      expect(response.status).toBe(200);
+      expect(getAppDescriptionMock).toHaveBeenCalledWith('Test.App', expect.anything());
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0].description)
+        .toBe('A real catalog description.\nWinget: Test.App\nSource: IntuneGet.com');
+      // Stored so held jobs and retries re-dispatch the identical text.
+      expect(createMock.mock.calls[0][0].package_config.description).toBe('A real catalog description.\nWinget: Test.App');
+    });
+
+    it('keeps the Winget marker the duplicate checks read in what it sends, even when the catalog text mentions one', async () => {
+      getAppDescriptionMock.mockResolvedValue('Installs via Winget: Other.App quietly.');
+      const response = await postSingleItem();
+      expect(response.status).toBe(200);
+      const sent = triggerPackagingWorkflowMock.mock.calls[0][0].description as string;
+      expect(sent.match(/Winget:\s*(\S+)/)?.[1]).toBe('Test.App');
+      expect(sent.endsWith('\nSource: IntuneGet.com')).toBe(true);
+    });
+
+    it.each([
+      ['a Custom. id with no sourceType', { wingetId: 'Custom.MyTool' }],
+      ['an explicit custom sourceType', { sourceType: 'custom' }],
+    ])('never sends %s to the catalog', async (_label, overrides) => {
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      const response = await postSingleItem(overrides);
+      expect(response.status).toBe(200);
+      expect(getAppDescriptionMock).not.toHaveBeenCalled();
+      expect(createMock.mock.calls[0][0].package_config.description).toBeUndefined();
+    });
+
+    it('sends an explicit description unchanged and skips the lookup', async () => {
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      const response = await postSingleItem({ description: 'Our own description' });
+      expect(response.status).toBe(200);
+      expect(getAppDescriptionMock).not.toHaveBeenCalled();
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0].description).toBe('Our own description\nSource: IntuneGet.com');
+      expect(createMock.mock.calls[0][0].package_config.description).toBe('Our own description');
+    });
+
+    it.each([
+      ['a lookup error', () => getAppDescriptionMock.mockImplementation(async () => { throw new Error('catalog unavailable'); })],
+      ['an empty result', () => getAppDescriptionMock.mockResolvedValue('')],
+      ['no catalog entry', () => getAppDescriptionMock.mockResolvedValue(undefined)],
+    ])('falls back to the generic text and still deploys on %s', async (_label, arrange) => {
+      arrange();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const response = await postSingleItem();
+      expect(response.status).toBe(200);
+      expect(getAppDescriptionMock).toHaveBeenCalledWith('Test.App', expect.anything());
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(1);
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0].description).toBe(GENERIC);
+      expect(createMock.mock.calls[0][0].package_config.description).toBeUndefined();
+      warn.mockRestore();
+    });
+
+    it('keeps same-app updates unchanged: no lookup and the generic text', async () => {
+      const target = '11111111-1111-4111-8111-111111111111';
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      getLatestDeployedMock.mockResolvedValue(makeJob({ user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Test.App',
+        intune_app_id: target, status: 'deployed', archived_at: null }));
+      vi.mocked(acquireGraphToken).mockResolvedValue({ accessToken: 'fake-token' } as Awaited<ReturnType<typeof acquireGraphToken>>);
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: target, '@odata.type': '#microsoft.graph.win32LobApp' }), { status: 200 })));
+      try {
+        const response = await postSingleItem({ updateMode: 'sameApp', targetIntuneAppId: target });
+        expect(response.status).toBe(200);
+        expect(getAppDescriptionMock).not.toHaveBeenCalled();
+        expect(triggerPackagingWorkflowMock.mock.calls[0][0]).toMatchObject({ updateMode: 'sameApp', description: GENERIC });
+      } finally { vi.unstubAllGlobals(); }
+    });
+
+    it('skips the lookup for a custom source item', async () => {
+      getAppDescriptionMock.mockResolvedValue('A real catalog description.');
+      const response = await postSingleItem({ sourceType: 'custom' });
+      expect(response.status).toBe(200);
+      expect(getAppDescriptionMock).not.toHaveBeenCalled();
+    });
+
+    it('resolves all lookups in parallel before any job is created, and does not wait on a stalled one', async () => {
+      const signals = new Map<string, AbortSignal | undefined>();
+      getAppDescriptionMock.mockImplementation((id: string, options?: { signal?: AbortSignal }) => {
+        signals.set(id, options?.signal);
+        return id === 'Stalled.App' ? new Promise(() => {}) : Promise.resolve(`Description of ${id}`);
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const started = Date.now();
+      const response = await POST(new NextRequest('http://localhost:3000/api/package', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: [
+          makeWin32Item({ wingetId: 'First.App' }),
+          makeWin32Item({ wingetId: 'Stalled.App' }),
+          makeWin32Item({ wingetId: 'Third.App' }),
+        ] }),
+      }));
+      const elapsed = Date.now() - started;
+      expect(JSON.stringify(warn.mock.calls)).toContain('catalog_description_lookup_timeout');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('Stalled.App');
+      warn.mockRestore();
+
+      expect(response.status).toBe(200);
+      // One short batch deadline in total, not one wait per item.
+      expect(elapsed).toBeLessThan(CATALOG_DESCRIPTION_BATCH_DEADLINE_MS + 1500);
+      // Every lookup started before the first job record was written.
+      expect(getAppDescriptionMock).toHaveBeenCalledTimes(3);
+      const lastLookup = Math.max(...getAppDescriptionMock.mock.invocationCallOrder);
+      expect(lastLookup).toBeLessThan(createMock.mock.invocationCallOrder[0]);
+      // The hosted query is told to stop at the deadline.
+      expect(signals.get('Stalled.App')?.aborted).toBe(true);
+
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(3);
+      const sent = Object.fromEntries(
+        triggerPackagingWorkflowMock.mock.calls.map(([input]) => [input.wingetId, input.description])
+      );
+      expect(sent).toEqual({
+        'First.App': 'Description of First.App\nWinget: First.App\nSource: IntuneGet.com',
+        'Stalled.App': 'Deployed via IntuneGet from Winget: Stalled.App\nSource: IntuneGet.com',
+        'Third.App': 'Description of Third.App\nWinget: Third.App\nSource: IntuneGet.com',
+      });
+      const stored = Object.fromEntries(
+        createMock.mock.calls.map(([job]) => [job.winget_id, job.package_config.description])
+      );
+      expect(stored).toEqual({
+        'First.App': 'Description of First.App\nWinget: First.App',
+        'Stalled.App': undefined,
+        'Third.App': 'Description of Third.App\nWinget: Third.App',
+      });
+    }, 15_000);
+
+    it('re-dispatches a held cart job with the stored description when the catalog answer changes before the retry', async () => {
+      getAppDescriptionMock.mockResolvedValue('Text at admission.');
+      let sent: Parameters<typeof buildStoredJobWorkflowInputs>[2] | undefined;
+      let original: Parameters<NonNullable<typeof actualDispatch.run>>[0] | undefined;
+      triggerPackagingWorkflowMock.mockImplementationOnce(async (input, _config, options) => {
+        original = input;
+        sent = { callbackUrl: input.callbackUrl, qaOverride: Boolean(input.qaOverride), sanitizeAssignments: true };
+        await options.beforeDispatch('b'.repeat(64));
+        throw new WorkflowDispatchRateLimitError(429, new Date(Date.now() + 60000).toISOString());
+      });
+      await postSingleItem();
+      const held = { ...createMock.mock.calls[0][0], ...updateMock.mock.calls[0][1] };
+      expect(held.package_config.description).toBe('Text at admission.\nWinget: Test.App');
+
+      // The catalog changes after admission; the retry must not look it up again.
+      getAppDescriptionMock.mockResolvedValue('Text after the catalog changed.');
+      const rebuilt = buildStoredJobWorkflowInputs(held, held.package_config, sent!);
+      expect(getAppDescriptionMock).toHaveBeenCalledTimes(1);
+      expect(rebuilt.description).toBe('Text at admission.\nWinget: Test.App\nSource: IntuneGet.com');
+      // The dispatch identity is a hash of the workflow payload built from these
+      // inputs, so every field the first dispatch sent (including the description)
+      // must come back unchanged. qaOverride is normalised to false on rebuild and
+      // the auto-update-only fields stay undefined, so neither reaches the payload.
+      const { qaOverride, ...sentFields } = original!;
+      expect(qaOverride).toBeFalsy();
+      expect(rebuilt.qaOverride).toBe(false);
+      expect(rebuilt).toMatchObject(JSON.parse(JSON.stringify(sentFields)));
+    });
   });
 
   it.each([42, {}, 'x'.repeat(8193)])('rejects malformed PowerShell hooks before jobs or dispatch', async (value) => {
@@ -1699,6 +2124,65 @@ describe('POST /api/package (workflow dispatch)', () => {
     });
   });
 
+  describe('caller-supplied reviewed install fields', () => {
+    const callerFields = {
+      reviewedInstallArguments: ['/callerflag', 'CALLER=1'],
+      reviewedInstallArgumentsOverride: '/calleroverride',
+    };
+    const post = (item: Record<string, unknown>) => POST(new NextRequest('http://localhost:3000/api/package', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [item] }),
+    }));
+    it('drops them for a catalog app without an adapter before it is stored or dispatched', async () => {
+      const response = await post(makeWin32Item({
+        wingetId: 'Contoso.UnreviewedPlainExe',
+        installCommand: '"setup.exe" /S',
+        psadtConfig: { ...DEFAULT_PSADT_CONFIG, ...callerFields },
+      }));
+
+      expect(response.status).toBe(200);
+      const stored = createMock.mock.calls[0][0].package_config.psadtConfig;
+      expect(stored).not.toHaveProperty('reviewedInstallArguments');
+      expect(stored).not.toHaveProperty('reviewedInstallArgumentsOverride');
+      const dispatched = JSON.parse(triggerPackagingWorkflowMock.mock.calls[0][0].psadtConfig);
+      expect(dispatched).not.toHaveProperty('reviewedInstallArguments');
+      expect(dispatched).not.toHaveProperty('reviewedInstallArgumentsOverride');
+    });
+
+    it('keeps Google Earth Pro at exactly the adapter property on the hosted path', async () => {
+      const response = await post(makeWin32Item({
+        wingetId: 'Google.EarthPro',
+        displayName: 'Google Earth Pro',
+        installCommand: '"googleearthprowin-7.3.7-x64.exe"',
+        psadtConfig: { ...DEFAULT_PSADT_CONFIG, ...callerFields },
+      }));
+
+      expect(response.status).toBe(200);
+      const dispatched = JSON.parse(triggerPackagingWorkflowMock.mock.calls[0][0].psadtConfig);
+      expect(dispatched.reviewedInstallArguments).toEqual(['OMAHA=1']);
+      expect(dispatched).not.toHaveProperty('reviewedInstallArgumentsOverride');
+    });
+
+    it('drops them for a custom job before it is stored or dispatched', async () => {
+      const response = await post(makeWin32Item({
+        wingetId: 'Custom.Example.App',
+        sourceType: 'custom',
+        installCommand: '"setup.exe" /S',
+        psadtConfig: { ...DEFAULT_PSADT_CONFIG, ...callerFields },
+      }));
+
+      expect(response.status).toBe(200);
+      const stored = createMock.mock.calls[0][0].package_config.psadtConfig;
+      expect(stored).not.toHaveProperty('reviewedInstallArguments');
+      expect(stored).not.toHaveProperty('reviewedInstallArgumentsOverride');
+      const dispatched = JSON.parse(triggerPackagingWorkflowMock.mock.calls[0][0].psadtConfig);
+      expect(dispatched).not.toHaveProperty('reviewedInstallArguments');
+      expect(dispatched).not.toHaveProperty('reviewedInstallArgumentsOverride');
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0].silentSwitches).toBe('/S');
+    });
+  });
+
   it('uses TeamSpeak 6 Beta all-users MSI scope for QA and customer packaging', async () => {
     const request = new NextRequest('http://localhost:3000/api/package', {
       method: 'POST',
@@ -2418,6 +2902,32 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
   });
 
+  it('does not give a custom plain EXE the reviewed catalog adapter exception by WinGet ID', async () => {
+    const request = new NextRequest('http://localhost:3000/api/package', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-token',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        items: [makeWin32Item({
+          sourceType: 'custom',
+          wingetId: 'Google.EarthPro',
+          installerSha256: '',
+          installCommand: '"setup.exe"',
+        })],
+      }),
+    });
+
+    const response = await POST(request);
+    const body = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(body).toMatchObject({ code: 'SILENT_INSTALL_UNAVAILABLE' });
+    expect(createMock).not.toHaveBeenCalled();
+    expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+  });
+
   it('treats a whitespace-only custom-app SHA256 as missing', async () => {
     const request = new NextRequest('http://localhost:3000/api/package', {
       method: 'POST',
@@ -2522,23 +3032,37 @@ describe('POST /api/package (workflow dispatch)', () => {
         expect(await response.json()).toMatchObject({ code: 'private-code', retryable: true });
         expect(log.mock.calls).toEqual([['[package-unavailable]', { stage, reason: 'retryable_installer_validation' }]]);
         expect(JSON.stringify(log.mock.calls)).not.toMatch(/private|tenant-1|user@example|Test.App|test-token/);
+        const warningMessage = stage === 'manifest'
+          ? 'Installer selection blocked before dispatch'
+          : 'Installer preflight blocked before dispatch';
+        expect(warn).toHaveBeenCalledWith(warningMessage, expect.objectContaining({
+          wingetId: 'Test.App',
+          code: 'private-code',
+          retryable: true,
+        }));
+        expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private\.invalid|private-token|tenant-1|user-1|user@example\.com|test-token/);
         expect(createMock).not.toHaveBeenCalled();
         expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
       } finally { log.mockRestore(); warn.mockRestore(); }
     },
   );
 
-  it.each(['manifest', 'installer_preflight'] as const)(
-    'does not report a nonretryable %s rejection as a packaging 503', async stage => {
+  it.each([
+    ['manifest', 'HASH_MISMATCH', 'Installer remains quarantined'],
+    ['installer_preflight', 'HASH_MISMATCH', 'Installer remains quarantined'],
+    ['installer_preflight', 'INSTALLER_NOT_FOUND', 'The publisher could not find the installer.'],
+    ['installer_preflight', 'INSTALLER_ACCESS_DENIED', 'The publisher denied access to the installer.'],
+  ] as const)(
+    'returns 409 without a packaging 503 log for a nonretryable %s rejection with code %s', async (stage, code, message) => {
       const log = vi.spyOn(console, 'error').mockImplementation(() => {});
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
-        const error = new InstallerPreflightError('HASH_MISMATCH', 'Installer remains quarantined', false);
+        const error = new InstallerPreflightError(code, message, false);
         if (stage === 'manifest') getLiveInstallersMock.mockRejectedValueOnce(error);
         else enforceInstallerPreflightMock.mockRejectedValueOnce(error);
         const response = await postSingleItem();
         expect(response.status).toBe(409);
-        expect(await response.json()).toMatchObject({ code: 'HASH_MISMATCH', retryable: false });
+        expect(await response.json()).toMatchObject({ code, message, retryable: false });
         expect(log).not.toHaveBeenCalled();
         expect(createMock).not.toHaveBeenCalled();
         expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();

@@ -28,6 +28,7 @@ export interface DeploymentConfig {
   curatedSettingsMode?: 'tested-defaults' | 'custom';
   // App information
   displayName: string;
+  intuneDisplayName?: string;
   publisher: string;
   architecture: string;
   installerType: string;
@@ -64,6 +65,8 @@ export interface DeploymentConfig {
   forceCreateNewApp?: boolean;
   // Win32-only Intune setting preserved across auto-updates. Omitted = inherit from prior deployment or Intune.
   allowAvailableUninstall?: boolean;
+  // Opt-in x64-only device targeting (#2164), preserved across auto-updates. Only valid for x64 apps.
+  x64Only?: boolean;
   assignmentMigration?: {
     carryOverAssignments: boolean;
     removeAssignmentsFromPreviousApp: boolean;

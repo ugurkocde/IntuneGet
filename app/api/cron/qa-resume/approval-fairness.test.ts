@@ -28,7 +28,8 @@ function job(i: number, extra: Record<string, unknown> = {}): Row {
     is_auto_update: false, package_config: { sourceType: 'winget', version: '1.0', installerType: 'exe' }, ...extra };
 }
 // Exercises actual selection, conditional writes and persistent rotation over cycles.
-function database(rows: Row[], candidateStatus = 'passed', candidates?: Record<string, unknown>[]) {
+function database(rows: Row[], candidateStatus = 'passed', candidates?: Record<string, unknown>[],
+  rejectClaim: (row: Record<string, unknown>) => boolean = () => false) {
   const writes: Array<{ id: string; patch: Record<string, unknown> }> = [];
   const client = { from(table: string) {
     const filters: Array<(r: Record<string, unknown>) => boolean> = [];
@@ -47,6 +48,9 @@ function database(rows: Row[], candidateStatus = 'passed', candidates?: Record<s
           }
           return 0;
         }).slice(0, cap);
+      if (table === 'packaging_jobs' && patch?.status === 'queued' && matches.some(rejectClaim)) {
+        return { data: [], error: { message: 'Synthetic claim failure' } };
+      }
       if (patch) for (const r of matches) {
         writes.push({ id: String(r.id), patch: { ...patch } });
         Object.assign(r, patch);
@@ -68,7 +72,12 @@ function database(rows: Row[], candidateStatus = 'passed', candidates?: Record<s
       order: (key: string) => { orders.push(key); return builder; },
       limit: (n: number) => { cap = n; return builder; },
       update: (p: Record<string, unknown>) => { patch = p; return builder; },
-      maybeSingle: async () => { const result = execute(); return { ...result, data: result.data[0] || null }; },
+      maybeSingle: async () => {
+        const result = execute();
+        const row = result.data[0];
+        if (table === 'qa_candidates' && row && 'readError' in row) return { data: null, error: row.readError };
+        return { ...result, data: row || null };
+      },
       then: (resolve: (v: ReturnType<typeof execute>) => unknown) => Promise.resolve(execute()).then(resolve),
     };
     return builder;
@@ -157,6 +166,26 @@ describe('approval holds and fair QA release', () => {
     expect(rows.slice(0, 25).every(row => row.status === 'awaiting_qa')).toBe(true);
     expect(mocks.completion).not.toHaveBeenCalled();
   });
+  it('reaches a passed job on the next tick behind 25 passed jobs whose claims fail', async () => {
+    const older = Array.from({ length: 25 }, (_, i) => job(i));
+    const ready = job(26);
+    vi.spyOn(packageEligibility, 'getPackageCompatibilityBlock').mockResolvedValue(null);
+    database([...older, ready], 'passed', undefined, row => row.id !== ready.id);
+
+    // A row-specific write error should surface after the batch saves its progress.
+    const firstError = await cycle().catch((error: unknown) => error);
+    expect(ready.status).toBe('awaiting_qa');
+    vi.setSystemTime(epoch + 60_000);
+    await cycle().catch(() => undefined);
+
+    expect(ready.status).toBe('queued');
+    expect(firstError).toBeInstanceOf(AggregateError);
+    expect((firstError as AggregateError).errors).toHaveLength(25);
+    expect(older.every(row => row.status === 'awaiting_qa'
+      && Date.parse(row.qa_resume_due_at) >= epoch + 60_000)).toBe(true);
+    expect(mocks.completion).not.toHaveBeenCalled();
+  });
+
   it('rotates unavailable compatibility lookups without releasing them or starving the next job', async () => {
     const rows = [...Array.from({ length: 25 }, (_, i) => job(i, { winget_id: 'Fixture.Unverified' })),
       job(26, { winget_id: 'Fixture.Verified' })];
@@ -172,6 +201,23 @@ describe('approval holds and fair QA release', () => {
     expect(await cycle()).toMatchObject({ resumed: 1, waiting: 0 });
     expect(rows[25].status).toBe('queued');
     expect(rows.slice(0, 25).every(row => row.status === 'awaiting_qa')).toBe(true);
+  });
+  it.each(['linked', 'rebuilt'])('isolates an unavailable %s candidate read from the next hosted job', async source => {
+    mocks.flags.mockReturnValue({ localPackager: false });
+    const waiting = job(1, { qa_candidate_id: source === 'linked' ? 'unavailable' : null });
+    const ready = job(2);
+    database([waiting, ready], 'passed', [
+      { id: 'unavailable', readError: { message: 'Synthetic candidate read failure' } },
+      { id: 'candidate', status: 'passed', package_profile_sha256: 'profile' },
+    ]);
+    mocks.reconcile.mockImplementation(async item => ({ item, trustedInstallers: [] }));
+    mocks.demand.mockResolvedValue({ state: 'waiting', candidateId: 'unavailable',
+      identity: { executionProfileSha256: 'profile', presentationProfileSha256: 'presentation' } });
+
+    expect(await cycle()).toMatchObject({ resumed: 1, waiting: 1, failed: 0 });
+    expect(waiting.status).toBe('awaiting_qa');
+    expect(waiting.qa_resume_due_at).toBe(new Date(epoch + 60_000).toISOString());
+    expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ jobId: ready.id }), undefined, undefined);
   });
   it.each([true, false])('holds every unresolved reason without releasing local=%s', async local => {
     mocks.flags.mockReturnValue({ localPackager: local });
@@ -213,7 +259,9 @@ describe('approval holds and fair QA release', () => {
   it('leaves budget-deferred rows first for a fresh budget next cycle', async () => {
     const rows = Array.from({ length: 27 }, (_, i) => job(i, { tenant_id: `tenant-${i}` }));
     database(rows); mocks.guard.mockImplementation(async (_input, deps) => {
-      deps.probeBudget.remaining--; return blocked();
+      // Like the real guard: a probe against an empty budget is refused and flagged, not held.
+      if (deps.probeBudget.remaining <= 0) deps.probeBudget.exhausted = true; else deps.probeBudget.remaining--;
+      return blocked();
     });
     expect(await cycle()).toMatchObject({ held: 20, deferred: 5, budgetExhausted: true });
     expect(rows[20].qa_resume_due_at).toBe(new Date(epoch - 60_000 + 20).toISOString());

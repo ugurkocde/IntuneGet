@@ -74,4 +74,46 @@ describe('SkipSecurityCheckDialog', () => {
     });
     container.remove();
   });
+
+  it('shows a plain note and offers no skip action when unavailable', async () => {
+    const onConfirm = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(
+        createElement(SkipSecurityCheckDialog, {
+          open: true,
+          onOpenChange: vi.fn(),
+          displayName: 'Example Suite',
+          version: '6.11.0.478.6',
+          architecture: 'x86',
+          unavailable: true,
+          error: 'Stale generic failure',
+          onConfirm,
+        })
+      );
+    });
+
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement | null;
+    expect(dialog).not.toBeNull();
+    const text = dialog!.textContent ?? '';
+    expect(text).toContain('Skipping a security hold is not available right now');
+    expect(text).toContain('This job stays on hold');
+    expect(text).not.toContain('Stale generic failure');
+    expect(text).not.toMatch(/[\u2013\u2014]/);
+
+    expect(dialog!.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(dialog!.querySelector('[role="alert"]')).toBeNull();
+    const buttonLabels = [...dialog!.querySelectorAll('button')].map((b) => b.textContent ?? '');
+    expect(buttonLabels.some((label) => label.includes('Skip security check and continue'))).toBe(false);
+    expect(buttonLabels.some((label) => label.includes('Close'))).toBe(true);
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  });
 });

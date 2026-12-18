@@ -46,6 +46,11 @@ import { isStoreCartItem, isWin32CartItem } from '@/types/upload';
 import type { AppRelationship, MsiDetectionRule } from '@/types/intune';
 import { DEFAULT_PSADT_CONFIG, sanitizeProcessesToClose } from '@/types/psadt';
 import { testedCuratedSettings } from '@/lib/curated-catalog/settings';
+import {
+  INTUNE_DISPLAY_NAME_MAX_LENGTH,
+  INTUNE_DISPLAY_NAME_RULE_MESSAGE,
+  normalizeIntuneDisplayName,
+} from '@/lib/intune-display-name';
 import type {
   PSADTConfig,
   ProcessToClose,
@@ -61,6 +66,7 @@ import type { WingetScope } from '@/types/winget';
 import { useCartStore } from '@/stores/cart-store';
 import { useUserSettings } from '@/components/providers/UserSettingsProvider';
 import { buildCartItemRequirementRules } from '@/lib/requirement-rules';
+import { isX64Architecture } from '@/lib/x64-only';
 import { useFocusTrap } from '@/hooks/use-focus-trap';
 
 interface CartItemConfigProps {
@@ -100,6 +106,9 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
   const [storeInstallExperience, setStoreInstallExperience] = useState<'user' | 'system'>(
     isStore ? (item as StoreCartItem).installExperience : 'user'
   );
+  // Optional Intune app name (#2162). Empty uses the catalog name.
+  const [intuneDisplayName, setIntuneDisplayName] = useState(item.intuneDisplayName ?? '');
+  const [intuneDisplayNameError, setIntuneDisplayNameError] = useState<string | null>(null);
 
   // Local state for editing (win32-specific fields use safe defaults for store items)
   const [selectedScope, setSelectedScope] = useState<WingetScope>(
@@ -129,6 +138,11 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
     isWin32 &&
     !sameApp &&
     canSetAllowAvailableUninstallOnCreate;
+  // x64 devices only (#2164): offered for x64 Win32 apps, default off.
+  const showX64OnlyToggle = isWin32 && isX64Architecture(item.architecture);
+  const [x64Only, setX64Only] = useState<boolean>(isWin32 && item.x64Only === true);
+  // A same-app update to a target that already has the restriction keeps it on, as in PackageConfig.
+  const x64OnlyLocked = sameApp && isWin32 && item.x64OnlyTargetLocked === true;
   const [categories, setCategories] = useState<IntuneAppCategorySelection[]>(
     item.categories || []
   );
@@ -164,8 +178,9 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
   // Unsaved-changes guard: compare current edits against the mount-time baseline
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const configSnapshot = JSON.stringify({
-    storeInstallExperience, selectedScope, config, assignments, categories,
+    storeInstallExperience, intuneDisplayName, selectedScope, config, assignments, categories,
     espProfiles, relationships, allowAvailableUninstall: allowAvailableUninstall ?? null,
+    x64Only,
     installCommand, uninstallCommand, description,
     updatePolicy: updatePolicy ?? null,
     carryOverAssignments,
@@ -257,6 +272,12 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
   };
 
   const handleSave = async () => {
+    const customName = normalizeIntuneDisplayName(intuneDisplayName);
+    if (!customName.ok) {
+      setIntuneDisplayNameError(INTUNE_DISPLAY_NAME_RULE_MESSAGE);
+      return;
+    }
+
     if (isCurated) {
       // PSADT behaviour may be customised; the server verifies a changed
       // execution configuration in the QA VM before its first deployment.
@@ -272,6 +293,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
       }
       updateItem(item.id, {
         curatedSettingsMode,
+        intuneDisplayName: customName.value,
         psadtConfig: { ...savedConfig, registryMarkerPath: item.psadtConfig.registryMarkerPath, processesToClose: curatedProcesses.processes },
         assignments: assignments.length ? assignments : undefined,
         categories: categories.length ? categories : undefined,
@@ -280,6 +302,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
           !sameApp && canSetAllowAvailableUninstallOnCreate && typeof allowAvailableUninstall === 'boolean'
             ? allowAvailableUninstall
             : undefined,
+        x64Only: showX64OnlyToggle && (x64OnlyLocked || x64Only) ? true : undefined,
         updatePolicy,
         assignmentMigration: updatePolicy === 'auto_update'
           ? { carryOverAssignments, removeAssignmentsFromPreviousApp: false } : undefined,
@@ -304,9 +327,10 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
     setIsSaving(true);
     try {
       if (isStore) {
-        // Store apps: only update install experience, assignments, categories, ESP
+        // Store apps: only update install experience, Intune name, assignments, categories, ESP
         updateItem(item.id, {
           installExperience: storeInstallExperience,
+          intuneDisplayName: customName.value,
           assignments: assignments.length > 0 ? assignments : undefined,
           categories: categories.length > 0 ? categories : undefined,
           espProfiles: espProfiles.length > 0 ? espProfiles : undefined,
@@ -328,6 +352,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
 
         updateItem(item.id, {
           installScope: selectedScope,
+          intuneDisplayName: customName.value,
           psadtConfig: sanitizedProcesses
             ? { ...config, processesToClose: sanitizedProcesses.processes }
             : config,
@@ -339,6 +364,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
           !sameApp && canSetAllowAvailableUninstallOnCreate && typeof allowAvailableUninstall === 'boolean'
             ? allowAvailableUninstall
             : undefined,
+          x64Only: showX64OnlyToggle && (x64OnlyLocked || x64Only) ? true : undefined,
           requirementRules,
           installCommand,
           uninstallCommand,
@@ -449,6 +475,33 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
               </div>
             )}
 
+            {(isStore || isWin32) && (
+              <div>
+                <label htmlFor="cart-intune-display-name" className="block text-sm font-medium text-text-muted mb-2">
+                  Intune app name (optional)
+                </label>
+                <input
+                  id="cart-intune-display-name"
+                  type="text"
+                  value={intuneDisplayName}
+                  onChange={(e) => {
+                    setIntuneDisplayName(e.target.value);
+                    setIntuneDisplayNameError(null);
+                  }}
+                  maxLength={INTUNE_DISPLAY_NAME_MAX_LENGTH}
+                  placeholder={item.displayName}
+                  aria-invalid={intuneDisplayNameError ? true : undefined}
+                  aria-describedby="cart-intune-display-name-help"
+                  className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
+                />
+                <p id="cart-intune-display-name-help" className={cn('text-xs mt-1', intuneDisplayNameError ? 'text-red-400' : 'text-text-muted')}>
+                  {intuneDisplayNameError ?? (sameApp
+                    ? 'Name shown in Intune and the Company Portal. Leave empty to keep the name saved with the deployment.'
+                    : 'Name shown in Intune and the Company Portal. Leave empty to use the catalog name. Use a different name to deploy the same app twice, for example with different assignments.')}
+                </p>
+              </div>
+            )}
+
             {/* Win32 app: Install Scope */}
             {isCurated && <fieldset className="space-y-3 rounded-xl border border-accent-cyan/20 bg-accent-cyan/5 p-4">
               <legend className="px-1 text-sm font-medium text-text-primary">Curated deployment settings</legend>
@@ -493,6 +546,23 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                 <Settings className="w-5 h-5 text-blue-400" />
                 Deployment Configuration
               </h3>}
+
+              {showX64OnlyToggle && (
+                <div className="mb-4">
+                  <ToggleOption
+                    label="Only install on x64 devices"
+                    description={x64OnlyLocked
+                      ? 'This app is already limited to x64 devices. Removing that needs a new app.'
+                      : 'Do not offer this app to ARM64 devices that run x64 apps through emulation. Intune cannot switch this back in place for an existing app, so undoing it later needs a new app.'}
+                    checked={x64OnlyLocked || x64Only}
+                    onChange={setX64Only}
+                    disabled={x64OnlyLocked}
+                  />
+                  <p className="mt-2 text-sm text-text-muted" data-testid="x64-only-auto-update-note">
+                    Automatic updates do not keep this restriction yet.
+                  </p>
+                </div>
+              )}
 
               {isCurated && !canEditExecution && <ConfigSection
                 title="Dialog appearance"
@@ -1398,7 +1468,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                     <input
                       type="text"
                       value={config.brandingCompanyName || ''}
-                      onChange={(e) => updateConfig({ brandingCompanyName: e.target.value || undefined })}
+                      onChange={(e) => updateConfig({ brandingCompanyName: e.target.value || undefined, brandingCompanyNameFromTenant: undefined })}
                       placeholder="PSAppDeployToolkit (default)"
                       className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
                     />
@@ -1722,9 +1792,10 @@ interface ToggleOptionProps {
   description: string;
   checked: boolean;
   onChange: (checked: boolean) => void;
+  disabled?: boolean;
 }
 
-function ToggleOption({ label, description, checked, onChange }: ToggleOptionProps) {
+function ToggleOption({ label, description, checked, onChange, disabled }: ToggleOptionProps) {
   const switchId = useId();
   const labelId = `${switchId}-label`;
   const descriptionId = `${switchId}-description`;
@@ -1738,9 +1809,11 @@ function ToggleOption({ label, description, checked, onChange }: ToggleOptionPro
           aria-checked={checked}
           aria-labelledby={labelId}
           aria-describedby={descriptionId}
-          onClick={() => onChange(!checked)}
+          disabled={disabled}
+          onClick={() => { if (!disabled) onChange(!checked); }}
           className={cn(
-            'w-10 h-6 rounded-full transition-colors relative cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70',
+            disabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer',
+            'w-10 h-6 rounded-full transition-colors relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70',
             checked ? 'bg-blue-600' : 'bg-overlay/15'
           )}
         >
@@ -1754,7 +1827,7 @@ function ToggleOption({ label, description, checked, onChange }: ToggleOptionPro
         </button>
       </div>
       <div>
-        <label htmlFor={switchId} id={labelId} className="text-text-primary text-sm font-medium cursor-pointer">
+        <label htmlFor={switchId} id={labelId} className={cn('text-text-primary text-sm font-medium', disabled ? 'cursor-not-allowed' : 'cursor-pointer')}>
           {label}
         </label>
         <p id={descriptionId} className="text-text-muted text-xs">{description}</p>

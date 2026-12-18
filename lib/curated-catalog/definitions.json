@@ -668,6 +668,7 @@
       "format": "bsd-sha256"
     },
     "installerRedirectPolicy": "any-https-mirror-with-pinned-sha256",
+    "archiveInstallerUrlTemplate": "https://www.wireshark.org/download/win64/all-versions/Wireshark-{version}-x64.msi",
     "initialUpgradeBaseline": { "version": "4.6.8", "installerUrl": "https://www.wireshark.org/download/win64/Wireshark-4.6.8-x64.msi" },
     "installedIdentity": {
       "displayNamePattern": "^Wireshark(?: [0-9.]+)?(?: \\(64-bit\\))?$",

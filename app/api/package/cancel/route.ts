@@ -14,6 +14,7 @@ import {
 } from '@/lib/github-actions';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
+import { STORE_CANCEL_IN_PROGRESS_MESSAGE, STORE_JOB_IN_PROGRESS_STATUS } from '@/lib/store-deploy-recovery';
 import type { Database } from '@/types/database';
 
 interface CancelRequestBody {
@@ -128,6 +129,13 @@ export async function POST(request: NextRequest) {
         { error: `Job cannot be cancelled. Current status: ${typedJob.status}` },
         { status: 400 }
       );
+    }
+
+    // A Store deployment runs inside one web request and no workflow run can stop it. Marking it
+    // cancelled would release the repeat guard (#2245) while its Graph calls continue, so it
+    // stays uploading until the request records a result or stale-job healing fails it.
+    if (typedJob.app_source === 'store' && typedJob.status === STORE_JOB_IN_PROGRESS_STATUS) {
+      return NextResponse.json({ error: STORE_CANCEL_IN_PROGRESS_MESSAGE }, { status: 409 });
     }
 
     // Attempt to cancel GitHub workflow if run ID exists and job is still active

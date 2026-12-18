@@ -8,6 +8,19 @@ export function installerSecurityReason(malicious: number): string {
   return malicious === 1 ? 'VirusTotal: 1 engine flagged, rechecking daily' : 'VirusTotal refused execution for this installer hash.';
 }
 
+export const INSTALLER_SECURITY_REVIEW_MESSAGE = 'Installer security review is in progress. Packaging remains on hold.';
+
+export function classifyInstallerSecuritySummary(summary: string | null | undefined): 'hold' | 'refused' | null {
+  const message = summary?.trim();
+  if (!message) return null;
+  if (message === installerSecurityReason(2)) return 'refused';
+  const verdicts = /^VirusTotal flagged this exact installer hash \(([1-9][0-9]{0,3}) malicious verdicts\); QA execution refused\.$/.exec(message);
+  if (verdicts) return Number(verdicts[1]) >= 2 ? 'refused' : 'hold';
+  if ([installerSecurityReason(0), installerSecurityReason(1)].includes(message) ||
+      /^VirusTotal (?:installer )?security hold\b/i.test(message)) return 'hold';
+  return null;
+}
+
 // Only the server loads these records. The public queue receives wording and
 // the next check time, never the installer hash or internal refusal evidence.
 export async function loadInstallerSecurityHolds(client: SupabaseClient<Database>, hashes: string[]): Promise<InstallerSecurityHolds> {

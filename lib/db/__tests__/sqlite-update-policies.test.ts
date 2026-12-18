@@ -85,6 +85,30 @@ describe('sqlite update policies', () => {
 });
 
 describe('sqlite upload history lookup', () => {
+  it('selects the deployment that matches the saved Intune name, including default-name deployments', async () => {
+    const db = await loadAdapter();
+    const wingetId = 'A.One';
+    const base = { user_id: 'u1', winget_id: wingetId, version: '1.0.0', display_name: 'One' };
+    const named = await db.jobs.create({
+      ...base, tenant_id: 't1', installer_type: 'exe', installer_url: 'https://example.test/one.exe',
+      package_config: { intuneDisplayName: 'Update Only - One' },
+    });
+    await db.uploadHistory.create({
+      ...base, intune_tenant_id: 't1', intune_app_id: 'default-app', deployed_at: '2026-01-01T00:00:00.000Z',
+    });
+    await db.uploadHistory.create({
+      ...base, intune_tenant_id: 't1', intune_app_id: 'named-app', packaging_job_id: named.id,
+      deployed_at: '2026-02-01T00:00:00.000Z',
+    });
+
+    expect(await db.uploadHistory.getLatest('u1', 't1', wingetId, { intuneDisplayName: null }))
+      .toMatchObject({ intune_app_id: 'default-app' });
+    expect(await db.uploadHistory.getLatest('u1', 't1', wingetId, { intuneDisplayName: 'Update Only - One' }))
+      .toMatchObject({ intune_app_id: 'named-app' });
+    expect(await db.uploadHistory.getLatest('u1', 't1', wingetId, { intuneDisplayName: 'Missing' }))
+      .toBeNull();
+  });
+
   it('returns the newest deployment for one app, filtered in the query', async () => {
     const db = await loadAdapter();
     await db.uploadHistory.create({ user_id: 'u1', winget_id: 'A.One', version: '1.0.0', display_name: 'One', intune_app_id: 'a1', intune_tenant_id: 't1', deployed_at: '2026-01-01T00:00:00.000Z' });

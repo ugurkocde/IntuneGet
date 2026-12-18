@@ -692,6 +692,7 @@ export async function GET(request: Request) {
       etag: stateResult.data?.github_etag || null,
       rateLimitedUntil: null,
       comparisonTruncated: false,
+      upstreamUnavailable: undefined as string | undefined,
     } : await detectWingetChanges({
       token: process.env.GITHUB_PAT,
       baseSha,
@@ -728,6 +729,9 @@ export async function GET(request: Request) {
         'system',
         `WinGet GitHub change feed paused until ${changes.rateLimitedUntil}`
       );
+    }
+    if (changes.upstreamUnavailable) {
+      recordPollError(summary, 'system', changes.upstreamUnavailable);
     }
     // Historical reconciliation must not discard successfully discovered updates.
     // A failed lane is retried from its checkpoint on the next poll.
@@ -1371,7 +1375,7 @@ export async function GET(request: Request) {
     // error; demanded apps that still lack QA are retried by the bounded
     // reconciliation query on subsequent polls. A GitHub rate-limit deferral
     // is different: no new comparison was performed, so preserve the cursor.
-    if (!targetedRecovery && !changes.rateLimitedUntil) {
+    if (!targetedRecovery && !changes.rateLimitedUntil && !changes.upstreamUnavailable) {
       const { error: cursorError } = await supabase
         .from('qa_winget_poll_state')
         .update({

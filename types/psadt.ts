@@ -139,6 +139,11 @@ export interface PSADTConfig {
   minimizeWindows: boolean;        // Minimize other windows when showing dialog
   windowLocation: DialogPosition;  // Position of dialog on screen
   brandingCompanyName?: string;    // Company name used by toolkit UI
+  // Editor-only marker: the exact value "Use tenant name" copied into
+  // brandingCompanyName. It travels with the stored config so a reopened or
+  // recovered package never saves a tenant name as a personal default. It is
+  // stripped before packaging, QA hashing and dispatch.
+  brandingCompanyNameFromTenant?: string;
   brandingWelcomeTitle?: string;   // Custom title for the welcome prompt
   brandingWelcomeMessage?: string; // Custom message for the welcome prompt
   brandingAccentColor?: string;    // Fluent UI accent color

@@ -15,11 +15,16 @@ describe('listEspProfiles', () => {
   });
 
   it('does not consume upstream details for other failures', async () => {
-    const json = vi.fn().mockResolvedValue({ error: { message: 'private-tenant fixture@example.invalid' } });
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500, statusText: 'Private upstream detail', json }));
+    const response = Response.json({ error: { message: 'private-tenant fixture@example.invalid' } }, { status: 500 });
+    const json = vi.spyOn(response, 'json');
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 500, headers: { 'Retry-After': '0' } }))
+      .mockResolvedValueOnce(response);
+    vi.stubGlobal('fetch', fetch);
     await expect(listEspProfiles('fixture-token')).rejects.toMatchObject({
       status: 500, message: 'Failed to list device enrollment configurations (500)',
     });
+    expect(fetch).toHaveBeenCalledTimes(2);
     expect(json).not.toHaveBeenCalled();
   });
 

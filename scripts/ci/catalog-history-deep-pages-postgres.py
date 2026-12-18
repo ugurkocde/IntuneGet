@@ -339,11 +339,14 @@ def metadata_bounds_cache_contracts(provided_sql, command, env):
         parity(101)
         sql('delete from version_history where id is not null;')
         refresh()
+        # Simulate autoanalyze running while the history table is empty.
+        sql('analyze version_history;')
         assert value('select count(*) from catalog_internal.catalog_release_history_page_bounds') == 0
         assert value('select total from catalog_internal.catalog_release_history_meta') == 0
         parity(1)
         parity(101)
         sql('insert into version_history select * from safeupdate_history_backup;drop table safeupdate_history_backup;')
+        sql('analyze version_history;')
         refresh()
         checks.append({'name': 'SIMULATED guarded shrink and empty rebuild remove stale pages with full RPC parity', 'verdict': 'PASS'})
         checks.append({'name': 'SIMULATED safeupdate refresh clears all bounds and invalidations with full RPC parity', 'verdict': 'PASS', 'realExtensionRuntime': 'NOT_RUN_UNAVAILABLE'})

@@ -17,6 +17,7 @@ import net from 'node:net';
 import { createClient } from '@supabase/supabase-js';
 import sharp from 'sharp';
 import { readLimited, readImage as readRasterImage, createRasterImageDecoder } from './image-input.mjs';
+import { canonicalIconDirName } from './icon-dir-name.mjs';
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -28,6 +29,26 @@ const BUDGET_MINUTES = parseInt(process.env.BUDGET_MINUTES || '0', 10);
 const BUDGET_MS = BUDGET_MINUTES > 0 ? BUDGET_MINUTES * 60_000 : Infinity;
 const ICONS_DIR = process.env.ICONS_DIR || 'public/icons';
 const ICON_SIZES = [32, 64, 128, 256];
+
+let cachedIconDirNames = null;
+function existingIconDirNames() {
+  if (cachedIconDirNames) return cachedIconDirNames;
+  try {
+    cachedIconDirNames = fs
+      .readdirSync(ICONS_DIR, { withFileTypes: true })
+      .filter(entry => entry.isDirectory())
+      .map(entry => entry.name);
+  } catch {
+    cachedIconDirNames = [];
+  }
+  return cachedIconDirNames;
+}
+
+function resolveIconDirName(wingetId) {
+  const name = canonicalIconDirName(wingetId, existingIconDirNames());
+  if (!cachedIconDirNames.includes(name)) cachedIconDirNames.push(name);
+  return name;
+}
 // When true, target apps that already have an icon and only generate sizes
 // that are missing on disk. Re-uses each app's original icon_source so the
 // new size stays visually consistent with the existing ones.
@@ -183,7 +204,7 @@ async function resizeAndSave(sourceBuffer, outputDir) {
 function findAncestorIcon(wingetId) {
   const parts = wingetId.split('.');
   for (let take = parts.length - 1; take >= 1; take--) {
-    const ancestorId = parts.slice(0, take).join('.');
+    const ancestorId = canonicalIconDirName(parts.slice(0, take).join('.'), existingIconDirNames());
     const ancestorDir = path.join(ICONS_DIR, ancestorId);
     if (!fs.existsSync(ancestorDir)) continue;
     for (const size of [256, 128, 64]) {
@@ -541,7 +562,8 @@ async function main() {
     }
     const wingetId = app.winget_id;
     const publisher = wingetId.split('.')[0];
-    const outputDir = path.join(ICONS_DIR, wingetId);
+    const dirName = resolveIconDirName(wingetId);
+    const outputDir = path.join(ICONS_DIR, dirName);
 
     if (MISSING_SIZES_ONLY) {
       // Skip if every target size already exists on disk
@@ -576,7 +598,7 @@ async function main() {
             winget_id: wingetId,
             status: 'success',
             icon_source: 'family_inherited',
-            icon_path: `/icons/${wingetId}/`,
+            icon_path: `/icons/${dirName}/`,
           });
           inheritedHits++;
           continue;
@@ -663,7 +685,7 @@ async function main() {
           winget_id: wingetId,
           status: 'success',
           icon_source: source,
-          icon_path: `/icons/${wingetId}/`,
+          icon_path: `/icons/${dirName}/`,
         });
         if (source === 'github_avatar') githubHits++;
         else if (source === 'microsoft_store') storeHits++;
