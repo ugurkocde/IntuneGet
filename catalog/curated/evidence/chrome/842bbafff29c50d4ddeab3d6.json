@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "workflowCommit": "d498f71a6ad9559da2304234bf7f6e30ec422c8b",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+    "runId": "50265420442",
+    "runAttempt": "1",
+    "websiteCommit": "299022b8238622f5aadeb34b20ea9ebec50294a5"
+  },
+  "candidate": {
+    "appId": "chrome",
+    "version": "159.0.8154.113",
+    "installerUrl": "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi",
+    "vendorSha256": null,
+    "releaseNotesUrl": "https://chromeenterprise.google/browser/",
+    "discoveredAt": "2026-12-17T19:40:03.456Z",
+    "id": "842bbafff29c50d4ddeab3d6"
+  },
+  "previous": null,
+  "inspection": {
+    "current": {
+      "candidateId": "842bbafff29c50d4ddeab3d6",
+      "installerSha256": "530d3deb436dda7d8f83c03a86043b31023d1dff9f853000916467630a3fe6b9",
+      "sourceUrl": "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi",
+      "finalOrigin": "https://dl.google.com",
+      "signature": {
+        "status": "valid",
+        "publisher": "Google LLC"
+      },
+      "security": {
+        "scanner": "defender",
+        "malicious": 0,
+        "engineVersion": "1.1.26110.10",
+        "scannedAt": "2026-12-18T09:38:24.5130385Z",
+        "installerSha256": "530d3deb436dda7d8f83c03a86043b31023d1dff9f853000916467630a3fe6b9",
+        "status": "clean",
+        "signatureVersion": "1.467.56.0",
+        "suspicious": 0
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "842bbafff29c50d4ddeab3d6",
+    "packageId": "IntuneGet.Curated.Chrome",
+    "installerUrl": "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi",
+    "installerSha256": "530d3deb436dda7d8f83c03a86043b31023d1dff9f853000916467630a3fe6b9",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.Chrome",
+      "displayName": "Google Chrome",
+      "publisher": "Google LLC",
+      "version": "159.0.8154.113",
+      "architecture": "x64",
+      "installerSha256": "530d3deb436dda7d8f83c03a86043b31023d1dff9f853000916467630a3fe6b9",
+      "installerType": "msi",
+      "installScope": "machine",
+      "silentSwitches": "/qn /norestart ALLUSERS=1",
+      "uninstallCommand": "REGISTRY_UNINSTALL:Google Chrome",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Chrome\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"159.0.8154.113\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Chrome\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"159.0.8154.113\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "3D5E541AF36DA8827BFFBD5B159E9238D330A2BF87EE15F39B3D82293CA64742",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.Chrome\",\"publisher\":\"IntuneGet QA\",\"version\":\"159.0.8154.113\",\"wingetId\":\"IntuneGet.Curated.Chrome\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"159.0.8154.113\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Chrome\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"BB61DA6D2BA225A51BC33A96FEEF955DC8B5DE2BF21B4704CF9907845C53253C\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"530D3DEB436DDA7D8F83C03A86043B31023D1DFF9F853000916467630A3FE6B9\",\"silentArgs\":\"/qn /norestart ALLUSERS=1\",\"sourceType\":\"msi\",\"uninstallCommand\":\"REGISTRY_UNINSTALL:Google Chrome\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"159.0.8154.113\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_Chrome\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"8F3F683184533DE1B2650F772123D44E00AB1D448E06E8AE31CFF3BA4BF23ADE\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"f48b417972d5b37d6d9f7271e5ddaec17f22ad8b\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "8f3f683184533de1b2650f772123d44e00ab1d448e06e8ae31cff3ba4bf23ade",
+    "packagerCommit": "f48b417972d5b37d6d9f7271e5ddaec17f22ad8b",
+    "approvalRequired": true
+  },
+  "qa": {
+    "phases": {
+      "install": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "uninstall": {
+        "passed": true,
+        "cleanUninstallExitCode": 0
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "candidateId": "842bbafff29c50d4ddeab3d6",
+    "installerSha256": "530d3deb436dda7d8f83c03a86043b31023d1dff9f853000916467630a3fe6b9",
+    "architecture": "x64",
+    "installerVersion": "159.0.8154.113",
+    "packagerCommit": "f48b417972d5b37d6d9f7271e5ddaec17f22ad8b",
+    "testedAt": "2026-12-18T09:49:42.7059969Z",
+    "executionProfileSha256": "3D5E541AF36DA8827BFFBD5B159E9238D330A2BF87EE15F39B3D82293CA64742",
+    "testLevel": "psadt-package",
+    "upgrade": {
+      "tested": false
+    },
+    "executionContext": "LocalSystem"
+  },
+  "verifiedAt": "2026-12-18T09:49:52.8054310Z",
+  "authenticatedArtifact": {
+    "id": 17214732485,
+    "sha256": "60e216f52f01830dcd7c60ca3701bba3cf9258f1d17b97839c39c8523779cbf2"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2026-12-18T10:15:05.535Z",
+    "unsignedException": null,
+    "upgradeException": "Automated policy: Google Chrome is updated by its publisher's own updater, and no earlier immutable official installer was available, so the upgrade was not tested."
+  }
+}
