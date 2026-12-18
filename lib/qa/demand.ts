@@ -200,6 +200,25 @@ export async function ensureQaDemand(
     .limit(1)
     .maybeSingle();
   if (resultError) throw new Error(`Could not read app-version QA result: ${resultError.message}`);
+
+  const reusePassedResult = async (): Promise<QaDemandResult> => {
+    const passedProfileSha256 = passedResult?.package_profile_sha256;
+    if (!passedProfileSha256) return { identity, candidateId: null, state: 'passed' };
+    const { data: passedCandidate, error: candidateError } = await supabase
+      .from('qa_candidates')
+      .select('id')
+      .eq('winget_id', input.wingetId)
+      .eq('version', input.version)
+      .eq('architecture', architecture)
+      .eq('installer_sha256', installerSha256)
+      .eq('package_profile_sha256', passedProfileSha256)
+      .eq('test_level', 'psadt-package')
+      .eq('status', 'passed')
+      .maybeSingle();
+    if (candidateError) throw new Error(`Could not read passed app-version QA candidate: ${candidateError.message}`);
+    return { identity, candidateId: passedCandidate?.id ?? null, state: 'passed' };
+  };
+
   let refreshingLegacyPass = false;
   if (passedResult) {
     // Keep this real demand waiting rather than treating the primary pass as
@@ -230,7 +249,7 @@ export async function ensureQaDemand(
     const key = { wingetId: input.wingetId, version: input.version, architecture, installerSha256 };
     const { data: newest, error: reputationError } = await exactPayloadReputationQuery(supabase, key);
     if (reputationError) throw new Error(`Could not read exact payload reputation: ${reputationError.message}`);
-    if (isCoveredCleanReputation(newest)) return { identity, candidateId: null, state: 'passed' };
+    if (isCoveredCleanReputation(newest)) return reusePassedResult();
     const { data: malicious, error: maliciousError } = await exactPayloadMaliciousQuery(supabase, key);
     if (maliciousError) throw new Error(`Could not read exact payload security: ${maliciousError.message}`);
     // Uncovered historical evidence can request one normal run; adverse or
@@ -239,10 +258,10 @@ export async function ensureQaDemand(
         ![null, 'not_found', 'error', 'skipped', 'clean'].includes(newest.virustotal_status ?? null) ||
         (newest.virustotal_malicious != null && newest.virustotal_malicious !== 0) ||
         (newest.virustotal_suspicious != null && newest.virustotal_suspicious !== 0)) {
-      return { identity, candidateId: null, state: 'passed' };
+      return reusePassedResult();
     }
     const holds = await loadInstallerSecurityHolds(supabase, [installerSha256]);
-    if (holds.has(installerSha256.toLowerCase())) return { identity, candidateId: null, state: 'passed' };
+    if (holds.has(installerSha256.toLowerCase())) return reusePassedResult();
     refreshingLegacyPass = true;
   }
 
@@ -345,7 +364,7 @@ export async function ensureQaDemand(
   // obtain coverage. Preserve its existing hold and avoid repeated VM runs.
   if (refreshingLegacyPass && !['queued', 'dispatched', 'running'].includes(existing.status) &&
       !(existing.status === 'error' && existing.phase === 'publishing' && existing.github_run_id)) {
-    return { identity, candidateId: null, state: 'passed' };
+    return reusePassedResult();
   }
 
   if (existing.status === 'failed') {

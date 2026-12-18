@@ -86,6 +86,7 @@ export async function GET(request: Request) {
   let deferred = 0;
   let budgetExhausted = false;
   let visited = 0;
+  const keepDueIds = new Set<string>();
   // The turn lane's first guarded job gets the whole probe limit (see resumeProbeShares).
   let turnPending = true;
 
@@ -97,6 +98,7 @@ export async function GET(request: Request) {
       break;
     }
     visited++;
+    const jobStartedAt = Date.now();
     try {
       try {
         if (await holdCustomerUpstreamJob(supabase, job)) { held++; continue; }
@@ -719,6 +721,7 @@ export async function GET(request: Request) {
       let blocks = approvalCache.get(cacheKey);
       if (!blocks && job.tenant_id) {
         if (Date.now() - startedAt >= 30_000 || approvalSignal.aborted) {
+          if (visited > 1 && Date.now() - jobStartedAt < 30_000) keepDueIds.add(job.id);
           budgetExhausted = true;
           deferred += (jobs?.length || 0) - visited + 1;
           break;
@@ -757,7 +760,9 @@ export async function GET(request: Request) {
           // Running out of probes defers this job without caching a hold.
           budgetExhausted = true;
           deferred++;
-          if (probesBefore >= RESUME_PROBE_LIMIT) {
+          if (probesBefore < RESUME_PROBE_LIMIT) {
+            keepDueIds.add(job.id);
+          } else {
             // The full limit was not enough, so this job would block every later
             // passed job on each tick. Move it back by ten minutes (one or two cron
             // slots); its status and message stay unchanged. The write matches the
@@ -1052,10 +1057,10 @@ export async function GET(request: Request) {
     }
   }
 
-  // Rotate every visited job still on its original schedule, including the job
-  // that exhausted the time budget. Unvisited jobs keep their place. Save the
-  // guarded writes concurrently so a slow job leaves time to rotate the batch.
-  const reschedules = await Promise.allSettled(jobs.slice(0, visited).map(async job => {
+  // Jobs deferred for a fresh approval budget keep their place. Rotate the
+  // other visited jobs still on their original schedule with guarded writes.
+  const rotateJobs = jobs.slice(0, visited).filter(job => !keepDueIds.has(job.id));
+  const reschedules = await Promise.allSettled(rotateJobs.map(async job => {
     const reschedule = supabase.from('packaging_jobs').update({
       qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),
     }).eq('id', job.id).eq('status', 'awaiting_qa');

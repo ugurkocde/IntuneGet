@@ -496,11 +496,10 @@ describe('GET /api/cron/qa-resume', () => {
       expect(body).toMatchObject({ held: 0, resumed: 0, deferred: 2, budgetExhausted: true });
       // The sibling must not inherit a cached block from budget exhaustion: it asks the guard itself.
       expect(findPendingApprovalBlocksMock).toHaveBeenCalledTimes(2);
-      // Only the job that had the full limit gets the longer backoff.
+      // The sibling keeps its due time because it received only the remaining probes.
       expect(updates.map(entry => [entry.id, vi.mocked(entry.builder.update).mock.calls[0][0]])).toEqual([
         ['passed-heavy', { qa_resume_due_at: new Date(BASE + 600_000).toISOString() }],
         ['passed-heavy', { qa_resume_due_at: new Date(BASE + 60_000).toISOString() }],
-        ['passed-sibling', { qa_resume_due_at: new Date(BASE + 60_000).toISOString() }],
       ]);
     });
 
@@ -681,6 +680,72 @@ describe('GET /api/cron/qa-resume', () => {
         );
         expect(head.status).toBe('queued');
       }
+    });
+
+    it('persists a passed demand link on a slow tick and dispatches through the linked candidate on the next tick', async () => {
+      const { ensureQaDemand } = await vi.importActual<typeof import('@/lib/qa/demand')>('@/lib/qa/demand');
+      const job = {
+        ...passedJob('unlinked-pass', 'tenant-customer', 'Vendor.Customer'),
+        qa_candidate_id: null,
+        qa_resume_due_at: new Date(BASE - 60_000).toISOString(),
+        display_name: 'Vendor Customer',
+        publisher: 'Vendor',
+        install_command: 'setup.exe /S',
+        install_scope: 'machine',
+      };
+      const identity = buildQaPackageIdentityFromWorkflowInput({
+        wingetId: job.winget_id, displayName: job.display_name, publisher: job.publisher,
+        version: job.version, architecture: job.architecture, installerSha256: job.installer_sha256,
+        installerType: job.installer_type, silentSwitches: '/S', installScope: job.install_scope, uninstallCommand: '',
+        psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies: [],
+      });
+      const candidate = {
+        id: 'exact-pass', status: 'passed', test_level: 'psadt-package',
+        winget_id: job.winget_id, version: job.version, architecture: job.architecture,
+        installer_sha256: job.installer_sha256, package_profile_sha256: identity.executionProfileSha256,
+      };
+      const receipt = {
+        ...candidate, tested_version: job.version, outcome: 'Passed', virustotal_status: 'clean',
+        virustotal_malicious: 0, virustotal_suspicious: 0, virustotal_total_engines: 72,
+      };
+      const { jobsQuery } = liveJobs([job], [candidate]);
+      const readCandidate = vi.fn(() => candidateQuery([candidate]));
+      const readReceipt = vi.fn(() => candidateQuery([receipt]));
+      createServerClientMock.mockReturnValue({ from: vi.fn((table: string) => {
+        if (table === 'packaging_jobs') return jobsQuery();
+        if (table === 'qa_candidates') return readCandidate();
+        if (table === 'qa_package_results') return readReceipt();
+        if (table === 'package_eligibility_blocks') return chain({ data: [], error: null });
+        throw new Error(`Unexpected table ${table}`);
+      }) });
+      getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+      dependencyResolverMock.mockResolvedValueOnce([]);
+      ensureQaDemandMock.mockImplementationOnce(ensureQaDemand);
+      reconcileCatalogInstallerMock.mockImplementationOnce(async item => {
+        vi.setSystemTime(BASE + 44_000);
+        return { item, trustedInstallers: [] };
+      });
+      triggerPackagingWorkflowMock.mockResolvedValueOnce({ success: true, runId: 42 });
+
+      vi.setSystemTime(BASE);
+      expect(await (await GET(request())).json()).toMatchObject({ resumed: 0, deferred: 1 });
+      expect(job).toMatchObject({ qa_candidate_id: candidate.id, status: 'awaiting_qa' });
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      expect(ensureQaDemandMock).toHaveBeenCalledOnce();
+      expect(reconcileCatalogInstallerMock).toHaveBeenCalledOnce();
+
+      vi.clearAllMocks();
+      vi.setSystemTime(BASE + 300_000);
+      expect(await (await GET(request())).json()).toMatchObject({ resumed: 1, deferred: 0 });
+      expect(job).toMatchObject({ status: 'packaging', github_run_id: '42' });
+      expect(readCandidate.mock.results[0].value.eq).toHaveBeenCalledWith('id', candidate.id);
+      expect(readReceipt.mock.results[0].value.eq).toHaveBeenCalledWith('package_profile_sha256', candidate.package_profile_sha256);
+      expect(ensureQaDemandMock).not.toHaveBeenCalled();
+      expect(reconcileCatalogInstallerMock).not.toHaveBeenCalled();
+      expect(getPackageCompatibilityBlockMock).toHaveBeenCalledOnce();
+      expect(enforceQaGateMock).toHaveBeenCalledOnce();
+      expect(findPendingApprovalBlocksMock).toHaveBeenCalledOnce();
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledOnce();
     });
 
     it('advances a ready receipt behind 30 older unresolved jobs using the real lane loader and filtering reads', async () => {
