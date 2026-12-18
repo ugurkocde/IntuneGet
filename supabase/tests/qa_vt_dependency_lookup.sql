@@ -2,7 +2,7 @@
 begin;
 do $$
 declare cid uuid := '80100000-0000-4000-8000-000000000001';
-  canonical text := '{"app":{"wingetId":"Fixture.App","version":"1.0","architecture":"x64"},"toolchain":{"packagerCommit":"dddddddddddddddddddddddddddddddddddddddd"},"installer":{"sha256":"EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE","packageDependencies":[{"order":1,"packageIdentifier":"Microsoft.VCRedist.2015+.x64","version":"14.51.36247.0","architecture":"x64","sha256":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}}';
+  canonical text := '{"app":{"wingetId":"Fixture.DependencyLookup","version":"1.0","architecture":"x64"},"toolchain":{"packagerCommit":"dddddddddddddddddddddddddddddddddddddddd"},"installer":{"sha256":"EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE","packageDependencies":[{"order":1,"packageIdentifier":"Microsoft.VCRedist.2015+.x64","version":"14.51.36247.0","architecture":"x64","sha256":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}}';
   profile text; content text:=repeat('C',64); r jsonb; bad jsonb; preimage text;
   claim jsonb; field text; saved jsonb; before_count integer;
   cid2 uuid:='80100000-0000-4000-8000-000000000002'; r2 jsonb;
@@ -11,7 +11,7 @@ begin
   profile := upper(encode(extensions.digest(canonical,'sha256'),'hex'));
   insert into public.qa_candidates(id,winget_id,version,architecture,status,test_level,github_run_id,
     installer_sha256,package_profile_sha256,test_config,dispatched_at,enqueued_at,attempts)
-  values(cid,'Fixture.App','1.0','x64','running','psadt-package','123',repeat('E',64),profile,
+  values(cid,'Fixture.DependencyLookup','1.0','x64','running','psadt-package','123',repeat('E',64),profile,
     jsonb_build_object('packageProfileCanonicalJson',canonical),now()-interval '1 hour',now()-interval '2 hours',1);
   insert into public.packaging_jobs(id,qa_candidate_id,status) values(gen_random_uuid(),cid,'awaiting_qa');
   -- A literal compact preimage independently specifies the wire format.
@@ -41,8 +41,18 @@ begin
   update public.qa_candidates set finished_at=now()-interval '1 second',status='superseded' where id=cid;
   if public.admit_qa_vt_dependency_rechecks('local-fixture-only')<>0 then raise exception 'Superseded admitted';end if;
   update public.qa_candidates set status='error' where id=cid;
-  update public.qa_dependency_execution_receipts set receipt=jsonb_set(receipt,'{entries,0,classification}','"unconfirmed"') where candidate_id=cid;
-  if public.admit_qa_vt_dependency_rechecks('local-fixture-only')<>0 then raise exception 'Unconfirmed admitted';end if;
+  update public.qa_dependency_execution_receipts set receipt=jsonb_set(r,'{entries,0,classification}','"unconfirmed"') where candidate_id=cid;
+  if not exists(select 1 from public.qa_vt_installed_dependency_entries(cid) where sha256=repeat('a',64))
+    then raise exception 'Unconfirmed exit 0 dependency rejected';end if;
+  update public.qa_dependency_execution_receipts set receipt=jsonb_set(receipt,'{entries,0,exitCode}','3010') where candidate_id=cid;
+  if not exists(select 1 from public.qa_vt_installed_dependency_entries(cid) where sha256=repeat('a',64))
+    then raise exception 'Unconfirmed exit 3010 dependency rejected';end if;
+  update public.qa_dependency_execution_receipts set receipt=jsonb_set(receipt,'{entries,0,exitCode}','1') where candidate_id=cid;
+  if exists(select 1 from public.qa_vt_installed_dependency_entries(cid))
+    then raise exception 'Unconfirmed exit 1 dependency returned';end if;
+  update public.qa_dependency_execution_receipts set receipt=jsonb_set(r,'{entries,0,classification}','"failed"') where candidate_id=cid;
+  if exists(select 1 from public.qa_vt_installed_dependency_entries(cid))
+    then raise exception 'Failed dependency returned';end if;
   update public.qa_dependency_execution_receipts set receipt=r where candidate_id=cid;
   if public.admit_qa_vt_dependency_rechecks('local-fixture-only')<>1 then raise exception 'Installed current demand rejected';end if;
   if public.admit_qa_vt_dependency_rechecks('local-fixture-only')<>0 then raise exception 'Demand duplicated';end if;
@@ -53,11 +63,12 @@ begin
   insert into public.packaging_jobs(id,qa_candidate_id,status) values(gen_random_uuid(),cid2,'awaiting_qa');
   if public.admit_qa_vt_dependency_rechecks('local-fixture-only')<>0 then raise exception 'No receipt admitted';end if;
   preimage:=replace(replace(preimage,cid::text,cid2::text),'123','456');
+  preimage:=replace(preimage,'"classification":"installed"','"classification":"unconfirmed"');
   r2:=preimage::jsonb||jsonb_build_object('sha256',upper(encode(extensions.digest(preimage,'sha256'),'hex')));
   if not public.record_qa_dependency_receipt('local-fixture-only',cid2,'456',1,content,r2,'Passed') then raise exception 'Second receipt rejected';end if;
   update public.qa_dependency_execution_receipts set recorded_at=now()-interval '2 seconds' where candidate_id=cid2;
   update public.qa_candidates set status='error',phase='publishing',finished_at=now()-interval '1 second' where id=cid2;
-  if public.admit_qa_vt_dependency_rechecks('local-fixture-only')<>1 then raise exception 'Shared demand rejected';end if;
+  if public.admit_qa_vt_dependency_rechecks('local-fixture-only')<>1 then raise exception 'Unconfirmed exit 0 demand rejected';end if;
   if (select count(*) from public.qa_vt_dependency_demands where sha256=repeat('a',64))<>2
     or (select count(*) from public.qa_vt_dependency_rechecks where sha256=repeat('a',64))<>1 then raise exception 'Hash dedup failed';end if;
   if public.qa_vt_dependency_coverage(cid) then raise exception 'Missing verdict covered';end if;
