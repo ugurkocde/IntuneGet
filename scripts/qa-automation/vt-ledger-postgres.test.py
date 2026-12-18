@@ -506,9 +506,6 @@ def contracts():
     missing = sql("select admit_qa_vt_dependency_rechecks('local-fixture-only')", check=False)
     assert missing.returncode != 0 and 'does not exist' in missing.stderr
     sql(migration('20261019125457_qa_vt_dependency_lookup'))
-    sql(migration('20261218120818_qa_vt_recheck_unconfirmed_dependencies'))
-    sql((ROOT/'supabase/tests/qa_vt_dependency_lookup.sql').read_text())
-    print('PASS exact installed dependency admission, shared hash lease, finite quota, 404 hold and covered verdict')
     bound = (ROOT/'supabase/tests/qa_vt_dependency_admission_bound.sql').read_text()
     denied(bound, 'ADMISSION_UNBOUNDED', role='fixture_owner')
     print('PASS old admission rejects unreceipted validator calls regression')
@@ -517,11 +514,9 @@ def contracts():
     sql(migration('20261019141403_qa_vt_dependency_admission_bound'))
     sql(migration('20261212213455_qa_vt_dependency_recheck_reopen'))
     sql(bound)
-    sql(migration('20261218120818_qa_vt_recheck_unconfirmed_dependencies'))
-    sql((ROOT/'supabase/tests/qa_vt_dependency_lookup.sql').read_text())
     assert admit_acl == value("select jsonb_build_array(proowner,proacl::text) from pg_proc where oid='public.admit_qa_vt_dependency_rechecks(text)'::regprocedure")
     assert untouched == value("select jsonb_agg(pg_get_functiondef(oid) order by proname) from pg_proc where oid in ('public.claim_qa_vt_dependency_recheck(text)'::regprocedure,'public.complete_qa_vt_dependency_recheck(text,uuid,integer,timestamp with time zone,integer,integer,integer,timestamp with time zone)'::regprocedure)")
-    print('PASS receipt-bound admission, bounded stale dependency reopen, full lookup contracts and unchanged ACL/claim/complete')
+    print('PASS receipt-bound admission, bounded stale dependency reopen and unchanged ACL/claim/complete')
 
     cadence = (ROOT/'supabase/tests/qa_installer_recheck_customer_cadence.sql').read_text()
     denied(cadence, 'No-demand hash rechecked before seven days', role='fixture_owner')
@@ -603,6 +598,9 @@ def contracts():
         assert value("select has_function_privilege('" + role + "','public.reserve_qa_vt_request(text,text,boolean)','EXECUTE')") is False
     print('PASS shared 300-request recheck cutoff and 450-request candidate limit')
     terminal_admission_dispatch_lock_contract()
+    sql(migration('20261218120818_qa_vt_recheck_unconfirmed_dependencies'))
+    sql((ROOT/'supabase/tests/qa_vt_dependency_lookup.sql').read_text())
+    print('PASS installed and unconfirmed dependency admission, shared hash lease, finite quota, 404 hold and covered verdict')
     print("LIMIT: CI cannot observe unmetered production callers; fresh live S3 caller-drain proof remains required.")
 
 
