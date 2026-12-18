@@ -1,8 +1,8 @@
 {
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": "2026-12-17T15:15:02.234Z",
-    "expiresAt": "2026-12-24T15:15:02.234Z",
+    "generatedAt": "2026-12-18T10:15:05.535Z",
+    "expiresAt": "2026-12-25T10:15:05.535Z",
     "definitionsSha256": "077a12a8a8e02d3632ed6d63e5842387c704b0c1e7fcbcf443daae41bd1dacec",
     "releases": [
       {
@@ -19154,6 +19154,88 @@
             "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/nextcloud/b3dc10262adc956bd8da201e.json"
           }
         }
+      },
+      {
+        "id": "chrome:842bbafff29c50d4ddeab3d6",
+        "candidate": {
+          "appId": "chrome",
+          "version": "159.0.8154.113",
+          "installerUrl": "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi",
+          "vendorSha256": null,
+          "releaseNotesUrl": "https://chromeenterprise.google/browser/",
+          "discoveredAt": "2026-12-17T19:40:03.456Z",
+          "id": "842bbafff29c50d4ddeab3d6"
+        },
+        "installerSha256": "530d3deb436dda7d8f83c03a86043b31023d1dff9f853000916467630a3fe6b9",
+        "executionProfileSha256": "3D5E541AF36DA8827BFFBD5B159E9238D330A2BF87EE15F39B3D82293CA64742",
+        "preparedBy": "github-actions:ugurkocde/IntuneGet-Workflows/.github/workflows/curated-catalog-verification.yml",
+        "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+        "approvedAt": "2026-12-18T10:15:05.535Z",
+        "evidence": {
+          "verifiedAt": "2026-12-18T09:49:52.8054310Z",
+          "installerSha256": "530d3deb436dda7d8f83c03a86043b31023d1dff9f853000916467630a3fe6b9",
+          "installerVersion": "159.0.8154.113",
+          "architecture": "x64",
+          "sourceReviewedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+          "sourceReportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/chrome/842bbafff29c50d4ddeab3d6.json",
+          "signature": {
+            "status": "valid",
+            "publisher": "Google LLC"
+          },
+          "provenance": {
+            "repository": "ugurkocde/IntuneGet-Workflows",
+            "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+            "workflowCommit": "d498f71a6ad9559da2304234bf7f6e30ec422c8b",
+            "websiteCommit": "299022b8238622f5aadeb34b20ea9ebec50294a5",
+            "runId": "50265420442",
+            "runAttempt": 1,
+            "artifactId": "17214732485",
+            "artifactSha256": "60e216f52f01830dcd7c60ca3701bba3cf9258f1d17b97839c39c8523779cbf2"
+          },
+          "security": {
+            "scanner": "defender",
+            "malicious": 0,
+            "engineVersion": "1.1.26110.10",
+            "scannedAt": "2026-12-18T09:38:24.5130385Z",
+            "installerSha256": "530d3deb436dda7d8f83c03a86043b31023d1dff9f853000916467630a3fe6b9",
+            "status": "clean",
+            "signatureVersion": "1.467.56.0",
+            "suspicious": 0,
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/chrome/842bbafff29c50d4ddeab3d6.json"
+          },
+          "qa": {
+            "phases": {
+              "install": {
+                "passed": true,
+                "exitCode": 0
+              },
+              "detectionAfterInstall": {
+                "passed": true
+              },
+              "uninstall": {
+                "passed": true,
+                "cleanUninstallExitCode": 0
+              },
+              "detectionAfterUninstall": {
+                "passed": true
+              }
+            },
+            "candidateId": "842bbafff29c50d4ddeab3d6",
+            "installerSha256": "530d3deb436dda7d8f83c03a86043b31023d1dff9f853000916467630a3fe6b9",
+            "architecture": "x64",
+            "installerVersion": "159.0.8154.113",
+            "packagerCommit": "f48b417972d5b37d6d9f7271e5ddaec17f22ad8b",
+            "testedAt": "2026-12-18T09:49:42.7059969Z",
+            "executionProfileSha256": "3D5E541AF36DA8827BFFBD5B159E9238D330A2BF87EE15F39B3D82293CA64742",
+            "testLevel": "psadt-package",
+            "executionContext": "LocalSystem",
+            "upgrade": {
+              "tested": false,
+              "reason": "Automated policy: Google Chrome is updated by its publisher's own updater, and no earlier immutable official installer was available, so the upgrade was not tested."
+            },
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/chrome/842bbafff29c50d4ddeab3d6.json"
+          }
+        }
       }
     ],
     "withdrawnReleaseIds": [
@@ -19163,5 +19245,5 @@
     ]
   },
   "keyId": "curated-2026-10-03-1791049821613",
-  "signature": "udqVJNgfDUDixcyTWVQ3tKhHTueXlS6t5W8OIKP8T12SV5Q+URFdvitw4kyPM/cpFktylndDyYxrHnf/MELhBg=="
+  "signature": "KBpr143niTkaz7b0pzSaWazHMnCYvl+yqIGJfpm/RGtxFkCp4zWr8yCqPHX40NUPrjA9Ww+1msOSPVxkVHrcDA=="
 }
