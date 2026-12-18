@@ -496,8 +496,12 @@ describe('GET /api/cron/qa-resume', () => {
       expect(body).toMatchObject({ held: 0, resumed: 0, deferred: 2, budgetExhausted: true });
       // The sibling must not inherit a cached block from budget exhaustion: it asks the guard itself.
       expect(findPendingApprovalBlocksMock).toHaveBeenCalledTimes(2);
-      // Only the job that had the full limit is rotated past the next slot; nothing is held.
-      expect(updates.map(entry => [entry.id, Object.keys((entry as { patch?: object }).patch || {})])).toEqual([['passed-heavy', ['qa_resume_due_at']]]);
+      // Only the job that had the full limit gets the longer backoff.
+      expect(updates.map(entry => [entry.id, vi.mocked(entry.builder.update).mock.calls[0][0]])).toEqual([
+        ['passed-heavy', { qa_resume_due_at: new Date(BASE + 600_000).toISOString() }],
+        ['passed-heavy', { qa_resume_due_at: new Date(BASE + 60_000).toISOString() }],
+        ['passed-sibling', { qa_resume_due_at: new Date(BASE + 60_000).toISOString() }],
+      ]);
     });
 
     it('still runs the guard for a passed job that needs no probe after the due lane spent the whole probe limit', async () => {
@@ -560,21 +564,8 @@ describe('GET /api/cron/qa-resume', () => {
       expect(updates.map(entry => entry.id).sort()).toEqual(['due-first', 'due-second']);
     });
 
-    it('advances a ready receipt behind 30 older unresolved jobs using the real lane loader and filtering reads', async () => {
-      type Row = Record<string, unknown>;
-      const unresolved: Row[] = Array.from({ length: 30 }, (_, index) => ({
-        ...passedJob(`due-${String(index).padStart(2, '0')}`, `tenant-${index}`, `Vendor.Due${index}`),
-        qa_candidate_id: `candidate-due-${index}`, qa_resume_due_at: new Date(BASE - 7_200_000 + index * 1_000).toISOString(),
-      }));
-      const ready: Row = { ...passedJob('passed-ready', 'tenant-ready', 'Vendor.Ready'),
-        qa_resume_due_at: new Date(BASE - 600_000).toISOString() };
-      const jobs = [...unresolved, ready];
-      const candidates: Row[] = [
-        ...unresolved.map(job => ({ id: job.qa_candidate_id, status: 'queued', package_profile_sha256: job.execution_profile_sha256,
-          winget_id: job.winget_id, version: job.version, architecture: job.architecture, installer_sha256: job.installer_sha256 })),
-        { id: ready.qa_candidate_id, status: 'passed', package_profile_sha256: ready.execution_profile_sha256,
-          winget_id: ready.winget_id, version: ready.version, architecture: ready.architecture, installer_sha256: ready.installer_sha256 },
-      ];
+    type Row = Record<string, unknown>;
+    function liveJobs(jobs: Row[], candidates: Row[]) {
       const valueOf = (row: Row, column: string) => {
         const [field, key] = column.split('->>');
         return (key ? (row[field] as Row | null)?.[key] : row[field]) ?? null;
@@ -604,7 +595,7 @@ describe('GET /api/cron/qa-resume', () => {
         const write = () => {
           const [target] = matching();
           if (target && patch) Object.assign(target, structuredClone(patch));
-          return { data: target ? { id: target.id } : null, error: null };
+          return { data: target ? structuredClone(target) : null, error: null };
         };
         builder.select = (projection: string) => { inner ||= !patch && projection.includes('qa_candidates!inner'); return builder; };
         builder.update = (value: Row) => { patch = value; return builder; };
@@ -619,6 +610,94 @@ describe('GET /api/cron/qa-resume', () => {
         builder.then = (resolve: (value: unknown) => unknown) => Promise.resolve(patch ? write() : read()).then(resolve);
         return builder;
       };
+      return { jobsQuery, reads };
+    }
+
+    it.each(['linked pass', 'unlinked passed demand'])('advances past a slow head with %s on the next tick', async (mode) => {
+      const unlinked = mode === 'unlinked passed demand';
+      const originalDue = new Date(BASE - 600_000).toISOString();
+      const nextDue = new Date(BASE - 300_000).toISOString();
+      const head: Row = {
+        ...passedJob('slow', 'tenant-slow', 'Vendor.Slow'),
+        qa_resume_due_at: originalDue,
+        ...(unlinked ? {
+          is_auto_update: true, qa_candidate_id: null,
+          status_message: 'Installation test passed; preparing deployment',
+        } : {}),
+      };
+      const next: Row = { ...passedJob('next', 'tenant-next', 'Vendor.Next'), qa_resume_due_at: nextDue };
+      const candidates = [head, next].filter(job => job.qa_candidate_id).map(job => ({
+        id: job.qa_candidate_id, status: 'passed', package_profile_sha256: PROFILE,
+      }));
+      const { jobsQuery, reads } = liveJobs([head, next], candidates);
+      createServerClientMock.mockReturnValue({ from: vi.fn((table: string) => {
+        if (table === 'packaging_jobs') return jobsQuery();
+        if (table === 'qa_candidates') return candidateQuery(candidates);
+        if (table === 'qa_package_results') return chain({ data: { outcome: 'Passed' }, error: null });
+        throw new Error(`Unexpected table ${table}`);
+      }) });
+      vi.setSystemTime(BASE);
+      if (unlinked) {
+        reconcileCatalogInstallerMock.mockImplementation(async (item) => {
+          vi.setSystemTime(Date.now() + 44_000);
+          return { item, trustedInstallers: [] };
+        });
+        ensureQaDemandMock.mockResolvedValue({
+          state: 'passed', candidateId: null,
+          identity: { executionProfileSha256: PROFILE, presentationProfileSha256: PROFILE },
+        });
+      } else {
+        enforceQaGateMock.mockImplementation(async ({ wingetId }) => {
+          if (wingetId === 'Vendor.Slow') vi.setSystemTime(Date.now() + 46_000);
+        });
+      }
+
+      expect(await (await GET(request())).json()).toMatchObject({ resumed: 0, deferred: 2, budgetExhausted: true });
+      expect(reads[0].returned).toEqual(['slow', 'next']);
+      expect(head.status).toBe('awaiting_qa');
+      if (unlinked) {
+        expect(head.qa_candidate_id).toBeNull();
+        expect(head.qa_requested_at).toBe(new Date(BASE + 44_000).toISOString());
+      }
+      expect(findPendingApprovalBlocksMock).not.toHaveBeenCalled();
+      expect(next.qa_resume_due_at).toBe(nextDue);
+
+      vi.setSystemTime(BASE + 300_000);
+      const second = await (await GET(request())).json();
+      expect(reads[1].returned).toEqual(['next', 'slow']);
+      expect(second).toMatchObject({ resumed: 1, deferred: 1 });
+      expect(head.qa_resume_due_at).not.toBe(originalDue);
+      expect(next.status).toBe('queued');
+      expect(head.status).toBe('awaiting_qa');
+      expect(findPendingApprovalBlocksMock.mock.calls.map(([input]) => input.wingetIds)).toEqual([['Vendor.Next']]);
+
+      if (unlinked) {
+        // A fast retry can dispatch this same passed demand without a candidate.
+        reconcileCatalogInstallerMock.mockImplementation(async item => ({ item, trustedInstallers: [] }));
+        vi.setSystemTime(BASE + 600_000);
+        expect(await (await GET(request())).json()).toMatchObject({ resumed: 1, deferred: 0 });
+        expect(findPendingApprovalBlocksMock).toHaveBeenLastCalledWith(
+          { tenantId: 'tenant-slow', wingetIds: ['Vendor.Slow'] }, expect.anything(),
+        );
+        expect(head.status).toBe('queued');
+      }
+    });
+
+    it('advances a ready receipt behind 30 older unresolved jobs using the real lane loader and filtering reads', async () => {
+      const unresolved: Row[] = Array.from({ length: 30 }, (_, index) => ({
+        ...passedJob(`due-${String(index).padStart(2, '0')}`, `tenant-${index}`, `Vendor.Due${index}`),
+        qa_candidate_id: `candidate-due-${index}`, qa_resume_due_at: new Date(BASE - 7_200_000 + index * 1_000).toISOString(),
+      }));
+      const ready: Row = { ...passedJob('passed-ready', 'tenant-ready', 'Vendor.Ready'),
+        qa_resume_due_at: new Date(BASE - 600_000).toISOString() };
+      const jobs = [...unresolved, ready];
+      const candidates: Row[] = [
+        ...unresolved.map(job => ({ id: job.qa_candidate_id, status: 'queued', package_profile_sha256: job.execution_profile_sha256,
+          winget_id: job.winget_id, version: job.version, architecture: job.architecture, installer_sha256: job.installer_sha256 })),
+        { id: ready.qa_candidate_id, status: 'passed', package_profile_sha256: ready.execution_profile_sha256,
+          winget_id: ready.winget_id, version: ready.version, architecture: ready.architecture, installer_sha256: ready.installer_sha256 },
+      ];
+      const { jobsQuery, reads } = liveJobs(jobs, candidates);
       const { loadDecidedResumeJobs } = await vi.importActual<typeof import('@/lib/qa/resume-lanes')>('@/lib/qa/resume-lanes');
       decidedLaneMock.mockImplementationOnce(loadDecidedResumeJobs as never);
       findPendingApprovalBlocksMock.mockImplementation(guard({}));
@@ -702,7 +781,10 @@ describe('GET /api/cron/qa-resume', () => {
       const body = await (await GET(request())).json();
       expect(probe).toHaveBeenCalledTimes(20);
       expect(body).toMatchObject({ held: 0, resumed: 0, deferred: 1, budgetExhausted: true });
-      expect(updates.map(entry => [entry.id, Object.keys((entry as { patch?: object }).patch || {})])).toEqual([['passed-many', ['qa_resume_due_at']]]);
+      expect(updates.map(entry => [entry.id, vi.mocked(entry.builder.update).mock.calls[0][0]])).toEqual([
+        ['passed-many', { qa_resume_due_at: new Date(BASE + 600_000).toISOString() }],
+        ['passed-many', { qa_resume_due_at: new Date(BASE + 60_000).toISOString() }],
+      ]);
       expect(vi.mocked(updates[0].builder.is)).toHaveBeenCalledWith('qa_resume_due_at', null);
     });
 
@@ -1677,7 +1759,9 @@ describe('GET /api/cron/qa-resume', () => {
     expect(body).toMatchObject({ resumed: 0, failed: 0, waiting: matches ? 1 : 0 });
     if (!matches) {
       expect(getPackageCompatibilityBlockMock).not.toHaveBeenCalled();
-      expect(packagingCall).toBe(2);
+      expect(packagingCall).toBe(3);
+      expect(relinkUpdate.update).toHaveBeenLastCalledWith({ qa_resume_due_at: expect.any(String) });
+      expect(relinkUpdate.is).toHaveBeenCalledWith('qa_resume_due_at', null);
     }
     expect(ensureQaDemandMock).toHaveBeenCalledWith(client, expect.objectContaining({
       wingetId: 'Example.App',
@@ -1909,7 +1993,9 @@ describe('GET /api/cron/qa-resume', () => {
     expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(released ? 1 : 0);
     expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
     expect(assertCuratedLicenceAcceptedMock).not.toHaveBeenCalled();
-    expect(store.writes).toHaveLength(released ? 3 : 2);
+    expect(store.writes).toHaveLength(released ? 4 : 2);
+    if (released) expect(store.row.qa_resume_due_at).toBeUndefined();
+    else expect(store.row.qa_resume_due_at).toEqual(expect.any(String));
     expect(findPendingApprovalBlocksMock).toHaveBeenCalledTimes(released ? 1 : 0);
     if (released) expect(findPendingApprovalBlocksMock.mock.invocationCallOrder[0])
       .toBeLessThan(triggerPackagingWorkflowMock.mock.invocationCallOrder[0]);

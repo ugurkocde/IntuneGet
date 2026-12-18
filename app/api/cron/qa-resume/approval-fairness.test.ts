@@ -256,7 +256,7 @@ describe('approval holds and fair QA release', () => {
     vi.setSystemTime(epoch + 30_000); database(rows);
     expect(await cycle()).toMatchObject({ resumed: 1 }); expect(rows[25].status).toBe('queued');
   });
-  it('leaves budget-deferred rows first for a fresh budget next cycle', async () => {
+  it('rotates rows that ran out of probes behind unvisited rows', async () => {
     const rows = Array.from({ length: 27 }, (_, i) => job(i, { tenant_id: `tenant-${i}` }));
     database(rows); mocks.guard.mockImplementation(async (_input, deps) => {
       // Like the real guard: a probe against an empty budget is refused and flagged, not held.
@@ -264,9 +264,12 @@ describe('approval holds and fair QA release', () => {
       return blocked();
     });
     expect(await cycle()).toMatchObject({ held: 20, deferred: 5, budgetExhausted: true });
-    expect(rows[20].qa_resume_due_at).toBe(new Date(epoch - 60_000 + 20).toISOString());
-    vi.setSystemTime(epoch + 60_000); mocks.guard.mockResolvedValue([]);
-    expect(await cycle()).toMatchObject({ resumed: 7 });
+    expect(rows[20].qa_resume_due_at).toBe(new Date(epoch + 60_000).toISOString());
+    expect(rows[25].qa_resume_due_at).toBe(new Date(epoch - 60_000 + 25).toISOString());
+    vi.setSystemTime(epoch + 30_000); mocks.guard.mockResolvedValue([]);
+    expect(await cycle()).toMatchObject({ resumed: 2 });
+    vi.setSystemTime(epoch + 60_000);
+    expect(await cycle()).toMatchObject({ resumed: 5 });
   });
   it('rechecks unknown and retained holds after their separate backoffs', async () => {
     const rows = [job(1)]; database(rows); mocks.guard.mockResolvedValue(blocked('release_check_failed'));
@@ -293,11 +296,13 @@ describe('approval holds and fair QA release', () => {
     expect(writes.every(w => !('status' in w.patch))).toBe(true);
     expect(mocks.guard).toHaveBeenCalledTimes(1);
   });
-  it('stops starting new checks after the deadline without moving unreached rows', async () => {
-    const rows = [job(1), job(2, { tenant_id: 'other' })]; database(rows);
+  it('rotates the job that hits the approval deadline and leaves unvisited rows due', async () => {
+    const rows = [job(1), job(2, { tenant_id: 'other' }), job(3)]; database(rows);
     mocks.guard.mockImplementation(async () => { vi.setSystemTime(epoch + 31_000); return blocked(); });
-    expect(await cycle()).toMatchObject({ held: 1, deferred: 1, budgetExhausted: true });
-    expect(rows[1].qa_resume_due_at).toBe(new Date(epoch - 60_000 + 2).toISOString());
+    expect(await cycle()).toMatchObject({ held: 1, deferred: 2, budgetExhausted: true });
+    expect(mocks.guard).toHaveBeenCalledTimes(1);
+    expect(rows[1].qa_resume_due_at).toBe(new Date(epoch + 91_000).toISOString());
+    expect(rows[2].qa_resume_due_at).toBe(new Date(epoch - 60_000 + 3).toISOString());
   });
   it('preserves cancellation between selection and the hold update', async () => {
     const rows = [job(1)]; const writes = database(rows);
