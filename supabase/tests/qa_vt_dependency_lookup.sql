@@ -41,8 +41,15 @@ begin
   update public.qa_candidates set finished_at=now()-interval '1 second',status='superseded' where id=cid;
   if public.admit_qa_vt_dependency_rechecks('local-fixture-only')<>0 then raise exception 'Superseded admitted';end if;
   update public.qa_candidates set status='error' where id=cid;
-  update public.qa_dependency_execution_receipts set receipt=jsonb_set(receipt,'{entries,0,classification}','"unconfirmed"') where candidate_id=cid;
-  if public.admit_qa_vt_dependency_rechecks('local-fixture-only')<>0 then raise exception 'Unconfirmed admitted';end if;
+  update public.qa_dependency_execution_receipts set receipt=jsonb_set(r,'{entries,0,classification}','"unconfirmed"') where candidate_id=cid;
+  if not exists(select 1 from public.qa_vt_installed_dependency_entries(cid) where sha256=repeat('a',64))
+    then raise exception 'Unconfirmed exit 0 dependency rejected';end if;
+  update public.qa_dependency_execution_receipts set receipt=jsonb_set(receipt,'{entries,0,exitCode}','1') where candidate_id=cid;
+  if exists(select 1 from public.qa_vt_installed_dependency_entries(cid))
+    then raise exception 'Unconfirmed exit 1 dependency returned';end if;
+  update public.qa_dependency_execution_receipts set receipt=jsonb_set(r,'{entries,0,classification}','"failed"') where candidate_id=cid;
+  if exists(select 1 from public.qa_vt_installed_dependency_entries(cid))
+    then raise exception 'Failed dependency returned';end if;
   update public.qa_dependency_execution_receipts set receipt=r where candidate_id=cid;
   if public.admit_qa_vt_dependency_rechecks('local-fixture-only')<>1 then raise exception 'Installed current demand rejected';end if;
   if public.admit_qa_vt_dependency_rechecks('local-fixture-only')<>0 then raise exception 'Demand duplicated';end if;
