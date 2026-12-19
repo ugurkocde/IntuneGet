@@ -58,6 +58,8 @@ it.each(fixtures)('prepares only the approved corrected profile without seeding 
       }
       await pg.exec(fixtureMigration);
     }
+    await pg.exec(read('20261219010000_qa_reviewed_install_timeout_repair.sql'));
+    await pg.exec(fs.readFileSync(new URL('../../supabase/tests/qa_reviewed_install_timeout_repair.sql', import.meta.url), 'utf8'));
     const oldCanonical = f.oldCanonicalJson;
     const corrected = JSON.parse(oldCanonical);
     corrected.installer.silentArgs = '/Q /C:"msiexec /i ""vcredist.msi"" /quiet /norestart"';
