@@ -5,7 +5,7 @@ import { getAppConfig } from '@/lib/config';
 import { verifyTenantConsent } from '@/lib/msp/consent-verification';
 import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config';
-import { buildQaPackageIdentityFromWorkflowInput } from '@/lib/qa/package-profile';
+import { buildQaPackageIdentityFromWorkflowInput, canonicalQaJson, qaSha256 } from '@/lib/qa/package-profile';
 import { resolveWingetPackageDependencies } from '@/lib/winget-dependencies';
 
 const RECOVERY_BATCH_SIZE = 10;
@@ -102,10 +102,18 @@ export async function reopenSupersededQaFailures(supabase: SupabaseClient<Databa
           wingetId: inputs.wingetId, version: inputs.version, architecture: inputs.architecture,
           installerSha256: inputs.installerSha256, installScope,
         });
-        repairedIdentity = buildQaPackageIdentityFromWorkflowInput({
+        const identity = buildQaPackageIdentityFromWorkflowInput({
           ...inputs, installScope, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies,
         });
-        if (!equalHash(repairedIdentity.executionProfileSha256, candidate.package_profile_sha256)) continue;
+        if (equalHash(identity.executionProfileSha256, candidate.package_profile_sha256)) {
+          repairedIdentity = identity;
+        } else {
+          // A catalog pass can cover the unchanged deployment profile when the
+          // profile kind is the only difference in the canonical inputs.
+          if (!equalHash(identity.executionProfileSha256, job.execution_profile_sha256)) continue;
+          const catalogProfile = qaSha256(canonicalQaJson({ ...identity.profile, profileKind: 'catalog-default' }));
+          if (!equalHash(catalogProfile, candidate.package_profile_sha256)) continue;
+        }
       }
 
       const consent = await verifyTenantConsent(job.tenant_id);
