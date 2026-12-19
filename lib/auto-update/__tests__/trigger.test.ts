@@ -730,7 +730,7 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
     }));
   });
 
-  it('applies the same app adapter to auto-update QA and customer packaging', async () => {
+  it('uses customer auto-update priority and applies the same app adapter to QA and packaging', async () => {
     const supabase = createSupabaseMock({});
     const trigger = makeTrigger(supabase);
     const storedConfig: DeploymentConfig = {
@@ -769,6 +769,10 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
 
     expect(result).toMatchObject({ success: true, packagingJobId: 'job-camera-hub' });
     expect(createPackagingJobSpy.mock.calls[0][4]).toBe(true);
+    expect(ensureQaDemandMock).toHaveBeenCalledWith(supabase, expect.objectContaining({
+      priority: 2050,
+      demandSource: 'auto_update',
+    }));
     const qaInput = ensureQaDemandMock.mock.calls[0][1] as {
       psadtConfig: string;
     };
