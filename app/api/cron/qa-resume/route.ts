@@ -28,7 +28,7 @@ import { assertCuratedLicenceAccepted, CuratedLicenceError } from '@/lib/curated
 import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
 import { ensureQaDemand } from '@/lib/qa/demand';
 import { isDeferredCustomerQaEnabled } from '@/lib/qa/continuity';
-import { QA_PRIORITY_CUSTOMER, QA_PRIORITY_DEMAND } from '@/lib/qa/constants';
+import { QA_PRIORITY_AUTO_UPDATE_CUSTOMER, QA_PRIORITY_CUSTOMER } from '@/lib/qa/constants';
 import { InstallerPreflightError, isRetryableForBackgroundDispatch } from '@/lib/installer-preflight';
 import { fetchAvailableVersionsLive, getLiveInstallers } from '@/lib/manifest-api';
 import { resolveListedWingetVersion } from '@/lib/winget-version';
@@ -248,7 +248,7 @@ export async function GET(request: Request) {
           installScope: item.installScope || job.install_scope || 'machine',
           psadtConfig: item.psadtConfig ? JSON.stringify(item.psadtConfig) : undefined,
           detectionRules: item.detectionRules ? JSON.stringify(item.detectionRules) : undefined,
-          priority: job.is_auto_update ? QA_PRIORITY_DEMAND : QA_PRIORITY_CUSTOMER,
+          priority: job.is_auto_update ? QA_PRIORITY_AUTO_UPDATE_CUSTOMER : QA_PRIORITY_CUSTOMER,
           demandSource: job.is_auto_update ? 'auto_update' : 'customer',
           // An unlinked customer job needs its own execution profile in the queue.
           requireExactProfile: !job.is_auto_update && !job.qa_candidate_id,
@@ -428,7 +428,7 @@ export async function GET(request: Request) {
             // the old payload-wide pass or alter its pending publication record.
             const demand = await ensureQaDemand(supabase, {
               ...inputs, installScope, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG),
-              priority: job.is_auto_update ? QA_PRIORITY_DEMAND : QA_PRIORITY_CUSTOMER,
+              priority: job.is_auto_update ? QA_PRIORITY_AUTO_UPDATE_CUSTOMER : QA_PRIORITY_CUSTOMER,
               demandSource: job.is_auto_update ? 'auto_update' : 'customer',
               requireExactProfile: true,
             });

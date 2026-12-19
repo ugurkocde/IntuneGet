@@ -47,7 +47,7 @@ import {
 } from '@/lib/packaging-adapters';
 import type { NormalizedInstaller, WingetInstaller, WingetScope } from '@/types/winget';
 import { DEFAULT_PSADT_CONFIG, type DetectionRule } from '@/types/psadt';
-import { QA_PRIORITY_DEMAND } from '@/lib/qa/constants';
+import { QA_PRIORITY_AUTO_UPDATE_CUSTOMER } from '@/lib/qa/constants';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import { getServicePrincipalToken } from '@/lib/intune/graph-client';
 import { readWin32AllowAvailableUninstall } from '@/lib/intune-api';
@@ -456,7 +456,7 @@ export class AutoUpdateTrigger {
         detectionRules: JSON.stringify(
           updateInfo.detectionRules || deploymentConfig.detectionRules || []
         ),
-        priority: QA_PRIORITY_DEMAND,
+        priority: QA_PRIORITY_AUTO_UPDATE_CUSTOMER,
         demandSource: 'auto_update',
       });
       if (qaDemand.state === 'failed') {

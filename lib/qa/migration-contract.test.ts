@@ -2,6 +2,19 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+describe('Waiting customer QA priority backfill', () => {
+  it('only raises lower-priority queued candidates linked to awaiting jobs', () => {
+    const sql = readFileSync(resolve(process.cwd(),
+      'supabase/migrations/20261219010100_raise_waiting_customer_qa_priority.sql'), 'utf8');
+    expect(sql.replace(/\s+/g, ' ').trim()).toBe(
+      'update public.qa_candidates c set priority = 2050, updated_at = now() '
+      + "where c.status = 'queued' and c.priority < 2050 and exists ( "
+      + 'select 1 from public.packaging_jobs j '
+      + "where j.qa_candidate_id = c.id and j.status = 'awaiting_qa' );"
+    );
+  });
+});
+
 describe('SSMS 22.10.2 exact-payload hold', () => {
   it('holds the shared QA/customer tuple and preserves all dispatched evidence', () => {
     const sql = readFileSync(resolve(process.cwd(),

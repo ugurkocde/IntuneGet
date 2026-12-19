@@ -1097,12 +1097,15 @@ describe('GET /api/cron/qa-resume', () => {
     }
   );
 
-  it.each(['passed', 'rate limit', 'unconfirmed', 'dispatch failure', 'retryable preflight', 'missing', 'lookup error', 'profile changed', 'payload mismatch', 'security', 'dependency error', 'concurrent claim', 'result failed', 'result app', 'result version', 'result architecture', 'candidate payload', 'stored payload', 'null profile', 'curated source', 'stale timestamp', 'stale candidate', 'stale profile', 'stale cancel', 'stale archive', 'stale dispatch', 'stale callback', 'stale app', 'stale due', 'stale dependency change', 'stale failed'])('reconciles a customer pass independently of publication: %s', async kind => {
+  it.each(['passed', 'rate limit', 'unconfirmed', 'dispatch failure', 'retryable preflight', 'missing', 'lookup error', 'profile changed', 'auto-update profile changed', 'payload mismatch', 'security', 'dependency error', 'concurrent claim', 'result failed', 'result app', 'result version', 'result architecture', 'candidate payload', 'stored payload', 'null profile', 'curated source', 'stale timestamp', 'stale candidate', 'stale profile', 'stale cancel', 'stale archive', 'stale dispatch', 'stale callback', 'stale app', 'stale due', 'stale dependency change', 'stale failed'])('reconciles a customer pass independently of publication: %s', async kind => {
     getFeatureFlagsMock.mockReturnValue({ localPackager: false });
     dependencyResolverMock.mockReset();
     dependencyResolverMock.mockResolvedValue([]);
+    const isAutoUpdate = kind === 'auto-update profile changed';
+    const profileChanged = kind === 'profile changed' || isAutoUpdate;
     const job = {
       id: 'customer-pass-job', tenant_id: 'tenant-fake', winget_id: 'Vendor.App', version: '1.0',
+      is_auto_update: isAutoUpdate,
       status: 'awaiting_qa', qa_candidate_id: 'publication-candidate', architecture: 'x64',
       installer_sha256: 'B'.repeat(64), installer_type: 'exe',
       updated_at: '2026-11-22T00:00:00Z', created_at: new Date().toISOString(),
@@ -1123,7 +1126,7 @@ describe('GET /api/cron/qa-resume', () => {
     if (kind === 'stored payload') job.installer_sha256 = 'C'.repeat(64);
     if (kind === 'null profile') job.execution_profile_sha256 = '';
     if (kind === 'curated source') job.package_config.sourceType = 'curated';
-    if (kind === 'profile changed' || kind.startsWith('stale ')) job.package_config.installCommand = '/different';
+    if (profileChanged || kind.startsWith('stale ')) job.package_config.installCommand = '/different';
     if (kind === 'payload mismatch') result.installer_sha256 = 'C'.repeat(64);
     if (kind === 'dependency error') dependencyResolverMock.mockRejectedValue(new Error('Synthetic unavailable dependency graph'));
     const store = jobStore(job, true); let reads = 0;
@@ -1176,10 +1179,13 @@ describe('GET /api/cron/qa-resume', () => {
     if (kind === 'unconfirmed') expect(store.row.error_code).toBe('WORKFLOW_DISPATCH_UNCONFIRMED');
     if (kind === 'dispatch failure') expect(store.row).toMatchObject({ status: 'failed', error_code: 'QA_RESUME_DISPATCH_FAILED' });
     expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(success || held || kind === 'dispatch failure' ? 1 : 0);
-    if (kind === 'profile changed' || kind.startsWith('stale ')) {
-      expect(ensureQaDemandMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ requireExactProfile: true }));
+    if (profileChanged || kind.startsWith('stale ')) {
+      expect(ensureQaDemandMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        requireExactProfile: true,
+        priority: isAutoUpdate ? 2050 : 2100,
+      }));
       expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
-      if (kind === 'profile changed' || kind === 'stale failed') {
+      if (profileChanged || kind === 'stale failed') {
         expect(store.row.qa_candidate_id).toBe('new-profile');
         expect(store.row.execution_profile_sha256).not.toBe(job.execution_profile_sha256);
         expect(store.row.package_config).toEqual(job.package_config);
@@ -1950,7 +1956,10 @@ describe('GET /api/cron/qa-resume', () => {
     }));
   });
 
-  it('rebuilds a legacy waiting job that has no QA candidate link', async () => {
+  it.each([
+    [true, 2050, 'auto_update'],
+    [false, 2100, 'customer'],
+  ])('rebuilds an unlinked waiting job with is_auto_update=%s', async (isAutoUpdate, priority, demandSource) => {
     const job = {
       tenant_id: 'tenant-1', id: 'job-unlinked',
       qa_candidate_id: null,
@@ -1969,7 +1978,7 @@ describe('GET /api/cron/qa-resume', () => {
       uninstall_command: 'installer.exe /uninstall',
       install_scope: 'machine',
       package_config: { psadtConfig: {}, detectionRules: [] },
-      is_auto_update: false,
+      is_auto_update: isAutoUpdate,
     };
     ensureQaDemandMock.mockResolvedValue({
       state: 'waiting',
@@ -2003,8 +2012,8 @@ describe('GET /api/cron/qa-resume', () => {
     expect(body).toMatchObject({ resumed: 0, failed: 0, waiting: 1 });
     expect(ensureQaDemandMock).toHaveBeenCalledWith(client, expect.objectContaining({
       wingetId: 'Example.Legacy',
-      priority: QA_PRIORITY_CUSTOMER,
-      demandSource: 'customer',
+      priority,
+      demandSource,
     }));
     expect(relinkUpdate.update).toHaveBeenCalledWith(expect.objectContaining({
       qa_candidate_id: 'candidate-recovered',
