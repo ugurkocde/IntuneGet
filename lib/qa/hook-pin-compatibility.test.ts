@@ -9,7 +9,8 @@ import { terminalToolchainRetryTargets } from './toolchain-backfill';
 
 const oldPin = '1cc5fb513cf3c23120f2b0741d66f11ee435d409';
 const hookPin = '37cbdcdbbaedf092b39e18777c44c8d613725e14';
-const currentPin = 'f48b417972d5b37d6d9f7271e5ddaec17f22ad8b';
+const previousPin = 'f48b417972d5b37d6d9f7271e5ddaec17f22ad8b';
+const currentPin = '49277e83f5cf0b1576213835a9b8ff22f8d26588';
 function check(config = {}, sourceType = 'exe', nestedType = '', priorPin = oldPin) {
   const current = buildQaPackageIdentity({
     profileKind: 'deployment-config', wingetId: 'Synthetic.Hook', displayName: 'Fixture',
@@ -32,7 +33,7 @@ function check(config = {}, sourceType = 'exe', nestedType = '', priorPin = oldP
 describe('coupled hook activation compatibility', () => {
   it('keeps the hook activation history and the current release ordered once', () => {
     expect(QA_PSADT_TOOLCHAIN.packagerCommit).toBe(currentPin);
-    expect(QA_PACKAGER_RELEASE_HISTORY.slice(-3)).toEqual([oldPin, hookPin, currentPin]);
+    expect(QA_PACKAGER_RELEASE_HISTORY.slice(-4)).toEqual([oldPin, hookPin, previousPin, currentPin]);
     expect(new Set(QA_PACKAGER_RELEASE_HISTORY).size).toBe(QA_PACKAGER_RELEASE_HISTORY.length);
   });
   it.each(['postInstallPowerShell', 'postUninstallPowerShell'])('rejects old passes with identical nonempty %s', field => {
@@ -57,7 +58,7 @@ describe('coupled hook activation compatibility', () => {
     expect(check({ reviewedInstallArgumentsOverride: '/qn /L*v x.log' }, 'exe')).toEqual({ valid: false, reason: 'compatible-msi-reviewed-override-changed' });
   });
   it('carries only the existing fixed retry targets, without adding apps', () => {
-    expect(terminalToolchainRetryTargets(currentPin)).toEqual(terminalToolchainRetryTargets(hookPin));
+    expect(terminalToolchainRetryTargets(currentPin)).toEqual(terminalToolchainRetryTargets(previousPin));
   });
   it('keeps the MSI compatibility pattern equal to the pinned generator guard', () => {
     const generator = readFileSync('.github/scripts/Create-PSADTPackage.ps1', 'utf8');

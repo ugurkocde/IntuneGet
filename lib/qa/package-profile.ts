@@ -17,7 +17,7 @@ import type { PackagedWingetDependency } from '@/lib/winget-dependencies';
 
 export const QA_PSADT_TOOLCHAIN = {
   packagerRepository: 'ugurkocde/IntuneGet',
-  packagerCommit: 'f48b417972d5b37d6d9f7271e5ddaec17f22ad8b',
+  packagerCommit: '49277e83f5cf0b1576213835a9b8ff22f8d26588',
   packagerScriptPath: '.github/scripts/Create-PSADTPackage.ps1',
   psadtVersion: '4.1.8',
   templateUrl:
@@ -653,6 +653,7 @@ export const QA_PACKAGER_RELEASE_HISTORY = [
   // MSI override behavior changed at 37cbdcdb and is excluded below.
   '1cc5fb513cf3c23120f2b0741d66f11ee435d409',
   '37cbdcdbbaedf092b39e18777c44c8d613725e14',
+  'f48b417972d5b37d6d9f7271e5ddaec17f22ad8b',
   QA_PSADT_TOOLCHAIN.packagerCommit,
 ] as const;
 
