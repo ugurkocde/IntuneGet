@@ -15,10 +15,12 @@ const row = (patch: Partial<Row> = {}): Row => ({
   priority: 2000, status: 'queued', enqueued_at: now.toISOString(), dispatched_at: now.toISOString(),
   finished_at: null, github_run_id: null, hold: null, updated_at: now.toISOString(), ...patch,
 });
-function client(active: Row | null, next: Row | null, claim: unknown = { row: next }) {
+function client(active: Row | null, next: Row | null, claim: unknown = { row: next }, claimError: { code: string; message: string; details: string } | null = null) {
   const updates: unknown[] = [];
   let reads = 0;
-  const stub = { rpc: vi.fn(async (name: string) => ({ data: name === 'next_qa_curated_security_eligible' ? next : claim, error: null })), from: vi.fn(() => ({
+  const stub = { rpc: vi.fn(async (name: string) => name === 'next_qa_curated_security_eligible'
+    ? { data: next, error: null }
+    : { data: claim, error: claimError }), from: vi.fn(() => ({
     select: () => {
       const data = reads++ === 0 ? active : next;
       const query = { eq: () => query, order: () => query, limit: () => query, maybeSingle: async () => ({ data, error: null }) };
@@ -43,6 +45,25 @@ describe('curated priority dispatch', () => {
     const fetchMock = vi.fn();
     expect(await dispatchCuratedQueue(mock.supabase, now, fetchMock)).toMatchObject({ handled: false, dispatched: false });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it.each(['57014', '55P03', '40001', '40P01'])('yields to ordinary QA when the curated claim returns %s', async (code) => {
+    const mock = client(null, row(), null, { code, message: 'RPC failure', details: 'internal details' });
+    const fetchMock = vi.fn();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(dispatchCuratedQueue(mock.supabase, now, fetchMock))
+        .resolves.toEqual({ handled: false, dispatched: false, reason: 'claim_contention' });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith('Could not claim curated QA (' + code + ').');
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+  it('throws only the code for an unexpected curated claim error', async () => {
+    const mock = client(null, row(), null, { code: 'XX000', message: 'RPC failure', details: 'internal details' });
+    await expect(dispatchCuratedQueue(mock.supabase, now, vi.fn()))
+      .rejects.toThrow(/^Could not claim curated QA \(XX000\)\.$/);
   });
   it('dispatches the atomically claimed curated request through the protected workflow', async () => {
     const mock = client(null, row());
