@@ -90,7 +90,15 @@ export async function dispatchCuratedQueue(supabase: SupabaseClient<Database>, n
     return { handled: false, dispatched: false };
   }
   const { data, error: claimError } = await supabase.rpc('claim_qa_work', { p_kind: 'curated', p_id: next.id, p_packager_commit: QA_PSADT_TOOLCHAIN.packagerCommit });
-  if (claimError) throw new Error('Could not claim curated QA.');
+  if (claimError) {
+    const { code } = claimError;
+    const message = `Could not claim curated QA (${code}).`;
+    if (['40001', '40P01', '55P03', '57014'].includes(code)) {
+      console.warn(message);
+      return { handled: false, dispatched: false, reason: 'claim_contention' };
+    }
+    throw new Error(message);
+  }
   const claim = data as { row?: QueueRow; reason?: string; queue?: string } | null;
   if (!claim?.row) return { handled: claim?.reason !== 'higher_priority_work' || claim.queue !== 'ordinary', dispatched: false, reason: claim?.reason || 'claim_lost' };
   // Network failures and server errors may hide an accepted workflow. Keep
