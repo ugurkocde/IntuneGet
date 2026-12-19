@@ -1058,6 +1058,19 @@ describe('application packaging adapters', () => {
     });
   });
 
+  it('gives Microsoft Office setup a reviewed 45-minute install wait', () => {
+    expect(
+      applyApplicationPackagingAdapter('Microsoft.Office', DEFAULT_PSADT_CONFIG)
+        .reviewedInstallCompletionTimeoutMinutes
+    ).toBe(45);
+    expect(
+      applyApplicationPackagingAdapter(
+        'Microsoft.OfficeDeploymentTool',
+        DEFAULT_PSADT_CONFIG
+      ).reviewedInstallCompletionTimeoutMinutes
+    ).toBeUndefined();
+  });
+
   it('keeps the ARES Commander bootstrapper observable within a bounded wait', () => {
     expect(
       applyApplicationPackagingAdapter(
