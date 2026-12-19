@@ -4,10 +4,15 @@ import { Readable } from 'node:stream';
 
 export type HistoryTransportPhase = 'socket' | 'lookup' | 'connect' | 'secureConnect' | 'requestFinish' | 'headers' | 'abort' | 'error' | 'close' | 'headersRetry';
 
-/** Only the known read-only history RPC opts in. A sent request with no headers
- * gets one fresh connection after four seconds; both attempts keep the caller's
- * original deadline. This does not prove cancellation of server-side work. */
-export async function isolatedHistoryFetch(input: Parameters<typeof fetch>[0], init: RequestInit = {}, onPhase?: (phase: HistoryTransportPhase) => void, recoverMissingHeaders = false): Promise<Response> {
+/** Filtered or keyed history reads can opt in to one fresh connection after
+ * four seconds without headers. Both attempts use the original deadline.
+ * Aborting an attempt may leave server-side work running. */
+export async function isolatedHistoryFetch(
+  input: Parameters<typeof fetch>[0],
+  init: RequestInit = {},
+  onPhase?: (phase: HistoryTransportPhase) => void,
+  { recoverMissingHeaders = false }: { recoverMissingHeaders?: boolean } = {},
+): Promise<Response> {
   if (!recoverMissingHeaders || !init.signal) return isolatedHistoryAttempt(input, init, onPhase);
   init.signal.throwIfAborted();
   const abandoned = new AbortController();
