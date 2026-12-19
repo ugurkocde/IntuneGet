@@ -75,23 +75,23 @@ describe('conditional hourly package sync', () => {
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
 
-  it('caps refresh to the remaining budget and returns after the final write', async () => {
-    vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValue(298000);
+  it.each([[279_000, 20_000], [298_000, 1_000]])('caps refresh after %i ms to %i ms and runs it after the final write', async (elapsed, budget) => {
+    vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValue(elapsed);
     const timeout = vi.spyOn(AbortSignal, 'timeout');
     mocks.rpc.mockImplementation(() => {
       expect(completion()).toBeDefined();
       return { abortSignal: mocks.cacheRefresh };
     });
     expect((await GET(request())).status).toBe(200);
-    expect(timeout).toHaveBeenCalledWith(1000);
+    expect(timeout).toHaveBeenCalledWith(budget);
   });
 
-  it('refreshes history metadata with a 10s client budget without changing sync results', async () => {
+  it('refreshes history metadata with a 30s client budget without changing sync results', async () => {
     vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValue(34_000);
     const timeout = vi.spyOn(AbortSignal, 'timeout');
     expect((await GET(request())).status).toBe(200);
     expect(mocks.rpc).toHaveBeenCalledWith('refresh_catalog_release_history_cache');
-    expect(timeout).toHaveBeenCalledWith(10_000);
+    expect(timeout).toHaveBeenCalledWith(30_000);
     expect(mocks.cacheRefresh).toHaveBeenCalledWith(expect.any(AbortSignal));
   });
 
@@ -106,7 +106,7 @@ describe('conditional hourly package sync', () => {
     expect(mocks.cacheRefresh).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith('Catalog history metadata refresh deferred', {
       elapsedMs: 8012,
-      budgetMs: 10_000,
+      budgetMs: 30_000,
       outcome: 'rpc_error',
       code: '57014',
     });
@@ -136,7 +136,7 @@ describe('conditional hourly package sync', () => {
     });
     expect((await GET(request())).status).toBe(200);
     expect(warn).toHaveBeenCalledWith('Catalog history metadata refresh deferred', expect.objectContaining({
-      budgetMs: 10_000,
+      budgetMs: 30_000,
       outcome: 'timeout',
       code: null,
     }));
@@ -148,7 +148,7 @@ describe('conditional hourly package sync', () => {
     expect((await GET(request())).status).toBe(200);
     expect(mocks.cacheRefresh).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith('Catalog history metadata refresh deferred', expect.objectContaining({
-      budgetMs: 10_000,
+      budgetMs: 30_000,
       outcome: 'error',
       code: null,
     }));
