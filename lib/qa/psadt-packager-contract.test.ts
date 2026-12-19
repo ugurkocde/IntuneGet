@@ -875,6 +875,9 @@ Write-Output 'CUSTOM_PORTABLE_PRESERVED'
         'Example.NestedInstaller', 'Nested Installer Fixture', '1.0.0',
         '', '/quiet', 'machine', 'exe', 'setup.exe'
       );
+      expect(generated).toContain(
+        "Start-ADTProcess -FilePath $nestedInstallerPath -ArgumentList '/quiet' -WindowStyle Hidden -WaitForMsiExec -Timeout (New-TimeSpan -Minutes 55) -TimeoutAction Stop"
+      );
       const portableStart = generated.indexOf('    $portableRoot = Get-Item');
       const portableEnd = generated.indexOf("    Write-ADTLogEntry -Message 'Verified portable installed files", portableStart);
       const standaloneBlock = portableStart >= 0
@@ -2946,7 +2949,7 @@ describe('PSADT offline dependency contract', () => {
         'Install offline WinGet dependency: Microsoft.VCRedist.2015+.x64 14.51.36210.0'
       );
       expect(generated).toContain(
-        "-SuccessExitCodes @(-2147023258, 0, 1638) -RebootExitCodes @(1641, 3010)"
+        "-Timeout (New-TimeSpan -Minutes 10) -TimeoutAction Stop -SuccessExitCodes @(-2147023258, 0, 1638) -RebootExitCodes @(1641, 3010)"
       );
       expect(generated.indexOf('Install offline WinGet dependency')).toBeLessThan(
         generated.indexOf('# Snapshot uninstall entries')
@@ -2985,7 +2988,7 @@ describe('PSADT offline dependency contract', () => {
       );
 
       expect(generated).toContain(
-        "Start-ADTProcess -FilePath \"$env:SystemRoot\\System32\\msiexec.exe\""
+        'Start-ADTProcess -FilePath "$env:SystemRoot\\System32\\msiexec.exe" -ArgumentList $dependencyArgumentList -WindowStyle Hidden -WaitForMsiExec -Timeout (New-TimeSpan -Minutes 10) -TimeoutAction Stop'
       );
       expect(generated).toContain(
         "$dependencyArgumentList = '/i \"{0}\" {1}' -f $dependencyPath, '/qn /norestart'"
@@ -4508,7 +4511,7 @@ if (@($selectedApplications).Count -le 1) { throw 'Ambiguity accepted' }
         'Remove-Item -Path $userTempDir -Recurse -Force -ErrorAction SilentlyContinue'
       );
       expect(generated).not.toContain(
-        "Start-ADTProcess -FilePath $installerDest -ArgumentList '--silent' -UseShellExecute -WaitForMsiExec -Timeout (New-TimeSpan -Minutes 15)"
+        "Start-ADTProcess -FilePath $installerDest -ArgumentList '--silent' -UseShellExecute -WaitForMsiExec -Timeout"
       );
     }
   );
@@ -5422,6 +5425,25 @@ ConvertTo-Json -InputObject $calls -Compress`;
   return JSON.parse(result.stdout.trim());
 }
 
+it.runIf(canRunWindowsPowerShellPackager)(
+  'allows 55 minutes for per-user installs and keeps explicit EXE uninstalls at 15 minutes',
+  () => {
+    const generated = generateRegistryUninstallPackage(
+      'exe', 'Timeout Contract App', [], {}, [],
+      'Example.TimeoutContract', 'Timeout Contract App', '1.0.0',
+      'uninstall.exe /quiet', '/quiet', 'user'
+    );
+
+    expect(generated).toContain(
+      'Start-ADTProcess -FilePath $uninstallExe -ArgumentList $uninstallArgs -WindowStyle Hidden -WaitForMsiExec -Timeout (New-TimeSpan -Minutes 15) -TimeoutAction Stop'
+    );
+    expect(generated).toContain(
+      "Start-ADTProcess -FilePath $installerDest -ArgumentList '/quiet' -UseShellExecute -WaitForMsiExec -Timeout (New-TimeSpan -Minutes 55) -TimeoutAction Stop"
+    );
+  },
+  30_000
+);
+
 describe('PSADT install command override', () => {
   const generateWithInstallOverride = (
     installCommand: string,
@@ -5455,7 +5477,7 @@ describe('PSADT install command override', () => {
         ArgumentList: '/s REBOOT=0 SPONSORS=0 AUTO_UPDATE=0 REMOVEOUTOFDATEJRES=1',
       }]);
       expect(generated).toContain(
-        "Start-ADTProcess -FilePath \"$($adtSession.DirFiles)\\setup.exe\" -ArgumentList '/s REBOOT=0 SPONSORS=0 AUTO_UPDATE=0 REMOVEOUTOFDATEJRES=1' -WindowStyle Hidden -WaitForMsiExec -Timeout (New-TimeSpan -Minutes 15) -TimeoutAction Stop"
+        "Start-ADTProcess -FilePath \"$($adtSession.DirFiles)\\setup.exe\" -ArgumentList '/s REBOOT=0 SPONSORS=0 AUTO_UPDATE=0 REMOVEOUTOFDATEJRES=1' -WindowStyle Hidden -WaitForMsiExec -Timeout (New-TimeSpan -Minutes 55) -TimeoutAction Stop"
       );
       expect(generated).not.toContain('Custom install command override');
       expect(generated).not.toContain('System32\\cmd.exe');
