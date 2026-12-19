@@ -723,6 +723,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
         updateRow('expired', 'Vendor.Expired', 'intune-expired', { detected_at: '2000-01-01T00:00:00.000Z' }),
       ];
       vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
       const deadline = Date.now() + 240_000;
       state.afterSelect = (table) => {
         if (table === 'update_check_results') vi.setSystemTime(deadline);
@@ -742,6 +743,36 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       } finally {
         consoleError.mockRestore();
       }
+    });
+
+    it('rotates the first user batch across UTC days when the budget expires', async () => {
+      const userIds = Array.from({ length: 51 }, (_, index) => `user-${String(index).padStart(2, '0')}`);
+      state.tables.notification_preferences = [];
+      state.tables.upload_history = userIds.map((userId) => ({
+        ...deployment(userId, 'Own.Outdated', userId, '1.0.0'),
+        user_id: userId,
+      }));
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const checkedBatches: unknown[][] = [];
+
+      for (const date of ['2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z']) {
+        vi.setSystemTime(new Date(date));
+        const deadline = Date.now() + 240_000;
+        state.tables.update_check_results = [];
+        state.afterSelect = (table) => {
+          if (table === 'update_check_results') vi.setSystemTime(deadline);
+        };
+
+        const body = await runCron();
+        const checkedUsers = state.tables.update_check_results.map((row) => row.user_id).sort();
+        expect(body).toMatchObject({
+          usersChecked: checkedUsers.length,
+          usersDeferred: userIds.length - checkedUsers.length,
+        });
+        checkedBatches.push(checkedUsers);
+      }
+
+      expect(checkedBatches).toEqual([userIds.slice(0, 50), userIds.slice(50)]);
     });
 
     it('runs the least recently triggered policies first and lets the active trigger finish', async () => {

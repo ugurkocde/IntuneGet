@@ -23,6 +23,7 @@ import { logValue } from '@/lib/server-log';
 import { filterPoliciesByCurrentAccess } from '@/lib/msp/revocation';
 
 const BATCH_SIZE = 50;
+const UTC_DAY_MS = 24 * 60 * 60 * 1000;
 // Leave time for the current batch or trigger to finish and for cleanup.
 const RUN_BUDGET_MS = 240_000;
 
@@ -324,7 +325,8 @@ async function processAutoUpdates(
 }
 
 export async function GET(request: Request) {
-  const deadlineAt = Date.now() + RUN_BUDGET_MS;
+  const startedAt = Date.now();
+  const deadlineAt = startedAt + RUN_BUDGET_MS;
   const budgetSpent = () => Date.now() >= deadlineAt;
 
   // Fail closed: without a configured secret, "Bearer undefined" must not pass.
@@ -463,19 +465,22 @@ export async function GET(request: Request) {
 
     let totalUpdatesFound = 0;
     let totalUsersChecked = 0;
-    let usersDeferred = 0;
     const errors: string[] = [];
     const allUpdates: UpdateCheckInsert[] = [];
 
-    // Process users in batches
     const userIdArray = Array.from(userIds);
+    const batchCount = Math.ceil(userIdArray.length / BATCH_SIZE);
+    // Give each batch a turn at the start of the run as the UTC day changes.
+    const firstBatch = Math.floor(startedAt / UTC_DAY_MS) % batchCount;
+    let usersDeferred = userIdArray.length;
 
-    for (let i = 0; i < userIdArray.length; i += BATCH_SIZE) {
+    for (let i = 0; i < batchCount; i++) {
       if (budgetSpent()) {
-        usersDeferred = userIdArray.length - i;
         break;
       }
-      const batch = userIdArray.slice(i, i + BATCH_SIZE);
+      const start = ((firstBatch + i) % batchCount) * BATCH_SIZE;
+      const batch = userIdArray.slice(start, start + BATCH_SIZE);
+      usersDeferred -= batch.length;
 
       // Get deployed apps for this batch of users
       const { data: deployedRows, error: deployedError } = await fetchAllRows((afterId) => {
@@ -717,7 +722,7 @@ export async function GET(request: Request) {
       }
 
       // Rate limiting between batches
-      if (i + BATCH_SIZE < userIdArray.length && !budgetSpent()) {
+      if (i + 1 < batchCount && !budgetSpent()) {
         await new Promise((r) => setTimeout(r, 100));
       }
     }
