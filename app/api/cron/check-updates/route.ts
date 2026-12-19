@@ -23,6 +23,8 @@ import { logValue } from '@/lib/server-log';
 import { filterPoliciesByCurrentAccess } from '@/lib/msp/revocation';
 
 const BATCH_SIZE = 50;
+// Leave time for the current batch or trigger to finish and for cleanup.
+const RUN_BUDGET_MS = 240_000;
 
 interface UploadHistoryRecord {
   id: string;
@@ -54,6 +56,7 @@ interface AutoUpdateResult {
   triggered: number;
   skipped: number;
   failed: number;
+  deferred: number;
   errors: string[];
 }
 
@@ -128,14 +131,18 @@ function deployedAtMs(record: UploadHistoryRecord): number {
 async function processAutoUpdates(
   supabase: SupabaseClient,
   autoUpdateTrigger: AutoUpdateTrigger,
-  updates: UpdateCheckInsert[]
+  updates: UpdateCheckInsert[],
+  budgetSpent: () => boolean
 ): Promise<AutoUpdateResult> {
   const result: AutoUpdateResult = {
     triggered: 0,
     skipped: 0,
     failed: 0,
+    deferred: 0,
     errors: [],
   };
+
+  if (updates.length === 0) return result;
 
   // Read every enabled auto-update policy. Few users have one, while a user
   // filter would list every user with an update and exceed URL limits.
@@ -180,16 +187,22 @@ async function processAutoUpdates(
     policyMap.set(key, policy);
   });
 
+  // Give policies that have never triggered, or triggered least recently, the first slots.
+  const candidates = updates.flatMap((update) => {
+    const policy = policyMap.get(`${update.user_id}:${update.tenant_id}:${update.winget_id}`);
+    if (!policy) return [];
+    const lastTriggered = policy.last_auto_update_at ? Date.parse(policy.last_auto_update_at) : Number.MIN_SAFE_INTEGER;
+    return [{ update, policy, lastTriggered }];
+  }).sort((a, b) => a.lastTriggered - b.lastTriggered);
+
   // Missing descriptions are filled from the catalog (#2163). Resolve every
   // distinct eligible id once, in parallel under one shared deadline, instead of
   // letting each job wait out its own: a stalled catalog then costs the pass one
   // deadline in total, not one per job. Ids that have not answered keep the
   // generic text.
-  const catalogDescriptions = await resolveCatalogDescriptions(
-    updates.flatMap((update) => {
-      const policy = policyMap.get(`${update.user_id}:${update.tenant_id}:${update.winget_id}`);
+  const catalogDescriptions = budgetSpent() ? new Map<string, string>() : await resolveCatalogDescriptions(
+    candidates.flatMap(({ update, policy }) => {
       if (
-        !policy ||
         shouldSkipUpdate(policy, update.latest_version) ||
         autoUpdateScopeReason(policy.auto_update_scope, update.current_version, update.latest_version)
       ) {
@@ -206,19 +219,27 @@ async function processAutoUpdates(
   );
 
   const processedPolicies = new Set<string>();
+  const blockedTenants = new Set<string>();
   // Process each policy once, even when several Intune apps share a Winget ID.
-  for (const update of updates) {
-    const policyKey = `${update.user_id}:${update.tenant_id}:${update.winget_id}`;
-    const policy = policyMap.get(policyKey);
-
-    if (!policy || processedPolicies.has(policy.id)) {
-      // No auto-update policy for this app
-      continue;
-    }
+  for (const { update, policy } of candidates) {
+    if (processedPolicies.has(policy.id)) continue;
 
     // Check if update should be skipped based on policy
     if (shouldSkipUpdate(policy, update.latest_version)) {
       result.skipped++;
+      continue;
+    }
+
+    if (blockedTenants.has(policy.tenant_id)) {
+      processedPolicies.add(policy.id);
+      result.skipped++;
+      continue;
+    }
+
+    if (budgetSpent()) {
+      // Count the remaining policies without doing any work for them.
+      processedPolicies.add(policy.id);
+      result.deferred++;
       continue;
     }
 
@@ -266,6 +287,11 @@ async function processAutoUpdates(
 
       if (triggerResult.success) {
         result.triggered++;
+      } else if (triggerResult.tokenError === 'consent_not_granted' || triggerResult.error === 'Tenant consent is no longer active') {
+        blockedTenants.add(policy.tenant_id);
+        if (triggerResult.skipped) result.skipped++;
+        else result.failed++;
+        result.errors.push(`Auto-updates blocked for tenant ${policy.tenant_id}: Tenant consent is no longer active`);
       } else if (triggerResult.skipped) {
         result.skipped++;
         // A failed rate limit read must not look like an ordinary skip, or a
@@ -298,6 +324,9 @@ async function processAutoUpdates(
 }
 
 export async function GET(request: Request) {
+  const deadlineAt = Date.now() + RUN_BUDGET_MS;
+  const budgetSpent = () => Date.now() >= deadlineAt;
+
   // Fail closed: without a configured secret, "Bearer undefined" must not pass.
   if (!isAuthorizedCronRequest(request)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -388,8 +417,9 @@ export async function GET(request: Request) {
         success: true,
         message: 'No users with tracked deployments',
         usersChecked: 0,
+        usersDeferred: 0,
         updatesFound: 0,
-        autoUpdates: { triggered: 0, skipped: 0, failed: 0 },
+        autoUpdates: { triggered: 0, skipped: 0, failed: 0, deferred: 0 },
       });
     }
 
@@ -433,6 +463,7 @@ export async function GET(request: Request) {
 
     let totalUpdatesFound = 0;
     let totalUsersChecked = 0;
+    let usersDeferred = 0;
     const errors: string[] = [];
     const allUpdates: UpdateCheckInsert[] = [];
 
@@ -440,6 +471,10 @@ export async function GET(request: Request) {
     const userIdArray = Array.from(userIds);
 
     for (let i = 0; i < userIdArray.length; i += BATCH_SIZE) {
+      if (budgetSpent()) {
+        usersDeferred = userIdArray.length - i;
+        break;
+      }
       const batch = userIdArray.slice(i, i + BATCH_SIZE);
 
       // Get deployed apps for this batch of users
@@ -682,30 +717,20 @@ export async function GET(request: Request) {
       }
 
       // Rate limiting between batches
-      if (i + BATCH_SIZE < userIdArray.length) {
+      if (i + BATCH_SIZE < userIdArray.length && !budgetSpent()) {
         await new Promise((r) => setTimeout(r, 100));
       }
     }
 
     // Process auto-updates for all detected updates
-    let autoUpdateResult: AutoUpdateResult = {
-      triggered: 0,
-      skipped: 0,
-      failed: 0,
-      errors: [],
-    };
+    const autoUpdateResult = await processAutoUpdates(
+      supabase, autoUpdateTrigger, allUpdates, budgetSpent
+    );
 
-    if (allUpdates.length > 0) {
-      autoUpdateResult = await processAutoUpdates(
-        supabase,
-        autoUpdateTrigger,
-        allUpdates
-      );
-
-      if (autoUpdateResult.errors.length > 0) {
-        errors.push(...autoUpdateResult.errors);
-      }
+    if (usersDeferred > 0 || autoUpdateResult.deferred > 0) {
+      errors.push(`Time budget reached: ${usersDeferred} users and ${autoUpdateResult.deferred} auto-updates deferred to the next run`);
     }
+    errors.push(...autoUpdateResult.errors);
 
     // Clean up old update records that no longer apply
     // (app was updated or removed)
@@ -730,11 +755,13 @@ export async function GET(request: Request) {
     return NextResponse.json({
       success: errors.length === 0,
       usersChecked: totalUsersChecked,
+      usersDeferred,
       updatesFound: totalUpdatesFound,
       autoUpdates: {
         triggered: autoUpdateResult.triggered,
         skipped: autoUpdateResult.skipped,
         failed: autoUpdateResult.failed,
+        deferred: autoUpdateResult.deferred,
       },
       errors: errors.length > 0 ? errors : undefined,
     });
