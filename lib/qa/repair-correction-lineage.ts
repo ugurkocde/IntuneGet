@@ -1,10 +1,13 @@
 import { extractSilentSwitches } from '@/lib/msp/silent-switches';
+import { applyApplicationPackagingAdapter } from '@/lib/packaging-adapters';
+import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import {
   canonicalQaJson, QA_PSADT_TOOLCHAIN, validateCurrentQaPackageProfile,
   validateRecordedQaPackageProfile,
 } from './package-profile';
 
 type ProfileWitness = Parameters<typeof validateRecordedQaPackageProfile>[0];
+export const REVIEWED_INSTALL_TIMEOUT_CORRECTION = 'reviewed-install-timeout@2362';
 export interface RepairProfileCorrectionInput {
   contract: string;
   expectedOldProfile: string;
@@ -32,6 +35,52 @@ function legacyStrip1779(args: string): string {
     .trim();
 }
 
+function reviewedTimeoutCorrectionDenial(
+  wingetId: unknown,
+  old: Record<string, unknown>,
+  current: Record<string, unknown>,
+  oldConfig: Record<string, unknown>,
+  currentConfig: Record<string, unknown>,
+): string | null {
+  // This contract is scoped to the adapter change reviewed in #2362.
+  if (typeof wingetId !== 'string' || wingetId.toLowerCase() !== 'microsoft.office') {
+    return 'correction_lineage_unproven';
+  }
+  const key = 'reviewedInstallCompletionTimeoutMinutes';
+  const reviewed = applyApplicationPackagingAdapter(wingetId, DEFAULT_PSADT_CONFIG)[key];
+  const oldCanonicalPsadt = record(old.psadtConfig);
+  const currentCanonicalPsadt = record(current.psadtConfig);
+  const oldPsadt = record(oldConfig.psadtConfig);
+  const currentPsadt = record(currentConfig.psadtConfig);
+  if (!oldCanonicalPsadt || !currentCanonicalPsadt || !oldPsadt || !currentPsadt ||
+    typeof reviewed !== 'number' || !Number.isInteger(reviewed) || reviewed < 1 || reviewed > 60 ||
+    (oldPsadt[key] !== undefined && oldPsadt[key] !== 0) || oldCanonicalPsadt[key] !== oldPsadt[key] ||
+    currentPsadt[key] !== reviewed || currentCanonicalPsadt[key] !== reviewed) {
+    return 'correction_lineage_unproven';
+  }
+
+  // Compare both the hashed profile and the actual workflow inputs, including
+  // dependency download URLs and presentation fields absent from the profile.
+  const withoutTimeout = (psadt: Record<string, unknown>) => {
+    const { [key]: _timeout, ...rest } = psadt;
+    return rest;
+  };
+  const canonicalWitness = (profile: Record<string, unknown>, psadt: Record<string, unknown>) => {
+    const { psadtConfigSha256: _psadtSha, ...rest } = profile;
+    return canonicalQaJson({ ...rest, psadtConfig: withoutTimeout(psadt) });
+  };
+  const workflowWitness = (config: Record<string, unknown>, psadt: Record<string, unknown>) => {
+    const { packageProfileCanonicalJson: _profile, packageProfileSha256: _profileSha,
+      executionProfileSha256: _executionSha, psadtConfigSha256: _psadtSha, ...rest } = config;
+    return canonicalQaJson({ ...rest, psadtConfig: withoutTimeout(psadt) });
+  };
+  if (canonicalWitness(old, oldCanonicalPsadt) !== canonicalWitness(current, currentCanonicalPsadt) ||
+    workflowWitness(oldConfig, oldPsadt) !== workflowWitness(currentConfig, currentPsadt)) {
+    return 'unrelated_execution_change';
+  }
+  return null;
+}
+
 /**
  * Proves only the narrow old-to-new execution lineage. This does not authorize
  * insertion, adoption, a grant, dispatch or customer admission. The caller must
@@ -39,7 +88,9 @@ function legacyStrip1779(args: string): string {
  * locked database transaction must independently enforce every admission gate.
  */
 export function proveRepairProfileCorrection(input: RepairProfileCorrectionInput): LineageProof {
-  if (input.contract !== 'exe-embedded-msi-target@1779') return denied('correction_contract_unknown');
+  if (input.contract !== 'exe-embedded-msi-target@1779' && input.contract !== REVIEWED_INSTALL_TIMEOUT_CORRECTION) {
+    return denied('correction_contract_unknown');
+  }
   if (!/^[A-F0-9]{64}$/.test(input.expectedOldProfile) || !/^[A-F0-9]{64}$/.test(input.expectedNewProfile) ||
     input.expectedOldProfile !== input.old.candidatePackageProfileSha256 ||
     input.expectedNewProfile !== input.current.candidatePackageProfileSha256) return denied('profile_cas_mismatch');
@@ -55,6 +106,10 @@ export function proveRepairProfileCorrection(input: RepairProfileCorrectionInput
   if (!old || !current || !oldInstaller || !currentInstaller || !oldConfig || !currentConfig ||
     old.profileKind !== 'deployment-config' || current.profileKind !== 'deployment-config' ||
     toolchain?.packagerCommit !== input.requiredPackagerCommit) return denied('profile_kind_or_pin_invalid');
+  if (input.contract === REVIEWED_INSTALL_TIMEOUT_CORRECTION) {
+    const reason = reviewedTimeoutCorrectionDenial(input.current.candidateWingetId, old, current, oldConfig, currentConfig);
+    return reason ? denied(reason) : {valid: true, oldProfile: before.packageProfileSha256, newProfile: after.packageProfileSha256};
+  }
   const args = currentInstaller.silentArgs, oldArgs = oldInstaller.silentArgs;
   // The fixed extractor must preserve an EXE argument tail, not strip an outer
   // launcher. Limit the legacy JS/Postgres comparison to printable ASCII.
