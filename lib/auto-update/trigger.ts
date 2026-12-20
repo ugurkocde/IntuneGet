@@ -47,9 +47,10 @@ import {
 } from '@/lib/packaging-adapters';
 import type { NormalizedInstaller, WingetInstaller, WingetScope } from '@/types/winget';
 import { DEFAULT_PSADT_CONFIG, type DetectionRule } from '@/types/psadt';
-import { QA_PRIORITY_DEMAND } from '@/lib/qa/constants';
+import { QA_PRIORITY_AUTO_UPDATE_CUSTOMER } from '@/lib/qa/constants';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
-import { getServicePrincipalToken } from '@/lib/intune/graph-client';
+import { getServicePrincipalTokenResult } from '@/lib/intune/graph-client';
+import type { AppTokenError } from '@/lib/azure-app-credential';
 import { readWin32AllowAvailableUninstall } from '@/lib/intune-api';
 import { getFeatureFlags } from '@/lib/features';
 import { isX64Architecture, parseX64OnlyFromRecord } from '@/lib/x64-only';
@@ -68,6 +69,7 @@ interface TriggerResult {
   historyId?: string;
   packageProfileSha256?: string;
   error?: string;
+  tokenError?: AppTokenError;
   skipped?: boolean;
   skipReason?: string;
   code?:
@@ -456,7 +458,7 @@ export class AutoUpdateTrigger {
         detectionRules: JSON.stringify(
           updateInfo.detectionRules || deploymentConfig.detectionRules || []
         ),
-        priority: QA_PRIORITY_DEMAND,
+        priority: QA_PRIORITY_AUTO_UPDATE_CUSTOMER,
         demandSource: 'auto_update',
       });
       if (qaDemand.state === 'failed') {
@@ -489,6 +491,7 @@ export class AutoUpdateTrigger {
           success: false,
           skipped: true,
           code: 'INTUNE_SETTINGS_UNVERIFIED',
+          tokenError: allowAvailableUninstallResolution.tokenError,
           skipReason: 'IntuneGet could not verify the existing app allowAvailableUninstall setting. The update was deferred and will retry automatically.',
         };
       }
@@ -913,7 +916,7 @@ export class AutoUpdateTrigger {
     policy: AppUpdatePolicy,
     updateInfo: UpdateInfo,
     override?: boolean
-  ): Promise<{ ok: true; value: boolean | undefined; source: AllowAvailableUninstallSource } | { ok: false }> {
+  ): Promise<{ ok: true; value: boolean | undefined; source: AllowAvailableUninstallSource } | { ok: false; tokenError?: AppTokenError }> {
     const logDecision = (
       value: boolean | undefined,
       source: AllowAvailableUninstallSource,
@@ -992,13 +995,13 @@ export class AutoUpdateTrigger {
     // Step 4: Live Intune Graph read for the current Win32 app (UUID only)
     if (isValidUuid(updateInfo.currentIntuneAppId)) {
       try {
-        const graphToken = await getServicePrincipalToken(policy.tenant_id);
-        if (!graphToken) {
+        const tokenResult = await getServicePrincipalTokenResult(policy.tenant_id);
+        if (!tokenResult.ok) {
           logDecision(undefined, 'default_omitted', 'error');
-          return { ok: false };
+          return { ok: false, tokenError: tokenResult.error };
         }
         const readResult = await readWin32AllowAvailableUninstall(
-          graphToken,
+          tokenResult.token,
           updateInfo.currentIntuneAppId
         );
         if (readResult.status === 'hit') {

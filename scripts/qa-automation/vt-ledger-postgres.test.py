@@ -640,6 +640,9 @@ def corrected_profile_contracts():
     assert patch.count(production) == 1
     # historicalFixture's only source substitution is the fixed local secret.
     sql(patch.replace(production, "3d46bbba82435e54602b378b6959c907596b9e2850d215720c5f34a54ba9bbd5"))
+    sql(migration("20261219010000_qa_reviewed_install_timeout_repair"))
+    sql((ROOT / "supabase/tests/qa_reviewed_install_timeout_repair.sql").read_text())
+    print("PASS PG17 reviewed Office timeout-only correction and separate retest grant")
     for f in json.loads((FIXTURES / "corrected-profile-prerequisite.json").read_text()):
         sql("truncate qa_repair_profile_corrections,qa_retest_grants,qa_repair_requests,"
             "qa_candidates,qa_package_results,catalog_file_reputation,qa_pipeline_control cascade")

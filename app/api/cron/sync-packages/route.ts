@@ -11,7 +11,7 @@ import { selectAppsToSync } from './select-apps';
 
 const BATCH_SIZE = 10;
 const SYNC_STATUS_ID = 'sync-manifests-hot';
-const REFRESH_BUDGET_MS = 10_000;
+const REFRESH_BUDGET_MS = 30_000;
 const SAFE_REFRESH_CODE_PATTERN = /^[0-9A-Za-z_-]{1,20}$/;
 
 function safeRefreshErrorCode(value: unknown): string | null {

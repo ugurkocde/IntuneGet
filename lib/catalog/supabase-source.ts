@@ -158,7 +158,7 @@ export class SupabaseCatalogSource implements CatalogSource {
       return rows.filter(row => row.outcome !== 'Passed');
     }
   }
-  private async historyRpc<T>(filters: ReleaseHistoryFilters, rpcName: string, args: Record<string, unknown>, seq = ++historySequence, deadline?: AbortSignal): Promise<T> {
+  private async historyRpc<T>(filters: ReleaseHistoryFilters, rpcName: string, args: Record<string, unknown>, seq = ++historySequence, deadline?: AbortSignal, options?: { recoverMissingHeaders: boolean }): Promise<T> {
     const started = performance.now();
     const startedAt = Date.now();
     const elu = eluStart();
@@ -177,13 +177,9 @@ export class SupabaseCatalogSource implements CatalogSource {
       const clientInfo = headers.get('x-client-info');
       headers.set('x-client-info', `${clientInfo ? `${clientInfo}; ` : ''}ig-hist=${historyInstance}.${seq}.${historyRpcLabel(rpcName)}`);
       dispatchMs = elapsed();
-      // Deep global reads can legitimately need most of the total budget.
-      // Restarting at four seconds discards that work and can run it twice.
-      const deepGlobal = filters.page > 100 && !filters.app && !filters.query && !filters.month
-        && !filters.from && !filters.to && !filters.architecture && filters.kind === 'all';
       const response = await isolatedHistoryFetch(input, { ...init, headers }, phase => {
         transportPhases[phase] = Math.round(elapsed());
-      }, rpcName === 'get_catalog_release_history_v2' && Boolean(deadline) && !deepGlobal);
+      }, { recoverMissingHeaders: Boolean(deadline) && options?.recoverMissingHeaders === true });
       headersMs = elapsed();
       status = response.status;
       return response;
@@ -243,11 +239,12 @@ export class SupabaseCatalogSource implements CatalogSource {
       // Rows-only responses carry no fresh count observation.
       return result;
     }
+    // Restarting an unfiltered v2 read at four seconds can run the full history query twice.
     const result = await this.historyRpc<ReleaseHistoryResult>(filters, 'get_catalog_release_history_v2', {
       app_filter: filters.app ?? '', date_from: filters.from || null, date_to: filters.to || null,
       architecture_filter: filters.architecture ?? '', search_text: filters.query,
       month_filter: filters.month, kind_filter: filters.kind, page_number: filters.page,
-    }, seq, deadline);
+    }, seq, deadline, { recoverMissingHeaders: !global });
     if (global && process.env.SUPABASE_SERVICE_ROLE_KEY) {
       const { rows, ...value } = result;
       void rows;

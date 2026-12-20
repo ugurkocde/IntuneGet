@@ -19,6 +19,9 @@
     - INPUT_INSTALLER_TYPE: Type of installer (exe, msi, msix, etc.)
 #>
 
+# Leave five minutes for the rest of the deployment within the 60-minute run limit.
+$MainInstallerTimeoutMinutes = 55
+
 # Every value embedded in the generated deployment script goes through one of
 # these encoders. PowerShell ends a single-quoted string at U+0027 and at the
 # typographic quotes U+2018 to U+201B, and a double-quoted string at U+0022 and
@@ -3157,7 +3160,7 @@ if ($reviewedInstallShieldAdministrativeImageConfigured) {
                                 " -ArgumentList '$silentSwitchesEscaped'"
                             }
                             if ($IsUserScope) {
-                                $nestedExecuteLine = "        Start-ADTProcess -FilePath `$nestedInstallerPath$nestedInstallerArgumentListFragment -UseShellExecute -WaitForMsiExec -Timeout (New-TimeSpan -Minutes 15) -TimeoutAction Stop"
+                                $nestedExecuteLine = "        Start-ADTProcess -FilePath `$nestedInstallerPath$nestedInstallerArgumentListFragment -UseShellExecute -WaitForMsiExec -Timeout (New-TimeSpan -Minutes $MainInstallerTimeoutMinutes) -TimeoutAction Stop"
                             } elseif ($reviewedInstallCompletionTimeoutMinutes -gt 0) {
                                 $nestedExecuteLine = @(
                                     "        `$installDeadline = [DateTime]::UtcNow.AddMinutes($reviewedInstallCompletionTimeoutMinutes)"
@@ -3182,7 +3185,7 @@ if ($reviewedInstallShieldAdministrativeImageConfigured) {
                                     '        }'
                                 )
                             } else {
-                                $nestedExecuteLine = "        Start-ADTProcess -FilePath `$nestedInstallerPath$nestedInstallerArgumentListFragment -WindowStyle Hidden -WaitForMsiExec -Timeout (New-TimeSpan -Minutes 15) -TimeoutAction Stop"
+                                $nestedExecuteLine = "        Start-ADTProcess -FilePath `$nestedInstallerPath$nestedInstallerArgumentListFragment -WindowStyle Hidden -WaitForMsiExec -Timeout (New-TimeSpan -Minutes $MainInstallerTimeoutMinutes) -TimeoutAction Stop"
                             }
                         }
                     }
@@ -3307,7 +3310,7 @@ if ($reviewedInstallShieldAdministrativeImageConfigured) {
                 } else {
                     $lines += @(
                         '        # Use -UseShellExecute for shell context which inherits environment variables'
-                        "        Start-ADTProcess -FilePath `$installerDest$installerArgumentListFragment -UseShellExecute -WaitForMsiExec -Timeout (New-TimeSpan -Minutes 15) -TimeoutAction Stop"
+                        "        Start-ADTProcess -FilePath `$installerDest$installerArgumentListFragment -UseShellExecute -WaitForMsiExec -Timeout (New-TimeSpan -Minutes $MainInstallerTimeoutMinutes) -TimeoutAction Stop"
                     )
                 }
                 $lines += @(
@@ -3346,7 +3349,7 @@ if ($reviewedInstallShieldAdministrativeImageConfigured) {
                     )
                 } else {
                     $lines += @(
-                        "    Start-ADTProcess -FilePath `"`$(`$adtSession.DirFiles)\$installerFileNameDoubleQuoteEscaped`"$installerArgumentListFragment -WindowStyle Hidden -WaitForMsiExec -Timeout (New-TimeSpan -Minutes 15) -TimeoutAction Stop"
+                        "    Start-ADTProcess -FilePath `"`$(`$adtSession.DirFiles)\$installerFileNameDoubleQuoteEscaped`"$installerArgumentListFragment -WindowStyle Hidden -WaitForMsiExec -Timeout (New-TimeSpan -Minutes $MainInstallerTimeoutMinutes) -TimeoutAction Stop"
                     )
                 }
             }

@@ -623,6 +623,12 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
     reviewedInstallCompletionTimeoutMinutes: 45,
   },
   {
+    // Office Click-to-Run downloads the full build during setup. Keep WinGet's
+    // configure arguments and allow a bounded wait on slower connections.
+    wingetId: 'Microsoft.Office',
+    reviewedInstallCompletionTimeoutMinutes: 45,
+  },
+  {
     // FlashPrint 5.8.3 is distributed as a ZIP containing an Advanced
     // Installer bootstrapper. Its manifest-provided unattended command stays
     // alive without observable file-system activity for longer than the

@@ -311,6 +311,12 @@ def metadata_bounds_cache_contracts(provided_sql, command, env):
             print(f'GREEN set-based refresh parity PASS (predecessor={pre_ms}ms, setbased={post_ms}ms, pages={len(actual_bounds)})', flush=True)
             checks.append({'name': 'Set-based refresh migration parity, LF/CRLF replay, denials and security parity', 'verdict': 'PASS', 'predecessorMs': pre_ms, 'setbasedMs': post_ms, 'pages': len(actual_bounds)})
             sql('delete from catalog_internal.catalog_release_history_meta where id=1;')
+        for timeout_migration in sorted((ROOT / 'supabase/migrations').glob('*_catalog_history_refresh_statement_timeout.sql')):
+            sql('begin;' + timeout_migration.read_text() + 'commit;')
+        timeout_security = value(refresh_security_query)
+        assert sorted(timeout_security[2]) == sorted([*refresh_security[2], 'statement_timeout=30s']), timeout_security[2]
+        assert timeout_security[:2] == refresh_security[:2] and timeout_security[3:] == refresh_security[3:]
+        checks.append({'name': 'Refresh statement timeout preserves prior search path and function attributes', 'verdict': 'PASS'})
         # SIMULATED safeupdate boundary: local PG distributions need not ship the
         # extension. Reproduce its WHERE-clause rejection inside the executed
         # refresh, without claiming that this is a real extension runtime test.

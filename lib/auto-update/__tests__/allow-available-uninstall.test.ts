@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   notifyPaused: vi.fn(),
   ensureQaDemand: vi.fn(),
   getApprovalFailures: vi.fn().mockResolvedValue([]),
-  getServicePrincipalToken: vi.fn(),
+  getServicePrincipalTokenResult: vi.fn(),
   readWin32AllowAvailableUninstall: vi.fn(),
   getAppDescription: vi.fn(),
 }));
@@ -35,7 +35,7 @@ vi.mock('@/lib/db/supabase-adapter', () => ({
   } },
 }));
 vi.mock('@/lib/intune/graph-client', () => ({
-  getServicePrincipalToken: mocks.getServicePrincipalToken,
+  getServicePrincipalTokenResult: mocks.getServicePrincipalTokenResult,
 }));
 vi.mock('@/lib/intune-api', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -153,7 +153,7 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
       candidateId: 'cand-1',
       identity: { executionProfileSha256: 'exec-sha', presentationProfileSha256: 'pres-sha' },
     });
-    mocks.getServicePrincipalToken.mockResolvedValue('secret-bearer-token-do-not-log');
+    mocks.getServicePrincipalTokenResult.mockResolvedValue({ ok: true, token: 'secret-bearer-token-do-not-log' });
   });
 
   afterEach(() => {
@@ -178,7 +178,7 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
     );
 
     expect(result.success).toBe(true);
-    expect(mocks.getServicePrincipalToken).not.toHaveBeenCalled();
+    expect(mocks.getServicePrincipalTokenResult).not.toHaveBeenCalled();
     expect(mocks.readWin32AllowAvailableUninstall).not.toHaveBeenCalled();
     expect((insertedJobs[0].package_config as Record<string, unknown>).allowAvailableUninstall).toBe(true);
   });
@@ -248,6 +248,22 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
     expect(result.success).toBe(false);
     expect(result.skipped).toBe(true);
     expect(result.code).toBe('INTUNE_SETTINGS_UNVERIFIED');
+    expect(insertedJobs).toHaveLength(0);
+    expect(policyUpdates).toHaveLength(0);
+  });
+
+  it('passes the missing-consent token code to the caller without changing the Graph skip', async () => {
+    const insertedJobs: Array<Record<string, unknown>> = [];
+    const policyUpdates: Array<Record<string, unknown>> = [];
+    vi.mocked(createClient).mockReturnValue(buildSupabaseMock({ insertedJobs, policyUpdates }) as never);
+    mocks.getServicePrincipalTokenResult.mockResolvedValue({ ok: false, error: 'consent_not_granted' });
+
+    const trigger = new AutoUpdateTrigger('https://sb.test', 'key');
+    const result = await trigger.triggerAutoUpdate(makePolicy(), makeUpdateInfo(), { skipRateLimits: true });
+
+    expect(result).toMatchObject({ success: false, skipped: true, code: 'INTUNE_SETTINGS_UNVERIFIED',
+      tokenError: 'consent_not_granted' });
+    expect(mocks.readWin32AllowAvailableUninstall).not.toHaveBeenCalled();
     expect(insertedJobs).toHaveLength(0);
     expect(policyUpdates).toHaveLength(0);
   });
