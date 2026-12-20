@@ -253,6 +253,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     delete process.env.CRON_SECRET;
     delete process.env.NEXT_PUBLIC_SUPABASE_URL;
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -684,6 +685,128 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     expect(state.triggerAutoUpdate.mock.calls[0][1]).toMatchObject({
       currentVersion: '1.0.0',
       currentIntuneAppId: 'intune-599',
+    });
+  });
+
+  describe('auto-update run budget and tenant consent', () => {
+    function seedUpdates() {
+      const apps = [
+        { wingetId: 'Vendor.First', tenant: 'tenant-1' },
+        { wingetId: 'Vendor.Second', tenant: 'tenant-1' },
+        { wingetId: 'Vendor.OtherTenant', tenant: 'tenant-2' },
+      ];
+      state.catalog = apps.map(({ wingetId }) => ({ winget_id: wingetId, latest_version: '2.0.0' }));
+      state.tables.upload_history = apps.map(({ wingetId, tenant }, index) => ({
+        ...deployment(`h-${index}`, wingetId, `intune-${index}`, '1.0.0'),
+        intune_tenant_id: tenant,
+      }));
+      state.tables.app_update_policies = apps.map(({ wingetId, tenant }, index) => ({
+        id: `policy-${index}`,
+        user_id: 'user-1',
+        tenant_id: tenant,
+        winget_id: wingetId,
+        policy_type: 'auto_update',
+        is_enabled: true,
+        deployment_config: {},
+        last_auto_update_at: null,
+      }));
+      state.getLatestInstallerInfo.mockResolvedValue({ ok: true, info: { latestVersion: '2.0.0' } });
+      state.triggerAutoUpdate.mockResolvedValue({ success: true });
+    }
+
+    it('finishes the active user batch, defers remaining work, and runs cleanup and summary', async () => {
+      seedUpdates();
+      state.tables.notification_preferences.push(...Array.from({ length: 50 }, (_, index) => ({
+        user_id: `extra-${index}`, email_enabled: true,
+      })));
+      state.tables.update_check_results = [
+        updateRow('expired', 'Vendor.Expired', 'intune-expired', { detected_at: '2000-01-01T00:00:00.000Z' }),
+      ];
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      const deadline = Date.now() + 240_000;
+      state.afterSelect = (table) => {
+        if (table === 'update_check_results') vi.setSystemTime(deadline);
+      };
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      try {
+        const body = await runCron();
+
+        expect(body).toMatchObject({ usersChecked: 2, usersDeferred: 1, updatesFound: 3,
+          autoUpdates: { triggered: 0, deferred: 3 } });
+        expect(body.errors).toEqual(['Time budget reached: 1 users and 3 auto-updates deferred to the next run']);
+        expect(consoleError).toHaveBeenCalledWith(expect.stringContaining(body.errors[0]));
+        expect(state.triggerAutoUpdate).not.toHaveBeenCalled();
+        expect(rowIds()).toHaveLength(3);
+        expect(rowIds()).not.toContain('expired');
+      } finally {
+        consoleError.mockRestore();
+      }
+    });
+
+    it('rotates the first user batch across UTC days when the budget expires', async () => {
+      const userIds = Array.from({ length: 51 }, (_, index) => `user-${String(index).padStart(2, '0')}`);
+      state.tables.notification_preferences = [];
+      state.tables.upload_history = userIds.map((userId) => ({
+        ...deployment(userId, 'Own.Outdated', userId, '1.0.0'),
+        user_id: userId,
+      }));
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const checkedBatches: unknown[][] = [];
+
+      for (const date of ['2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z']) {
+        vi.setSystemTime(new Date(date));
+        const deadline = Date.now() + 240_000;
+        state.tables.update_check_results = [];
+        state.afterSelect = (table) => {
+          if (table === 'update_check_results') vi.setSystemTime(deadline);
+        };
+
+        const body = await runCron();
+        const checkedUsers = state.tables.update_check_results.map((row) => row.user_id).sort();
+        expect(body).toMatchObject({
+          usersChecked: checkedUsers.length,
+          usersDeferred: userIds.length - checkedUsers.length,
+        });
+        checkedBatches.push(checkedUsers);
+      }
+
+      expect(checkedBatches).toEqual([userIds.slice(0, 50), userIds.slice(50)]);
+    });
+
+    it('runs the least recently triggered policies first and lets the active trigger finish', async () => {
+      seedUpdates();
+      state.tables.app_update_policies[0].last_auto_update_at = '2026-10-02T00:00:00Z';
+      state.tables.app_update_policies[2].last_auto_update_at = '2026-10-01T00:00:00Z';
+      vi.useFakeTimers({ toFake: ['Date'] });
+      state.triggerAutoUpdate
+        .mockResolvedValueOnce({ success: true })
+        .mockImplementationOnce(async () => {
+          vi.setSystemTime(Date.now() + 240_000);
+          return { success: true };
+        });
+
+      const body = await runCron();
+
+      expect(body).toMatchObject({ usersDeferred: 0, autoUpdates: { triggered: 2, deferred: 1 } });
+      expect(state.triggerAutoUpdate.mock.calls.map(([policy]) => policy.winget_id))
+        .toEqual(['Vendor.Second', 'Vendor.OtherTenant']);
+    });
+
+    it.each([
+      [{ success: false, error: 'Tenant consent is no longer active' }, 1, 1],
+      [{ success: false, skipped: true, tokenError: 'consent_not_granted' }, 0, 2],
+    ])('skips the rest of a tenant after a consent failure (%j)', async (failure, failed, skipped) => {
+      seedUpdates();
+      state.triggerAutoUpdate.mockResolvedValueOnce(failure);
+
+      const body = await runCron();
+
+      expect(state.triggerAutoUpdate.mock.calls.map(([policy]) => policy.winget_id))
+        .toEqual(['Vendor.First', 'Vendor.OtherTenant']);
+      expect(body.autoUpdates).toMatchObject({ triggered: 1, failed, skipped, deferred: 0 });
+      expect(body.errors).toEqual(['Auto-updates blocked for tenant tenant-1: Tenant consent is no longer active']);
     });
   });
 
