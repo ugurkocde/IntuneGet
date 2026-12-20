@@ -60,6 +60,21 @@ function graphMock(): GraphMock {
 }
 
 describe('IntuneUploader Win32 app payload', () => {
+  it.each([
+    { scope: 'user', runAsAccount: 'user' },
+    { scope: 'machine', runAsAccount: 'system' },
+  ])('uses the $scope job scope for the Win32 lifecycle', async ({ scope, runAsAccount }) => {
+    const graph = graphMock();
+    const uploader = new IntuneUploader(config) as unknown as TestableUploader;
+    await uploader.createWin32App(graph, packagingJob({ install_scope: scope }), 'app.intunewin');
+
+    expect(graph.post.mock.calls[0][1]).toMatchObject({
+      installExperience: { runAsAccount },
+      installCommandLine: expect.stringMatching(/^Invoke-AppDeployToolkit\.exe(?: -DeployMode \w+)?$/),
+      uninstallCommandLine: expect.stringContaining('-DeploymentType Uninstall'),
+    });
+  });
+
   it('creates the app with package metadata and unified detection rules', async () => {
     const graph = graphMock();
     const uploader = new IntuneUploader(config) as unknown as TestableUploader;

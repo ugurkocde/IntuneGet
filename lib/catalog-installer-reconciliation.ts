@@ -57,20 +57,25 @@ function preferEnterpriseMachineInstaller(
   return enterpriseInstallers.length > 0 ? enterpriseInstallers : installers;
 }
 
+function matchesRequestedIdentity(
+  installer: NormalizedInstaller,
+  input: TrustedCatalogInstallerRequest,
+): boolean {
+  const url = input.installerUrl?.trim();
+  const sha256 = input.installerSha256?.trim();
+  return Boolean(
+    url && sha256 && installer.url?.trim() === url &&
+    hashesEqual(installer.sha256 || '', sha256)
+  );
+}
+
 function selectPreferredIdentity(
   installers: NormalizedInstaller[],
   input: TrustedCatalogInstallerRequest,
 ): NormalizedInstaller | null {
   if (installers.length === 0) return null;
 
-  const currentUrl = input.installerUrl?.trim();
-  const currentSha256 = input.installerSha256?.trim();
-  const currentIdentity = installers.find((installer) =>
-    Boolean(currentUrl) &&
-    installer.url?.trim() === currentUrl &&
-    Boolean(currentSha256) &&
-    hashesEqual(installer.sha256 || '', currentSha256 || '')
-  );
+  const currentIdentity = installers.find((installer) => matchesRequestedIdentity(installer, input));
   if (currentIdentity) return currentIdentity;
 
   const locale = normalized(input.localeCode);
@@ -133,7 +138,7 @@ export async function reconcileCatalogInstaller(
   if (isCuratedPackageId(item.wingetId) || item.sourceType === 'curated') {
     return reconcileCuratedCartItem(item);
   }
-  const installScope = resolveApplicationInstallScope(item.wingetId, item.installScope);
+  let installScope = resolveApplicationInstallScope(item.wingetId, item.installScope);
   const installerSelectionScope = resolveApplicationInstallerSelectionScope(
     item.wingetId,
     installScope,
@@ -158,7 +163,7 @@ export async function reconcileCatalogInstaller(
     );
   }
 
-  const installer = selectTrustedCatalogInstaller(trustedInstallers, {
+  const selection: TrustedCatalogInstallerRequest = {
     wingetId: item.wingetId,
     version: item.version,
     architecture: item.architecture,
@@ -166,7 +171,32 @@ export async function reconcileCatalogInstaller(
     installerUrl: item.installerUrl,
     installerSha256: item.installerSha256,
     localeCode: item.localeCode,
-  });
+  };
+  let installer = selectTrustedCatalogInstaller(trustedInstallers, selection);
+
+  // Recover the exact per-user payload when the machine selection only
+  // found an unrelated, unscoped installer or had no match.
+  if (
+    installScope === 'machine' &&
+    installerSelectionScope === 'machine' &&
+    normalized(installer?.scope) !== 'machine' &&
+    (!installer || !matchesRequestedIdentity(installer, selection)) &&
+    resolveApplicationInstallScope(item.wingetId, 'user') === 'user' &&
+    resolveApplicationInstallerSelectionScope(item.wingetId, 'user') === 'user'
+  ) {
+    const userInstaller = selectTrustedCatalogInstaller(trustedInstallers, {
+      ...selection,
+      installScope: 'user',
+    });
+    if (
+      userInstaller &&
+      normalized(userInstaller.scope) === 'user' &&
+      matchesRequestedIdentity(userInstaller, selection)
+    ) {
+      installer = userInstaller;
+      installScope = 'user';
+    }
+  }
   if (!installer) {
     const reviewedInstallerType = resolveApplicationInstallerSelectionType(item.wingetId);
     throw new InstallerPreflightError(
