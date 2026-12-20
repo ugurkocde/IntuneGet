@@ -8,7 +8,7 @@
  * The fetch helper also accepts callers' existing Graph tokens via headers.
  */
 
-import { acquireAppOnlyToken } from '@/lib/azure-app-credential';
+import { acquireAppOnlyToken, type AppTokenError } from '@/lib/azure-app-credential';
 
 export const GRAPH_API_BASE = 'https://graph.microsoft.com/v1.0';
 
@@ -19,7 +19,8 @@ const PER_REQUEST_TIMEOUT_MS = 20_000;
 
 // Module-scoped token cache keyed by tenantId
 const tokenCache = new Map<string, { token: string; expiresAt: number }>();
-const tokenInflight = new Map<string, Promise<string | null>>();
+type ServicePrincipalTokenResult = { ok: true; token: string } | { ok: false; error: AppTokenError };
+const tokenInflight = new Map<string, Promise<ServicePrincipalTokenResult>>();
 
 export function isRetryableGraphStatus(status: number): boolean {
   return status === 429 || (status >= 500 && status < 600);
@@ -121,10 +122,15 @@ export async function fetchWithRetry(
  * concurrent fetches for the same tenant are deduplicated.
  */
 export async function getServicePrincipalToken(tenantId: string): Promise<string | null> {
+  const result = await getServicePrincipalTokenResult(tenantId);
+  return result.ok ? result.token : null;
+}
+
+export async function getServicePrincipalTokenResult(tenantId: string): Promise<ServicePrincipalTokenResult> {
   // Return cached token if still valid (with 10-min buffer)
   const cached = tokenCache.get(tenantId);
   if (cached && cached.expiresAt > Date.now() + 10 * 60 * 1000) {
-    return cached.token;
+    return { ok: true, token: cached.token };
   }
 
   // Deduplicate concurrent token fetches for the same tenant
@@ -146,7 +152,7 @@ export function invalidateServicePrincipalToken(tenantId: string): void {
   tokenCache.delete(tenantId);
 }
 
-async function fetchServicePrincipalToken(tenantId: string): Promise<string | null> {
+async function fetchServicePrincipalToken(tenantId: string): Promise<ServicePrincipalTokenResult> {
   const result = await acquireAppOnlyToken(tenantId);
   if (!result.ok) {
     console.error(
@@ -154,7 +160,7 @@ async function fetchServicePrincipalToken(tenantId: string): Promise<string | nu
         (result.errorDescription ? ` - ${result.errorDescription}` : '')
     );
     tokenCache.delete(tenantId);
-    return null;
+    return { ok: false, error: result.error };
   }
 
   const expiresIn = result.expiresIn || 3600;
@@ -162,5 +168,5 @@ async function fetchServicePrincipalToken(tenantId: string): Promise<string | nu
     token: result.accessToken,
     expiresAt: Date.now() + expiresIn * 1000,
   });
-  return result.accessToken;
+  return { ok: true, token: result.accessToken };
 }

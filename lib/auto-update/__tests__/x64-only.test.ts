@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   ensureQaDemand: vi.fn(),
   getApprovalFailures: vi.fn().mockResolvedValue([]),
   hasX64OnlyDeployment: vi.fn(),
-  getServicePrincipalToken: vi.fn(),
+  getServicePrincipalTokenResult: vi.fn(),
   readWin32AllowAvailableUninstall: vi.fn(),
 }));
 
@@ -24,7 +24,7 @@ vi.mock('@/lib/db/supabase-adapter', () => ({
     hasX64OnlyDeployment: mocks.hasX64OnlyDeployment,
   } },
 }));
-vi.mock('@/lib/intune/graph-client', () => ({ getServicePrincipalToken: mocks.getServicePrincipalToken }));
+vi.mock('@/lib/intune/graph-client', () => ({ getServicePrincipalTokenResult: mocks.getServicePrincipalTokenResult }));
 vi.mock('@/lib/intune-api', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return { ...actual, readWin32AllowAvailableUninstall: mocks.readWin32AllowAvailableUninstall };
@@ -98,7 +98,7 @@ describe.each(['hosted', 'self-hosted'])('%s automatic updates keep x64Only', (b
       state: 'passed', candidateId: 'cand-1',
       identity: { executionProfileSha256: 'exec-sha', presentationProfileSha256: 'pres-sha' },
     });
-    mocks.getServicePrincipalToken.mockResolvedValue('fixture-token');
+    mocks.getServicePrincipalTokenResult.mockResolvedValue({ ok: true, token: 'fixture-token' });
     mocks.readWin32AllowAvailableUninstall.mockResolvedValue({ status: 'not_found' });
   });
 
