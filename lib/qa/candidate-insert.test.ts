@@ -11,8 +11,8 @@ const candidate = {
   package_profile_sha256: 'B'.repeat(64), test_level: 'psadt-package',
   status: 'queued', priority: 1000, demand_source: 'customer', test_config: { marker: 'original' },
 };
-const insert = async (row = candidate) => {
-  const result = await db.query<{ result: { outcome: string; candidate: { id: string; status: string } } }>(
+const insert = async (row: typeof candidate & { finished_at?: string; failure_summary?: string } = candidate) => {
+  const result = await db.query<{ result: { outcome: string; candidate: { id: string; status: string; priority: number } } }>(
     'select insert_qa_candidate_if_absent($1::jsonb) result', [JSON.stringify(row)]);
   const outcome = result.rows[0].result;
   return { ...outcome, rows: outcome.outcome === 'inserted' ? [outcome.candidate] : [] };
@@ -45,6 +45,13 @@ describe('conflict-free QA candidate insertion', () => {
       create unique index qa_candidates_single_active_idx on qa_candidates ((true)) where status in ('dispatched','running');
     `);
     await db.exec(migration);
+    const repairsMigration = readFileSync(new URL(
+      '../../supabase/migrations/20261006094500_qa_repair_requests_without_global_pause.sql', import.meta.url,
+    ), 'utf8');
+    await db.exec(repairsMigration.split('create or replace function')[0]);
+    await db.exec(readFileSync(new URL(
+      '../../supabase/migrations/20261220170300_qa_superseded_candidate_repair_handoff.sql', import.meta.url,
+    ), 'utf8'));
   });
   afterEach(async () => { await db.close(); });
 
@@ -76,6 +83,68 @@ describe('conflict-free QA candidate insertion', () => {
     expect((await insert({ ...candidate, version: '2' })).rows).toHaveLength(1);
     await db.exec("update qa_candidates set status='passed'");
     expect((await insert({ ...candidate, package_profile_sha256: 'C'.repeat(64) })).rows).toHaveLength(1);
+  });
+
+  it.each([
+    ['insert', 'pending', 1, 2000],
+    ['insert', 'in_progress', 3000, 3000],
+    ['reactivate', 'requeued', 1, 2000],
+  ] as const)('hands off the exact superseded tuple on %s with a %s repair', async (mode, openStatus, priority, expectedPriority) => {
+    const replacement = { ...candidate, package_profile_sha256: 'C'.repeat(64), priority };
+    const old = [
+      { profile: 'B', status: openStatus, priority: 2000, finishedAt: '2026-12-19' },
+      { profile: 'D', status: 'blocked', priority: 4000, finishedAt: '2026-12-18' },
+      { profile: 'E', status: 'resolved', priority: 4000, finishedAt: '2026-12-18' },
+      { profile: '1', status: 'pending', priority: 4000, finishedAt: '2026-12-17' },
+      { profile: 'F', status: 'pending', priority: 4000, finishedAt: '2026-12-20', version: '2' },
+      { profile: 'A', status: 'requeued', priority: 4000, finishedAt: '2026-12-20', architecture: 'arm64' },
+    ];
+    for (const prior of old) {
+      const { candidate: source } = await insert({
+        ...candidate,
+        package_profile_sha256: prior.profile.repeat(64),
+        status: 'superseded',
+        priority: prior.priority,
+        finished_at: prior.finishedAt,
+        failure_summary: 'Superseded before dispatch: wrong-toolchain.',
+        version: prior.version ?? candidate.version,
+        architecture: prior.architecture ?? candidate.architecture,
+      });
+      await db.query(`insert into qa_repair_requests
+        (candidate_id, winget_id, version, architecture, status, failure_class, resolution, updated_at)
+        select id, winget_id, version, architecture, $2, 'app_lifecycle', $3, $4
+        from qa_candidates where id = $1`, [source.id, prior.status, prior.profile, '2026-12-18']);
+    }
+
+    const repairs = async () => (await db.query<{ resolution: string; updated_at: Date }>(
+      'select * from qa_repair_requests order by resolution',
+    )).rows;
+    const before = await repairs();
+    let queued;
+    if (mode === 'reactivate') {
+      const { candidate: dormant } = await insert({
+        ...replacement, status: 'superseded', finished_at: '2026-12-18',
+        failure_summary: 'Superseded before dispatch: wrong-toolchain.',
+      });
+      [queued] = (await db.query<{ id: string; priority: number }>(
+        `update qa_candidates set status = 'queued', priority = $2, finished_at = null,
+          failure_summary = null where id = $1 and status = 'superseded' returning id, priority`,
+        [dormant.id, priority],
+      )).rows;
+    } else {
+      queued = (await insert(replacement)).candidate;
+    }
+
+    const after = await repairs();
+    expect.soft(queued.priority).toBe(expectedPriority);
+    expect.soft(after.find(row => row.resolution === 'B')).toEqual({
+      ...before.find(row => row.resolution === 'B'),
+      candidate_id: queued.id,
+      updated_at: expect.any(Date),
+    });
+    expect.soft(after.find(row => row.resolution === 'B')?.updated_at)
+      .not.toEqual(before.find(row => row.resolution === 'B')?.updated_at);
+    expect(after.filter(row => row.resolution !== 'B')).toEqual(before.filter(row => row.resolution !== 'B'));
   });
 
   it.each(['running', 'dispatched', 'error', 'failed'])('refuses direct lifecycle state %s', async status => {
