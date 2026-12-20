@@ -1744,9 +1744,27 @@ if ([string]::IsNullOrWhiteSpace($portableFolderName) -or
     $portableFolderName -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$') {
     $portableFolderName = $sanitizedWingetId
 }
+# The catalog title pushes deeply nested Eclipse plug-ins past MAX_PATH.
+$shortEclipseRoot = ($isNestedPortable -or $isPlainPortableArchive) -and -not $IsUserScope -and
+    $WingetId -eq 'EclipseFoundation.Eclipse.JEE' -and
+    $DisplayName -ceq 'Eclipse IDE for Enterprise Java and Web Developers'
 $portableFolderNameSingleQuoteEscaped = ConvertTo-PSSingleQuotedContent $portableFolderName
 $portableInstallPathLine = if ($IsUserScope) {
     "    `$installPath = Join-Path `$env:LOCALAPPDATA 'Programs\$portableFolderNameSingleQuoteEscaped'"
+} elseif ($shortEclipseRoot) {
+    @'
+    $installPath = Join-Path $env:ProgramFiles 'IntuneGet.Eclipse.JEE'
+    if (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Eclipse IDE for Enterprise Java and Web Developers') -ErrorAction Stop) {
+        throw 'Remove the legacy Eclipse JEE installation before changing folders.'
+    }
+    if (Test-Path -LiteralPath $installPath -ErrorAction Stop) {
+        $root = Get-Item -LiteralPath $installPath -Force -ErrorAction Stop
+        if (($root.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            -not (Test-Path -LiteralPath (Join-Path $installPath '.intuneget-eclipse-jee') -PathType Leaf -ErrorAction Stop)) {
+            throw 'Refusing to replace or remove an unmanaged Eclipse JEE folder.'
+        }
+    }
+'@
 } else {
     "    `$installPath = Join-Path `$env:ProgramFiles '$portableFolderNameSingleQuoteEscaped'"
 }
@@ -3040,6 +3058,10 @@ if ($reviewedInstallShieldAdministrativeImageConfigured) {
                         '        if ((Test-Path -LiteralPath $installPath) -and ((Get-Item -LiteralPath $installPath).Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {'
                         '            throw "Portable install destination must not be a reparse point."'
                         '        }'
+                        $(if ($shortEclipseRoot) {
+                            '        if (-not (Test-Path -LiteralPath (Join-Path $portableStageDir ''eclipse\eclipse.exe'') -PathType Leaf -ErrorAction Stop)) { throw ''Missing Eclipse JEE launcher.'' }'
+                            '        $null = New-Item -Path (Join-Path $portableStageDir ''.intuneget-eclipse-jee'') -ItemType File -ErrorAction Stop'
+                        })
                         '        $replacementStarted = $true'
                         '        if (Test-Path -LiteralPath $installPath) { Remove-Item -LiteralPath $installPath -Recurse -Force -ErrorAction Stop }'
                         '        Move-Item -LiteralPath $portableStageDir -Destination $installPath -Force'
