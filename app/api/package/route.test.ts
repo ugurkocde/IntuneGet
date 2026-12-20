@@ -1759,6 +1759,64 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(QA_PRIORITY_CUSTOMER).toBeGreaterThan(QA_PRIORITY_DEMAND);
   });
 
+  it('packages the exact per-user manifest payload in user context despite a stale machine scope', async () => {
+    const installerUrl = 'https://example.com/setup.exe';
+    const installerSha256 = 'A'.repeat(64);
+    getLiveInstallersMock.mockResolvedValueOnce([
+      {
+        architecture: 'x64',
+        url: installerUrl,
+        sha256: installerSha256,
+        type: 'exe',
+        scope: 'user',
+        silentArgs: '/S',
+      },
+      {
+        architecture: 'x64',
+        url: 'https://example.com/other.exe',
+        sha256: 'B'.repeat(64),
+        type: 'exe',
+        silentArgs: '/S',
+      },
+    ]);
+    const response = await POST(new NextRequest('http://localhost:3000/api/package', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: [makeWin32Item({
+          wingetId: 'Fixture.PerUser',
+          installerUrl,
+          installerSha256,
+          architecture: 'x64',
+          installScope: 'machine',
+        })],
+      }),
+    }));
+
+    expect(response.status).toBe(200);
+    expect(createMock).toHaveBeenCalledWith(expect.objectContaining({
+      install_scope: 'user',
+      installer_url: installerUrl,
+      installer_sha256: installerSha256,
+      detection_rules: [expect.objectContaining({
+        keyPath: 'HKEY_CURRENT_USER\\SOFTWARE\\IntuneGet\\Apps\\Fixture_PerUser',
+      })],
+    }));
+    expect(enforceInstallerPreflightMock).toHaveBeenCalledWith(
+      expect.objectContaining({ installScope: 'user', installerUrl }),
+      expect.any(Array),
+    );
+    expect(ensureQaDemandMock).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ installScope: 'user', installerSha256 }),
+    );
+    expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(
+      expect.objectContaining({ installScope: 'user', installerUrl, installerSha256 }),
+      undefined,
+      expect.any(Object),
+    );
+  });
+
   it('uses a reviewed user scope consistently for QA, packaging, and Intune', async () => {
     const request = new NextRequest('http://localhost:3000/api/package', {
       method: 'POST',
