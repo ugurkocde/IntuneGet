@@ -11,8 +11,9 @@ const hash = 'A'.repeat(64), repairId = '22222222-2222-4222-8222-222222222222';
 function fixture(change: Record<string, unknown> = {}, outcome = 'inserted', scope = 'machine') {
   const old = { id:'old',winget_id:'Example.App',version:'1',architecture:'x64',installer_sha256:hash,installer_url:'https://example.test/setup.exe',test_config:{scope} };
   const repair = { id:repairId,candidate_id:'old',winget_id:'Example.App',version:'1',architecture:'x64',status:'in_progress',failure_class:'app_lifecycle',prior_requeues:2 };
+  const app = { winget_id: 'Example.App', name: 'Example', publisher: 'Example', latest_version: '2' };
   const from = vi.fn((table: string) => {
-    const rows: Record<string, unknown> = { qa_repair_requests:repair,qa_candidates:old,curated_apps:{winget_id:'Example.App',name:'Example',publisher:'Example',latest_version:'2'},qa_recipes:null };
+    const rows: Record<string, unknown> = { qa_repair_requests:repair,qa_candidates:old,curated_apps:app,qa_recipes:null };
     const q: Record<string, unknown> = {};
     for(const method of ['select','eq']) q[method]=vi.fn(()=>q);
     q.maybeSingle=vi.fn(async()=>({data:rows[table]??null,error:null}));
@@ -25,7 +26,7 @@ function fixture(change: Record<string, unknown> = {}, outcome = 'inserted', sco
   });
   const manifest={PackageIdentifier:'Example.App',PackageVersion:'1',InstallerType:'nullsoft',Installers:[{Architecture:'x64',InstallerSha256:hash,InstallerUrl:old.installer_url,Scope:'machine',InstallerSwitches:{Silent:'/S'},...change}]};
   const client={fetchInstallerManifest:vi.fn(async()=>manifest),fetchVersions:vi.fn(async()=>['2','1'])};
-  return {db:{from,rpc} as never,client,rpc,from};
+  return {db:{from,rpc} as never,client,rpc,from,old,repair,app};
 }
 beforeEach(()=>{dependencies.mockReset();dependencies.mockResolvedValue([]);});
 it('fetches the old version even when live is newer and prepares no executable queue slot',async()=>{
@@ -37,6 +38,34 @@ it('fetches the old version even when live is newer and prepares no executable q
 });
 it.each([{InstallerSha256:'B'.repeat(64)},{InstallerUrl:'https://example.test/new.exe'},{Scope:'user'}])('does not insert a changed installer or scope %j',async change=>{
   const f=fixture(change);expect((await adoptRepairCurrentCandidate(f.db,f.client,repairId)).outcome).toBe('denied');expect(f.rpc).not.toHaveBeenCalled();
+});
+it('denies catalog-default adoption for the affected GoToMeeting user-scope MSI', async () => {
+  const f = fixture({}, 'inserted', 'user');
+  const wingetId = 'GoTo.GoToMeeting';
+  const version = '10.19.0.19950';
+  const architecture = 'x86';
+  const installerSha256 = '4188E7735EABCC313C7F56111BD13E8B524BA0AB872D6042DE69E08657CEC3B9';
+  const installerUrl = 'https://example.test/gotomeeting.msi';
+  Object.assign(f.old, { winget_id: wingetId, version, architecture, installer_sha256: installerSha256, installer_url: installerUrl });
+  Object.assign(f.repair, { winget_id: wingetId, version, architecture });
+  Object.assign(f.app, { winget_id: wingetId, name: 'GoToMeeting', publisher: 'GoTo' });
+  f.client.fetchInstallerManifest.mockResolvedValue({
+    PackageIdentifier: wingetId,
+    PackageVersion: version,
+    InstallerType: 'msi',
+    Installers: [{
+      Architecture: architecture,
+      InstallerSha256: installerSha256,
+      InstallerUrl: installerUrl,
+      Scope: 'user',
+      InstallerSwitches: { Silent: '/qn' },
+    }],
+  });
+
+  await expect(adoptRepairCurrentCandidate(f.db, f.client, repairId)).resolves.toEqual({
+    outcome: 'denied', reason: 'packaging_contract_invalid',
+  });
+  expect(f.rpc).not.toHaveBeenCalled();
 });
 it('does not fall back to live when the exact version is absent',async()=>{
   const f=fixture();f.client.fetchInstallerManifest.mockResolvedValue(null as never);

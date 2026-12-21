@@ -36,6 +36,22 @@ const input = {
 };
 
 describe('PSADT QA package identity', () => {
+  it('rejects the failed GoToMeeting profile before hashing a deployment', () => {
+    const msi = {
+      wingetId: 'GoTo.GoToMeeting', displayName: 'GoToMeeting', publisher: 'GoTo',
+      version: '10.19.0.19950', architecture: 'x86', installerType: 'msi',
+      installerSha256: '4188E7735EABCC313C7F56111BD13E8B524BA0AB872D6042DE69E08657CEC3B9',
+      uninstallCommand: 'msiexec /x {FEF33398-AA67-4B29-8594-4F695B8FDF76} /qn',
+    };
+    expect(() => normalizeQaWorkflowPackageInput({
+      ...msi, installScope: 'user', silentSwitches: '/qn G2MINSTALLFORALLUSERS=0',
+    })).toThrow(/Select machine scope/);
+    const normalized = normalizeQaWorkflowPackageInput({
+      ...msi, installScope: 'machine', silentSwitches: '/qn G2MINSTALLFORALLUSERS=1',
+    });
+    expect(normalized.identity.canonicalJson).toContain('G2MINSTALLFORALLUSERS=1');
+  });
+
   it('preserves signed curated identity bytes only for exact reviewed definition metadata', () => {
     const app = curatedDefinitions[0];
     const curatedInput = { ...input, profileKind: 'deployment-config' as const,

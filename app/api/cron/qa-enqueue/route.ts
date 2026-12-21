@@ -1240,6 +1240,8 @@ export async function GET(request: Request) {
               wingetId: app.winget_id,
               installerType: sourceInstallerType,
               silentArgs: testConfig.silentArgs,
+              installerSha256,
+              installScope: testConfig.scope,
               nestedInstallerType: testConfig.nestedInstallerType,
               nestedInstallerFiles: testConfig.nestedInstallerFiles,
             });

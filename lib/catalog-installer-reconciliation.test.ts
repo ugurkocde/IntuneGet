@@ -97,6 +97,36 @@ describe('catalog installer reconciliation', () => {
     })?.silentArgs).toBe('/silent /allusers=0');
   });
 
+  it('blocks the affected GoToMeeting MSI in user scope and accepts the same bytes in machine scope', async () => {
+    const installer = {
+      architecture: 'x86',
+      url: 'https://example.test/gotomeeting.msi',
+      sha256: '4188E7735EABCC313C7F56111BD13E8B524BA0AB872D6042DE69E08657CEC3B9',
+      type: 'msi',
+    } satisfies Partial<NormalizedInstaller>;
+    getLiveInstallersMock.mockResolvedValue([
+      { ...installer, scope: 'user', silentArgs: '/qn' },
+      { ...installer, scope: 'machine', silentArgs: '/qn G2MINSTALLFORALLUSERS=1' },
+    ] satisfies NormalizedInstaller[]);
+    const item = operaItem({
+      wingetId: 'GoTo.GoToMeeting',
+      displayName: 'GoToMeeting',
+      version: '10.19.0.19950',
+      architecture: installer.architecture,
+      installerType: installer.type,
+      installerUrl: installer.url,
+      installerSha256: installer.sha256,
+    });
+
+    await expect(reconcileCatalogInstaller({ ...item, installScope: 'machine' })).resolves.toMatchObject({
+      item: { installScope: 'machine', installerSha256: installer.sha256 },
+    });
+    await expect(reconcileCatalogInstaller({ ...item, installScope: 'user' })).rejects.toMatchObject({
+      code: 'INSTALL_SCOPE_UNAVAILABLE',
+      retryable: false,
+    } satisfies Partial<InstallerPreflightError>);
+  });
+
   it('does not substitute an explicitly opposite installer scope', () => {
     expect(selectTrustedCatalogInstaller([operaInstallers[0]], {
       wingetId: 'Opera.Opera',
