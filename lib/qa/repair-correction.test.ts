@@ -68,6 +68,41 @@ it('derives the current profile and preflights before the single guarded RPC',as
   expect(JSON.parse(args.p_candidate.test_config.packageProfileCanonicalJson).installer.silentArgs).toBe('/Q /C:"msiexec /i ""vcredist.msi"" /quiet /norestart"');
   expect(vi.mocked(enforceInstallerPreflight).mock.invocationCallOrder[0]).toBeLessThan(f.rpc.mock.invocationCallOrder[0]);
 });
+it('denies correction for the affected GoToMeeting user-scope MSI', async () => {
+  const f = fixture();
+  const wingetId = 'GoTo.GoToMeeting';
+  const version = '10.19.0.19950';
+  const architecture = 'x86';
+  const installerSha256 = '4188E7735EABCC313C7F56111BD13E8B524BA0AB872D6042DE69E08657CEC3B9';
+  const installerUrl = 'https://example.test/gotomeeting.msi';
+  Object.assign(f.old, {
+    winget_id: wingetId, version, architecture, installer_sha256: installerSha256,
+    installer_url: installerUrl, installer_type: 'msi', installer_file_name: 'gotomeeting.msi',
+  });
+  Object.assign(f.repair, { winget_id: wingetId, version, architecture });
+  f.rows.curated_apps = { winget_id: wingetId, name: 'GoToMeeting', publisher: 'GoTo' };
+  f.client.fetchInstallerManifest.mockResolvedValue({
+    PackageIdentifier: wingetId,
+    PackageVersion: version,
+    InstallerType: 'msi',
+    Scope: 'user',
+    InstallerSwitches: { Silent: '/qn' },
+    Installers: [{
+      Architecture: architecture,
+      InstallerType: 'msi',
+      InstallerSha256: installerSha256,
+      InstallerUrl: installerUrl,
+      Scope: 'user',
+      ProductCode: '{FEF33398-AA67-4B29-8594-4F695B8FDF76}',
+    }],
+  });
+
+  await expect(adoptRepairCorrectedCandidate(f.db, f.client, f.request)).resolves.toEqual({
+    outcome: 'denied', reason: 'packaging_contract_invalid',
+  });
+  expect(enforceInstallerPreflight).not.toHaveBeenCalled();
+  expect(f.rpc).not.toHaveBeenCalled();
+});
 it('refuses stale CAS before fetching the manifest or running preflight',async()=>{
   const f=fixture();f.request.expectedOldProfile='B'.repeat(64);expect(await adoptRepairCorrectedCandidate(f.db,f.client,f.request)).toMatchObject({outcome:'denied'});
   expect(f.client.fetchInstallerManifest).not.toHaveBeenCalled();expect(enforceInstallerPreflight).not.toHaveBeenCalled();expect(f.rpc).not.toHaveBeenCalled();

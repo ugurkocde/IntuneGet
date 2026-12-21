@@ -105,6 +105,15 @@ export async function adoptRepairCurrentCandidate(
   if (!matchingScopes.length) return denied('scope_changed');
   if (matchingScopes.length !== 1) return denied('installer_ambiguous');
   const config = matchingScopes[0];
+  if (!evaluatePackagingContract({
+    wingetId: repair.winget_id,
+    installerType: config.sourceInstallerType,
+    installerSha256: hash,
+    installScope: config.scope,
+    silentArgs: config.silentArgs,
+    nestedInstallerType: config.nestedInstallerType,
+    nestedInstallerFiles: config.nestedInstallerFiles,
+  }).valid) return denied('packaging_contract_invalid');
   let dependencies;
   try {
     dependencies = await resolveWingetPackageDependencies({wingetId:repair.winget_id,version:repair.version,architecture:old.architecture,installerSha256:hash,installScope:config.scope});
@@ -113,7 +122,6 @@ export async function adoptRepairCurrentCandidate(
     throw new Error('Could not resolve exact package dependencies');
   }
   if (dependencies.length) config.packageDependencies = dependencies;
-  if (!evaluatePackagingContract({wingetId:repair.winget_id,installerType:config.sourceInstallerType,silentArgs:config.silentArgs,nestedInstallerType:config.nestedInstallerType,nestedInstallerFiles:config.nestedInstallerFiles}).valid) return denied('packaging_contract_invalid');
   const identity = buildQaPackageIdentity({profileKind:config.profileKind,wingetId:repair.winget_id,displayName:config.displayName,publisher:config.publisher,version:repair.version,architecture:old.architecture,installerSha256:hash,sourceInstallerType:config.sourceInstallerType,silentArgs:config.silentArgs,successCodes:config.successCodes,uninstallCommand:config.uninstallCommand,installScope:config.scope,nestedInstallerType:config.nestedInstallerType,nestedInstallerFiles:config.nestedInstallerFiles,psadtConfig:config.psadtConfig,detectionRules:config.detectionRules,packageDependencies:dependencies});
   Object.assign(config,{packageProfileCanonicalJson:identity.canonicalJson,packageProfileSha256:identity.packageProfileSha256,psadtConfigSha256:identity.psadtConfigSha256,detectionRulesSha256:identity.detectionRulesSha256});
   const now = new Date().toISOString();
