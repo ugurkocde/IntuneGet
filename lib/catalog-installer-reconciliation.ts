@@ -218,6 +218,8 @@ export async function reconcileCatalogInstaller(
   const packagingContract = evaluatePackagingContract({
     wingetId: item.wingetId,
     installerType: installer.type,
+    installerSha256: installer.sha256,
+    installScope,
     silentArgs: customInstallCommand || installer.silentArgs || '',
     nestedInstallerType: installer.nestedInstallerType,
     nestedInstallerFiles: installer.nestedInstallerPath
@@ -226,7 +228,9 @@ export async function reconcileCatalogInstaller(
   });
   if (!packagingContract.valid) {
     throw new InstallerPreflightError(
-      'SILENT_INSTALL_UNAVAILABLE',
+      packagingContract.code === 'unsupported-install-scope'
+        ? 'INSTALL_SCOPE_UNAVAILABLE'
+        : 'SILENT_INSTALL_UNAVAILABLE',
       packagingContract.message,
     );
   }

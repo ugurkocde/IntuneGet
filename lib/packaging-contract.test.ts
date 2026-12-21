@@ -3,6 +3,20 @@ import { evaluatePackagingContract } from './packaging-contract';
 import { extractSilentSwitches } from './msp/silent-switches';
 
 describe('evaluatePackagingContract', () => {
+  it('distinguishes the two GoToMeeting modes even with identical MSI bytes', () => {
+    const msi = {
+      wingetId: 'GoTo.GoToMeeting', installerType: 'msi',
+      installerSha256: '4188e7735eabcc313c7f56111bd13e8b524ba0ab872d6042de69e08657cec3b9',
+      silentArgs: '/qn G2MINSTALLFORALLUSERS=1',
+    };
+    expect(evaluatePackagingContract({ ...msi, installScope: 'machine' }).valid).toBe(true);
+    expect(evaluatePackagingContract({ ...msi, installScope: 'user' })).toMatchObject({
+      valid: false, code: 'unsupported-install-scope',
+    });
+    expect(evaluatePackagingContract({ ...msi, silentArgs: '/qn G2MINSTALLFORALLUSERS=0' }).valid).toBe(false);
+    expect(evaluatePackagingContract({ ...msi, installScope: 'user', installerSha256: 'A'.repeat(64) }).valid).toBe(true);
+  });
+
   it('rejects a plain EXE when no unattended command is declared', () => {
     const result = evaluatePackagingContract({
       wingetId: 'Contoso.OpaqueSetup',

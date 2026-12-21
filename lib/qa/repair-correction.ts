@@ -73,7 +73,15 @@ export async function adoptRepairCorrectedCandidate(
   if(ar.error||pr.error)throw new Error('Could not read catalog configuration');
   if(!ar.data || (pr.data && pr.data.architecture!==old.architecture))return denied('catalog_ineligible');
   const trusted=buildQaCatalogTestConfig({app:{...ar.data,wingetId:repair.winget_id,version:repair.version},manifest,installer:matches[0]});
-  if(!evaluatePackagingContract({wingetId:repair.winget_id,installerType:trusted.sourceInstallerType,silentArgs:trusted.silentArgs,nestedInstallerType:trusted.nestedInstallerType,nestedInstallerFiles:trusted.nestedInstallerFiles}).valid)return denied('packaging_contract_invalid');
+  if (!evaluatePackagingContract({
+    wingetId: repair.winget_id,
+    installerType: trusted.sourceInstallerType,
+    installerSha256: hash,
+    installScope: trusted.scope,
+    silentArgs: trusted.silentArgs,
+    nestedInstallerType: trusted.nestedInstallerType,
+    nestedInstallerFiles: trusted.nestedInstallerFiles,
+  }).valid) return denied('packaging_contract_invalid');
   let dependencies;
   try{dependencies=await resolveWingetPackageDependencies({wingetId:repair.winget_id,version:repair.version,architecture:old.architecture,installerSha256:hash,installScope:trusted.scope});}
   catch(error){if(isWingetDependencyCompatibilityError(error))return denied('dependency_incompatible');throw new Error('Could not resolve package dependencies');}

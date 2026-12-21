@@ -361,6 +361,8 @@ export async function triggerPackagingWorkflow(
     sourceType: inputs.sourceType,
     installerType: inputs.installerType,
     silentArgs: inputs.silentSwitches,
+    installerSha256: inputs.installerSha256,
+    installScope: inputs.installScope,
     nestedInstallerType: inputs.nestedInstallerType,
     nestedInstallerFiles: inputs.nestedInstallerPath ? [inputs.nestedInstallerPath] : [],
   });
