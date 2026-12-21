@@ -84,6 +84,22 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it('stops a per-user GoToMeeting MSI before customer workflow dispatch', async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  reconcileCatalogInstallerMock.mockImplementationOnce(async (item) => ({ item, trustedInstallers: [] }));
+  const inputs = workflowInputs({
+    sourceType: 'winget', wingetId: 'GoTo.GoToMeeting', version: '10.19.0.19950',
+    installerType: 'msi', architecture: 'x86', installerUrl: 'https://example.com/setup.msi',
+    installerSha256: '4188E7735EABCC313C7F56111BD13E8B524BA0AB872D6042DE69E08657CEC3B9',
+    hashValidationMode: 'strict', installScope: 'user', silentSwitches: '/qn G2MINSTALLFORALLUSERS=0',
+  });
+  await expect(triggerPackagingWorkflow(inputs, config)).rejects.toMatchObject({
+    code: 'unsupported-install-scope',
+  });
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
 describe('packaging run identity capture', () => {
   const jobId = '4a4f09e2-cc56-4ad2-a264-38b8f91e79c7';
   const run = (overrides: Record<string, unknown> = {}) => ({

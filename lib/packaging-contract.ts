@@ -18,6 +18,7 @@ export type PackagingContractResult =
       valid: false;
       family: InstallerContractFamily;
       code:
+        | 'unsupported-install-scope'
         | 'unsupported-installer-type'
         | 'silent-install-contract-missing'
         | 'archive-contract-incomplete'
@@ -30,6 +31,8 @@ export interface PackagingContractInput {
   wingetId: string;
   installerType: string;
   silentArgs: string;
+  installerSha256?: string;
+  installScope?: string;
   nestedInstallerType?: string;
   nestedInstallerFiles?: readonly string[];
   /**
@@ -90,6 +93,24 @@ export function evaluatePackagingContract(
   const type = input.installerType.trim().toLowerCase();
   const family = familyFor(input);
   const args = input.silentArgs.trim();
+
+  // WinGet publishes the same MSI for both scopes. Its per-user mode
+  // writes to Program Files (x86) and fails with MSI error 1303. Do not
+  // silently expand a user's request to a device-wide installation.
+  if (
+    family === 'msi' &&
+    input.wingetId.trim().toLowerCase() === 'goto.gotomeeting' &&
+    input.installerSha256?.trim().toUpperCase() === '4188E7735EABCC313C7F56111BD13E8B524BA0AB872D6042DE69E08657CEC3B9' &&
+    (input.installScope?.trim().toLowerCase() === 'user' ||
+      /(?:^|\s)G2MINSTALLFORALLUSERS\s*=\s*"?0"?(?:\s|$)/i.test(args))
+  ) {
+    return {
+      valid: false,
+      family,
+      code: 'unsupported-install-scope',
+      message: 'This GoToMeeting installer requires access to Program Files. Select machine scope for a device-wide installation.',
+    };
+  }
 
   if (!KNOWN_TYPES.has(type)) {
     return {

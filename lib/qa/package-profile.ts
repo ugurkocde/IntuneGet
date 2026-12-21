@@ -1405,6 +1405,8 @@ export function normalizeQaWorkflowPackageInput(input: QaWorkflowPackageInput): 
     wingetId: input.wingetId,
     installerType: input.installerType,
     silentArgs: input.silentSwitches,
+    installerSha256: input.installerSha256,
+    installScope: input.installScope,
     nestedInstallerType: input.nestedInstallerType,
     nestedInstallerFiles: input.nestedInstallerPath ? [input.nestedInstallerPath] : [],
   });
