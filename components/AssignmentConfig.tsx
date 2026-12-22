@@ -813,15 +813,15 @@ export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSupe
             <div className="p-3 bg-amber-500/10 rounded-lg border border-amber-500/20 space-y-2">
               <p className="text-amber-400 text-sm">
                 <span className="font-medium">Update Only:</span>{' '}
-                The app will only install on devices where it is already detected.
-                Devices without the app will be skipped.
+                Devices with an older installed version are eligible for the update.
+                If a version cannot be compared, Intune checks whether the app is installed.
               </p>
               {assignments.some((a) => a.intent !== 'updateOnly') && (
                 <p className="text-amber-400 text-sm">
                   <span className="font-medium">Warning:</span>{' '}
                   Requirement rules apply to the entire app, not individual assignments.
                   Mixing &quot;Update Only&quot; with other intents will gate all assignments
-                  behind the existence check. Consider using &quot;Update Only&quot; for all
+                  behind the Update Only requirement. Consider using &quot;Update Only&quot; for all
                   assignments or none.
                 </p>
               )}

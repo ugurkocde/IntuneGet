@@ -146,7 +146,8 @@ export async function PATCH(
           existingApp.displayName,
           productCode ? 'msi' : 'exe',
           productCode,
-          assignments
+          assignments,
+          existingApp.displayVersion
         )
       : null;
     // Skip when the app already carries requirement rules so repeated

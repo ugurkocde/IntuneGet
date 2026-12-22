@@ -162,8 +162,8 @@ export default function UpdatesPoliciesPage() {
             <TableRow>
               <TableCell><code>Update Only</code></TableCell>
               <TableCell className="text-sm text-text-secondary">
-                <T>Assigns as required but adds a requirement rule so that only
-                devices where the app is already installed receive the update</T>
+                <T>Assigns as required and adds a requirement rule that checks
+                whether the installed version is older than the deployment version</T>
               </TableCell>
             </TableRow>
           </TableBody>
@@ -178,9 +178,8 @@ export default function UpdatesPoliciesPage() {
             >
               discovered/unmanaged apps
             </Link>
-            . It updates existing installations without force-installing the app
-            on devices that do not already have it. See the Unmanaged Apps
-            documentation for full details on how requirement rules are
+            . It targets devices with existing machine-wide installations. See the
+            Unmanaged Apps documentation for details on how requirement rules are
             generated and the app-level caveat when mixing intents.</T>
           </p>
         </Callout>

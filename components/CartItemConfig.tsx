@@ -346,7 +346,8 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
               item.displayName,
               item.installerType,
               msiProductCode,
-              sameApp ? [] : assignments
+              sameApp ? [] : assignments,
+              item.version
             )
           : undefined;
 
