@@ -10,8 +10,9 @@ import { terminalToolchainRetryTargets } from './toolchain-backfill';
 const oldPin = '1cc5fb513cf3c23120f2b0741d66f11ee435d409';
 const hookPin = '37cbdcdbbaedf092b39e18777c44c8d613725e14';
 const precedingPin = 'f48b417972d5b37d6d9f7271e5ddaec17f22ad8b';
-const previousPin = '49277e83f5cf0b1576213835a9b8ff22f8d26588';
-const currentPin = 'a37af42a3fd84a46e9d2bf755d9e4a950fd207ed';
+const secondFollowupPin = '49277e83f5cf0b1576213835a9b8ff22f8d26588';
+const previousPin = 'a37af42a3fd84a46e9d2bf755d9e4a950fd207ed';
+const currentPin = 'deb0be6f065a9df2609ff29d50c2d45cbc3923ff';
 function check(config = {}, sourceType = 'exe', nestedType = '', priorPin = oldPin) {
   const current = buildQaPackageIdentity({
     profileKind: 'deployment-config', wingetId: 'Synthetic.Hook', displayName: 'Fixture',
@@ -34,7 +35,7 @@ function check(config = {}, sourceType = 'exe', nestedType = '', priorPin = oldP
 describe('coupled hook activation compatibility', () => {
   it('keeps the hook activation history and the current release ordered once', () => {
     expect(QA_PSADT_TOOLCHAIN.packagerCommit).toBe(currentPin);
-    expect(QA_PACKAGER_RELEASE_HISTORY.slice(-5)).toEqual([oldPin, hookPin, precedingPin, previousPin, currentPin]);
+    expect(QA_PACKAGER_RELEASE_HISTORY.slice(-6)).toEqual([oldPin, hookPin, precedingPin, secondFollowupPin, previousPin, currentPin]);
     expect(new Set(QA_PACKAGER_RELEASE_HISTORY).size).toBe(QA_PACKAGER_RELEASE_HISTORY.length);
   });
   it.each(['postInstallPowerShell', 'postUninstallPowerShell'])('rejects old passes with identical nonempty %s', field => {

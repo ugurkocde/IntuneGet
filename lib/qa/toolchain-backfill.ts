@@ -666,6 +666,9 @@ const ARVIS_USER_SCOPE_RELEASE_RETRY_TARGETS = [
 ] as const;
 
 const TOOLCHAIN_TERMINAL_RETRY_TARGETS: Readonly<Record<string, readonly string[]>> = {
+  get 'deb0be6f065a9df2609ff29d50c2d45cbc3923ff'() {
+    return [...terminalToolchainRetryTargets('a37af42a3fd84a46e9d2bf755d9e4a950fd207ed')];
+  },
   get 'a37af42a3fd84a46e9d2bf755d9e4a950fd207ed'() {
     return [...terminalToolchainRetryTargets('49277e83f5cf0b1576213835a9b8ff22f8d26588')];
   },
