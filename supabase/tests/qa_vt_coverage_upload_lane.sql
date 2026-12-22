@@ -76,6 +76,7 @@ begin
     if sqlerrm<>'QA coverage preflight lease rejected' then raise;end if;
   end;
   update public.qa_vt_coverage_uploads set lease_expires_at=now()+interval '1 minute' where sha256=hashes[2];
+  update public.packaging_jobs set archived_at=now() where qa_candidate_id=candidate_ids[2];
   insert into public.qa_candidates(winget_id,version,architecture,installer_sha256,package_profile_sha256,
     test_level,status,enqueued_at,installer_url,installer_file_name,installer_type)
   values('Fixture.Coverage2','2','x64',upper(hashes[2]),repeat('D',64),'psadt-package','queued',now(),urls[2],'fixture.exe','exe');
@@ -223,21 +224,23 @@ begin
   end if;
 
 
-  -- An existing scan-phase terminal offer must still bind to its completed
-  -- preflight, independently of the new coverage-intent path.
+  -- The legacy publishing-phase offer must still record its preflight
+  -- independently of the coverage-intent path.
+  if public.record_qa_vt_terminal_preflight(secret,(offered->>'preflightLease')::uuid,
+    preflight_id,repeat('3',64),'verified') is distinct from '{"admitted":true}'::jsonb then
+    raise exception 'Existing publishing terminal preflight could not record its evidence';
+  end if;
+  if public.qa_vt_submission_identity(preflight_id,repeat('3',64)) is distinct from true
+    or not exists(select 1 from public.qa_vt_metadata_rechecks
+      where candidate_id=preflight_id and preflight_completed_at is not null) then
+    raise exception 'Existing publishing terminal preflight lost its evidence or submission identity';
+  end if;
+  -- Terminal admission is publishing-only, including candidates with preflight evidence.
   update public.qa_candidates set phase='scanning_installer',
     failure_summary='VirusTotal: awaiting engine coverage, rechecking daily' where id=preflight_id;
   insert into public.qa_installer_security_holds(sha256,malicious_verdicts) values(repeat('3',64),0);
-  if public.record_qa_vt_terminal_preflight(secret,(offered->>'preflightLease')::uuid,
-    preflight_id,repeat('3',64),'verified') is distinct from '{"admitted":true}'::jsonb then
-    raise exception 'Existing scanning terminal preflight could not record its evidence';
-  end if;
-  if public.qa_vt_submission_identity(preflight_id,repeat('3',64)) is distinct from true then
-    raise exception 'Existing scanning terminal preflight lost submission identity';
-  end if;
-  update public.qa_vt_metadata_rechecks set preflight_completed_at=null where candidate_id=preflight_id;
   if public.qa_vt_submission_identity(preflight_id,repeat('3',64)) is distinct from false then
-    raise exception 'Scanning terminal submission did not require completed preflight evidence';
+    raise exception 'Scanning candidate retained publishing terminal admission';
   end if;
 end;
 $$;
