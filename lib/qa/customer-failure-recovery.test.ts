@@ -72,26 +72,30 @@ function fixture(
     package_profile_sha256: candidateProfile, finished_at: '2026-12-19T04:42:00Z',
     ...candidateOverrides,
   };
-  const result = query({
+  const resultRow = {
     outcome, winget_id: job.winget_id, tested_version: job.version,
     architecture: job.architecture, installer_sha256: job.installer_sha256,
-  });
-  const update = query({ id: job.id });
+  };
+  const result = query(resultRow);
+  const duplicateRows: { status: string }[] = [];
+  const historyRows: { id: string }[] = [];
+  const update = query(duplicateRows, { id: job.id });
   const scan = query([job]);
-  const jobs = vi.fn().mockReturnValueOnce(scan).mockReturnValueOnce(query([])).mockReturnValueOnce(update);
-  const candidates = query([candidate], job.qa_candidate_id
+  const jobs = vi.fn().mockReturnValueOnce(scan).mockReturnValue(update);
+  const candidateRows = [candidate];
+  const candidates = query(candidateRows, job.qa_candidate_id
     ? { ...candidate, id: job.qa_candidate_id, status: linkedStatus }
     : null);
   const queries = {
     packaging_jobs: jobs,
     qa_candidates: () => candidates,
     qa_package_results: () => result,
-    upload_history: () => query([]),
+    upload_history: () => query(historyRows),
   };
   const client = {
     from: vi.fn((table: keyof typeof queries) => queries[table]()),
   } as unknown as SupabaseClient<Database>;
-  return { client, job, candidate, candidates, result, scan, update };
+  return { client, job, candidate, candidates, candidateRows, duplicateRows, historyRows, result, resultRow, scan, update };
 }
 
 describe('reopenSupersededQaFailures', () => {
@@ -174,12 +178,13 @@ describe('reopenSupersededQaFailures', () => {
 
     await expect(reopenSupersededQaFailures(client)).resolves.toBe(reopened);
 
-    expect(result.eq).toHaveBeenCalledWith('package_profile_sha256', catalogProfile);
     if (reopened) {
+      expect(result.eq).toHaveBeenCalledWith('package_profile_sha256', catalogProfile);
       expect(update.update).toHaveBeenCalledWith(expect.objectContaining({ status: 'awaiting_qa' }));
       expect(update.update.mock.calls[0][0]).not.toHaveProperty('execution_profile_sha256');
       expect(update.eq).toHaveBeenCalledWith('execution_profile_sha256', deploymentProfile);
     } else {
+      expect(result.select).not.toHaveBeenCalled();
       expect(update.update).not.toHaveBeenCalled();
     }
   });
@@ -194,13 +199,13 @@ describe('reopenSupersededQaFailures', () => {
     expect(update.update).not.toHaveBeenCalled();
   });
 
-  it('reopens matching profiles without rebuilding or changing either hash', async () => {
+  it('reopens matching profiles without changing either hash', async () => {
     const { client, update } = fixture(oldProfile);
 
     await expect(reopenSupersededQaFailures(client)).resolves.toBe(1);
 
-    expect(mocks.resolveDependencies).not.toHaveBeenCalled();
-    expect(mocks.buildIdentity).not.toHaveBeenCalled();
+    expect(mocks.resolveDependencies).toHaveBeenCalledOnce();
+    expect(mocks.buildIdentity).toHaveBeenCalledOnce();
     expect(update.update).toHaveBeenCalledWith(expect.objectContaining({ status: 'awaiting_qa' }));
     const [patch] = update.update.mock.calls[0];
     expect(patch).not.toHaveProperty('execution_profile_sha256');
@@ -224,11 +229,11 @@ describe('reopenSupersededQaFailures', () => {
     expect(candidates.eq).toHaveBeenCalledWith('architecture', job.architecture);
     expect(candidates.ilike).toHaveBeenCalledWith('installer_sha256', installerHash);
     expect(candidates.order).toHaveBeenCalledWith('finished_at', { ascending: false });
+    expect(candidates.limit).toHaveBeenCalledWith(25);
     expect(update.is).toHaveBeenCalledWith('qa_candidate_id', null);
     expect(update.update).toHaveBeenCalledWith(expect.objectContaining({
       status: 'awaiting_qa', qa_candidate_id: candidate.id,
     }));
-    expect(mocks.buildIdentity).not.toHaveBeenCalled();
   });
 
   it.each(['superseded', 'failed', 'error'])('reopens a job when the linked candidate status is %s and its rebuilt profile passes', async (status) => {
@@ -257,15 +262,122 @@ describe('reopenSupersededQaFailures', () => {
   });
 
   it('rejects a newer pass when neither the stored nor rebuilt profile matches', async () => {
-    const { client, candidate, result, update } = fixture(
+    const { client, result, update } = fixture(
       'E'.repeat(64), 'Passed', {}, { id: 'newer' }, 'superseded',
     );
 
     await expect(reopenSupersededQaFailures(client)).resolves.toBe(0);
 
-    expect(result.eq).toHaveBeenCalledWith('package_profile_sha256', candidate.package_profile_sha256);
+    expect(result.select).not.toHaveBeenCalled();
     expect(mocks.buildIdentity).toHaveBeenCalledOnce();
     expect(update.update).not.toHaveBeenCalled();
+  });
+
+  it('tries the linked pass before a newer accepted candidate', async () => {
+    const { client, candidate, candidateRows, result, update } = fixture();
+    candidateRows.unshift({
+      ...candidate, id: 'newer', package_profile_sha256: oldProfile, finished_at: '2026-12-19T05:00:00Z',
+    });
+
+    await expect(reopenSupersededQaFailures(client)).resolves.toBe(1);
+
+    expect(result.eq.mock.calls).toEqual([['package_profile_sha256', candidate.package_profile_sha256]]);
+    expect(update.update).toHaveBeenCalledWith(expect.objectContaining({ qa_candidate_id: candidate.id }));
+  });
+
+  it.each(['wrong profile', 'failed result', 'wrong result hash'])('binds the next candidate after a %s', async reason => {
+    const { client, candidate, candidateRows, result, resultRow, update } = fixture();
+    const wrongProfile = reason === 'wrong profile';
+    candidateRows[0] = {
+      ...candidate, package_profile_sha256: wrongProfile ? 'E'.repeat(64) : oldProfile,
+    };
+    candidateRows.push({ ...candidate, id: 'next', finished_at: '2026-12-19T04:30:00Z' });
+    if (!wrongProfile) {
+      result.maybeSingle.mockResolvedValueOnce({
+        data: {
+          ...resultRow,
+          outcome: reason === 'failed result' ? 'Failed' : 'Passed',
+          installer_sha256: reason === 'wrong result hash' ? 'F'.repeat(64) : installerHash,
+        },
+        error: null,
+      });
+    }
+
+    await expect(reopenSupersededQaFailures(client)).resolves.toBe(1);
+
+    expect(result.eq.mock.calls).toEqual([
+      ...(wrongProfile ? [] : [['package_profile_sha256', oldProfile]]),
+      ['package_profile_sha256', candidate.package_profile_sha256],
+    ]);
+    expect(update.update).toHaveBeenCalledWith(expect.objectContaining({ qa_candidate_id: 'next' }));
+    expect(update.neq).toHaveBeenCalledOnce();
+    expect(mocks.verifyConsent).toHaveBeenCalledOnce();
+  });
+
+  it.each(['duplicate', 'history', 'consent'])('stops before reading any candidates when %s blocks recovery', async reason => {
+    const { client, candidate, candidateRows, duplicateRows, historyRows, candidates, result, update } = fixture();
+    candidateRows.push({ ...candidate, id: 'next', package_profile_sha256: oldProfile });
+    if (reason === 'duplicate') duplicateRows.push({ status: 'packaging' });
+    if (reason === 'history') historyRows.push({ id: 'upload' });
+    if (reason === 'consent') mocks.verifyConsent.mockResolvedValue({ verified: false });
+
+    await expect(reopenSupersededQaFailures(client)).resolves.toBe(0);
+
+    expect(candidates.select).not.toHaveBeenCalled();
+    expect(result.select).not.toHaveBeenCalled();
+    expect(mocks.resolveDependencies).not.toHaveBeenCalled();
+    expect(update.update).not.toHaveBeenCalled();
+  });
+
+  it('resolves dependencies once across several candidates', async () => {
+    const { client, candidate, candidateRows, update } = fixture();
+    candidateRows.unshift(
+      { ...candidate, id: 'newest', package_profile_sha256: 'E'.repeat(64), finished_at: '2026-12-19T06:00:00Z' },
+      { ...candidate, id: 'newer', package_profile_sha256: 'F'.repeat(64), finished_at: '2026-12-19T05:00:00Z' },
+    );
+    candidateRows[2] = { ...candidate, id: 'next' };
+
+    await expect(reopenSupersededQaFailures(client)).resolves.toBe(1);
+
+    expect(mocks.resolveDependencies).toHaveBeenCalledOnce();
+    expect(mocks.buildIdentity).toHaveBeenCalledOnce();
+    expect(update.neq).toHaveBeenCalledOnce();
+    expect(update.update).toHaveBeenCalledWith(expect.objectContaining({ qa_candidate_id: 'next' }));
+  });
+
+  it('uses only the stored profile and resolves dependencies once when resolution throws', async () => {
+    const { client, candidate, candidateRows, result, update } = fixture();
+    candidateRows.push(
+      { ...candidate, id: 'next' },
+      { ...candidate, id: 'stored', package_profile_sha256: oldProfile },
+    );
+    mocks.resolveDependencies.mockRejectedValue(new Error('Dependency lookup failed'));
+
+    await expect(reopenSupersededQaFailures(client)).resolves.toBe(1);
+
+    expect(mocks.resolveDependencies).toHaveBeenCalledOnce();
+    expect(mocks.buildIdentity).not.toHaveBeenCalled();
+    expect(result.eq.mock.calls).toEqual([['package_profile_sha256', oldProfile]]);
+    expect(update.update).toHaveBeenCalledWith(expect.objectContaining({ qa_candidate_id: 'stored' }));
+    expect(update.update.mock.calls[0][0]).not.toHaveProperty('execution_profile_sha256');
+  });
+
+  it('skips a linked candidate with a null finish time', async () => {
+    const { client, candidate, candidateRows, result, update } = fixture(undefined, 'Passed', {}, { finished_at: null });
+    candidateRows.push({ ...candidate, id: 'finished', package_profile_sha256: oldProfile, finished_at: '2026-12-19T04:30:00Z' });
+
+    await expect(reopenSupersededQaFailures(client)).resolves.toBe(1);
+
+    expect(result.eq.mock.calls).toEqual([['package_profile_sha256', oldProfile]]);
+    expect(update.update).toHaveBeenCalledWith(expect.objectContaining({ qa_candidate_id: 'finished' }));
+  });
+
+  it('skips the recovery scan when its deadline has elapsed', async () => {
+    const { client } = fixture();
+
+    await expect(reopenSupersededQaFailures(client, Date.now() - 1)).resolves.toBe(0);
+
+    expect(client.from).not.toHaveBeenCalled();
   });
 
   it('rebuilds the reviewed Office x86 timeout from the existing adapter', async () => {

@@ -9,6 +9,7 @@ vi.mock('@/lib/config', () => ({ getAppConfig: () => ({ app: { url: 'https://exa
 vi.mock('@/lib/github-actions', () => ({ triggerPackagingWorkflow: vi.fn() }));
 vi.mock('@/lib/qa/gate', () => ({ enforceQaGate: vi.fn(async () => undefined) }));
 vi.mock('@/lib/auto-update/cleanup', () => ({ handleAutoUpdateJobCompletion: vi.fn() }));
+vi.mock('@/lib/winget-dependencies', () => ({ resolveWingetPackageDependencies: vi.fn(async () => []) }));
 vi.mock('@/lib/qa/demand', () => ({ ensureQaDemand: vi.fn() }));
 vi.mock('@/lib/catalog-installer-reconciliation', () => ({ reconcileCatalogInstaller: vi.fn() }));
 vi.mock('@/lib/package-eligibility', () => ({ getPackageCompatibilityBlock: vi.fn(), PACKAGE_VERSION_UNAVAILABLE_MESSAGE: 'Unavailable' }));
