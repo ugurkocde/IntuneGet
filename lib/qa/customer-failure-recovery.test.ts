@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@/types/database';
 import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config';
 import { buildQaPackageIdentity, canonicalQaJson, qaSha256 } from '@/lib/qa/package-profile';
@@ -34,13 +34,14 @@ function query(data: unknown, single = data) {
   const builder = {
     select: vi.fn(() => builder),
     eq: vi.fn(() => builder),
-    gt: vi.fn(() => builder),
+    gt: vi.fn((_field: string, _value: string) => builder),
     ilike: vi.fn(() => builder),
     is: vi.fn(() => builder),
     neq: vi.fn(() => builder),
     order: vi.fn(() => builder),
     limit: vi.fn(() => builder),
     update: vi.fn<(patch: Record<string, unknown>) => unknown>(() => builder),
+    upsert: vi.fn(async (_patch: Record<string, unknown>) => ({ error: null })),
     maybeSingle: vi.fn(async () => ({ ...result, data: single })),
     then: (resolve: (value: typeof result) => unknown) => Promise.resolve(result).then(resolve),
   };
@@ -80,7 +81,9 @@ function fixture(
   const duplicateRows: { status: string }[] = [];
   const historyRows: { id: string }[] = [];
   const update = query(duplicateRows, { id: job.id });
-  const scan = query([job]);
+  const scanRows = [job];
+  const scan = query(scanRows);
+  const checkpoint = query(null);
   const jobs = vi.fn().mockReturnValueOnce(scan).mockReturnValue(update);
   const candidateRows = [candidate];
   const candidates = query(candidateRows, job.qa_candidate_id
@@ -88,7 +91,7 @@ function fixture(
     : null);
   const queries = {
     packaging_jobs: jobs,
-    qa_automation_state: () => query(null),
+    qa_automation_state: () => checkpoint,
     qa_candidates: () => candidates,
     qa_package_results: () => result,
     upload_history: () => query(historyRows),
@@ -96,7 +99,7 @@ function fixture(
   const client = {
     from: vi.fn((table: keyof typeof queries) => queries[table]()),
   } as unknown as SupabaseClient<Database>;
-  return { client, job, candidate, candidates, candidateRows, duplicateRows, historyRows, result, resultRow, scan, update };
+  return { client, job, candidate, candidates, candidateRows, duplicateRows, historyRows, result, resultRow, scan, scanRows, jobs, checkpoint, update };
 }
 
 describe('reopenSupersededQaFailures', () => {
@@ -107,6 +110,78 @@ describe('reopenSupersededQaFailures', () => {
     mocks.buildIdentity.mockReturnValue({
       executionProfileSha256: repairedProfile,
       presentationProfileSha256: presentationProfile,
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it.each(['consent', 'rebuild', 'result'] as const)('retries the job interrupted during %s after the last completed job', async stage => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const deadline = Date.now() + 8_000;
+    const { client, job, scan, scanRows, jobs, checkpoint, result, resultRow, update } = fixture();
+    const previous = { ...job, id: 'first', tenant_id: '' };
+    scanRows.unshift(previous);
+    if (stage === 'consent') {
+      mocks.verifyConsent.mockImplementationOnce(async () => {
+        vi.setSystemTime(deadline);
+        return { verified: true };
+      });
+    } else if (stage === 'rebuild') {
+      mocks.resolveDependencies.mockImplementationOnce(async () => {
+        vi.setSystemTime(deadline);
+        return [];
+      });
+    } else {
+      result.maybeSingle.mockImplementationOnce(async () => {
+        vi.setSystemTime(deadline);
+        return { data: resultRow, error: null };
+      });
+    }
+
+    await expect(reopenSupersededQaFailures(client, deadline)).resolves.toBe(0);
+    expect(update.update).not.toHaveBeenCalled();
+    expect(checkpoint.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ value: { afterId: previous.id } }), { ignoreDuplicates: true },
+    );
+
+    const saved = checkpoint.upsert.mock.calls[0][0];
+    checkpoint.maybeSingle.mockResolvedValueOnce({ data: saved, error: null });
+    jobs.mockReturnValueOnce(scan);
+    scan.gt.mockImplementationOnce((_field, afterId) => {
+      scanRows.splice(0, scanRows.length, ...scanRows.filter(row => row.id > afterId));
+      return scan;
+    });
+
+    await expect(reopenSupersededQaFailures(client, deadline + 8_000)).resolves.toBe(1);
+    expect(scan.gt).toHaveBeenCalledWith('id', previous.id);
+    expect(update.eq).toHaveBeenCalledWith('id', job.id);
+    expect(checkpoint.update).toHaveBeenCalledWith(expect.objectContaining({ value: { afterId: null } }));
+    expect(checkpoint.eq).toHaveBeenCalledWith('updated_at', saved.updated_at);
+  });
+
+  it('advances past a definitive consent denial even when it uses the remaining budget', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const deadline = Date.now() + 8_000;
+    const { client, job, scanRows, checkpoint } = fixture();
+    scanRows.push({ ...job, id: 'later' });
+    mocks.verifyConsent.mockImplementationOnce(async () => {
+      vi.setSystemTime(deadline);
+      return { verified: false };
+    });
+
+    await expect(reopenSupersededQaFailures(client, deadline)).resolves.toBe(0);
+    expect(checkpoint.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ value: { afterId: job.id } }), { ignoreDuplicates: true },
+    );
+    expect(info).toHaveBeenCalledOnce();
+    expect(JSON.parse(info.mock.calls[0][0])).toEqual({
+      event: 'qa_failure_recovery',
+      visited: 1, examined: 1, reopened: 0, interruptedByDeadline: true,
+      reasons: expect.objectContaining({ consent: 1 }),
     });
   });
 
