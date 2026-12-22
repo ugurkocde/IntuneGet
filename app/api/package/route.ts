@@ -36,6 +36,9 @@ import { buildIntuneAppDescription } from '@/lib/intune-description';
 import { isCustomPackage, needsCatalogDescription, resolveCatalogDescriptions } from '@/lib/catalog-description';
 import { INTUNE_DISPLAY_NAME_RULE_MESSAGE, normalizeIntuneDisplayName } from '@/lib/intune-display-name';
 import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
+import { refreshUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
+import { parsePackageAssignments } from '@/lib/update-policies/build-deployment-config';
+import type { IntuneWin32App, RequirementRule } from '@/types/intune';
 import { acquireGraphToken } from '@/lib/graph-token';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import { deployStoreApp, StoreDeployError, storeDeployErrorCode, storeDeployFailureFields } from '@/lib/store-app-deploy';
@@ -258,6 +261,7 @@ export async function POST(request: NextRequest) {
           binding.intuneDisplayName = intuneDisplayName.value;
         }
       }
+      delete binding.updateOnlyRequirement;
       const sameApp = binding.updateMode === 'sameApp';
       if ((binding.updateMode !== undefined && binding.updateMode !== 'create' && !sameApp) ||
           (!sameApp && binding.targetIntuneAppId !== undefined) ||
@@ -418,19 +422,37 @@ export async function POST(request: NextRequest) {
             code: 'SAME_APP_TARGET_NOT_DEPLOYED' }, { status: 409 });
         }
         const { accessToken } = await acquireGraphToken(tenantId);
-        const response = await fetch(`https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/${target}?$select=id`,
+        const response = await fetch(`https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/${target}`,
           { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(10_000) });
         if (response.status === 404) {
           return NextResponse.json({ error: 'Update target is no longer available', code: 'SAME_APP_TARGET_MISSING' }, { status: 409 });
         }
         if (response.status !== 200) throw new Error('Target verification unavailable');
-        const app = await response.json();
+        const app: IntuneWin32App = await response.json();
         if (app?.id?.toLowerCase() !== target || app?.['@odata.type'] !== '#microsoft.graph.win32LobApp') {
           return NextResponse.json({ error: 'Update target is not the expected Win32 app', code: 'SAME_APP_TARGET_MISSING' }, { status: 409 });
         }
         item.targetIntuneAppId = deployed.intune_app_id!.toLowerCase();
-        const previousName = (deployed.package_config as Partial<Win32CartItem> | null)?.intuneDisplayName;
-        const inheritedName = normalizeIntuneDisplayName(previousName);
+        const previous = deployed.package_config as Partial<Win32CartItem> | null;
+        const priorAssignments = parsePackageAssignments(previous);
+        const updateOnly = priorAssignments.length > 0
+          ? priorAssignments.some((assignment) => assignment.intent === 'updateOnly')
+          : previous?.updateOnlyRequirement === true;
+        const liveRequirements = app.rules
+          ?.filter((rule) => rule.ruleType === 'requirement') as RequirementRule[] | undefined;
+        const existingRequirements = liveRequirements ?? previous?.requirementRules;
+        const refreshedRequirements = refreshUpdateOnlyRequirementRules(
+          item.displayName,
+          item.installerType,
+          item.version,
+          updateOnly,
+          existingRequirements,
+          item.detectionRules?.find((rule) => rule.type === 'msi')?.productCode ?? app.msiInformation?.productCode
+        );
+        const managedRequirement = refreshedRequirements !== existingRequirements;
+        item.updateOnlyRequirement = managedRequirement || undefined;
+        if (managedRequirement) item.requirementRules = refreshedRequirements;
+        const inheritedName = normalizeIntuneDisplayName(previous?.intuneDisplayName);
         if (!item.intuneDisplayName && inheritedName.ok && inheritedName.value) {
           item.intuneDisplayName = inheritedName.value;
         }

@@ -678,7 +678,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
             displayName,
             selectedInstaller!.type,
             selectedInstaller!.productCode,
-            sameApp ? [] : assignments
+            sameApp ? [] : assignments,
+            selectedVersion
           ),
           ...(!sameApp ? {
             categories: categories.length > 0 ? categories : undefined,

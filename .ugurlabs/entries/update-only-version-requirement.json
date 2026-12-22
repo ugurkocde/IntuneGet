@@ -1,0 +1,5 @@
+{
+  "title": "Update Only skips current and newer app installations",
+  "summary": "The Update Only requirement checks the Windows uninstall registry for older installations, including apps installed outside IntuneGet. Automatic updates refresh the requirement for each new version.",
+  "type": "fixed"
+}
