@@ -39,7 +39,8 @@ import {
   generateInstallCommand,
   generateUninstallCommand,
 } from '@/lib/detection-rules';
-import { refreshUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
+import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
+import { companionUpdatePackageConfig } from './update-only-companion';
 import { normalizeInstaller } from '@/lib/manifest-api';
 import { upgradeLegacyPackageDefaults } from '@/lib/update-policies/upgrade-legacy-package-defaults';
 import {
@@ -67,6 +68,7 @@ import {
 interface TriggerResult {
   success: boolean;
   packagingJobId?: string;
+  companionPackagingJobId?: string;
   historyId?: string;
   packageProfileSha256?: string;
   error?: string;
@@ -273,7 +275,7 @@ export class AutoUpdateTrigger {
       if (scopeReason) return { success: false, skipped: true, code: 'UPDATE_SCOPE_HELD', skipReason: scopeReason };
 
       // Safety check 2: Verify deployment config exists
-      if (!policy.deployment_config) {
+      if (!policy.deployment_config || policy.deployment_config.pendingStandard) {
         return {
           success: false,
           error: 'No deployment configuration saved for this policy',
@@ -541,6 +543,7 @@ export class AutoUpdateTrigger {
       return {
         success: true,
         packagingJobId: packagingJob.id,
+        ...(packagingJob.companionPackagingJobId ? { companionPackagingJobId: packagingJob.companionPackagingJobId } : {}),
         historyId: historyRecord.id,
         packageProfileSha256: qaDemand.identity.executionProfileSha256,
       };
@@ -1039,9 +1042,10 @@ export class AutoUpdateTrigger {
     resolvedAllowAvailableUninstall?: boolean,
     resolvedAllowAvailableUninstallSource?: AllowAvailableUninstallSource,
     catalogDescriptions?: ReadonlyMap<string, string>
-  ): Promise<{ id: string }> {
+  ): Promise<{ id: string; companionPackagingJobId?: string }> {
     const config = policy.deployment_config as DeploymentConfig;
-    const assignments = normalizeAssignments(config);
+    const companion = config.updateOnlyCompanion;
+    const assignments = normalizeAssignments(config).filter(assignment => !companion || assignment.intent !== 'updateOnly');
     const categories = normalizeCategories(config);
 
     // Re-read the user's current global settings so policies without an
@@ -1095,8 +1099,9 @@ export class AutoUpdateTrigger {
         curatedLicenceAcceptance: updateInfo.curatedLicenceAcceptance,
         assignments,
         categories,
-        assignedGroups: config.assignedGroups,
-        requirementRules: refreshUpdateOnlyRequirementRules(
+        assignedGroups: companion ? undefined : config.assignedGroups,
+        requirementRules: companion ? removeUpdateOnlyRequirementRules(config.requirementRules, updateInfo.productCode)
+          : refreshUpdateOnlyRequirementRules(
           config.displayName || updateInfo.displayName,
           updateInfo.installerType || config.installerType,
           updateInfo.latestVersion,
@@ -1172,7 +1177,24 @@ export class AutoUpdateTrigger {
       throw new Error(`Failed to create packaging job: ${error.message}`);
     }
 
-    return data;
+    if (!companion) return data;
+
+    const { data: companionJob, error: companionError } = await this.supabase
+      .from('packaging_jobs')
+      .insert({
+        ...jobData,
+        package_config: companionUpdatePackageConfig(jobData.package_config, companion, data.id, {
+          displayName: jobData.display_name, installerType: jobData.installer_type,
+          version: jobData.version, productCode: updateInfo.productCode, supersede: supersedePreviousApp,
+        }),
+      })
+      .select('id')
+      .single();
+    if (companionError) {
+      console.error('Failed to create Update Only companion packaging job:', companionError.message);
+      return data;
+    }
+    return { ...data, companionPackagingJobId: companionJob.id };
   }
 
   /**

@@ -386,8 +386,12 @@ export default function UnmanagedAppsPage() {
             Select <strong>Update Only</strong> from the intent dropdown -- the
             badge turns amber
           </li>
-          <li>An info banner explains the behavior</li>
-          <li>Save and deploy -- requirement rules are generated automatically</li>
+          <li>
+            When you combine Update Only with another intent, select
+            <strong> Publish Update Only assignments as a separate app</strong> to publish
+            a second Win32 app named <em>&lt;app name&gt; (Update Only)</em>.
+          </li>
+          <li>Save and deploy. IntuneGet generates the requirement rule automatically.</li>
         </ol>
 
         <h3 className="text-lg font-semibold text-text-primary mb-3">
@@ -397,7 +401,8 @@ export default function UnmanagedAppsPage() {
           <T>The requirement script runs as SYSTEM and checks the machine-wide Windows
           uninstall registry, including 32-bit apps on 64-bit Windows. It matches
           entries by display name or by MSI product code when available
-          and checks each matching entry&apos;s <code>DisplayVersion</code>.</T>
+          and checks each matching entry&apos;s <code>DisplayVersion</code>.
+          This also matches apps installed outside IntuneGet.</T>
         </p>
         <p className="text-text-secondary mb-6">
           <T>If any matching installation is older or has an unreadable version,
@@ -408,11 +413,9 @@ export default function UnmanagedAppsPage() {
 
         <Callout type="warning" title="Requirement Rules Are App-Level">
           <p>
-            Intune requirement rules apply to the entire app, not to individual
-            assignments. If you mix &quot;Update Only&quot; with other intents
-            (such as Required or Available) on the same app, the Update Only
-            requirement applies to <strong>all</strong> assignments. IntuneGet
-            shows a warning when you mix these intents.
+            When you publish a single app with mixed intents, the Update Only
+            requirement applies to <strong>all</strong> assignments. When you
+            publish two apps, the requirement applies only to the Update Only app.
           </p>
         </Callout>
 

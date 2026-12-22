@@ -62,27 +62,39 @@ export function refreshUpdateOnlyRequirementRules(
   previousRules: RequirementRule[] | undefined,
   productCode?: string
 ): RequirementRule[] | undefined {
+  const otherRules = removeUpdateOnlyRequirementRules(previousRules, productCode, updateOnly);
+  if (!updateOnly && otherRules === previousRules) return previousRules;
+
+  const rules = generateRequirementRules(
+    displayName, installerType, productCode ?? findManagedMsiRule(previousRules, productCode)?.keyPath.slice(MSI_UNINSTALL_KEY.length),
+    version, true
+  );
+  return [...(otherRules ?? []), ...rules];
+}
+
+function findManagedMsiRule(previousRules: RequirementRule[] | undefined, productCode?: string) {
+  return previousRules?.find((rule): rule is RegistryRequirementRule =>
+    rule['@odata.type'] === '#microsoft.graph.win32LobAppRegistryRule' &&
+    rule.operationType === 'exists' && !rule.valueName && rule.keyPath?.startsWith(MSI_UNINSTALL_KEY) &&
+    (previousRules.length === 1 || rule.keyPath === MSI_UNINSTALL_KEY + productCode)
+  );
+}
+
+export function removeUpdateOnlyRequirementRules(
+  previousRules: RequirementRule[] | undefined,
+  productCode?: string,
+  includeLegacy = true
+): RequirementRule[] | undefined {
   const managedScripts = previousRules?.filter((rule) => {
     if (rule['@odata.type'] !== '#microsoft.graph.win32LobAppPowerShellScriptRule' ||
         typeof rule.scriptContent !== 'string') return false;
     const script = Buffer.from(rule.scriptContent, 'base64').toString('utf8');
-    // Refresh a live version rule even when updateOnly is false so its target stays current.
-    return script.startsWith(VERSION_HEADER) || (updateOnly && script.startsWith(EXISTENCE_HEADER));
+    return script.startsWith(VERSION_HEADER) || (includeLegacy && script.startsWith(EXISTENCE_HEADER));
   });
-  const managedMsiRule = updateOnly && !managedScripts?.length
-    ? previousRules?.find((rule): rule is RegistryRequirementRule =>
-        rule['@odata.type'] === '#microsoft.graph.win32LobAppRegistryRule' &&
-        rule.operationType === 'exists' && !rule.valueName && rule.keyPath?.startsWith(MSI_UNINSTALL_KEY) &&
-        (previousRules.length === 1 || rule.keyPath === MSI_UNINSTALL_KEY + productCode)
-      )
-    : undefined;
-  if (!updateOnly && !managedScripts?.length) return previousRules;
-
-  const otherRules = previousRules?.filter((rule) => rule !== managedMsiRule && !managedScripts?.includes(rule));
-  const rules = generateRequirementRules(
-    displayName, installerType, productCode ?? managedMsiRule?.keyPath.slice(MSI_UNINSTALL_KEY.length), version, true
-  );
-  return [...(otherRules ?? []), ...rules];
+  const managedMsiRule = includeLegacy && !managedScripts?.length ? findManagedMsiRule(previousRules, productCode) : undefined;
+  if (!managedMsiRule && !managedScripts?.length) return previousRules;
+  const rules = previousRules?.filter((rule) => rule !== managedMsiRule && !managedScripts?.includes(rule));
+  return rules?.length ? rules : undefined;
 }
 
 /**

@@ -36,7 +36,7 @@ import { buildIntuneAppDescription } from '@/lib/intune-description';
 import { isCustomPackage, needsCatalogDescription, resolveCatalogDescriptions } from '@/lib/catalog-description';
 import { INTUNE_DISPLAY_NAME_RULE_MESSAGE, normalizeIntuneDisplayName } from '@/lib/intune-display-name';
 import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
-import { refreshUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
+import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import { parsePackageAssignments } from '@/lib/update-policies/build-deployment-config';
 import type { IntuneWin32App, RequirementRule } from '@/types/intune';
 import { acquireGraphToken } from '@/lib/graph-token';
@@ -94,6 +94,8 @@ export const maxDuration = 300;
 interface PackageRequestBody {
   items: CartItem[];
   forceCreate?: boolean;
+  retryCompanionJobId?: string;
+  retrySplitStandardJobId?: string;
 }
 
 interface PackagingJobRecord {
@@ -223,7 +225,72 @@ export async function POST(request: NextRequest) {
     }
 
     // Parse request body
-    const { items, forceCreate } = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as PackageRequestBody;
+    const { items: submittedItems, forceCreate, retryCompanionJobId, retrySplitStandardJobId } =
+      (rawBody && typeof rawBody === 'object' ? rawBody : {}) as PackageRequestBody;
+    let items = submittedItems;
+    let companionRetry: { updateOnlyCompanion: true; updateOnlyCompanionOf: string; separateUpdateOnlyApp?: true } | undefined;
+
+    if (retrySplitStandardJobId !== undefined) {
+      const job = typeof retrySplitStandardJobId === 'string'
+        ? await getDatabase().jobs.getById(retrySplitStandardJobId)
+        : null;
+      const stored = job?.package_config as (Partial<Win32CartItem> & { updateOnlyCompanion?: boolean }) | null;
+      const item = Array.isArray(items) && items.length === 1 ? items[0] : undefined;
+      if (!job || job.user_id !== userId || job.tenant_id !== tenantId ||
+          !['failed', 'duplicate_skipped'].includes(job.status) || retryCompanionJobId !== undefined ||
+          stored?.separateUpdateOnlyApp !== true || stored.updateOnlyCompanion === true ||
+          !item || isStoreCartItem(item) || item.wingetId !== job.winget_id || item.version !== job.version) {
+        return NextResponse.json({ error: 'The standard deployment could not be found for retry.' }, { status: 404 });
+      }
+      item.separateUpdateOnlyApp = true;
+    }
+
+    if (retryCompanionJobId !== undefined) {
+      const job = typeof retryCompanionJobId === 'string' ? await getDatabase().jobs.getById(retryCompanionJobId) : null;
+      const stored = job?.package_config as (Partial<Win32CartItem> & {
+        updateOnlyCompanion?: true; updateOnlyCompanionOf?: string;
+        sourceIntuneAppId?: string; autoSupersede?: boolean;
+      }) | null;
+      if (!job || job.user_id !== userId || job.tenant_id !== tenantId ||
+          !['failed', 'duplicate_skipped'].includes(job.status) ||
+          stored?.updateOnlyCompanion !== true || !stored.updateOnlyCompanionOf) {
+        return NextResponse.json({ error: 'The Update Only deployment could not be found for retry.' }, { status: 404 });
+      }
+      companionRetry = {
+        updateOnlyCompanion: true,
+        updateOnlyCompanionOf: stored.updateOnlyCompanionOf,
+        separateUpdateOnlyApp: stored.separateUpdateOnlyApp,
+      };
+      const relationships = [...(stored.relationships ?? [])];
+      if (stored.autoSupersede && stored.sourceIntuneAppId &&
+          !relationships.some(relationship => relationship.targetId === stored.sourceIntuneAppId)) {
+        relationships.push({
+          relationshipType: 'supersedence', supersedenceType: 'update', targetId: stored.sourceIntuneAppId,
+          targetDisplayName: stored.intuneDisplayName ?? job.display_name,
+        });
+      }
+      items = [{
+        ...stored,
+        appSource: 'win32',
+        id: stored.id ?? job.id,
+        wingetId: job.winget_id,
+        displayName: job.display_name,
+        publisher: job.publisher ?? '',
+        version: job.version,
+        architecture: job.architecture as Win32CartItem['architecture'],
+        installerType: job.installer_type as Win32CartItem['installerType'],
+        installerUrl: job.installer_url ?? '',
+        installerSha256: job.installer_sha256 ?? '',
+        installCommand: stored.installCommand ?? job.install_command ?? '',
+        uninstallCommand: stored.uninstallCommand ?? job.uninstall_command ?? '',
+        installScope: job.install_scope as Win32CartItem['installScope'],
+        psadtConfig: stored.psadtConfig ?? DEFAULT_PSADT_CONFIG,
+        detectionRules: stored.detectionRules ?? (job.detection_rules as unknown as Win32CartItem['detectionRules'] ?? []),
+        addedAt: stored.addedAt ?? job.created_at,
+        forceCreate,
+        relationships,
+      }];
+    }
 
     if (!Array.isArray(items) || items.length === 0) {
       return NextResponse.json(
@@ -262,6 +329,8 @@ export async function POST(request: NextRequest) {
         }
       }
       delete binding.updateOnlyRequirement;
+      delete binding.updateOnlyCompanion;
+      delete binding.updateOnlyCompanionOf;
       const sameApp = binding.updateMode === 'sameApp';
       if ((binding.updateMode !== undefined && binding.updateMode !== 'create' && !sameApp) ||
           (!sameApp && binding.targetIntuneAppId !== undefined) ||
@@ -1015,7 +1084,7 @@ export async function POST(request: NextRequest) {
                   : 'queued';
             const now = new Date().toISOString();
 
-            const jobRecord = await db.jobs.create({
+            const jobData: Parameters<typeof db.jobs.create>[0] = {
               id: jobId,
               user_id: userId,
               user_email: userEmail,
@@ -1032,7 +1101,6 @@ export async function POST(request: NextRequest) {
               uninstall_command: item.uninstallCommand,
               install_scope: item.installScope,
               detection_rules: item.detectionRules as unknown as import('@/types/database').Json,
-              package_config: item as unknown as import('@/types/database').Json,
               status: initialStatus,
               status_message: qaDemand?.state === 'waiting'
                 ? qaDeferred
@@ -1054,51 +1122,84 @@ export async function POST(request: NextRequest) {
               error_stage: qaDemand?.state === 'failed' ? 'validation' : null,
               error_category: qaDemand?.state === 'failed' ? unsupportedMessage || unavailable ? 'validation' : 'installer' : null,
               ...(unsupportedMessage || unavailable ? { completed_at: now } : {}),
-            });
+            };
 
-            if (!jobRecord) {
-              errors.push({ wingetId: item.wingetId, error: 'Failed to create job record' });
+            const candidates = item.updateMode !== 'sameApp' && item.separateUpdateOnlyApp === true &&
+              Array.isArray(item.assignments) ? item.assignments : [];
+            const updateAssignments = candidates.filter(assignment => assignment.intent === 'updateOnly');
+            const standardAssignments = candidates.filter(assignment => assignment.intent !== 'updateOnly');
+            const split = updateAssignments.length > 0 && standardAssignments.length > 0;
+            // A retry sends the saved standard job, whose Update Only assignments
+            // were already moved to the companion.
+            const retryingSplitStandard = retrySplitStandardJobId !== undefined &&
+              standardAssignments.length > 0 && updateAssignments.length === 0;
+            if (!split && !retryingSplitStandard) delete item.separateUpdateOnlyApp;
+            const productCode = item.detectionRules?.find(rule => rule.type === 'msi')?.productCode;
+            const companionName = `${item.intuneDisplayName ?? item.displayName} (Update Only)`;
+            if (split && !normalizeIntuneDisplayName(companionName).ok) {
+              errors.push({ wingetId: item.wingetId, itemId: item.id, error: 'Shorten the app name to publish an Update Only companion.' });
               continue;
             }
 
-            if ((qaDemand?.state === 'waiting' && !qaDeferred) || qaDemand?.state === 'failed') {
-              jobs.push({
-                id: jobId,
-                user_id: userId,
-                tenant_id: tenantId,
-                winget_id: item.wingetId,
-                version: item.version,
-                display_name: item.displayName,
-                publisher: item.publisher,
-                status: initialStatus,
-                package_config: item,
-                created_at: jobRecord?.created_at || now,
+            const variants = split ? [
+              { id: jobId, item: { ...item, assignments: standardAssignments,
+                requirementRules: removeUpdateOnlyRequirementRules(item.requirementRules, productCode) } },
+              { id: crypto.randomUUID(), item: { ...item, assignments: updateAssignments,
+                intuneDisplayName: companionName, updateOnlyCompanion: true, updateOnlyCompanionOf: jobId,
+                requirementRules: refreshUpdateOnlyRequirementRules(
+                  item.displayName, item.installerType, item.version, true, item.requirementRules, productCode,
+                ),
+              } },
+            ] : [{ id: jobId, item: companionRetry ? { ...item, ...companionRetry } : item }];
+
+            for (const { id: jobId, item } of variants) {
+              const jobRecord = await db.jobs.create({
+                ...jobData, id: jobId, package_config: item as unknown as import('@/types/database').Json,
               });
-              continue;
-            }
+              if (!jobRecord) {
+                errors.push({ wingetId: item.wingetId, error: 'Failed to create job record' });
+                break;
+              }
 
-            // Local packager mode: leave passed/custom jobs queued for pickup.
-            if (isLocalPackagerMode) {
-              jobs.push({
-                id: jobId,
-                user_id: userId,
-                tenant_id: tenantId,
-                winget_id: item.wingetId,
-                version: item.version,
-                display_name: item.displayName,
-                publisher: item.publisher,
-                status: 'queued',
-                package_config: item,
-                created_at: jobRecord?.created_at || new Date().toISOString(),
+              if ((qaDemand?.state === 'waiting' && !qaDeferred) || qaDemand?.state === 'failed') {
+                jobs.push({
+                  id: jobId,
+                  user_id: userId,
+                  tenant_id: tenantId,
+                  winget_id: item.wingetId,
+                  version: item.version,
+                  display_name: item.displayName,
+                  publisher: item.publisher,
+                  status: initialStatus,
+                  package_config: item,
+                  created_at: jobRecord?.created_at || now,
+                });
+                continue;
+              }
+
+              // Local packager mode: leave passed/custom jobs queued for pickup.
+              if (isLocalPackagerMode) {
+                jobs.push({
+                  id: jobId,
+                  user_id: userId,
+                  tenant_id: tenantId,
+                  winget_id: item.wingetId,
+                  version: item.version,
+                  display_name: item.displayName,
+                  publisher: item.publisher,
+                  status: 'queued',
+                  package_config: item,
+                  created_at: jobRecord?.created_at || new Date().toISOString(),
+                });
+                continue;
+              }
+
+              pendingDispatches.push({
+                item,
+                jobId,
+                createdAt: jobRecord?.created_at || new Date().toISOString(),
               });
-              continue;
             }
-
-            pendingDispatches.push({
-              item,
-              jobId,
-              createdAt: jobRecord?.created_at || new Date().toISOString(),
-            });
           } catch (error) {
             errors.push({
               wingetId: item.wingetId,

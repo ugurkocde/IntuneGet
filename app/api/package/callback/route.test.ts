@@ -32,6 +32,24 @@ describe('retired customer run callback fences', () => {
     state.updatePolicy.mockReset().mockResolvedValue(null);
     state.update.mockReset().mockImplementation(async (_id, patch) => ({ ...state.job, ...patch }));
   });
+  it.each([false, true])('checks an unsplit notify deployment for a policy change when automatic is %s', async isAutoUpdate => {
+    Object.assign(state.job, {
+      user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Vendor.App', version: '1.0',
+      is_auto_update: isAutoUpdate, package_config: {},
+    });
+    const response = await send('43', undefined, 'deployed', { intuneAppId: 'standard-app' });
+
+    expect(response.status).toBe(200);
+    if (isAutoUpdate) {
+      expect(state.policy).not.toHaveBeenCalled();
+    } else {
+      expect(state.policy).toHaveBeenCalledWith({
+        userId: 'user-1', tenantId: 'tenant-1', wingetId: 'Vendor.App', deployedVersion: '1.0',
+        policyType: null, packagingJobId: jobId,
+      });
+    }
+  });
+
   it('ignores a late callback while fresh QA admission is pending', async () => {
     state.job.status = 'awaiting_qa';
     state.job.callback_run_id = null;

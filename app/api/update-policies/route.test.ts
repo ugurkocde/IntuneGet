@@ -44,7 +44,9 @@ interface TableData {
   upload_history?: Record<string, unknown> | null;
   packaging_jobs?: Record<string, unknown> | null;
   user_settings?: Record<string, unknown> | null;
-  existing_policy?: { id: string } | null;
+  existing_policy?: ({ id: string; updated_at?: string } & Record<string, unknown>) | null;
+  beforePolicyWrite?: () => void;
+  companion_upload?: Record<string, unknown>;
 }
 
 /**
@@ -79,7 +81,14 @@ function createSupabaseMock(data: TableData) {
       chain[method] = vi.fn(passthrough);
     }
     chain.single = vi.fn(async () => result);
-    chain.maybeSingle = vi.fn(async () => result);
+    let excludeCompanion = false;
+    chain.is = vi.fn((column: string, value: unknown) => {
+      excludeCompanion = column === 'companion_job' && value === null;
+      return chain;
+    });
+    chain.maybeSingle = vi.fn(async () => table === 'upload_history' && data.companion_upload && !excludeCompanion
+      ? { data: data.companion_upload, error: null }
+      : result);
     return chain;
   };
 
@@ -118,16 +127,24 @@ function createSupabaseMock(data: TableData) {
           }),
           update: vi.fn((payload: Record<string, unknown>) => {
             updatePayloads.push(payload);
-            return {
-              eq: vi.fn(() => ({
-                select: vi.fn(() => ({
-                  single: vi.fn(async () => ({
-                    data: { id: data.existing_policy?.id, ...payload },
-                    error: null,
-                  })),
-                })),
-              })),
+            let expectedUpdatedAt: unknown;
+            const write = async () => {
+              data.beforePolicyWrite?.();
+              if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== data.existing_policy?.updated_at) {
+                return { data: null, error: null };
+              }
+              return { data: { id: data.existing_policy?.id, ...payload }, error: null };
             };
+            const query = {
+              eq: vi.fn((column: string, value: unknown) => {
+                if (column === 'updated_at') expectedUpdatedAt = value;
+                return query;
+              }),
+              select: vi.fn(() => query),
+              single: write,
+              maybeSingle: write,
+            };
+            return query;
           }),
         };
       }
@@ -262,10 +279,33 @@ describe('POST /api/update-policies', () => {
     expect(body.error).toContain('pinned_version');
   });
 
-  it('derives a deployment_config from a prior deployment for auto_update', async () => {
+  it('retries when a companion completion wins the hosted policy write', async () => {
+    const companion = { currentIntuneAppId: 'new-companion', uploadHistoryId: 'new-upload' };
+    const fixtures: TableData = {
+      existing_policy: { id: 'existing', updated_at: '2026-01-01T00:00:00.000Z' },
+      beforePolicyWrite: () => {
+        fixtures.existing_policy = {
+          id: 'existing', updated_at: '2026-01-01T00:00:01.000Z',
+          deployment_config: { displayName: 'Standard app', updateOnlyCompanion: companion },
+        };
+      },
+    };
+    const { supabase, updatePayloads } = createSupabaseMock(fixtures);
+    createServerClientMock.mockReturnValue(supabase);
+
+    const response = await POST(makeRequest({
+      tenant_id: 'tenant-1', winget_id: 'Vendor.App', policy_type: 'notify',
+    }));
+    expect(response.status).toBe(200);
+    expect((await response.json()).policy.deployment_config.updateOnlyCompanion).toEqual(companion);
+    expect(updatePayloads).toHaveLength(2);
+  });
+
+  it('derives auto-update configuration from the latest standard upload when a companion uploaded later', async () => {
     const { supabase, insertPayloads } = createSupabaseMock({
       update_check_results: { current_version: '1.0.0', latest_version: '2.0.0' },
       upload_history: { id: 'upload-1', packaging_job_id: 'job-1' },
+      companion_upload: { id: 'newer-companion-upload', packaging_job_id: 'companion-job' },
       packaging_jobs: {
         id: 'job-1',
         display_name: 'Microsoft Edge',

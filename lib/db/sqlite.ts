@@ -676,6 +676,9 @@ export const sqliteDb: DatabaseAdapter = {
         filters.push('history.packaging_job_id = ?');
         params.push(filter.packagingJobId);
       }
+      if (filter?.packagingJobId === undefined) {
+        filters.push("json_extract(job.package_config, '$.updateOnlyCompanion') IS NOT 1");
+      }
       if (filter?.intuneDisplayName !== undefined) {
         const name = "json_extract(job.package_config, '$.intuneDisplayName')";
         if (filter.intuneDisplayName === null) {
@@ -697,11 +700,14 @@ export const sqliteDb: DatabaseAdapter = {
       return row ?? null;
     },
 
-    async listAll(limit: number = 1000): Promise<UploadHistoryRecord[]> {
-      const database = getDb();
-      return database
-        .prepare('SELECT * FROM upload_history ORDER BY deployed_at DESC LIMIT ?')
-        .all(limit) as UploadHistoryRecord[];
+    async listAll(limit: number = 1000, excludeUpdateOnlyCompanions = false): Promise<UploadHistoryRecord[]> {
+      const query = excludeUpdateOnlyCompanions
+        ? `SELECT history.* FROM upload_history AS history
+           LEFT JOIN packaging_jobs AS job ON job.id = history.packaging_job_id
+           WHERE json_extract(job.package_config, '$.updateOnlyCompanion') IS NOT 1
+           ORDER BY history.deployed_at DESC LIMIT ?`
+        : 'SELECT * FROM upload_history ORDER BY deployed_at DESC LIMIT ?';
+      return getDb().prepare(query).all(limit) as UploadHistoryRecord[];
     },
   },
 
@@ -793,7 +799,20 @@ export const sqliteDb: DatabaseAdapter = {
       return parsePolicyRow(row);
     },
 
-    async update(id: string, userId: string, data: Partial<AppUpdatePolicy>): Promise<AppUpdatePolicy | null> {
+    async insertIfAbsent(policy) {
+      const result = getDb().prepare(
+        `INSERT INTO app_update_policies (id, user_id, tenant_id, winget_id, policy_type,
+            deployment_config, original_upload_history_id, updated_at, auto_update_scope, pinned_version, is_enabled)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (user_id, tenant_id, winget_id) DO NOTHING`
+      ).run(crypto.randomUUID(), policy.user_id, policy.tenant_id, policy.winget_id, policy.policy_type,
+        policy.deployment_config ? JSON.stringify(policy.deployment_config) : null,
+        policy.original_upload_history_id, policy.updated_at, policy.auto_update_scope ?? 'all',
+        policy.pinned_version ?? null, policy.is_enabled === false ? 0 : 1);
+      return result.changes > 0;
+    },
+
+    async update(id: string, userId: string, data: Partial<AppUpdatePolicy>, expectedUpdatedAt?: string): Promise<AppUpdatePolicy | null> {
       const database = getDb();
       const { clause, values } = buildSetClause(data as Record<string, unknown>, {
         json: new Set(['deployment_config']),
@@ -803,9 +822,11 @@ export const sqliteDb: DatabaseAdapter = {
         return this.getById(id, userId);
       }
 
+      const versionGuard = expectedUpdatedAt === undefined ? '' : ' AND updated_at = ?';
+      const params = expectedUpdatedAt === undefined ? [id, userId] : [id, userId, expectedUpdatedAt];
       const result = database
-        .prepare(`UPDATE app_update_policies SET ${clause} WHERE id = ? AND user_id = ?`)
-        .run(...values, id, userId);
+        .prepare(`UPDATE app_update_policies SET ${clause} WHERE id = ? AND user_id = ?${versionGuard}`)
+        .run(...values, ...params);
 
       if (result.changes === 0) {
         return null;

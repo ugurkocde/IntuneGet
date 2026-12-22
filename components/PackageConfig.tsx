@@ -325,6 +325,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const [relationships, setRelationships] = useState<AppRelationship[]>(
     () => baselineRelationships.map(relationship => ({ ...relationship }))
   );
+  const [separateUpdateOnlyApp, setSeparateUpdateOnlyApp] = useState(deployedConfig?.separateUpdateOnlyApp === true);
   const [updatePolicy, setUpdatePolicy] = useState<CartUpdatePolicyValue>(
     deployedConfig?.updatePolicy
   );
@@ -482,7 +483,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const configSnapshot = JSON.stringify({
     storeInstallExperience, selectedVersion, selectedArch, selectedScope,
-    selectedLocale, config, description, assignments, allowAvailableUninstall, x64Only, categories,
+    selectedLocale, config, description, assignments, separateUpdateOnlyApp, allowAvailableUninstall, x64Only, categories,
     espProfiles, relationships,
   });
   const latestSnapshotRef = useRef(configSnapshot);
@@ -690,6 +691,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                 ? allowAvailableUninstall
                 : undefined,
             updatePolicy,
+            separateUpdateOnlyApp: separateUpdateOnlyApp ? true : undefined,
             assignmentMigration: updatePolicy === 'auto_update' ? { carryOverAssignments, removeAssignmentsFromPreviousApp: false } : undefined,
             ...(isDeployed ? { forceCreate: true } : {}),
           } : { updateMode: 'sameApp' as const, targetIntuneAppId: contentTarget!, forceCreate: undefined, assignments: undefined, categories: undefined, espProfiles: undefined, relationships: undefined, allowAvailableUninstall: undefined, assignmentMigration: undefined }),
@@ -2064,6 +2066,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                   assignments={assignments}
                   onChange={setAssignments}
                   supportsAutoUpdateSuperseded={!isStoreApp}
+                  separateUpdateOnlyApp={separateUpdateOnlyApp}
+                  onSeparateUpdateOnlyAppChange={!isStoreApp ? setSeparateUpdateOnlyApp : undefined}
                 />
                 {showAllowAvailableUninstallToggle && (
                   <div className="mt-4 pt-4 border-t border-overlay/10">

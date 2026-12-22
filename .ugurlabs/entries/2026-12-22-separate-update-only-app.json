@@ -1,0 +1,5 @@
+{
+  "title": "Publish Update Only assignments as a separate app",
+  "summary": "Deploy one standard Win32 app for Required, Available, or Uninstall assignments and a second app that updates eligible existing installations. IntuneGet keeps both apps under one update policy.",
+  "type": "new"
+}

@@ -25,6 +25,7 @@ import type {
   UpdateCheckResult,
 } from './types';
 import type { PostgrestError } from '@supabase/supabase-js';
+import type { Json } from '@/types/database';
 import type { SavedCustomAppDefinition } from '@/lib/custom-app-definitions';
 
 /**
@@ -89,6 +90,7 @@ interface PackagingJobsQueryBuilder {
  * Query builder interface for upload_history table
  */
 interface UploadHistorySelectQuery {
+  is(column: string, value: null): UploadHistorySelectQuery;
   eq(column: string, value: string): UploadHistorySelectQuery;
   order(column: string, options: { ascending: boolean }): UploadHistorySelectQuery;
   limit(count: number): UploadHistorySelectQuery;
@@ -654,11 +656,13 @@ export const supabaseDb: DatabaseAdapter = {
       return getLatestSupabaseUpload(createServerClient(), userId, tenantId, wingetId, filter);
     },
 
-    async listAll(limit: number = 1000): Promise<UploadHistoryRecord[]> {
+    async listAll(limit: number = 1000, excludeUpdateOnlyCompanions = false): Promise<UploadHistoryRecord[]> {
       const supabase = createServerClient();
-      const query = getUploadHistoryQuery(supabase);
+      let query = getUploadHistoryQuery(supabase).select(excludeUpdateOnlyCompanions ? '*,companion_job:packaging_jobs()' : '*');
+      if (excludeUpdateOnlyCompanions) {
+        query = query.eq('companion_job.package_config->>updateOnlyCompanion', 'true').is('companion_job', null);
+      }
       const { data, error } = await query
-        .select('*')
         .order('deployed_at', { ascending: false })
         .limit(limit);
       if (isError(error)) {
@@ -762,15 +766,22 @@ export const supabaseDb: DatabaseAdapter = {
       return data as unknown as AppUpdatePolicy;
     },
 
-    async update(id: string, userId: string, data: Partial<AppUpdatePolicy>): Promise<AppUpdatePolicy | null> {
+    async insertIfAbsent(policy) {
+      const { error } = await createServerClient().from('app_update_policies')
+        .insert({ ...policy, deployment_config: policy.deployment_config as unknown as Json });
+      if (error?.code === '23505') return false;
+      if (error) throw error;
+      return true;
+    },
+
+    async update(id: string, userId: string, data: Partial<AppUpdatePolicy>, expectedUpdatedAt?: string): Promise<AppUpdatePolicy | null> {
       const supabase = createServerClient();
-      const { data: updated, error } = await supabase
-        .from('app_update_policies')
+      let query = supabase.from('app_update_policies')
         .update({ ...data, updated_at: data.updated_at || new Date().toISOString() } as never)
         .eq('id', id)
-        .eq('user_id', userId)
-        .select()
-        .maybeSingle();
+        .eq('user_id', userId);
+      if (expectedUpdatedAt !== undefined) query = query.eq('updated_at', expectedUpdatedAt);
+      const { data: updated, error } = await query.select().maybeSingle();
       if (isError(error) && error.code !== 'PGRST116') {
         console.error('Error updating update policy:', error);
         throw error;

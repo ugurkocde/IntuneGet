@@ -23,7 +23,8 @@ import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import type { Json } from '@/types/database';
 import type { DetectionRule } from '@/types/intune';
 import { reconcileManagedMarkerDetectionRules } from '@/lib/registry-marker';
-import { refreshUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
+import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
+import { companionUpdatePackageConfig } from './update-only-companion';
 import { parseAssignmentMigration, parsePackageAssignments } from '@/lib/update-policies/build-deployment-config';
 import { logAllowAvailableUninstallDecision } from '@/lib/allow-available-uninstall';
 import { isX64Architecture, parseX64OnlyFromRecord } from '@/lib/x64-only';
@@ -74,6 +75,7 @@ export interface SqliteTriggerResult {
   code?: 'CURATED_LICENCE_NOT_ACCEPTED' | 'INTUNE_APPROVAL_PENDING' | 'UPDATE_SCOPE_HELD';
   error?: string;
   packagingJobId?: string;
+  companionPackagingJobId?: string;
   historyId?: string;
 }
 
@@ -161,7 +163,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
     if (scopeReason) return { success: false, skipped: true, code: 'UPDATE_SCOPE_HELD', skipReason: scopeReason };
 
         let config = policy.deployment_config as DeploymentConfig | null;
-    if (!config) {
+    if (!config || config.pendingStandard) {
       return { success: false, error: 'No deployment configuration saved for this policy' };
     }
     if (config.psadtConfig?.customDetection) {
@@ -236,6 +238,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
 
     let historyId: string | undefined;
     let packagingJobId: string | undefined;
+    let companionPackagingJobId: string | undefined;
 
     try {
       const history = await db.autoUpdateHistory.create({
@@ -270,7 +273,8 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
         graphReadStatus: 'not_needed',
       });
 
-      const job = await db.jobs.create({
+      const companion = config.updateOnlyCompanion;
+      const jobData = {
         user_id: policy.user_id,
         tenant_id: policy.tenant_id,
         winget_id: updateInfo.wingetId,
@@ -290,10 +294,12 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
           sourceType: updateInfo.sourceType || config.sourceType,
           curatedReleaseId: updateInfo.curatedReleaseId,
           curatedLicenceAcceptance: curatedLicenceAcceptance ?? undefined,
-          assignments: updateOnly ? requirementAssignments : config.assignments ?? [],
+          assignments: companion ? requirementAssignments.filter(assignment => assignment.intent !== 'updateOnly')
+            : updateOnly ? requirementAssignments : config.assignments ?? [],
           categories: config.categories ?? [],
-          assignedGroups: config.assignedGroups,
-          requirementRules: refreshUpdateOnlyRequirementRules(
+          assignedGroups: companion ? undefined : config.assignedGroups,
+          requirementRules: companion ? removeUpdateOnlyRequirementRules(config.requirementRules, updateInfo.productCode)
+            : refreshUpdateOnlyRequirementRules(
             config.displayName || updateInfo.displayName,
             updateInfo.installerType || config.installerType,
             updateInfo.latestVersion,
@@ -326,14 +332,30 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
           }, options?.catalogDescriptions),
           notes: config.notes,
           autoUpdateHistoryId: history.id,
-        } as unknown as Json,
-        status: 'queued',
+        },
+        status: 'queued' as const,
         status_message: 'Auto-update queued for packaging',
         progress_percent: 0,
         is_auto_update: true,
         auto_update_policy_id: policy.id,
-      });
+      };
+      const job = await db.jobs.create({ ...jobData, package_config: jobData.package_config as unknown as Json });
       packagingJobId = job.id;
+
+      if (companion) {
+        try {
+          const companionJob = await db.jobs.create({
+            ...jobData,
+            package_config: companionUpdatePackageConfig(jobData.package_config, companion, job.id, {
+              displayName: jobData.display_name, installerType: jobData.installer_type,
+              version: jobData.version, productCode: updateInfo.productCode, supersede: true,
+            }) as unknown as Json,
+          });
+          companionPackagingJobId = companionJob.id;
+        } catch (error) {
+          console.error('Failed to create Update Only companion packaging job:', error);
+        }
+      }
 
       await db.autoUpdateHistory.update(history.id, {
         packaging_job_id: job.id,
@@ -347,11 +369,14 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
         updated_at: now,
       });
 
-      return { success: true, packagingJobId: job.id, historyId: history.id };
+      return { success: true, packagingJobId: job.id, historyId: history.id,
+        ...(companionPackagingJobId ? { companionPackagingJobId } : {}),
+      };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       // A failure after the job insert must not leave a stray queued job (which
       // the next run could duplicate) or a dangling pending history row.
+      if (companionPackagingJobId) await db.jobs.deleteById(companionPackagingJobId).catch(() => false);
       if (packagingJobId) {
         await db.jobs.deleteById(packagingJobId).catch(() => false);
       }
@@ -380,7 +405,7 @@ export async function runSqliteUpdateCheck(
   options?: { userId?: string; now?: Date }
 ): Promise<SqliteUpdateCheckSummary> {
   const catalog = getCatalogSource();
-  const deployments = await db.uploadHistory.listAll(2000);
+  const deployments = await db.uploadHistory.listAll(2000, true);
   const now = options?.now ?? new Date();
   const nowIso = now.toISOString();
 

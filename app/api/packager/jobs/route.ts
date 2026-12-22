@@ -291,8 +291,12 @@ export async function PATCH(request: NextRequest) {
 
       // Materialize an update policy chosen in the cart, now that the
       // upload_history row exists to anchor original_upload_history_id.
+      const variant = job.package_config as {
+        updateMode?: string; separateUpdateOnlyApp?: true; updateOnlyCompanion?: true;
+      } | null;
       const chosenPolicy = parseCartUpdatePolicy(job.package_config);
-      if (chosenPolicy && job.tenant_id) {
+      if (variant?.updateMode !== 'sameApp' && job.tenant_id && (!job.is_auto_update || chosenPolicy ||
+          variant?.separateUpdateOnlyApp === true || variant?.updateOnlyCompanion === true)) {
         const policyResult = await ensureUpdatePolicy({
           userId: job.user_id,
           tenantId: job.tenant_id,
@@ -300,15 +304,18 @@ export async function PATCH(request: NextRequest) {
           policyType: chosenPolicy,
           deployedVersion: job.version,
           packagingJobId: job.id,
+          ...(variant?.separateUpdateOnlyApp === true ? { separateUpdateOnlyApp: true } : {}),
+          ...(variant?.updateOnlyCompanion === true ? { updateOnlyCompanion: true, intuneAppId: job.intune_app_id } : {}),
         });
-        if (policyResult.status !== 'saved') {
+        if (policyResult.status !== 'saved' &&
+            !(policyResult.status === 'skipped' && policyResult.reason === 'no_policy_change')) {
           console.warn(`[Packager Jobs API] Update policy not saved for job ${job.id}:`, policyResult);
         }
       }
 
       // Clean up stale update_check_results so the Updates page no longer
       // shows "update available" for the app that was just deployed.
-      if (job.tenant_id && job.winget_id) {
+      if (job.tenant_id && job.winget_id && variant?.updateOnlyCompanion !== true) {
         try {
           const supabase = createServerClient();
           await supabase
