@@ -338,26 +338,12 @@ export default function UnmanagedAppsPage() {
           How It Works
         </h3>
         <p className="text-text-secondary mb-4">
-          <T>Selecting &quot;Update Only&quot; tells IntuneGet to assign the app as
-          &quot;required&quot; in Intune but with an additional{" "}
-          <strong>requirement rule</strong> that checks whether the app already
-          exists on the device. Intune then evaluates two conditions:</T>
+          <T>Selecting &quot;Update Only&quot; assigns the app as &quot;Required&quot; in
+          Intune and adds a <strong>requirement rule</strong> that compares the
+          installed version with the version you deploy. If the device meets
+          the requirement, Intune uses its detection rules to decide whether
+          to install the update.</T>
         </p>
-        <ol className="list-decimal list-inside space-y-2 text-text-secondary mb-6">
-          <li>
-            <strong>Requirement met</strong> (app exists on the device) AND{" "}
-            <strong>detection not met</strong> (new version not yet installed) --
-            Intune proceeds with the update
-          </li>
-          <li>
-            <strong>Requirement not met</strong> (app not on the device) -- Intune
-            skips the device entirely
-          </li>
-          <li>
-            <strong>Requirement met AND detection met</strong> (app exists and is
-            already up to date) -- device reports as compliant
-          </li>
-        </ol>
 
         <h3 className="text-lg font-semibold text-text-primary mb-3">
           Intune Evaluation Matrix
@@ -365,32 +351,26 @@ export default function UnmanagedAppsPage() {
         <Table>
           <TableHead>
             <TableRow>
-              <TableHeader><T>App Already Installed?</T></TableHeader>
-              <TableHeader><T>New Version Installed?</T></TableHeader>
+              <TableHeader><T>Installed Version</T></TableHeader>
               <TableHeader><T>Result</T></TableHeader>
             </TableRow>
           </TableHead>
           <TableBody>
             <TableRow>
-              <TableCell className="text-text-secondary"><T>No</T></TableCell>
-              <TableCell className="text-text-secondary">No</TableCell>
-              <TableCell>
-                <span className="text-text-muted"><T>Skipped -- requirement not met</T></span>
-              </TableCell>
+              <TableCell className="text-text-secondary"><T>App is absent</T></TableCell>
+              <TableCell><T>Skipped because the requirement is unmet</T></TableCell>
             </TableRow>
             <TableRow>
-              <TableCell className="text-text-secondary">Yes</TableCell>
-              <TableCell className="text-text-secondary">No</TableCell>
-              <TableCell>
-                <span className="text-status-success"><T>Updated -- requirement met, detection not met</T></span>
-              </TableCell>
+              <TableCell className="text-text-secondary"><T>Older than the deployment version</T></TableCell>
+              <TableCell><T>Eligible for the update</T></TableCell>
             </TableRow>
             <TableRow>
-              <TableCell className="text-text-secondary">Yes</TableCell>
-              <TableCell className="text-text-secondary">Yes</TableCell>
-              <TableCell>
-                <span className="text-accent-cyan"><T>Compliant -- already up to date</T></span>
-              </TableCell>
+              <TableCell className="text-text-secondary"><T>Same as or newer than the deployment version</T></TableCell>
+              <TableCell><T>Skipped because the requirement is unmet</T></TableCell>
+            </TableRow>
+            <TableRow>
+              <TableCell className="text-text-secondary"><T>Missing or unreadable version for a matching installation</T></TableCell>
+              <TableCell><T>Eligible for the update</T></TableCell>
             </TableRow>
           </TableBody>
         </Table>
@@ -414,31 +394,25 @@ export default function UnmanagedAppsPage() {
           How Detection Works
         </h3>
         <p className="text-text-secondary mb-4">
-          <T>The requirement rule detects the app using standard Windows uninstall
-          registry methods, not the IntuneGet registry marker. This means it
-          works for apps that were installed outside of IntuneGet (which is
-          exactly the case for discovered/unmanaged apps):</T>
+          <T>The requirement script checks the Windows uninstall registry for
+          machine and user installations, including 32-bit apps on 64-bit Windows.
+          It matches entries by display name or by MSI product code when available
+          and checks each matching entry&apos;s <code>DisplayVersion</code>.</T>
         </p>
-        <ul className="list-disc list-inside space-y-2 text-text-secondary mb-6">
-          <li>
-            <strong>MSI apps with product codes:</strong> A registry requirement
-            rule checks the product code&apos;s uninstall key directly
-          </li>
-          <li>
-            <strong>All other apps:</strong> A PowerShell script searches both
-            HKLM and HKCU uninstall registry paths by display name
-          </li>
-        </ul>
+        <p className="text-text-secondary mb-6">
+          <T>If any matching installation is older or has an unreadable version,
+          the device is eligible. If IntuneGet cannot read the deployment version
+          as a Windows version, it checks only whether the app is installed.
+          Automatic updates regenerate the rule for each new deployment version.</T>
+        </p>
 
         <Callout type="warning" title="Requirement Rules Are App-Level">
           <p>
             Intune requirement rules apply to the entire app, not to individual
             assignments. If you mix &quot;Update Only&quot; with other intents
-            (such as Required or Available) on the same app, the existence check
-            will gate <strong>all</strong> assignments -- meaning even the
-            Required assignments will only install on devices where the app
-            already exists. A warning banner appears in the UI when this
-            situation is detected.
+            (such as Required or Available) on the same app, the Update Only
+            requirement applies to <strong>all</strong> assignments. IntuneGet
+            shows a warning when you mix these intents.
           </p>
         </Callout>
 
@@ -447,8 +421,8 @@ export default function UnmanagedAppsPage() {
             The Intune portal will show the assignment as &quot;Required&quot;
             because &quot;Update Only&quot; is an IntuneGet concept -- there is
             no native &quot;update only&quot; intent in Intune. The additional
-            requirement rule is what limits the installation to devices that
-            already have the app.
+            requirement rule determines which existing installations are
+            eligible for the deployment.
           </p>
         </Callout>
       </section>

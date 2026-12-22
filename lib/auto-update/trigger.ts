@@ -1,3 +1,4 @@
+import { refreshUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 /**
  * Auto-Update Trigger Service
  * Handles automated app update deployments based on configured policies
@@ -101,6 +102,7 @@ export interface UpdateInfo {
   installerUrl: string;
   installerSha256: string;
   installerType: string;
+  productCode?: string;
   installCommand?: string;
   uninstallCommand?: string;
   detectionRules?: DetectionRule[];
@@ -1094,7 +1096,14 @@ export class AutoUpdateTrigger {
         assignments,
         categories,
         assignedGroups: config.assignedGroups,
-        requirementRules: config.requirementRules,
+        requirementRules: refreshUpdateOnlyRequirementRules(
+          config.displayName || updateInfo.displayName,
+          updateInfo.installerType || config.installerType,
+          updateInfo.latestVersion,
+          assignments.some((assignment) => assignment.intent === 'updateOnly'),
+          config.requirementRules,
+          updateInfo.productCode
+        ),
         // App relationships (dependencies/supersedence) from the original
         // deployment are read from package_config by the packager
         relationships: config.relationships,
@@ -1481,6 +1490,7 @@ export async function getLatestInstallerInfo(
       installerUrl,
       installerSha256: normalizedSha256,
       installerType: installerType || 'exe',
+      productCode: normalizedInstaller.productCode,
       installCommand: buildCurrentVersionInstallCommand(normalizedInstaller),
       uninstallCommand: generateUninstallCommand(
         normalizedInstaller,

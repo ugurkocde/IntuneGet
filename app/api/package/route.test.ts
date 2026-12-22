@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { STALE_JOB_TIMEOUT_MINUTES } from '@/lib/stale-jobs';
 import type { PackagingJob } from '@/lib/db/types';
 import { storeJobBlocksRepeat } from '@/lib/store-deploy-recovery';
+import { buildCartItemRequirementRules } from '@/lib/requirement-rules';
 import { buildStoredJobWorkflowInputs } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { WorkflowDispatchRateLimitError, WorkflowDispatchUnconfirmedError } from '@/lib/workflow-dispatch-rate-limit';
 import { CATALOG_DESCRIPTION_BATCH_DEADLINE_MS } from '@/lib/catalog-description';
@@ -1040,6 +1041,22 @@ describe('POST /api/package (workflow dispatch)', () => {
         }));
         expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(
           expect.objectContaining({ updateMode: 'sameApp', x64Only: true }), undefined, expect.anything());
+      });
+
+      it('refreshes the Update Only requirement on content replacement without reassigning the app', async () => {
+        const assignments = [{ type: 'allDevices', intent: 'updateOnly' }] as const;
+        const priorRules = buildCartItemRequirementRules('Test App', 'exe', undefined, [...assignments], '1.0');
+        withPrevious({ assignments, requirementRules: priorRules });
+
+        expect((await post(sameApp({ version: '2.0' }))).status).toBe(200);
+        const rules = buildCartItemRequirementRules('Test App', 'exe', undefined, [...assignments], '2.0');
+        expect(rules).not.toEqual(priorRules);
+        expect(createMock).toHaveBeenCalledWith(expect.objectContaining({
+          package_config: expect.objectContaining({ requirementRules: rules, updateOnlyRequirement: true }),
+        }));
+        const inputs = triggerPackagingWorkflowMock.mock.calls[0][0];
+        expect(inputs.requirementRules).toBe(JSON.stringify(rules));
+        expect(inputs.assignments).toBeUndefined();
       });
 
       it('keeps the saved custom name and the x64-only restriction together on a same-app replacement', async () => {

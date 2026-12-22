@@ -38,7 +38,7 @@ export interface StagedPackage {
   description?: string;
   iconPath?: string; // Icon path for the Intune app largeIcon
 
-  // Requirement rules (for "Update Only" - check app existence before install)
+  // Requirement rules for Update Only deployments
   requirementRules?: RequirementRule[];
 
   // Status
@@ -192,6 +192,8 @@ export interface Win32CartItem extends CartItemBase {
   // Omitting this retains the create new app path.
   updateMode?: 'create' | 'sameApp';
   targetIntuneAppId?: string;
+  // Server-derived intent for future replacements of this app ID.
+  updateOnlyRequirement?: boolean;
   // Win32-only Intune setting: allow users to uninstall an Available app from Company Portal.
   // Tri-state: undefined = omitted (Intune defaults to false on create; eligible for inheritance on auto-update).
   allowAvailableUninstall?: boolean;

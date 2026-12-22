@@ -169,7 +169,8 @@ export default function MigratePage({ params }: PageProps) {
               cartItem.displayName,
               cartItem.installerType,
               productCode,
-              cartItem.assignments
+              cartItem.assignments,
+              cartItem.version
             ),
           });
         }

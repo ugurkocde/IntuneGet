@@ -162,8 +162,8 @@ export default function UpdatesPoliciesPage() {
             <TableRow>
               <TableCell><code>Update Only</code></TableCell>
               <TableCell className="text-sm text-text-secondary">
-                <T>Assigns as required but adds a requirement rule so that only
-                devices where the app is already installed receive the update</T>
+                <T>Assigns as required and adds a requirement rule that checks
+                whether the installed version is older than the deployment version</T>
               </TableCell>
             </TableRow>
           </TableBody>

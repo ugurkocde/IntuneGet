@@ -159,7 +159,8 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
           item.displayName,
           item.installerType,
           undefined,
-          item.assignments
+          item.assignments,
+          item.version
         ),
       });
       toast.success(`${item.displayName} added`, {

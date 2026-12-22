@@ -1,16 +1,7 @@
 /**
- * Requirement Rule Generator
- * Generates Intune requirement rules that check for app EXISTENCE on the device.
- *
- * Used by the "Update Only" assignment mode: the app is assigned as "required"
- * but with a requirement rule that gates installation to devices where the app
- * is already present. Intune evaluates: requirement met (app exists) AND
- * detection not met (new version not installed) = proceed with install (update).
- *
- * IMPORTANT: These rules detect the app using standard Windows methods
- * (uninstall registry, file paths), NOT the IntuneGet registry marker.
- * The IntuneGet marker only exists after IntuneGet deploys an app -- it would
- * NOT exist on devices where the app was discovered/installed natively.
+ * Update Only assigns the app as required, with an uninstall registry rule
+ * that checks whether an existing installation is eligible for the update.
+ * This also covers installations without the IntuneGet detection marker.
  */
 
 import type {
@@ -18,46 +9,78 @@ import type {
   RegistryRequirementRule,
   ScriptRequirementRule,
 } from '@/types/intune';
-import type { WingetInstallerType, WingetScope } from '@/types/winget';
 import type { PackageAssignment } from '@/types/upload';
 import { psAsciiStringExpression, psCommentContent } from '@/lib/powershell-encoding';
 
 export function buildCartItemRequirementRules(
   displayName: string,
-  installerType: WingetInstallerType,
+  installerType: string,
   productCode: string | undefined,
-  assignments: PackageAssignment[] | undefined
+  assignments: PackageAssignment[] | undefined,
+  version?: string
 ): RequirementRule[] | undefined {
   if (!assignments?.some((assignment) => assignment.intent === 'updateOnly')) {
     return undefined;
   }
 
-  return generateRequirementRules(displayName, installerType, productCode);
+  return generateRequirementRules(displayName, installerType, productCode, version);
+}
+
+const MSI_UNINSTALL_KEY = 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\';
+const EXISTENCE_HEADER = '# Requirement rule: Check if app is already installed on this device';
+const VERSION_HEADER = '# IntuneGet requirement rule: Update an older app installation';
+
+function generateRequirementRules(
+  displayName: string,
+  installerType: string,
+  productCode: string | undefined,
+  version: string | undefined
+): RequirementRule[] {
+  const msiProductCode = installerType === 'msi' || installerType === 'wix' ? productCode : undefined;
+  const normalizedVersion = typeof version === 'string' ? version.replace(/[^0-9.]/g, '') : '';
+  // System.Version requires 2 to 4 non-negative Int32 components.
+  if (normalizedVersion && /^[0-9]+(?:\.[0-9]+){1,3}$/.test(normalizedVersion) &&
+      normalizedVersion.split('.').every((part) => Number(part) <= 2_147_483_647)) {
+    return [generateUninstallRegistryScriptRule(displayName, normalizedVersion, msiProductCode)];
+  }
+  return msiProductCode
+    ? [generateMsiRegistryRequirementRule(msiProductCode)]
+    : [generateUninstallRegistryScriptRule(displayName)];
 }
 
 /**
- * Generate requirement rules that check whether the app is already installed.
- *
- * Strategy:
- * - MSI apps with a known product code: use a registry rule checking the
- *   product code's uninstall key directly (most precise).
- * - All other apps: use a PowerShell script that searches the Windows
- *   uninstall registry by display name (universal).
+ * Regenerate the managed rule for a new deployment version while retaining
+ * other requirement rules. Some older jobs stored an MSI registry rule.
+ * Return the original rules when there is no managed requirement to refresh.
  */
-export function generateRequirementRules(
+export function refreshUpdateOnlyRequirementRules(
   displayName: string,
-  installerType: WingetInstallerType,
-  productCode?: string,
-  _packageFamilyName?: string,
-  _scope?: WingetScope
-): RequirementRule[] {
-  // MSI-specific optimization: check the product code's uninstall key directly
-  if ((installerType === 'msi' || installerType === 'wix') && productCode) {
-    return [generateMsiRegistryRequirementRule(productCode)];
-  }
+  installerType: string,
+  version: string,
+  updateOnly: boolean,
+  previousRules: RequirementRule[] | undefined,
+  productCode?: string
+): RequirementRule[] | undefined {
+  const managedScripts = previousRules?.filter((rule) => {
+    if (rule['@odata.type'] !== '#microsoft.graph.win32LobAppPowerShellScriptRule' ||
+        typeof rule.scriptContent !== 'string') return false;
+    const script = Buffer.from(rule.scriptContent, 'base64').toString('utf8');
+    return script.startsWith(VERSION_HEADER) || (updateOnly && script.startsWith(EXISTENCE_HEADER));
+  });
+  const managedMsiRule = updateOnly && !managedScripts?.length
+    ? previousRules?.find((rule): rule is RegistryRequirementRule =>
+        rule['@odata.type'] === '#microsoft.graph.win32LobAppRegistryRule' &&
+        rule.operationType === 'exists' && !rule.valueName && rule.keyPath?.startsWith(MSI_UNINSTALL_KEY) &&
+        (previousRules.length === 1 || rule.keyPath === MSI_UNINSTALL_KEY + productCode)
+      )
+    : undefined;
+  if (!updateOnly && !managedScripts?.length) return previousRules;
 
-  // Universal fallback: PowerShell script searching uninstall registry by name
-  return [generateUninstallRegistryScriptRule(displayName)];
+  const otherRules = previousRules?.filter((rule) => rule !== managedMsiRule && !managedScripts?.includes(rule));
+  const rules = generateRequirementRules(
+    displayName, installerType, productCode ?? managedMsiRule?.keyPath.slice(MSI_UNINSTALL_KEY.length), version
+  );
+  return [...(otherRules ?? []), ...rules];
 }
 
 /**
@@ -70,7 +93,7 @@ function generateMsiRegistryRequirementRule(
   return {
     '@odata.type': '#microsoft.graph.win32LobAppRegistryRule',
     ruleType: 'requirement',
-    keyPath: `HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${productCode}`,
+    keyPath: `${MSI_UNINSTALL_KEY}${productCode}`,
     check32BitOn64System: false,
     operationType: 'exists',
   };
@@ -85,20 +108,28 @@ function generateMsiRegistryRequirementRule(
  * - HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*
  * - HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*
  *
- * Returns $true if the app is found (any version), $false otherwise.
+ * Returns True for any matching older or unparseable installation. Without a
+ * target version, any match returns True.
  */
 function generateUninstallRegistryScriptRule(
-  displayName: string
+  displayName: string,
+  targetVersion?: string,
+  productCode?: string
 ): ScriptRequirementRule {
   // Encode the display name for PowerShell. The pattern source text is ASCII
   // only, so it reads the same whether the script is decoded as UTF-8 or ANSI.
   const namePattern = psAsciiStringExpression(`*${displayName}*`);
 
+  // Major MSI upgrades may use a different product code. Match the old
+  // installation by display name in that case.
+  const match = `$_.DisplayName -like ${namePattern}` +
+    (productCode ? ` -or $_.PSChildName -eq ${psAsciiStringExpression(productCode)}` : '');
   const scriptLines = [
-    '# Requirement rule: Check if app is already installed on this device',
+    targetVersion ? VERSION_HEADER : EXISTENCE_HEADER,
     // The whole script stays ASCII; other characters in the comment become '?'.
     `# App: ${psCommentContent(displayName).replace(/[^\x20-\x7E]/g, '?')}`,
     '$ErrorActionPreference = "SilentlyContinue"',
+    ...(targetVersion ? [`$targetVersion = [version]'${targetVersion}'`] : []),
     '',
     '$uninstallPaths = @(',
     '    "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*",',
@@ -108,11 +139,22 @@ function generateUninstallRegistryScriptRule(
     '',
     'foreach ($path in $uninstallPaths) {',
     '    $apps = Get-ItemProperty $path -ErrorAction SilentlyContinue |',
-    `        Where-Object { $_.DisplayName -like ${namePattern} }`,
-    '    if ($apps) {',
-    '        Write-Output "True"',
-    '        exit 0',
-    '    }',
+    `        Where-Object { ${match} }`,
+    ...(targetVersion ? [
+      '    foreach ($app in $apps) {',
+      "        $versionText = [string]$app.DisplayVersion -replace '[^0-9.]', ''",
+      '        $installedVersion = $null',
+      '        if (-not [version]::TryParse($versionText, [ref]$installedVersion) -or $installedVersion -lt $targetVersion) {',
+      '            Write-Output "True"',
+      '            exit 0',
+      '        }',
+      '    }',
+    ] : [
+      '    if ($apps) {',
+      '        Write-Output "True"',
+      '        exit 0',
+      '    }',
+    ]),
     '}',
     '',
     'Write-Output "False"',
