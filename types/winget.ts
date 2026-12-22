@@ -43,6 +43,7 @@ export interface WingetInstaller {
   InstallerSuccessCodes?: number[];
   ProductCode?: string;
   PackageFamilyName?: string;
+  MsixBootstrapperPackageFamilyName?: string;
   UpgradeBehavior?: 'install' | 'uninstallPrevious';
   InstallerLocale?: string;
   Platform?: string[];
@@ -188,6 +189,7 @@ export interface NormalizedInstaller {
   installerSuccessCodes?: number[];
   productCode?: string;
   packageFamilyName?: string;
+  msixBootstrapperPackageFamilyName?: string;
   packageDependencies?: Array<{ packageIdentifier: string; minimumVersion?: string }>;
   windowsFeatures?: string[];
   windowsLibraries?: string[];

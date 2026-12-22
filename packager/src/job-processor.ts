@@ -1455,6 +1455,27 @@ ${steps}
       }
       return this.getPortableVerificationBlock(job, installerFileName);
     }
+    const appxPackageName = this.getMsixPackageName(job);
+    if (appxPackageName && ['exe', 'inno', 'nullsoft', 'burn'].includes(job.installer_type.toLowerCase())) {
+      const appxLookup = job.install_scope === 'user'
+        ? '        $appxInstalled = Get-AppxPackage -Name $expectedAppxPackageName -ErrorAction Stop'
+        : `        $appxInstalled = Get-AppxPackage -Name $expectedAppxPackageName -AllUsers -ErrorAction Stop
+        if (-not $appxInstalled) {
+            $appxInstalled = Get-AppxProvisionedPackage -Online -ErrorAction Stop | Where-Object { $_.DisplayName -eq $expectedAppxPackageName }
+        }`;
+      return `
+    $expectedAppxPackageName = '${psSingleQuotedContent(appxPackageName)}'
+    foreach ($verificationAttempt in 1..30) {
+${appxLookup}
+        if ($appxInstalled) { break }
+        if ($verificationAttempt -lt 30) { Start-Sleep -Seconds 2 }
+    }
+    if (-not $appxInstalled) {
+        throw "AppX bootstrapper verification failed: exact package [$expectedAppxPackageName] was not found after installation."
+    }
+    Write-ADTLogEntry -Message "Verified AppX bootstrapper package [$expectedAppxPackageName]." -Source 'Install-ADTDeployment'
+`;
+    }
     const identity = this.getRegistryUninstallIdentity(job);
     if (identity) {
       const escapedPublisher = psSingleQuotedContent(job.publisher);

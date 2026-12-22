@@ -1,5 +1,5 @@
 import { generateDetectionRules, generateUninstallCommand } from '@/lib/detection-rules';
-import { normalizeInstaller } from '@/lib/manifest-api';
+import { normalizeInstaller, resolveMsixBootstrapperPackageFamilyName } from '@/lib/manifest-api';
 import type { DetectionRule } from '@/types/intune';
 import { DEFAULT_PSADT_CONFIG, type PSADTConfig } from '@/types/psadt';
 import {
@@ -179,6 +179,7 @@ export function buildQaCatalogTestConfig({
     ),
     ProductCode: productCode || undefined,
     PackageFamilyName: packageFamilyName || undefined,
+    MsixBootstrapperPackageFamilyName: resolveMsixBootstrapperPackageFamilyName(installer, manifest),
   };
   const normalizedInstaller = normalizeInstaller(inheritedInstaller);
   const detectionRules = generateDetectionRules(

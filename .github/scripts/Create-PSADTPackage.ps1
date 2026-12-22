@@ -1977,6 +1977,7 @@ if ($useRegistryUninstall) {
     Write-Host "Using portable uninstall (folder removal)"
 }
 
+$usesAppxBootstrapper = $useMsixUninstall -and $installerTypeLower -in @('exe', 'inno', 'nullsoft', 'burn')
 $usesAppxLifecycle = $installerTypeLower -in @('msix', 'appx') -or
     ($installerTypeLower -eq 'zip' -and
      -not [string]::IsNullOrWhiteSpace($NestedInstallerType) -and
@@ -3443,6 +3444,30 @@ if ($reviewedAppxInstallEvidenceConfigured) {
         "    Write-ADTLogEntry -Message 'Verified reviewed Windows runtime registry evidence.' -Severity 'Success' -Source 'Install-ADTDeployment'"
         ''
     )
+} elseif ($usesAppxBootstrapper) {
+    $appxLookup = if ($IsUserScope) {
+        '        $appxInstalled = Get-AppxPackage -Name $expectedAppxPackageName -ErrorAction Stop'
+    } else {
+        @(
+            '        $appxInstalled = Get-AppxPackage -Name $expectedAppxPackageName -AllUsers -ErrorAction Stop'
+            '        if (-not $appxInstalled) {'
+            '            $appxInstalled = Get-AppxProvisionedPackage -Online -ErrorAction Stop | Where-Object { $_.DisplayName -eq $expectedAppxPackageName }'
+            '        }'
+        )
+    }
+    $lines += @(
+        "    `$expectedAppxPackageName = '$(ConvertTo-PSSingleQuotedContent $msixPackageName)'"
+        '    foreach ($verificationAttempt in 1..30) {'
+        $appxLookup
+        '        if ($appxInstalled) { break }'
+        '        if ($verificationAttempt -lt 30) { Start-Sleep -Seconds 2 }'
+        '    }'
+        '    if (-not $appxInstalled) {'
+        '        throw "AppX bootstrapper verification failed: exact package [$expectedAppxPackageName] was not found after installation."'
+        '    }'
+        '    Write-ADTLogEntry -Message "Verified AppX bootstrapper package [$expectedAppxPackageName]." -Source ''Install-ADTDeployment'''
+        ''
+    )
 } elseif ($useRegistryUninstall) {
     $lines += @(
         '    # Capture the registry uninstall entry created or version-updated by this installer.'
@@ -3755,7 +3780,7 @@ if (($installerTypeLower -eq 'portable' -or $isNestedPortable -or $isPlainPortab
 '@ -split "\r?\n"
 }
 
-if ($verifyInstall -and -not ($installerTypeLower -eq 'portable' -or $isNestedPortable -or $isPlainPortableArchive)) {
+if ($verifyInstall -and -not ($usesAppxBootstrapper -or $installerTypeLower -eq 'portable' -or $isNestedPortable -or $isPlainPortableArchive)) {
     Write-Host "Post-install verification enabled"
     if ($reviewedAppxInstallEvidenceConfigured) {
         $lines += @(

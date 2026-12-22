@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearManifestCache, getInstallers } from '../manifest-api';
+import { generateUninstallCommand } from '../detection-rules';
+import { clearManifestCache, getInstallers, normalizeManifestInstallers } from '../manifest-api';
 
 const cached = vi.hoisted(() => ({ row: {} as Record<string, unknown> }));
 vi.mock('@supabase/supabase-js', () => ({
@@ -21,7 +22,7 @@ vi.mock('@supabase/supabase-js', () => ({
 }));
 vi.mock('@/lib/catalog', () => ({ getCatalogSource: vi.fn() }));
 
-describe('cached installer switch ownership', () => {
+describe('cached installer metadata', () => {
   beforeEach(() => {
     clearManifestCache();
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.invalid');
@@ -76,6 +77,32 @@ describe('cached installer switch ownership', () => {
   it('preserves row switches for the same installer family', async () => {
     useCachedInstaller('nullsoft', 'nullsoft', { Custom: '/ALLUSERS' });
     expect((await getInstallers('Example.Mixed', '1.0'))[0].silentArgs).toBe('/S /ALLUSERS');
+  });
+
+  it.each(['flattened', 'normalized'])('recognizes explicit AppX delivery in a %s EXE cache', async (format) => {
+    const source = [{
+      Architecture: 'x64',
+      InstallerUrl: 'https://example.invalid/setup.exe',
+      InstallerSha256: 'A'.repeat(64),
+      AppsAndFeaturesEntries: [{
+        InstallerType: 'msix',
+        PackageFamilyName: 'Contoso.Example_v10z8vjag6ke6',
+      }],
+    }];
+    const installers = format === 'normalized'
+      ? normalizeManifestInstallers({ InstallerType: 'exe', Installers: source })
+      : source;
+    cached.row = {
+      version: '1.0',
+      installer_type: 'exe',
+      silent_args: '/quiet',
+      manifest_yaml: null,
+      installers: JSON.stringify(installers),
+    };
+
+    const [installer] = await getInstallers('Contoso.Example', '1.0');
+    expect(installer).toMatchObject({ type: 'exe', silentArgs: '/quiet' });
+    expect(generateUninstallCommand(installer, 'Contoso Example')).toBe('MSIX_UNINSTALL:Contoso.Example');
   });
 
   it.each([['msi', 'wix'], ['wix', 'msi']])('preserves compatible %s row properties for %s', async (defaultType, type) => {
