@@ -34,7 +34,8 @@ function generateRequirementRules(
   displayName: string,
   installerType: string,
   productCode: string | undefined,
-  version: string | undefined
+  version: string | undefined,
+  refreshing = false
 ): RequirementRule[] {
   const msiProductCode = installerType === 'msi' || installerType === 'wix' ? productCode : undefined;
   // Read the whole first numeric run so a version with more than four parts stays invalid.
@@ -43,9 +44,9 @@ function generateRequirementRules(
     const targetVersion = [...parts, '0', '0'].slice(0, 4).join('.');
     return [generateUninstallRegistryScriptRule(displayName, targetVersion, msiProductCode)];
   }
-  return msiProductCode
+  return msiProductCode && !refreshing
     ? [generateMsiRegistryRequirementRule(msiProductCode)]
-    : [generateUninstallRegistryScriptRule(displayName)];
+    : [generateUninstallRegistryScriptRule(displayName, undefined, msiProductCode)];
 }
 
 /**
@@ -79,7 +80,7 @@ export function refreshUpdateOnlyRequirementRules(
 
   const otherRules = previousRules?.filter((rule) => rule !== managedMsiRule && !managedScripts?.includes(rule));
   const rules = generateRequirementRules(
-    displayName, installerType, productCode ?? managedMsiRule?.keyPath.slice(MSI_UNINSTALL_KEY.length), version
+    displayName, installerType, productCode ?? managedMsiRule?.keyPath.slice(MSI_UNINSTALL_KEY.length), version, true
   );
   return [...(otherRules ?? []), ...rules];
 }

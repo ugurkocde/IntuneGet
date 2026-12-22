@@ -137,6 +137,21 @@ describe('version-aware Update Only requirements', () => {
 });
 
 describe('refreshing managed requirements', () => {
+  it('matches an existing MSI by display name when the new version is unparseable', () => {
+    const previousRules = buildCartItemRequirementRules('Contoso App', 'msi', '{OLD}', updateOnlyAssignments);
+    const rules = refreshUpdateOnlyRequirementRules('Contoso App', 'msi', '2408', true, previousRules, '{NEW}');
+
+    expect(rules).toHaveLength(1);
+    const rule = rules?.[0];
+    expect(rule?.['@odata.type']).toBe('#microsoft.graph.win32LobAppPowerShellScriptRule');
+    if (rule?.['@odata.type'] !== '#microsoft.graph.win32LobAppPowerShellScriptRule') {
+      throw new Error('Expected a PowerShell script requirement rule');
+    }
+    const script = Buffer.from(rule.scriptContent, 'base64').toString('utf8');
+    expect(script).toContain("DisplayName -like '*Contoso App*' -or $_.PSChildName -eq '{NEW}'");
+    expect(script).not.toContain('$targetVersion');
+  });
+
   it('updates the managed rule and keeps an unrelated MSI requirement', () => {
     const priorRule = buildCartItemRequirementRules('Contoso App', 'msi', '{APP}', updateOnlyAssignments, '1.0')![0];
     const prerequisite = buildCartItemRequirementRules('Prerequisite', 'msi', '{DEPENDENCY}', updateOnlyAssignments)![0];
