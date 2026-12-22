@@ -88,6 +88,7 @@ function fixture(
     : null);
   const queries = {
     packaging_jobs: jobs,
+    qa_automation_state: () => query(null),
     qa_candidates: () => candidates,
     qa_package_results: () => result,
     upload_history: () => query(historyRows),
@@ -204,8 +205,8 @@ describe('reopenSupersededQaFailures', () => {
 
     await expect(reopenSupersededQaFailures(client)).resolves.toBe(1);
 
-    expect(mocks.resolveDependencies).toHaveBeenCalledOnce();
-    expect(mocks.buildIdentity).toHaveBeenCalledOnce();
+    expect(mocks.resolveDependencies).not.toHaveBeenCalled();
+    expect(mocks.buildIdentity).not.toHaveBeenCalled();
     expect(update.update).toHaveBeenCalledWith(expect.objectContaining({ status: 'awaiting_qa' }));
     const [patch] = update.update.mock.calls[0];
     expect(patch).not.toHaveProperty('execution_profile_sha256');
@@ -314,7 +315,7 @@ describe('reopenSupersededQaFailures', () => {
     expect(mocks.verifyConsent).toHaveBeenCalledOnce();
   });
 
-  it.each(['duplicate', 'history', 'consent'])('stops before reading any candidates when %s blocks recovery', async reason => {
+  it.each(['duplicate', 'history', 'consent'])('stops after the candidate query when %s blocks recovery', async reason => {
     const { client, candidate, candidateRows, duplicateRows, historyRows, candidates, result, update } = fixture();
     candidateRows.push({ ...candidate, id: 'next', package_profile_sha256: oldProfile });
     if (reason === 'duplicate') duplicateRows.push({ status: 'packaging' });
@@ -323,10 +324,23 @@ describe('reopenSupersededQaFailures', () => {
 
     await expect(reopenSupersededQaFailures(client)).resolves.toBe(0);
 
-    expect(candidates.select).not.toHaveBeenCalled();
+    expect(candidates.select).toHaveBeenCalledOnce();
     expect(result.select).not.toHaveBeenCalled();
     expect(mocks.resolveDependencies).not.toHaveBeenCalled();
     expect(update.update).not.toHaveBeenCalled();
+  });
+
+  it('skips consent and dependency resolution when no candidate passed after the failure', async () => {
+    const { client, candidateRows, candidates, update } = fixture();
+    candidateRows.length = 0;
+
+    await expect(reopenSupersededQaFailures(client)).resolves.toBe(0);
+
+    expect(candidates.select).toHaveBeenCalledOnce();
+    expect(mocks.verifyConsent).not.toHaveBeenCalled();
+    expect(mocks.resolveDependencies).not.toHaveBeenCalled();
+    expect(update.neq).not.toHaveBeenCalled();
+    expect(client.from).not.toHaveBeenCalledWith('upload_history');
   });
 
   it('resolves dependencies once across several candidates', async () => {

@@ -37,7 +37,8 @@ function fixture() {
 function database(f: ReturnType<typeof fixture>, options: { history?: boolean; duplicate?: boolean; race?: (job: typeof f.job) => void; lookupError?: boolean; newerFailures?: number; olderSibling?: boolean } = {}) {
   const rows = [...Array.from({ length: options.newerFailures || 0 }, (_, n) => ({ ...f.job, id: 'newer-' + n, winget_id: 'Other.App' + n, qa_candidate_id: 'failed-' + n, created_at: '2026-10-02T09:00:00Z' })), f.job, ...(options.duplicate ? [{ ...f.job, id: 'other', status: 'packaging' }] : [])];
   const writes: Record<string, unknown>[] = [];
-  if (options.olderSibling) rows.unshift({ ...f.job, id: 'older', created_at: '2026-10-01T08:00:00Z' });
+  const checkpoints: Record<string, unknown>[] = [];
+  if (options.olderSibling) rows.unshift({ ...f.job, id: 'first', created_at: '2026-10-01T08:00:00Z' });
   let raced = false;
   return { writes, client: { from(table: string) {
     const predicates: ((row: Record<string, unknown>) => boolean)[] = [];
@@ -54,12 +55,19 @@ function database(f: ReturnType<typeof fixture>, options: { history?: boolean; d
         return b;
       },
       neq: (k: string, v: unknown) => { predicates.push(row => row[k] !== v); return b; },
-      gt: (k: string, v: string) => { predicates.push(row => Date.parse(String(row[k])) > Date.parse(v)); return b; },
+      gt: (k: string, v: string) => {
+        predicates.push(row => k === 'id' ? String(row[k]) > v : Date.parse(String(row[k])) > Date.parse(v));
+        return b;
+      },
       ilike: (k: string, v: string) => { predicates.push(row => String(row[k]).toUpperCase() === v.toUpperCase()); return b; },
       lte: (k: string, v: string) => { predicates.push(row => String(row[k]) <= v); return b; },
       is: (k: string, v: unknown) => { predicates.push(row => row[k] === v); return b; },
       in: (k: string, v: unknown[]) => { predicates.push(row => v.includes(row[k])); return b; },
       update: (v: Record<string, unknown>) => { patch = v; return b; },
+      upsert: async (v: Record<string, unknown>) => {
+        checkpoints.push(v);
+        return { data: null, error: null };
+      },
       maybeSingle: async () => { const r = await execute(); return { ...r, data: r.data?.[0] ?? null }; },
       then: (resolve: (value: unknown) => unknown) => execute().then(resolve),
     };
@@ -67,11 +75,15 @@ function database(f: ReturnType<typeof fixture>, options: { history?: boolean; d
       if (options.lookupError && table === 'qa_package_results') return { data: null, error: { message: 'synthetic timeout' } };
       if (patch && !raced) { options.race?.(f.job); raced = true; }
       const source = table === 'packaging_jobs' ? rows : table === 'qa_candidates' ? [f.candidate]
-        : table === 'qa_package_results' ? [f.result] : table === 'upload_history' ? (options.history ? [{ intune_tenant_id: f.job.tenant_id, winget_id: f.job.winget_id, version: f.job.version }] : []) : [];
+        : table === 'qa_package_results' ? [f.result] : table === 'qa_automation_state' ? checkpoints
+        : table === 'upload_history' && options.history ? [{ intune_tenant_id: f.job.tenant_id, winget_id: f.job.winget_id, version: f.job.version }] : [];
       const filtered = source.filter(row => predicates.every(test => test(row)));
       if (sorting) filtered.sort((a, b) => String((a as Record<string, unknown>)[sorting!.key]).localeCompare(String((b as Record<string, unknown>)[sorting!.key])) * (sorting!.ascending ? 1 : -1));
       const data = filtered.slice(0, count);
-      if (patch) for (const row of data) { writes.push(patch); Object.assign(row, patch); }
+      if (patch) for (const row of data) {
+        if (table === 'packaging_jobs') writes.push(patch);
+        Object.assign(row, patch);
+      }
       return { data: structuredClone(data), error: null };
     }
     return b;
@@ -80,9 +92,10 @@ function database(f: ReturnType<typeof fixture>, options: { history?: boolean; d
 
 describe('QA failure recovery in the existing resume cron', () => {
   beforeEach(() => { process.env.CRON_SECRET = 'fixture-secret'; vi.clearAllMocks(); mocks.consent.mockResolvedValue({ verified: true }); });
+  const invokeCron = () => GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer fixture-secret' } }));
   async function run(f: ReturnType<typeof fixture>, options: Parameters<typeof database>[1] = {}) {
     const db = database(f, options); mocks.client.mockReturnValue(db.client);
-    const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer fixture-secret' } }));
+    const response = await invokeCron();
     return { db, response: await response.json() };
   }
 
@@ -118,19 +131,32 @@ describe('QA failure recovery in the existing resume cron', () => {
   it.each(['history', 'duplicate', 'lookupError', 'no consent', 'dismissal race', 'identity race', 'configuration race'])('fails closed on %s', async reason => {
     const f = fixture();
     if (reason === 'no consent') mocks.consent.mockResolvedValue({ verified: false });
-    const { db } = await run(f, {
+    const { db, response } = await run(f, {
       history: reason === 'history', duplicate: reason === 'duplicate', lookupError: reason === 'lookupError',
       race: reason === 'dismissal race' ? job => { Object.assign(job, { archived_at: '2026-10-01T12:00:00Z' }); }
         : reason === 'identity race' ? job => { job.execution_profile_sha256 = 'D'.repeat(64); }
         : reason === 'configuration race' ? job => { job.package_config.description = 'Edited'; job.updated_at = '2026-10-01T12:00:00Z'; } : undefined,
     });
     expect(db.writes).toHaveLength(0); expect(f.job.status).toBe('qa_failed');
+    expect(response.recoveryDeferred).toBe(reason === 'lookupError');
   });
 
   it('finds the older passed candidate beyond ten newer genuine failures', async () => {
     const f = fixture();
     const { response } = await run(f, { newerFailures: 12 });
     expect(response.reopened).toBe(1);
+    expect(f.job.status).toBe('awaiting_qa');
+  });
+
+  it('reopens a job beyond 100 non-recoverable failures on the next scan', async () => {
+    const f = fixture();
+    f.job.id = 'tail';
+    const { db, response } = await run(f, { newerFailures: 100 });
+    expect(response.reopened).toBe(0);
+    expect(db.writes).toHaveLength(0);
+
+    expect(await (await invokeCron()).json()).toMatchObject({ reopened: 1 });
+    expect(db.writes).toHaveLength(1);
     expect(f.job.status).toBe('awaiting_qa');
   });
 
