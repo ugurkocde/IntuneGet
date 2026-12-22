@@ -748,6 +748,32 @@ describe('GET /api/cron/qa-resume', () => {
       expect(triggerPackagingWorkflowMock).toHaveBeenCalledOnce();
     });
 
+    it('resumes both jobs sharing a passed QA candidate', async () => {
+      const standard = { ...passedJob('standard', 'tenant', 'Vendor.App'), is_auto_update: true,
+        qa_resume_due_at: new Date(BASE - 1000).toISOString() };
+      const companion = { ...standard, id: 'companion', package_config: {
+        ...standard.package_config, intuneDisplayName: 'Vendor App (Update Only)',
+        updateOnlyCompanion: true, updateOnlyCompanionOf: standard.id,
+      } };
+      const candidates = [{
+        id: standard.qa_candidate_id, status: 'passed', package_profile_sha256: standard.execution_profile_sha256,
+        winget_id: standard.winget_id, version: standard.version, architecture: standard.architecture,
+        installer_sha256: standard.installer_sha256,
+      }];
+      const { jobsQuery } = liveJobs([standard, companion], candidates);
+      createServerClientMock.mockReturnValue({ from: vi.fn((table: string) => {
+        if (table === 'packaging_jobs') return jobsQuery();
+        if (table === 'qa_candidates') return candidateQuery(candidates);
+        if (table === 'qa_package_results') return chain({ data: { outcome: 'Passed' }, error: null });
+        throw new Error(`Unexpected table ${table}`);
+      }) });
+      vi.setSystemTime(BASE);
+      getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+      triggerPackagingWorkflowMock.mockResolvedValue({ success: true, runId: 42 });
+      expect(await (await GET(request())).json()).toMatchObject({ resumed: 2 });
+      expect(triggerPackagingWorkflowMock.mock.calls.map(([input]) => input.jobId).sort()).toEqual(['companion', 'standard']);
+    });
+
     it('advances a ready receipt behind 30 older unresolved jobs using the real lane loader and filtering reads', async () => {
       const unresolved: Row[] = Array.from({ length: 30 }, (_, index) => ({
         ...passedJob(`due-${String(index).padStart(2, '0')}`, `tenant-${index}`, `Vendor.Due${index}`),

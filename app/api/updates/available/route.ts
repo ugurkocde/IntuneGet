@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getDatabase, isSqliteMode } from '@/lib/db';
+import { isUpdateOnlyCompanion } from '@/lib/auto-update/update-only-companion';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { compareVersions } from '@/lib/version-compare';
 import { isAutoUpdatePaused, type AvailableUpdate } from '@/types/update-policies';
@@ -182,7 +183,7 @@ export async function GET(request: NextRequest) {
     // Query upload_history to determine which apps were deployed through IntuneGet
     let deployedQuery = supabase
       .from('upload_history')
-      .select('winget_id, intune_tenant_id')
+      .select('winget_id, intune_tenant_id, packaging_jobs(package_config)')
       .eq('user_id', user.userId)
       .in('winget_id', wingetIds);
 
@@ -194,7 +195,10 @@ export async function GET(request: NextRequest) {
 
     const deployedSet = new Set<string>();
     if (deployedApps) {
-      for (const d of deployedApps) {
+      for (const d of deployedApps as unknown as Array<{
+        winget_id: string; intune_tenant_id: string | null; packaging_jobs?: { package_config: unknown } | null;
+      }>) {
+        if (isUpdateOnlyCompanion(d.packaging_jobs?.package_config)) continue;
         deployedSet.add(`${d.winget_id}:${d.intune_tenant_id}`);
       }
     }

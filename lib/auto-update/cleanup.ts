@@ -17,6 +17,7 @@ const TERMINAL_HISTORY_STATUSES: AutoUpdateStatus[] = ['completed', 'failed', 'c
 
 interface PackageConfig {
   autoUpdateHistoryId?: string;
+  updateOnlyCompanion?: true;
   [key: string]: unknown;
 }
 
@@ -79,6 +80,7 @@ export async function handleAutoUpdateJobCompletion(
 
   const policyId = job.auto_update_policy_id;
   const packageConfig = job.package_config as PackageConfig | null;
+  if (packageConfig?.updateOnlyCompanion === true) return true;
   const historyId = packageConfig?.autoUpdateHistoryId;
 
   if (!historyId) {

@@ -120,6 +120,25 @@ describe('sqlite auto-update check', () => {
     detectionType: 'version', operator: 'greaterThanOrEqual', detectionValue: version,
   }];
 
+  it('does not create update results for companion deployments', async () => {
+    const { db, runSqliteUpdateCheck } = await load();
+    const policy = await seedDeployment(db);
+    await db.updatePolicies.update(policy.id, 'u1', { policy_type: 'notify' });
+    const companion = await db.jobs.create({
+      user_id: 'u1', tenant_id: 't1', winget_id: 'Vendor.App', display_name: 'Vendor App',
+      version: '1.0.0', installer_type: 'exe', installer_url: 'https://example.test/vendor.exe',
+      package_config: { updateOnlyCompanion: true }, status: 'deployed',
+    });
+    await db.uploadHistory.create({
+      packaging_job_id: companion.id, user_id: 'u1', intune_tenant_id: 't1', winget_id: 'Vendor.App',
+      version: '1.0.0', display_name: 'Vendor App', intune_app_id: 'companion-app',
+    });
+    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: '1.1.0' }]);
+
+    expect((await runSqliteUpdateCheck(db)).available).toBe(1);
+    expect(await db.updateCheckResults.list('u1', {})).toMatchObject([{ intune_app_id: 'app-1' }]);
+  });
+
   it('queues current version rules through the update check without rewriting the saved policy', async () => {
     const { db, runSqliteUpdateCheck } = await load();
     const original = await seedDeployment(db);
@@ -473,6 +492,46 @@ describe('sqlite auto-update check', () => {
 });
 
 describe('sqlite auto-update trigger safety', () => {
+  it.each(['deployed', 'failed'])('leaves history and counters alone when a companion is %s', async status => {
+    const { db, triggerSqliteAutoUpdate } = await load();
+    const policy = await seedDeployment(db);
+    const assignments = [{ type: 'allUsers', intent: 'updateOnly' }] as const;
+    policy.deployment_config = {
+      ...deploymentConfig,
+      assignments: [...assignments],
+      updateOnlyCompanion: {
+        intuneDisplayName: 'Vendor App (Update Only)', assignments: [...assignments],
+        currentIntuneAppId: 'previous-companion', uploadHistoryId: 'companion-upload', deployedVersion: '1.0.0',
+      },
+    } as typeof policy.deployment_config;
+
+    const result = await triggerSqliteAutoUpdate(db, policy, {
+      ...installerResolution().info, currentVersion: '1.0.0', currentIntuneAppId: 'app-1',
+    });
+    const jobs = await db.jobs.getByTenantId('t1');
+    expect(jobs).toHaveLength(2);
+    const standard = jobs.find(job => job.id === result.packagingJobId)!;
+    const companion = jobs.find(job => job.id !== result.packagingJobId)!;
+    expect(standard.package_config).toMatchObject({ assignments: [] });
+    expect(companion).toMatchObject({
+      status: standard.status,
+      package_config: {
+        updateOnlyCompanion: true, updateOnlyCompanionOf: standard.id,
+        assignments: [...assignments], sourceIntuneAppId: 'previous-companion', requirementRules: [expect.anything()],
+      },
+    });
+    expect(companion.package_config).not.toHaveProperty('autoUpdateHistoryId');
+    await db.updatePolicies.update(policy.id, 'u1', { consecutive_failures: 1 });
+    await db.jobs.update(companion.id, { status });
+    expect(await db.updatePolicies.getById(policy.id, 'u1')).toMatchObject({ consecutive_failures: 1 });
+    expect((await db.autoUpdateHistory.list('u1', { limit: 10, offset: 0 })).find(row => row.id === result.historyId)).toMatchObject({
+      status: 'packaging', packaging_job_id: standard.id,
+    });
+    await db.jobs.update(standard.id, { status: 'deployed' });
+    expect(await db.updatePolicies.getById(policy.id, 'u1')).toMatchObject({ consecutive_failures: 0 });
+    expect((await db.autoUpdateHistory.list('u1', { limit: 10, offset: 0 })).find(row => row.id === result.historyId)).toMatchObject({ status: 'completed' });
+  });
+
   it('returns an error when the policy has no prior deployment', async () => {
     const { db, triggerSqliteAutoUpdate } = await load();
     const policy = await seedDeployment(db, false);

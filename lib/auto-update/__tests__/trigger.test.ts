@@ -1277,6 +1277,37 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
   });
 
   describe('createPackagingJob', () => {
+    it.each([false, true])('creates a companion with the standard status (QA resume %s)', async admitViaQaResume => {
+      const insertSpy = vi.fn();
+      const supabase = createSupabaseMock({
+        user_settings: { maybeSingleResult: { data: { settings: { supersedePreviousApp: true } }, error: null } },
+        packaging_jobs: { insertSpy, singleResult: { data: { id: 'standard-job' }, error: null } },
+      });
+      const trigger = makeTrigger(supabase);
+      const assignments = [{ type: 'allUsers', intent: 'updateOnly' }];
+      const policy = makePolicy({
+        assignments,
+        updateOnlyCompanion: {
+          intuneDisplayName: 'Test App (Update Only)', assignments, currentIntuneAppId: 'old-companion',
+          uploadHistoryId: 'companion-upload', deployedVersion: '1.0.0',
+        },
+      } as Partial<DeploymentConfig>);
+
+      await (trigger as unknown as {
+        createPackagingJob: (p: AppUpdatePolicy, u: typeof UPDATE_INFO, h: string, qa: undefined, resume: boolean) => Promise<{ id: string }>;
+      }).createPackagingJob(policy, UPDATE_INFO, 'history-1', undefined, admitViaQaResume);
+
+      expect(insertSpy).toHaveBeenCalledTimes(2);
+      const [standard, companion] = insertSpy.mock.calls.map(([job]) => job);
+      expect(standard).toMatchObject({ status: admitViaQaResume ? 'awaiting_qa' : 'queued',
+        package_config: { assignments: [], autoUpdateHistoryId: 'history-1' } });
+      expect(companion).toMatchObject({ status: standard.status, package_config: {
+        updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard-job', intuneDisplayName: 'Test App (Update Only)',
+        sourceIntuneAppId: 'old-companion', assignments, requirementRules: [expect.anything()],
+      } });
+      expect(companion.package_config).not.toHaveProperty('autoUpdateHistoryId');
+    });
+
     it('stores psadtConfig and nested installer info on the new job package_config', async () => {
       const insertSpy = vi.fn();
       const supabase = createSupabaseMock({

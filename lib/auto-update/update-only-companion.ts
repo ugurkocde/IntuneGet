@@ -1,0 +1,32 @@
+import { refreshUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
+import type { UpdateOnlyCompanionConfig } from '@/types/update-policies';
+
+export function isUpdateOnlyCompanion(packageConfig: unknown): boolean {
+  return typeof packageConfig === 'object' && packageConfig !== null &&
+    'updateOnlyCompanion' in packageConfig && packageConfig.updateOnlyCompanion === true;
+}
+
+export function companionUpdatePackageConfig(
+  standard: { autoUpdateHistoryId: string; [key: string]: unknown },
+  companion: UpdateOnlyCompanionConfig,
+  standardJobId: string,
+  update: { displayName: string; installerType: string; version: string; productCode?: string; supersede: boolean }
+) {
+  const { autoUpdateHistoryId: _historyId, ...packageConfig } = standard;
+  const autoSupersede = update.supersede && Boolean(companion.currentIntuneAppId);
+  return {
+    ...packageConfig,
+    updateOnlyCompanion: true,
+    updateOnlyCompanionOf: standardJobId,
+    intuneDisplayName: companion.intuneDisplayName,
+    assignments: companion.assignments,
+    requirementRules: refreshUpdateOnlyRequirementRules(
+      update.displayName, update.installerType, update.version, true, companion.requirementRules, update.productCode,
+    ),
+    forceCreate: true,
+    sourceIntuneAppId: companion.currentIntuneAppId,
+    autoSupersede,
+    supersedenceType: autoSupersede ? 'update' : undefined,
+    assignmentMigration: { carryOverAssignments: false, removeAssignmentsFromPreviousApp: false },
+  };
+}

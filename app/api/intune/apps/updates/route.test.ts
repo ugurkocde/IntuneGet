@@ -50,6 +50,7 @@ function createSupabaseMock(
       discovered_app_name: string;
       winget_package_id: string;
     }>;
+    companionHistoryRows?: Array<{ intune_app_id: string }>;
     uploadHistoryRows?: Array<{
       intune_app_id: string;
       winget_id: string;
@@ -68,11 +69,15 @@ function createSupabaseMock(
       }
 
       if (table === 'upload_history') {
+        let companionOnly = false;
         const chain: Record<string, unknown> = {};
         chain.select = vi.fn(() => chain);
-        chain.eq = vi.fn(() => chain);
+        chain.eq = vi.fn((column: string, value: string) => {
+          if (column === 'companion_job.package_config->>updateOnlyCompanion' && value === 'true') companionOnly = true;
+          return chain;
+        });
         chain.then = (resolve: (value: { data: unknown; error: unknown }) => unknown) =>
-          Promise.resolve({ data: options.uploadHistoryRows || [], error: null }).then(resolve);
+          Promise.resolve({ data: (companionOnly ? options.companionHistoryRows : options.uploadHistoryRows) ?? [], error: null }).then(resolve);
         return chain;
       }
 
@@ -143,9 +148,11 @@ describe('GET /api/intune/apps/updates', () => {
     });
   });
 
-  it('compares updates using newest app object per Winget ID', async () => {
+  it.each([false, true])('compares updates using the newest standard app (newest object is a companion: %s)', async companion => {
     createServerClientMock.mockReturnValue(
-      createSupabaseMock([{ winget_id: 'Microsoft.Edge', latest_version: '2.5.0' }])
+      createSupabaseMock([{ winget_id: 'Microsoft.Edge', latest_version: '2.5.0' }], {
+        companionHistoryRows: companion ? [{ intune_app_id: 'app-new' }] : [],
+      })
     );
 
     matchAppToWingetMock.mockReturnValue({
@@ -195,8 +202,8 @@ describe('GET /api/intune/apps/updates', () => {
 
     expect(response.status).toBe(200);
     expect(body.updateCount).toBe(1);
-    expect(body.updates[0].intuneApp.id).toBe('app-new');
-    expect(body.updates[0].currentVersion).toBe('2.0.0');
+    expect(body.updates[0].intuneApp.id).toBe(companion ? 'app-old' : 'app-new');
+    expect(body.updates[0].currentVersion).toBe(companion ? '1.0.0' : '2.0.0');
     expect(body.updates[0].latestVersion).toBe('2.5.0');
     // Matched only by the fuzzy matcher -> not IntuneGet-managed
     expect(body.updates[0].isManaged).toBe(false);
@@ -204,7 +211,7 @@ describe('GET /api/intune/apps/updates', () => {
       body.checkedApps.some((item: { result: string }) =>
         item.result.includes('Older tenant app object')
       )
-    ).toBe(true);
+    ).toBe(!companion);
   });
 
   it('falls back to database matcher when synchronous matching misses', async () => {

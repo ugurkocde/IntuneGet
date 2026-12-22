@@ -6,6 +6,9 @@ import { join } from 'node:path';
 
 const parseAccessTokenMock = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: parseAccessTokenMock }));
+vi.mock('@/lib/catalog', () => ({
+  getCatalogSource: () => ({ getAppForInstaller: async () => null }),
+}));
 
 let tempDir: string;
 let route: typeof import('@/app/api/update-policies/route');
@@ -67,6 +70,71 @@ describe('update policies route in SQLite mode', () => {
     expect(response.status).toBe(200);
     expect((await response.json()).policy).toMatchObject({ consecutive_failures: 0, is_enabled: true });
   });
+  it('retries the SQLite policy write after a companion completion', async () => {
+    const { sqliteDb } = await import('@/lib/db/sqlite');
+    const policies = sqliteDb.updatePolicies;
+    const policy = await policies.upsert({
+      user_id: 'u1', tenant_id: 't1', winget_id: 'Vendor.App', policy_type: 'notify',
+      updated_at: '2026-01-01T00:00:00.000Z',
+    });
+    const companion = {
+      intuneDisplayName: 'Vendor App (Update Only)', assignments: [],
+      currentIntuneAppId: 'companion-app', uploadHistoryId: 'companion-upload', deployedVersion: '1',
+    };
+    const update = policies.update.bind(policies);
+    const race = vi.spyOn(policies, 'update').mockImplementationOnce(async (...args) => {
+      await update(policy.id, 'u1', {
+        deployment_config: { pendingStandard: true, updateOnlyCompanion: companion } as typeof policy.deployment_config,
+        updated_at: '2026-01-01T00:00:01.000Z',
+      }, policy.updated_at);
+      return update(...args);
+    });
+
+    try {
+      const response = await route.POST(postRequest({
+        tenant_id: 't1', winget_id: 'Vendor.App', policy_type: 'notify',
+      }));
+      expect(response.status).toBe(200);
+      expect((await response.json()).policy.deployment_config.updateOnlyCompanion).toEqual(companion);
+      expect(race).toHaveBeenCalledTimes(2);
+    } finally {
+      race.mockRestore();
+    }
+  });
+
+  it('clears pendingStandard when enabling auto-update after the standard retry uploads', async () => {
+    const { sqliteDb } = await import('@/lib/db/sqlite');
+    const companion = {
+      intuneDisplayName: 'Vendor App (Update Only)', assignments: [],
+      currentIntuneAppId: 'companion-app', uploadHistoryId: 'companion-upload', deployedVersion: '1',
+    };
+    await sqliteDb.updatePolicies.insertIfAbsent({
+      user_id: 'u1', tenant_id: 't1', winget_id: 'Vendor.App', policy_type: 'notify',
+      deployment_config: { pendingStandard: true, updateOnlyCompanion: companion } as never,
+      original_upload_history_id: null, updated_at: '2026-01-01T00:00:00.000Z',
+    });
+    await sqliteDb.jobs.create({
+      id: 'standard-retry', user_id: 'u1', tenant_id: 't1', winget_id: 'Vendor.App',
+      display_name: 'Vendor App', version: '1', status: 'deployed',
+      installer_type: 'exe', installer_url: 'https://example.test/vendor.exe',
+      package_config: { assignments: [{ type: 'allDevices', intent: 'required' }] },
+    });
+    await sqliteDb.uploadHistory.create({
+      id: 'standard-upload', packaging_job_id: 'standard-retry', user_id: 'u1',
+      intune_tenant_id: 't1', winget_id: 'Vendor.App', version: '1',
+      display_name: 'Vendor App', intune_app_id: 'standard-app',
+    });
+
+    const response = await route.POST(postRequest({
+      tenant_id: 't1', winget_id: 'Vendor.App', policy_type: 'auto_update',
+    }));
+    expect(response.status).toBe(200);
+    const { policy } = await response.json();
+    expect(policy.original_upload_history_id).toBe('standard-upload');
+    expect(policy.deployment_config.updateOnlyCompanion).toEqual(companion);
+    expect(policy.deployment_config).not.toHaveProperty('pendingStandard');
+  });
+
   it('derives a pinned version from the local deployment history', async () => {
     const { sqliteDb } = await import('@/lib/db/sqlite');
     await sqliteDb.uploadHistory.create({

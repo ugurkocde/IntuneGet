@@ -461,14 +461,17 @@ export async function buildDeploymentConfigForApp(
   const { userId, tenantId, wingetId, latestVersion, packagingJobId } = args;
 
   // Get the original deployment config from upload_history
-  const uploadQuery = supabase
-    .from('upload_history')
-    .select('id, packaging_job_id')
+  const history = supabase.from('upload_history');
+  // A completion can load its own variant by job ID. Policy lookup without
+  // a job ID uses the latest standard upload, including older unlinked rows.
+  const uploadQuery = packagingJobId
+    ? history.select('id, packaging_job_id').eq('packaging_job_id', packagingJobId)
+    : history.select('id, packaging_job_id, companion_job:packaging_jobs()')
+      .eq('companion_job.package_config->>updateOnlyCompanion', 'true').is('companion_job', null);
+  const { data: uploadHistory } = await uploadQuery
     .eq('user_id', userId)
     .eq('intune_tenant_id', tenantId)
-    .eq('winget_id', wingetId);
-  if (packagingJobId) uploadQuery.eq('packaging_job_id', packagingJobId);
-  const { data: uploadHistory } = await uploadQuery
+    .eq('winget_id', wingetId)
     .order('deployed_at', { ascending: false })
     .limit(1)
     .maybeSingle();

@@ -22,7 +22,18 @@ export type AutoUpdateScope = 'all' | 'minor' | 'major';
  * Deployment configuration saved for auto-updates
  * Contains all information needed to re-deploy an app with a new version
  */
+export interface UpdateOnlyCompanionConfig {
+  intuneDisplayName: string;
+  assignments: PackageAssignment[];
+  requirementRules?: RequirementRule[];
+  currentIntuneAppId: string;
+  uploadHistoryId: string;
+  deployedVersion: string;
+}
+
 export interface DeploymentConfig {
+  updateOnlyCompanion?: UpdateOnlyCompanionConfig;
+  pendingStandard?: true;
   sourceType?: 'winget' | 'custom' | 'curated';
   curatedReleaseId?: string;
   curatedSettingsMode?: 'tested-defaults' | 'custom';
@@ -245,6 +256,7 @@ export interface TriggerUpdateResponse {
       | 'VERSION_UNAVAILABLE'
       | 'PACKAGE_UNAVAILABLE';
     packaging_job_id?: string;
+    companion_packaging_job_id?: string;
     error?: string;
   }[];
 }

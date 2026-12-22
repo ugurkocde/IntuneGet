@@ -5,6 +5,7 @@
  * Triggers auto-updates for apps with auto_update policy
  */
 
+import { isUpdateOnlyCompanion } from '@/lib/auto-update/update-only-companion';
 import { NextResponse } from 'next/server';
 import { isAuthorizedCronRequest } from '@/lib/cron-auth';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
@@ -278,8 +279,8 @@ async function processAutoUpdates(
       installerInfo.currentVersion = currentVersion;
       installerInfo.currentIntuneAppId = source?.intune_app_id || update.intune_app_id;
 
-      // Scheduled work enters the normal guarded resume path. The manual
-      // trigger keeps its existing inline dispatch and default queue state.
+      // Scheduled jobs, including the companion, enter the guarded QA resume
+      // path. The manual trigger uses inline dispatch.
       const triggerResult = await autoUpdateTrigger.triggerAutoUpdate(
         policy,
         installerInfo,
@@ -484,7 +485,7 @@ export async function GET(request: Request) {
 
       // Get deployed apps for this batch of users
       const { data: deployedRows, error: deployedError } = await fetchAllRows((afterId) => {
-        const query = supabase.from('upload_history').select('*').in('user_id', batch);
+        const query = supabase.from('upload_history').select('*,packaging_jobs(package_config)').in('user_id', batch);
         return (afterId ? query.gt('id', afterId) : query).order('id').limit(PAGE_SIZE);
       });
 
@@ -495,8 +496,12 @@ export async function GET(request: Request) {
         continue;
       }
 
-      const deployedApps = deployedRows as UploadHistoryRecord[];
-      if (deployedApps.length === 0) {
+      const deployments = deployedRows as (UploadHistoryRecord & { packaging_jobs?: { package_config: unknown } | null })[];
+      const isCompanion = (row: typeof deployments[number]) => isUpdateOnlyCompanion(row.packaging_jobs?.package_config);
+      const deployedApps = deployments.filter(row => !isCompanion(row));
+      const companionUpdateKeys = new Set(deployments.filter(isCompanion)
+        .map(row => `${row.user_id}:${row.intune_tenant_id || 'default'}:${row.winget_id}:${row.intune_app_id}`));
+      if (deployments.length === 0) {
         continue;
       }
 
@@ -527,7 +532,9 @@ export async function GET(request: Request) {
       priorRows.forEach((row) => {
         priorMap.set(`${row.user_id}:${row.tenant_id}:${row.winget_id}:${row.intune_app_id}`, row);
         const appKey = `${row.user_id}:${row.tenant_id}:${row.winget_id}`;
-        priorRowsByApp.set(appKey, [...(priorRowsByApp.get(appKey) ?? []), row]);
+        if (!companionUpdateKeys.has(`${appKey}:${row.intune_app_id}`)) {
+          priorRowsByApp.set(appKey, [...(priorRowsByApp.get(appKey) ?? []), row]);
+        }
       });
 
       // Row keys whose app this batch compared against the catalog. Only these
@@ -535,7 +542,7 @@ export async function GET(request: Request) {
       // on-demand refresh for apps the cron never scans (teammate deployments,
       // claimed apps, manual mappings, catalog matches) are left alone; the
       // refresh recomputes them and the 30 day cleanup is their backstop.
-      const evaluatedUpdateKeys = new Set<string>();
+      const evaluatedUpdateKeys = new Set(companionUpdateKeys);
       const activeUpdateKeys = new Set<string>();
 
       // Group by user and tenant
