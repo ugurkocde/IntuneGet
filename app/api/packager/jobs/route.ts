@@ -291,9 +291,12 @@ export async function PATCH(request: NextRequest) {
 
       // Materialize an update policy chosen in the cart, now that the
       // upload_history row exists to anchor original_upload_history_id.
+      const variant = job.package_config as {
+        updateMode?: string; separateUpdateOnlyApp?: true; updateOnlyCompanion?: true;
+      } | null;
       const chosenPolicy = parseCartUpdatePolicy(job.package_config);
-      const variant = job.package_config as { separateUpdateOnlyApp?: true; updateOnlyCompanion?: true } | null;
-      if ((chosenPolicy || variant?.separateUpdateOnlyApp === true || variant?.updateOnlyCompanion === true) && job.tenant_id) {
+      if (variant?.updateMode !== 'sameApp' && job.tenant_id && (!job.is_auto_update || chosenPolicy ||
+          variant?.separateUpdateOnlyApp === true || variant?.updateOnlyCompanion === true)) {
         const policyResult = await ensureUpdatePolicy({
           userId: job.user_id,
           tenantId: job.tenant_id,
@@ -304,7 +307,8 @@ export async function PATCH(request: NextRequest) {
           ...(variant?.separateUpdateOnlyApp === true ? { separateUpdateOnlyApp: true } : {}),
           ...(variant?.updateOnlyCompanion === true ? { updateOnlyCompanion: true, intuneAppId: job.intune_app_id } : {}),
         });
-        if (policyResult.status !== 'saved') {
+        if (policyResult.status !== 'saved' &&
+            !(policyResult.status === 'skipped' && policyResult.reason === 'no_policy_change')) {
           console.warn(`[Packager Jobs API] Update policy not saved for job ${job.id}:`, policyResult);
         }
       }

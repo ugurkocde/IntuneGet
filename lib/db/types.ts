@@ -394,7 +394,8 @@ export interface DatabaseAdapter {
      */
     update(id: string, userId: string, data: Partial<AppUpdatePolicy>, expectedUpdatedAt?: string): Promise<AppUpdatePolicy | null>;
 
-    insertIfAbsent(policy: Pick<AppUpdatePolicy, 'user_id' | 'tenant_id' | 'winget_id' | 'policy_type' | 'deployment_config' | 'original_upload_history_id' | 'updated_at'>): Promise<boolean>;
+    insertIfAbsent(policy: Pick<AppUpdatePolicy, 'user_id' | 'tenant_id' | 'winget_id' | 'policy_type' | 'deployment_config' | 'original_upload_history_id' | 'updated_at'> &
+      Partial<Pick<AppUpdatePolicy, 'auto_update_scope' | 'pinned_version' | 'is_enabled'>>): Promise<boolean>;
 
     /**
      * Delete a policy owned by the user. Returns false when no row matched.

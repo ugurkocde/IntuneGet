@@ -802,12 +802,13 @@ export const sqliteDb: DatabaseAdapter = {
     async insertIfAbsent(policy) {
       const result = getDb().prepare(
         `INSERT INTO app_update_policies (id, user_id, tenant_id, winget_id, policy_type,
-            deployment_config, original_upload_history_id, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            deployment_config, original_upload_history_id, updated_at, auto_update_scope, pinned_version, is_enabled)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (user_id, tenant_id, winget_id) DO NOTHING`
       ).run(crypto.randomUUID(), policy.user_id, policy.tenant_id, policy.winget_id, policy.policy_type,
         policy.deployment_config ? JSON.stringify(policy.deployment_config) : null,
-        policy.original_upload_history_id, policy.updated_at);
+        policy.original_upload_history_id, policy.updated_at, policy.auto_update_scope ?? 'all',
+        policy.pinned_version ?? null, policy.is_enabled === false ? 0 : 1);
       return result.changes > 0;
     },
 

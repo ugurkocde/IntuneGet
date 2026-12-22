@@ -83,7 +83,7 @@ describe('ensureUpdatePolicy', () => {
     policyTableMock.mockReset();
   });
 
-  it.each(['standard first', 'companion first', 'concurrent'])('merges both uploads (%s)', async order => {
+  it.each(['standard first', 'companion first', 'concurrent', 'unsplit redeploy', 'unsplit notify redeploy'])('merges both uploads (%s)', async order => {
     let row: Record<string, unknown> | null = null;
     const table = () => {
       let patch: Record<string, unknown> | undefined;
@@ -142,6 +142,14 @@ describe('ensureUpdatePolicy', () => {
       original_upload_history_id: 'standard-upload',
     });
     expect(row).not.toHaveProperty('deployment_config.pendingStandard');
+    if (order.startsWith('unsplit')) {
+      const policyType = order === 'unsplit notify redeploy' ? null : 'auto_update';
+      expect(await ensureUpdatePolicy({ ...ARGS, policyType, packagingJobId: 'standard' })).toEqual({ status: 'saved' });
+      expect(row).toMatchObject({
+        policy_type: 'auto_update', deployment_config: DEPLOYMENT_CONFIG, original_upload_history_id: 'standard-upload',
+      });
+      expect(row).not.toHaveProperty('deployment_config.updateOnlyCompanion');
+    }
   });
 
   it('skips when Supabase is not configured', async () => {

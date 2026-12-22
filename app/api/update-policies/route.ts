@@ -23,6 +23,7 @@ import type { Json } from '@/types/database';
 function preserveCompanionConfig(
   config: DeploymentConfig | null | undefined,
   stored: DeploymentConfig | null | undefined,
+  builtFromStandardUpload: boolean,
 ): DeploymentConfig | null {
   const cleaned = sanitizePolicyDeploymentConfig(config, stored);
   if (!cleaned) return stored?.updateOnlyCompanion ? stored : null;
@@ -30,8 +31,12 @@ function preserveCompanionConfig(
   return {
     ...standard,
     ...(stored?.updateOnlyCompanion ? { updateOnlyCompanion: stored.updateOnlyCompanion } : {}),
-    ...(stored?.pendingStandard ? { pendingStandard: true } : {}),
+    ...(stored?.pendingStandard && !builtFromStandardUpload ? { pendingStandard: true } : {}),
   };
+}
+
+function policyWriteConflict(): NextResponse {
+  return NextResponse.json({ error: 'Update policy changed while it was being saved. Try again.' }, { status: 409 });
 }
 
 /**
@@ -41,75 +46,82 @@ function preserveCompanionConfig(
  */
 async function savePolicySqlite(userId: string, body: AppUpdatePolicyInput): Promise<NextResponse> {
   const database = getDatabase();
-  let derivedPinnedVersion = body.pinned_version || null;
-  let derivedDeploymentConfig: DeploymentConfig | null = body.deployment_config || null;
-  let derivedOriginalUploadHistoryId = body.original_upload_history_id || null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let derivedPinnedVersion = body.pinned_version || null;
+    let derivedDeploymentConfig: DeploymentConfig | null = body.deployment_config || null;
+    let derivedOriginalUploadHistoryId = body.original_upload_history_id || null;
+    let builtFromStandardUpload = false;
 
-  const existing = await database.updatePolicies.getByKey(userId, body.tenant_id, body.winget_id);
-  const storedConfig = existing?.deployment_config;
-  if (storedConfig?.updateOnlyCompanion && storedConfig.displayName && !storedConfig.pendingStandard) {
-    derivedDeploymentConfig ??= storedConfig;
-    derivedOriginalUploadHistoryId ??= existing?.original_upload_history_id ?? null;
-  }
-
-  if (body.policy_type === 'pin_version' && !derivedPinnedVersion) {
-    const latest = await database.uploadHistory.getLatest(userId, body.tenant_id, body.winget_id);
-    derivedPinnedVersion = latest?.version || null;
-
-    if (!derivedPinnedVersion) {
-      return NextResponse.json(
-        { error: 'pinned_version is required for pin_version policy' },
-        { status: 400 }
-      );
-    }
-  }
-
-  if (body.policy_type === 'auto_update' && !derivedDeploymentConfig) {
-    const catalogApp = await getCatalogSource().getAppForInstaller(body.winget_id);
-    const built = await buildDeploymentConfigFromAdapter(database, {
-      userId,
-      tenantId: body.tenant_id,
-      wingetId: body.winget_id,
-      latestVersion: catalogApp?.latest_version || '',
-    });
-
-    if (built.status !== 'ok') {
-      return NextResponse.json(
-        {
-          error:
-            built.status === 'orphaned_job'
-              ? 'Could not retrieve the saved deployment configuration for this app.'
-              : 'Auto-update requires a prior deployment of this app, or the app must be in the catalog.',
-        },
-        { status: 400 }
-      );
+    const existing = await database.updatePolicies.getByKey(userId, body.tenant_id, body.winget_id);
+    const storedConfig = existing?.deployment_config;
+    if (storedConfig?.updateOnlyCompanion && storedConfig.displayName && !storedConfig.pendingStandard) {
+      derivedDeploymentConfig ??= storedConfig;
+      derivedOriginalUploadHistoryId ??= existing?.original_upload_history_id ?? null;
     }
 
-    derivedDeploymentConfig = built.deploymentConfig;
-    derivedOriginalUploadHistoryId = built.originalUploadHistoryId;
+    if (body.policy_type === 'pin_version' && !derivedPinnedVersion) {
+      const latest = await database.uploadHistory.getLatest(userId, body.tenant_id, body.winget_id);
+      derivedPinnedVersion = latest?.version || null;
+
+      if (!derivedPinnedVersion) {
+        return NextResponse.json(
+          { error: 'pinned_version is required for pin_version policy' },
+          { status: 400 }
+        );
+      }
+    }
+
+    if (body.policy_type === 'auto_update' && !derivedDeploymentConfig) {
+      const catalogApp = await getCatalogSource().getAppForInstaller(body.winget_id);
+      const built = await buildDeploymentConfigFromAdapter(database, {
+        userId,
+        tenantId: body.tenant_id,
+        wingetId: body.winget_id,
+        latestVersion: catalogApp?.latest_version || '',
+      });
+
+      if (built.status !== 'ok') {
+        return NextResponse.json(
+          {
+            error:
+              built.status === 'orphaned_job'
+                ? 'Could not retrieve the saved deployment configuration for this app.'
+                : 'Auto-update requires a prior deployment of this app, or the app must be in the catalog.',
+          },
+          { status: 400 }
+        );
+      }
+
+      derivedDeploymentConfig = built.deploymentConfig;
+      derivedOriginalUploadHistoryId = built.originalUploadHistoryId;
+      builtFromStandardUpload = built.originalUploadHistoryId !== null;
+    }
+
+    const policyData = {
+      user_id: userId,
+      tenant_id: body.tenant_id,
+      winget_id: body.winget_id,
+      policy_type: body.policy_type,
+      ...(body.auto_update_scope !== undefined ? { auto_update_scope: body.auto_update_scope } : {}),
+      pinned_version: body.policy_type === 'pin_version' ? derivedPinnedVersion : null,
+      deployment_config: derivedDeploymentConfig === null && hasStoredX64OnlyOptIn(storedConfig)
+        ? storedConfig ?? null
+        : preserveCompanionConfig(derivedDeploymentConfig, storedConfig, builtFromStandardUpload),
+      original_upload_history_id: derivedOriginalUploadHistoryId,
+      is_enabled: body.is_enabled ?? true,
+      ...(body.policy_type === 'auto_update' && body.is_enabled !== false ? { consecutive_failures: 0 } : {}),
+      updated_at: new Date(Math.max(Date.now(), (Date.parse(existing?.updated_at ?? '') || 0) + 1)).toISOString(),
+    };
+
+    if (existing) {
+      const policy = await database.updatePolicies.update(existing.id, userId, policyData, existing.updated_at);
+      if (policy) return NextResponse.json({ policy, created: false });
+    } else if (await database.updatePolicies.insertIfAbsent(policyData)) {
+      const policy = await database.updatePolicies.getByKey(userId, body.tenant_id, body.winget_id);
+      if (policy) return NextResponse.json({ policy, created: true });
+    }
   }
-
-  const policyData = {
-    user_id: userId,
-    tenant_id: body.tenant_id,
-    winget_id: body.winget_id,
-    policy_type: body.policy_type,
-    ...(body.auto_update_scope !== undefined ? { auto_update_scope: body.auto_update_scope } : {}),
-    pinned_version: body.policy_type === 'pin_version' ? derivedPinnedVersion : null,
-    deployment_config: derivedDeploymentConfig === null && hasStoredX64OnlyOptIn(storedConfig)
-      ? storedConfig ?? null
-      : preserveCompanionConfig(derivedDeploymentConfig, storedConfig),
-    original_upload_history_id: derivedOriginalUploadHistoryId,
-    is_enabled: body.is_enabled ?? true,
-    ...(body.policy_type === 'auto_update' && body.is_enabled !== false ? { consecutive_failures: 0 } : {}),
-    updated_at: new Date().toISOString(),
-  };
-
-  const policy = existing
-    ? await database.updatePolicies.update(existing.id, userId, policyData)
-    : await database.updatePolicies.upsert(policyData);
-
-  return NextResponse.json({ policy, created: !existing });
+  return policyWriteConflict();
 }
 
 /**
@@ -219,7 +231,7 @@ export async function POST(request: NextRequest) {
           { status: 403 }
         );
       }
-      return savePolicySqlite(user.userId, body);
+      return await savePolicySqlite(user.userId, body);
     }
 
     if (!isSupabaseServerConfigured()) {
@@ -244,160 +256,142 @@ export async function POST(request: NextRequest) {
       return tenantResolution.errorResponse;
     }
 
-    const { data: existingPolicy } = await supabase
-      .from('app_update_policies')
-      .select('id, deployment_config, original_upload_history_id')
-      .eq('user_id', user.userId)
-      .eq('tenant_id', body.tenant_id)
-      .eq('winget_id', body.winget_id)
-      .maybeSingle();
-    const storedConfig = existingPolicy?.deployment_config as DeploymentConfig | null | undefined;
-
-    // Fields the client may omit for pin_version / auto_update. We derive them
-    // server-side below so the bell-icon dropdown can set these policies with
-    // just { winget_id, tenant_id, policy_type }.
-    let derivedPinnedVersion = body.pinned_version || null;
-    let derivedDeploymentConfig: DeploymentConfig | null = body.deployment_config || null;
-    let derivedOriginalUploadHistoryId = body.original_upload_history_id || null;
-
-    if (storedConfig?.updateOnlyCompanion && storedConfig.displayName && !storedConfig.pendingStandard) {
-      derivedDeploymentConfig ??= storedConfig;
-      derivedOriginalUploadHistoryId ??= existingPolicy?.original_upload_history_id ?? null;
-    }
-
-    // Pin version requires a version. If the client didn't send one, derive the
-    // currently deployed version for this app.
-    if (body.policy_type === 'pin_version' && !derivedPinnedVersion) {
-      const { data: updateRow } = await supabase
-        .from('update_check_results')
-        .select('current_version')
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { data: existingPolicy, error: readError } = await supabase
+        .from('app_update_policies')
+        .select('id, deployment_config, original_upload_history_id, updated_at')
         .eq('user_id', user.userId)
         .eq('tenant_id', body.tenant_id)
         .eq('winget_id', body.winget_id)
         .maybeSingle();
+      if (readError) return NextResponse.json({ error: 'Failed to read policy' }, { status: 500 });
+      const storedConfig = existingPolicy?.deployment_config as DeploymentConfig | null | undefined;
 
-      derivedPinnedVersion = updateRow?.current_version || null;
+      // Fields the client may omit for pin_version / auto_update. We derive them
+      // server-side below so the bell-icon dropdown can set these policies with
+      // just { winget_id, tenant_id, policy_type }.
+      let derivedPinnedVersion = body.pinned_version || null;
+      let derivedDeploymentConfig: DeploymentConfig | null = body.deployment_config || null;
+      let derivedOriginalUploadHistoryId = body.original_upload_history_id || null;
+      let builtFromStandardUpload = false;
 
-      if (!derivedPinnedVersion) {
-        const { data: latestUpload } = await supabase
-          .from('upload_history')
-          .select('version')
+      if (storedConfig?.updateOnlyCompanion && storedConfig.displayName && !storedConfig.pendingStandard) {
+        derivedDeploymentConfig ??= storedConfig;
+        derivedOriginalUploadHistoryId ??= existingPolicy?.original_upload_history_id ?? null;
+      }
+
+      // Pin version requires a version. If the client didn't send one, derive the
+      // currently deployed version for this app.
+      if (body.policy_type === 'pin_version' && !derivedPinnedVersion) {
+        const { data: updateRow } = await supabase
+          .from('update_check_results')
+          .select('current_version')
           .eq('user_id', user.userId)
-          .eq('intune_tenant_id', body.tenant_id)
+          .eq('tenant_id', body.tenant_id)
           .eq('winget_id', body.winget_id)
-          .order('deployed_at', { ascending: false })
-          .limit(1)
           .maybeSingle();
 
-        derivedPinnedVersion = latestUpload?.version || null;
+        derivedPinnedVersion = updateRow?.current_version || null;
+
+        if (!derivedPinnedVersion) {
+          const { data: latestUpload } = await supabase
+            .from('upload_history')
+            .select('version')
+            .eq('user_id', user.userId)
+            .eq('intune_tenant_id', body.tenant_id)
+            .eq('winget_id', body.winget_id)
+            .order('deployed_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+          derivedPinnedVersion = latestUpload?.version || null;
+        }
+
+        if (!derivedPinnedVersion) {
+          return NextResponse.json(
+            { error: 'pinned_version is required for pin_version policy' },
+            { status: 400 }
+          );
+        }
       }
 
-      if (!derivedPinnedVersion) {
-        return NextResponse.json(
-          { error: 'pinned_version is required for pin_version policy' },
-          { status: 400 }
-        );
-      }
-    }
+      // Auto-update requires a deployment config. If the client didn't send one,
+      // build it from the app's prior deployment or the catalog.
+      if (body.policy_type === 'auto_update' && !derivedDeploymentConfig) {
+        // Resolve the app's latest version: prefer the update check row, fall
+        // back to the catalog's latest_version.
+        const { data: updateRow } = await supabase
+          .from('update_check_results')
+          .select('latest_version')
+          .eq('user_id', user.userId)
+          .eq('tenant_id', body.tenant_id)
+          .eq('winget_id', body.winget_id)
+          .maybeSingle();
 
-    // Auto-update requires a deployment config. If the client didn't send one,
-    // build it from the app's prior deployment or the catalog.
-    if (body.policy_type === 'auto_update' && !derivedDeploymentConfig) {
-      // Resolve the app's latest version: prefer the update check row, fall
-      // back to the catalog's latest_version.
-      const { data: updateRow } = await supabase
-        .from('update_check_results')
-        .select('latest_version')
-        .eq('user_id', user.userId)
-        .eq('tenant_id', body.tenant_id)
-        .eq('winget_id', body.winget_id)
-        .maybeSingle();
+        let latestVersion = updateRow?.latest_version || '';
+        if (!latestVersion) {
+          const catalogApp = await getCatalogSource().getAppForInstaller(body.winget_id);
+          latestVersion = catalogApp?.latest_version || '';
+        }
 
-      let latestVersion = updateRow?.latest_version || '';
-      if (!latestVersion) {
-        const catalogApp = await getCatalogSource().getAppForInstaller(body.winget_id);
-        latestVersion = catalogApp?.latest_version || '';
-      }
+        const built = await buildDeploymentConfigForApp(supabase, {
+          userId: user.userId,
+          tenantId: body.tenant_id,
+          wingetId: body.winget_id,
+          latestVersion,
+        });
 
-      const built = await buildDeploymentConfigForApp(supabase, {
-        userId: user.userId,
-        tenantId: body.tenant_id,
-        wingetId: body.winget_id,
-        latestVersion,
-      });
+        if (built.status !== 'ok') {
+          return NextResponse.json(
+            {
+              error:
+                built.status === 'orphaned_job'
+                  ? 'Could not retrieve the saved deployment configuration for this app.'
+                  : 'Auto-update requires a prior deployment of this app, or the app must be in the catalog.',
+            },
+            { status: 400 }
+          );
+        }
 
-      if (built.status !== 'ok') {
-        return NextResponse.json(
-          {
-            error:
-              built.status === 'orphaned_job'
-                ? 'Could not retrieve the saved deployment configuration for this app.'
-                : 'Auto-update requires a prior deployment of this app, or the app must be in the catalog.',
-          },
-          { status: 400 }
-        );
+        derivedDeploymentConfig = built.deploymentConfig;
+        derivedOriginalUploadHistoryId = built.originalUploadHistoryId;
+        builtFromStandardUpload = built.originalUploadHistoryId !== null;
       }
 
-      derivedDeploymentConfig = built.deploymentConfig;
-      derivedOriginalUploadHistoryId = built.originalUploadHistoryId;
+      // Keep an existing restriction even on saves that have no replacement config.
+      const deploymentConfig = derivedDeploymentConfig === null && hasStoredX64OnlyOptIn(storedConfig)
+        ? storedConfig
+        : preserveCompanionConfig(derivedDeploymentConfig, storedConfig, builtFromStandardUpload);
+
+      const policyData = {
+        user_id: user.userId,
+        tenant_id: body.tenant_id,
+        winget_id: body.winget_id,
+        policy_type: body.policy_type,
+        ...(body.auto_update_scope !== undefined ? { auto_update_scope: body.auto_update_scope } : {}),
+        pinned_version: body.policy_type === 'pin_version' ? derivedPinnedVersion : null,
+        deployment_config: (deploymentConfig ?? null) as unknown as Json,
+        original_upload_history_id: derivedOriginalUploadHistoryId,
+        is_enabled: body.is_enabled ?? true,
+        ...(body.policy_type === 'auto_update' && body.is_enabled !== false ? { consecutive_failures: 0 } : {}),
+        updated_at: new Date().toISOString(),
+      };
+
+      const result = existingPolicy
+        ? await supabase.from('app_update_policies').update(policyData)
+          .eq('id', existingPolicy.id).eq('user_id', user.userId)
+          .eq('updated_at', existingPolicy.updated_at).select().maybeSingle()
+        : await supabase.from('app_update_policies').insert(policyData).select().single();
+
+      if (!existingPolicy && result.error?.code === '23505') continue;
+      if (result.error) {
+        return NextResponse.json({ error: 'Failed to save policy' }, { status: 500 });
+      }
+      if (result.data) {
+        return NextResponse.json({ policy: result.data as AppUpdatePolicy, created: !existingPolicy });
+      }
     }
-
-    // Keep an existing restriction even on saves that have no replacement config.
-    const deploymentConfig = derivedDeploymentConfig === null && hasStoredX64OnlyOptIn(storedConfig)
-      ? storedConfig
-      : preserveCompanionConfig(derivedDeploymentConfig, storedConfig);
-
-    const policyData = {
-      user_id: user.userId,
-      tenant_id: body.tenant_id,
-      winget_id: body.winget_id,
-      policy_type: body.policy_type,
-      ...(body.auto_update_scope !== undefined ? { auto_update_scope: body.auto_update_scope } : {}),
-      pinned_version: body.policy_type === 'pin_version' ? derivedPinnedVersion : null,
-      deployment_config: (deploymentConfig ?? null) as unknown as Json,
-      original_upload_history_id: derivedOriginalUploadHistoryId,
-      is_enabled: body.is_enabled ?? true,
-      ...(body.policy_type === 'auto_update' && body.is_enabled !== false ? { consecutive_failures: 0 } : {}),
-      updated_at: new Date().toISOString(),
-    };
-
-    let policy;
-    let error;
-
-    if (existingPolicy) {
-      // Update existing policy
-      const result = await supabase
-        .from('app_update_policies')
-        .update(policyData)
-        .eq('id', existingPolicy.id)
-        .select()
-        .single();
-
-      policy = result.data;
-      error = result.error;
-    } else {
-      // Create new policy
-      const result = await supabase
-        .from('app_update_policies')
-        .insert(policyData)
-        .select()
-        .single();
-
-      policy = result.data;
-      error = result.error;
-    }
-
-    if (error) {
-      return NextResponse.json(
-        { error: 'Failed to save policy' },
-        { status: 500 }
-      );
-    }
-
-    return NextResponse.json({
-      policy: policy as AppUpdatePolicy,
-      created: !existingPolicy,
-    });
+    return policyWriteConflict();
   } catch {
     return NextResponse.json(
       { error: 'Internal server error' },

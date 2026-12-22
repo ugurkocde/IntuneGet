@@ -313,6 +313,7 @@ export async function POST(request: NextRequest) {
             assignmentMigrationOverride: { carryOverAssignments: globalCarryOver, removeAssignmentsFromPreviousApp: false } }
         );
 
+        let standardDeferred = false;
         const dispatchJob = async (
           packagingJobId: string,
           historyId: string | undefined,
@@ -445,6 +446,7 @@ export async function POST(request: NextRequest) {
                     .is('cancelled_at', null).is('archived_at', null).is('error_details', null)
                     .select('id').maybeSingle();
                 if (won && !writeError && hold) {
+                  if (ownsHistory) standardDeferred = true;
                   response.triggered++;
                   response.results.push({
                     winget_id: req.winget_id, tenant_id: req.tenant_id,
@@ -471,8 +473,11 @@ export async function POST(request: NextRequest) {
               }
               if (!isQaGateError(error)) {
                 if (claimedAt) {
-                  await ownedWrite({ status: 'awaiting_qa', packaging_started_at: null,
-                    qa_resume_due_at: new Date(Date.now() + 60_000).toISOString() }, true);
+                  const { data: deferred, error: resumeError } = await ownedWrite({
+                    status: 'awaiting_qa', packaging_started_at: null,
+                    qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),
+                  }, true);
+                  if (deferred && !resumeError && ownsHistory) standardDeferred = true;
                 }
                 throw error;
               }
@@ -517,12 +522,34 @@ export async function POST(request: NextRequest) {
 
         if (triggerResult.success && triggerResult.packagingJobId) {
           const companionJobId = triggerResult.companionPackagingJobId;
-          const dispatched = await dispatchJob(triggerResult.packagingJobId, triggerResult.historyId, true, response)
-            .finally(async () => {
-              if (!companionJobId) return;
-              await dispatchJob(companionJobId, undefined, false, { triggered: 0, failed: 0, results: [] })
-                .catch(error => console.error('Update Only companion dispatch failed:', error));
-            });
+          let dispatched = false;
+          try {
+            dispatched = await dispatchJob(triggerResult.packagingJobId, triggerResult.historyId, true, response);
+          } finally {
+            if (companionJobId) {
+              try {
+                if (dispatched || standardDeferred) {
+                  await dispatchJob(companionJobId, undefined, false, { triggered: 0, failed: 0, results: [] });
+                } else {
+                  const cancelledAt = new Date().toISOString();
+                  const { error } = await supabase.from('packaging_jobs').update({
+                    status: 'cancelled',
+                    status_message: 'Standard update could not be dispatched',
+                    cancelled_at: cancelledAt,
+                    completed_at: cancelledAt,
+                  }).eq('id', companionJobId).eq('user_id', user.userId).eq('tenant_id', req.tenant_id)
+                    .eq('auto_update_policy_id', policy.id).eq('is_auto_update', true)
+                    .in('status', ['queued', 'awaiting_qa'])
+                    .is('github_run_id', null).is('callback_run_id', null)
+                    .is('cancelled_at', null).is('archived_at', null).is('error_details', null)
+                    .select('id').maybeSingle();
+                  if (error) console.error('Update Only companion cancellation failed:', error);
+                }
+              } catch (error) {
+                console.error('Failed to process the Update Only companion:', error);
+              }
+            }
+          }
           if (!dispatched) {
             if (companionJobId) response.results.at(-1)!.companion_packaging_job_id = companionJobId;
             continue;

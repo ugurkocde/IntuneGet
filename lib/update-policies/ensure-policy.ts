@@ -24,7 +24,7 @@ export function parseCartUpdatePolicy(packageConfig: unknown): CartUpdatePolicyC
 
 export type EnsureUpdatePolicyResult =
   | { status: 'saved' }
-  | { status: 'skipped'; reason: 'not_configured' | 'config_unavailable' }
+  | { status: 'skipped'; reason: 'not_configured' | 'config_unavailable' | 'no_policy_change' }
   | { status: 'error'; error: unknown };
 
 /** Call after upload history exists. Deployment succeeds independently of this write. */
@@ -50,39 +50,46 @@ export async function ensureUpdatePolicy(args: {
     let originalUploadHistoryId: string | null = null;
     let companion: UpdateOnlyCompanionConfig | undefined;
 
-    if (policyType === 'auto_update' || args.separateUpdateOnlyApp || args.updateOnlyCompanion) {
-      const input = {
-        userId, tenantId, wingetId, latestVersion: deployedVersion,
-        ...(packagingJobId ? { packagingJobId } : {}),
-      };
-      const built = sqlite ? await buildDeploymentConfigFromAdapter(database, input)
-        : await buildDeploymentConfigForApp(createServerClient(), input);
-      if (built.status !== 'ok') return unavailable;
-
-      if (args.updateOnlyCompanion) {
-        const { intuneDisplayName, assignments, requirementRules } = built.deploymentConfig;
-        if (!intuneDisplayName || !args.intuneAppId || !built.originalUploadHistoryId) return unavailable;
-        companion = {
-          intuneDisplayName,
-          assignments: assignments?.filter(assignment => assignment.intent === 'updateOnly') ?? [],
-          requirementRules,
-          currentIntuneAppId: args.intuneAppId,
-          uploadHistoryId: built.originalUploadHistoryId,
-          deployedVersion,
-        };
-      } else {
-        deploymentConfig = built.deploymentConfig;
-        originalUploadHistoryId = built.originalUploadHistoryId;
-      }
-    }
-
     const policies = database.updatePolicies;
+    const isUnsplitNotify = !policyType && !args.separateUpdateOnlyApp && !args.updateOnlyCompanion;
     for (let attempt = 0; attempt < 3; attempt++) {
       const existing = await policies.getByKey(userId, tenantId, wingetId);
-      if (!existing && companion && !args.separateUpdateOnlyApp) return unavailable;
+      const storedCompanion = existing?.deployment_config?.updateOnlyCompanion;
+      if (!storedCompanion && (isUnsplitNotify || (args.updateOnlyCompanion && !args.separateUpdateOnlyApp))) {
+        return { status: 'skipped', reason: 'no_policy_change' };
+      }
+
+      const needsConfig = policyType === 'auto_update' || args.separateUpdateOnlyApp ||
+        args.updateOnlyCompanion || isUnsplitNotify;
+      if (needsConfig && !deploymentConfig && !companion) {
+        const input = {
+          userId, tenantId, wingetId, latestVersion: deployedVersion,
+          ...(packagingJobId ? { packagingJobId } : {}),
+        };
+        const built = sqlite ? await buildDeploymentConfigFromAdapter(database, input)
+          : await buildDeploymentConfigForApp(createServerClient(), input);
+        if (built.status !== 'ok') return unavailable;
+
+        if (args.updateOnlyCompanion) {
+          const { intuneDisplayName, assignments, requirementRules } = built.deploymentConfig;
+          if (!intuneDisplayName || !args.intuneAppId || !built.originalUploadHistoryId) return unavailable;
+          companion = {
+            intuneDisplayName,
+            assignments: assignments?.filter(assignment => assignment.intent === 'updateOnly') ?? [],
+            requirementRules,
+            currentIntuneAppId: args.intuneAppId,
+            uploadHistoryId: built.originalUploadHistoryId,
+            deployedVersion,
+          };
+        } else {
+          deploymentConfig = built.deploymentConfig;
+          originalUploadHistoryId = built.originalUploadHistoryId;
+        }
+      }
+
       const previousUpdateTime = existing ? Date.parse(existing.updated_at) : NaN;
       const updatedAt = new Date(Math.max(Date.now(), (previousUpdateTime || 0) + 1)).toISOString();
-      const savedCompanion = companion ?? existing?.deployment_config?.updateOnlyCompanion;
+      const savedCompanion = companion ?? (args.separateUpdateOnlyApp ? storedCompanion : undefined);
       // A companion finishing first has no standard deployment data to save yet.
       const base = companion
         ? existing ? existing.deployment_config : { pendingStandard: true as const }

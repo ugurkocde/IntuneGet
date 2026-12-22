@@ -972,6 +972,32 @@ describe('POST /api/package (workflow dispatch)', () => {
     }
   });
 
+  it.each([true, false])('keeps the split marker only for a standard retry (%s)', async retry => {
+    const required = { type: 'allDevices', intent: 'required' } as const;
+    const item = makeWin32Item({ assignments: [required], separateUpdateOnlyApp: true });
+    const database = getDatabaseMock();
+    getDatabaseMock.mockReturnValue({
+      ...database,
+      jobs: {
+        ...database.jobs,
+        getById: vi.fn(async () => ({
+          user_id: 'user-1', tenant_id: 'tenant-1', status: 'failed',
+          winget_id: item.wingetId, version: item.version, package_config: item,
+        })),
+      },
+    });
+    const response = await POST(new NextRequest('http://localhost:3000/api/package', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [item], ...(retry ? { retrySplitStandardJobId: 'standard-job' } : {}) }),
+    }));
+
+    expect(response.status).toBe(200);
+    expect(createMock).toHaveBeenCalledOnce();
+    expect(createMock.mock.calls[0][0].package_config).toMatchObject({ assignments: [required] });
+    expect(createMock.mock.calls[0][0].package_config.separateUpdateOnlyApp).toBe(retry ? true : undefined);
+  });
+
   it('retries an owned companion on its own and keeps its policy marker', async () => {
     const item = makeWin32Item({
       intuneDisplayName: 'Test App (Update Only)', assignments: [{ type: 'allUsers', intent: 'updateOnly' }],

@@ -465,7 +465,10 @@ describe('POST /api/updates/trigger', () => {
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('dispatches both returned jobs when there is a companion (%s)', async withCompanion => {
+  it.each(['standard only', 'paired', 'standard cancelled', 'standard deferred'])(
+    'sequences manual dispatch for %s', async mode => {
+    const withCompanion = mode !== 'standard only';
+    const jobWrites: Array<{ id?: string; status: unknown }> = [];
     const relationships = [
       {
         relationshipType: 'dependency' as const,
@@ -509,6 +512,24 @@ describe('POST /api/updates/trigger', () => {
       latestUploadIntuneAppId: 'prev-app-1',
       userSettings: { carryOverAssignments: true, supersedePreviousApp: true },
     });
+    const from = supabase.from;
+    supabase.from = ((table: string) => {
+      if (table !== 'packaging_jobs') return from(table);
+      return { ...from(table), update: (patch: Record<string, unknown>) => {
+        let id: string | undefined;
+        const query = {
+          eq: (key: string, value: string) => { if (key === 'id') id = value; return query; },
+          in: () => query,
+          is: () => query,
+          select: () => query,
+          maybeSingle: async () => {
+            jobWrites.push({ id, status: patch.status });
+            return { data: { id }, error: null };
+          },
+        };
+        return query;
+      } };
+    }) as typeof supabase.from;
     createServerClientMock.mockReturnValue(supabase);
     getLatestInstallerInfoMock.mockResolvedValue({
       ok: true,
@@ -531,7 +552,16 @@ describe('POST /api/updates/trigger', () => {
     getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: false });
     isGitHubActionsConfiguredMock.mockReturnValue(true);
     getAppConfigMock.mockReturnValue({ app: { url: 'http://localhost:3000' } });
-    triggerPackagingWorkflowMock.mockResolvedValue({ success: true });
+    triggerPackagingWorkflowMock.mockImplementation(async ({ jobId }) => {
+      if (jobId === 'pkg-job-1' && mode === 'standard cancelled') {
+        throw new QaGateNotPassedError({ wingetId: 'Microsoft.Edge', version: '2.0.0', architecture: 'x64',
+          installerSha256: 'a'.repeat(64), packageProfileSha256: 'b'.repeat(64), reason: 'missing' });
+      }
+      if (jobId === 'pkg-job-1' && mode === 'standard deferred') {
+        throw new WorkflowDispatchUnconfirmedError(503, Date.now(), 'a'.repeat(64));
+      }
+      return { success: true };
+    });
 
     const request = new NextRequest('http://localhost:3000/api/updates/trigger', {
       method: 'POST',
@@ -549,10 +579,17 @@ describe('POST /api/updates/trigger', () => {
     const body = await response.json();
 
     expect(response.status).toBe(200);
+    if (mode === 'standard cancelled') {
+      expect(body.success).toBe(false);
+      expect(body.triggered).toBe(0);
+      expect(triggerPackagingWorkflowMock.mock.calls.map(([input]) => input.jobId)).toEqual(['pkg-job-1']);
+      expect(jobWrites).toContainEqual({ id: 'companion-job', status: 'cancelled' });
+      return;
+    }
     expect(body.success).toBe(true);
     expect(body.triggered).toBe(1);
-    expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(withCompanion ? 2 : 1);
-    if (withCompanion) expect(triggerPackagingWorkflowMock.mock.calls.map(([input]) => input.jobId)).toContain('companion-job');
+    expect(triggerPackagingWorkflowMock.mock.calls.map(([input]) => input.jobId))
+      .toEqual(withCompanion ? ['pkg-job-1', 'companion-job'] : ['pkg-job-1']);
     expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(
       expect.objectContaining({
         jobId: 'pkg-job-1',

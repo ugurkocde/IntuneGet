@@ -95,6 +95,7 @@ interface PackageRequestBody {
   items: CartItem[];
   forceCreate?: boolean;
   retryCompanionJobId?: string;
+  retrySplitStandardJobId?: string;
 }
 
 interface PackagingJobRecord {
@@ -224,10 +225,25 @@ export async function POST(request: NextRequest) {
     }
 
     // Parse request body
-    const { items: submittedItems, forceCreate, retryCompanionJobId } =
+    const { items: submittedItems, forceCreate, retryCompanionJobId, retrySplitStandardJobId } =
       (rawBody && typeof rawBody === 'object' ? rawBody : {}) as PackageRequestBody;
     let items = submittedItems;
     let companionRetry: { updateOnlyCompanion: true; updateOnlyCompanionOf: string; separateUpdateOnlyApp?: true } | undefined;
+
+    if (retrySplitStandardJobId !== undefined) {
+      const job = typeof retrySplitStandardJobId === 'string'
+        ? await getDatabase().jobs.getById(retrySplitStandardJobId)
+        : null;
+      const stored = job?.package_config as (Partial<Win32CartItem> & { updateOnlyCompanion?: boolean }) | null;
+      const item = Array.isArray(items) && items.length === 1 ? items[0] : undefined;
+      if (!job || job.user_id !== userId || job.tenant_id !== tenantId ||
+          !['failed', 'duplicate_skipped'].includes(job.status) || retryCompanionJobId !== undefined ||
+          stored?.separateUpdateOnlyApp !== true || stored.updateOnlyCompanion === true ||
+          !item || isStoreCartItem(item) || item.wingetId !== job.winget_id || item.version !== job.version) {
+        return NextResponse.json({ error: 'The standard deployment could not be found for retry.' }, { status: 404 });
+      }
+      item.separateUpdateOnlyApp = true;
+    }
 
     if (retryCompanionJobId !== undefined) {
       const job = typeof retryCompanionJobId === 'string' ? await getDatabase().jobs.getById(retryCompanionJobId) : null;
@@ -1113,7 +1129,11 @@ export async function POST(request: NextRequest) {
             const updateAssignments = candidates.filter(assignment => assignment.intent === 'updateOnly');
             const standardAssignments = candidates.filter(assignment => assignment.intent !== 'updateOnly');
             const split = updateAssignments.length > 0 && standardAssignments.length > 0;
-            if (!split) delete item.separateUpdateOnlyApp;
+            // A retry sends the saved standard job, whose Update Only assignments
+            // were already moved to the companion.
+            const retryingSplitStandard = retrySplitStandardJobId !== undefined &&
+              standardAssignments.length > 0 && updateAssignments.length === 0;
+            if (!split && !retryingSplitStandard) delete item.separateUpdateOnlyApp;
             const productCode = item.detectionRules?.find(rule => rule.type === 'msi')?.productCode;
             const companionName = `${item.intuneDisplayName ?? item.displayName} (Update Only)`;
             if (split && !normalizeIntuneDisplayName(companionName).ok) {
@@ -1138,7 +1158,7 @@ export async function POST(request: NextRequest) {
               });
               if (!jobRecord) {
                 errors.push({ wingetId: item.wingetId, error: 'Failed to create job record' });
-                continue;
+                break;
               }
 
               if ((qaDemand?.state === 'waiting' && !qaDeferred) || qaDemand?.state === 'failed') {
