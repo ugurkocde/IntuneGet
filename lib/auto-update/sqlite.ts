@@ -23,7 +23,8 @@ import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import type { Json } from '@/types/database';
 import type { DetectionRule } from '@/types/intune';
 import { reconcileManagedMarkerDetectionRules } from '@/lib/registry-marker';
-import { parseAssignmentMigration } from '@/lib/update-policies/build-deployment-config';
+import { refreshUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
+import { parseAssignmentMigration, parsePackageAssignments } from '@/lib/update-policies/build-deployment-config';
 import { logAllowAvailableUninstallDecision } from '@/lib/allow-available-uninstall';
 import { isX64Architecture, parseX64OnlyFromRecord } from '@/lib/x64-only';
 import { getCatalogSource } from '@/lib/catalog';
@@ -56,6 +57,7 @@ export interface SqliteUpdateInfo {
   installerUrl: string;
   installerSha256: string;
   installerType: string;
+  productCode?: string;
   installCommand: string;
   uninstallCommand: string;
   detectionRules?: DetectionRule[];
@@ -252,6 +254,10 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
         (isX64Architecture(architecture) && sourceIntuneAppId &&
           await db.jobs.hasX64OnlyDeployment(policy.tenant_id, sourceIntuneAppId));
       const migration = parseAssignmentMigration(config);
+      const requirementAssignments = config.assignments?.length
+        ? config.assignments
+        : parsePackageAssignments({ assignedGroups: config.assignedGroups });
+      const updateOnly = requirementAssignments.some((assignment) => assignment.intent === 'updateOnly');
       const autoSupersede = Boolean(sourceIntuneAppId);
       const explicitAllowAvailableUninstall =
         typeof config.allowAvailableUninstall === 'boolean' ? config.allowAvailableUninstall : undefined;
@@ -284,10 +290,17 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
           sourceType: updateInfo.sourceType || config.sourceType,
           curatedReleaseId: updateInfo.curatedReleaseId,
           curatedLicenceAcceptance: curatedLicenceAcceptance ?? undefined,
-          assignments: config.assignments ?? [],
+          assignments: updateOnly ? requirementAssignments : config.assignments ?? [],
           categories: config.categories ?? [],
           assignedGroups: config.assignedGroups,
-          requirementRules: config.requirementRules,
+          requirementRules: refreshUpdateOnlyRequirementRules(
+            config.displayName || updateInfo.displayName,
+            updateInfo.installerType || config.installerType,
+            updateInfo.latestVersion,
+            updateOnly,
+            config.requirementRules,
+            updateInfo.productCode
+          ),
           relationships: config.relationships,
           psadtConfig: config.psadtConfig,
           nestedInstallerType: updateInfo.nestedInstallerType,
@@ -501,6 +514,7 @@ export async function runSqliteUpdateCheck(
       installerUrl: resolution.info.installerUrl,
       installerSha256: resolution.info.installerSha256,
       installerType: resolution.info.installerType,
+      productCode: resolution.info.productCode,
       installCommand: resolution.info.installCommand ?? '',
       uninstallCommand: resolution.info.uninstallCommand ?? '',
       detectionRules: resolution.info.detectionRules,

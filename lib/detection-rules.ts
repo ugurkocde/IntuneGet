@@ -470,6 +470,9 @@ export function generateUninstallCommand(
     case 'inno':
     case 'nullsoft':
     case 'burn':
+      if (installer.msixBootstrapperPackageFamilyName) {
+        return `MSIX_UNINSTALL:${installer.msixBootstrapperPackageFamilyName.split('_')[0]}`;
+      }
       // Use registry-based uninstall lookup for EXE installers
       // This finds the actual UninstallString from the registry and executes it
       if (displayName) {

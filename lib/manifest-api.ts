@@ -18,6 +18,50 @@ import { getCatalogSource } from '@/lib/catalog';
 const GITHUB_RAW_BASE = 'https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests';
 const GITHUB_API_BASE = 'https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests';
 
+/**
+ * Identify an EXE bootstrapper by its explicit AppX ARP declarations. A family
+ * name alone does not distinguish it from an installer with a classic ARP entry.
+ */
+export function resolveMsixBootstrapperPackageFamilyName(
+  installer: Record<string, unknown>,
+  manifest: Record<string, unknown>,
+): string | undefined {
+  const type = installer.InstallerType || manifest.InstallerType;
+  if (typeof type !== 'string' || !['exe', 'inno', 'nullsoft', 'burn'].includes(type.toLowerCase())) {
+    return undefined;
+  }
+
+  const familyNames = [installer.PackageFamilyName, manifest.PackageFamilyName];
+  let declaresAppx = false;
+  for (const entries of [installer.AppsAndFeaturesEntries, manifest.AppsAndFeaturesEntries]) {
+    if (entries === undefined) continue;
+    if (!Array.isArray(entries)) return undefined;
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return undefined;
+      const entryType: unknown = entry.InstallerType;
+      if (entryType !== undefined) {
+        if (typeof entryType !== 'string' || !['msix', 'appx'].includes(entryType.toLowerCase())) {
+          return undefined;
+        }
+        declaresAppx = true;
+      }
+      familyNames.push(entry.PackageFamilyName);
+    }
+  }
+
+  if (!declaresAppx) return undefined;
+  let familyName: string | undefined;
+  for (const value of familyNames) {
+    if (value === undefined) continue;
+    if (typeof value !== 'string' || !/^[a-z0-9.-]{3,50}_[0-9a-hjkmnp-tv-z]{13}$/i.test(value)) {
+      return undefined;
+    }
+    if (familyName && familyName.toLowerCase() !== value.toLowerCase()) return undefined;
+    familyName ??= value;
+  }
+  return familyName;
+}
+
 function normalizeProductCode(
   value: unknown,
   installerType?: unknown
@@ -590,7 +634,20 @@ function coerceInstallersArray(
       ? inst.ProductCode.trim()
       : '';
 
+    // The catalog sync can store already-normalized installers. Revalidate
+    // their saved AppX evidence when there are no raw ARP entries in the row.
+    const cachedAppxFamily = inst.MsixBootstrapperPackageFamilyName;
+    const installerEvidence = inst.AppsAndFeaturesEntries === undefined && cachedAppxFamily !== undefined
+      ? {
+          ...inst,
+          AppsAndFeaturesEntries: [{ InstallerType: 'msix', PackageFamilyName: cachedAppxFamily }],
+        }
+      : inst;
+    const msixBootstrapperFamily = resolveMsixBootstrapperPackageFamilyName(
+      installerEvidence, { InstallerType: defaultType },
+    );
     return ({
+    ...(msixBootstrapperFamily ? { MsixBootstrapperPackageFamilyName: msixBootstrapperFamily } : {}),
     Architecture: (inst.Architecture as WingetInstaller['Architecture']) || 'x64',
     InstallerUrl: (inst.InstallerUrl as string) || '',
     InstallerSha256: (inst.InstallerSha256 as string) || '',
@@ -784,7 +841,9 @@ export function normalizeManifestInstallers(manifest: Record<string, unknown>): 
           effectiveInstallerType
         ) || defaultProductCode;
 
+    const msixBootstrapperFamily = resolveMsixBootstrapperPackageFamilyName(installer, manifest);
     return ({
+    ...(msixBootstrapperFamily ? { MsixBootstrapperPackageFamilyName: msixBootstrapperFamily } : {}),
     Architecture: (installer.Architecture as WingetInstaller['Architecture']) || 'x64',
     InstallerUrl: (installer.InstallerUrl as string) || '',
     InstallerSha256: (installer.InstallerSha256 as string) || '',
@@ -1008,6 +1067,9 @@ export function normalizeInstaller(installer: WingetInstaller): NormalizedInstal
       : {}),
     productCode: normalizeProductCode(installer.ProductCode, installer.InstallerType),
     packageFamilyName: installer.PackageFamilyName,
+    ...(installer.MsixBootstrapperPackageFamilyName
+      ? { msixBootstrapperPackageFamilyName: installer.MsixBootstrapperPackageFamilyName }
+      : {}),
     packageDependencies: packageDependencies.length > 0 ? packageDependencies : undefined,
     windowsFeatures: installer.Dependencies?.WindowsFeatures,
     windowsLibraries: installer.Dependencies?.WindowsLibraries,
@@ -1027,12 +1089,14 @@ export async function getInstallers(
     return [];
   }
 
-  // WinGet allows installer type, nested installer type/files, scope, switches,
-  // and identity fields at the manifest root. Normalize that inheritance before
-  // converting individual installers or archive packages lose their nested
-  // execution semantics.
+  // Keep the existing inheritance normalization for cached and fallback rows.
+  // The combined manifest has already resolved AppX delivery from declarations
+  // that are no longer available on its normalized installer records.
   return normalizeManifestInstallers(manifest as unknown as Record<string, unknown>)
-    .map(normalizeInstaller);
+    .map((installer, index) => normalizeInstaller({
+      ...installer,
+      MsixBootstrapperPackageFamilyName: manifest.Installers[index].MsixBootstrapperPackageFamilyName,
+    }));
 }
 
 /**

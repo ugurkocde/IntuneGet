@@ -214,7 +214,13 @@ export async function reconcileCatalogInstaller(
   }
 
   const customInstallCommand = item.psadtConfig?.installCommand?.trim();
-  const customUninstallCommand = item.psadtConfig?.uninstallCommand?.trim();
+  const requestedUninstallCommand = item.psadtConfig?.uninstallCommand?.trim();
+  // Hosted dispatch can pass a previously generated ARP identity through the
+  // override slot. Refresh that marker when the trusted manifest declares AppX.
+  const customUninstallCommand = installer.msixBootstrapperPackageFamilyName &&
+    /^REGISTRY_UNINSTALL(?:_PRODUCT|_KEY)?:/.test(requestedUninstallCommand || '')
+    ? undefined
+    : requestedUninstallCommand;
   const packagingContract = evaluatePackagingContract({
     wingetId: item.wingetId,
     installerType: installer.type,
@@ -288,6 +294,7 @@ async function healCatalogInstaller(
     InstallerSuccessCodes: value.installerSuccessCodes,
     ProductCode: value.productCode,
     PackageFamilyName: value.packageFamilyName,
+    MsixBootstrapperPackageFamilyName: value.msixBootstrapperPackageFamilyName,
   }));
   const { error } = await createClient(url, key).from('version_history').upsert({
     winget_id: wingetId,

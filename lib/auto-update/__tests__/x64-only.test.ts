@@ -5,6 +5,7 @@ import { triggerSqliteAutoUpdate } from '../sqlite';
 import { buildStoredJobWorkflowInputs, storedJobItem } from '../stored-job-workflow-inputs';
 import { buildDeploymentConfigFromAdapter } from '@/lib/update-policies/build-deployment-config';
 import type { AppUpdatePolicy, DeploymentConfig } from '@/types/update-policies';
+import { buildCartItemRequirementRules } from '@/lib/requirement-rules';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 
 const mocks = vi.hoisted(() => ({
@@ -90,7 +91,7 @@ function buildSupabaseMock(insertedJobs: Array<Record<string, unknown>>, updateH
 
 const sentConfig = (job: Record<string, unknown>) => job.package_config as Record<string, unknown>;
 
-describe.each(['hosted', 'self-hosted'])('%s automatic updates keep x64Only', (backend) => {
+describe.each(['hosted', 'self-hosted'])('%s automatic update packaging', (backend) => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.hasX64OnlyDeployment.mockReset().mockResolvedValue(false);
@@ -129,6 +130,34 @@ describe.each(['hosted', 'self-hosted'])('%s automatic updates keep x64Only', (b
     const result = await triggerSqliteAutoUpdate(db as never, policy, info, { skipRateLimits: true });
     return { result, insertedJobs, updateHistory };
   };
+
+  it.each(['assignments', 'assignedGroups'] as const)('regenerates the Update Only requirement from %s', async (field) => {
+    const assignments = [{ type: 'group', groupId: 'target-group', groupName: 'Target group', intent: 'updateOnly' }] as const;
+    const requirementRules = buildCartItemRequirementRules('Contoso App', 'exe', undefined, [...assignments], '1.0.0');
+    const targets = field === 'assignments'
+      ? { assignments: [...assignments] }
+      : { assignedGroups: [{ groupId: 'target-group', groupName: 'Target group', assignmentType: 'updateOnly' as const }] };
+    const { result, insertedJobs } = await runUpdate(makePolicy({ ...targets, requirementRules }));
+    expect(result.success).toBe(true);
+    const job = insertedJobs[0] as unknown as Parameters<typeof buildStoredJobWorkflowInputs>[0];
+    const item = storedJobItem(job);
+    expect(item.assignments).toEqual(assignments);
+    const storedRules = item.requirementRules;
+    const rule = storedRules?.[0];
+    expect(rule?.['@odata.type']).toBe('#microsoft.graph.win32LobAppPowerShellScriptRule');
+    if (rule?.['@odata.type'] !== '#microsoft.graph.win32LobAppPowerShellScriptRule') {
+      throw new Error('Expected a PowerShell script requirement rule');
+    }
+    const script = Buffer.from(rule.scriptContent, 'base64').toString('utf8');
+    expect(script).toContain("[version]'2.0.0.0'");
+    expect(script).not.toContain("[version]'1.0.0.0'");
+    if (backend === 'hosted') {
+      const inputs = buildStoredJobWorkflowInputs(job, item, {
+        callbackUrl: 'https://app.example.test/api/package/callback', qaOverride: false, sanitizeAssignments: true,
+      });
+      expect(inputs.requirementRules).toBe(JSON.stringify(storedRules));
+    }
+  });
 
   it('keeps x64Only from the current Intune app history when the policy lacks it', async () => {
     mocks.hasX64OnlyDeployment.mockResolvedValue(true);
