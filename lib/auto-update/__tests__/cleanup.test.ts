@@ -6,6 +6,25 @@ vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ from }) }));
 afterEach(() => vi.unstubAllEnvs());
 
 describe('auto-update approval checkpoint retention', () => {
+  it.each(['deployed', 'failed'] as const)('leaves history and counters alone when a companion is %s', async status => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.supabase.co');
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-key');
+    from.mockClear();
+    from.mockImplementation(table => {
+      if (table !== 'packaging_jobs') throw new Error(`Unexpected table ${table}`);
+      const builder = {
+        select: () => builder, eq: () => builder,
+        single: async () => ({ data: {
+          is_auto_update: true, auto_update_policy_id: 'policy',
+          package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard-job' },
+        } }),
+      };
+      return builder;
+    });
+    expect(await handleAutoUpdateJobCompletion('companion-job', status)).toBe(true);
+    expect(from.mock.calls).toEqual([['packaging_jobs']]);
+  });
+
   it.each([
     ['approval', null, true], ['system', 'INTUNE_APPROVAL_REQUIRED', true], ['network', 'DOWNLOAD_FAILED', false],
   ])('dismisses %s failures without losing approval evidence', async (category, code, retained) => {

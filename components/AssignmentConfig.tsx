@@ -29,9 +29,13 @@ interface AssignmentConfigProps {
   assignments: PackageAssignment[];
   onChange: (assignments: PackageAssignment[]) => void;
   supportsAutoUpdateSuperseded?: boolean;
+  separateUpdateOnlyApp?: boolean;
+  onSeparateUpdateOnlyAppChange?: (enabled: boolean) => void;
 }
 
-export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSuperseded = false }: AssignmentConfigProps) {
+export function AssignmentConfig({
+  assignments, onChange, supportsAutoUpdateSuperseded = false, separateUpdateOnlyApp, onSeparateUpdateOnlyAppChange,
+}: AssignmentConfigProps) {
   const [enabled, setEnabled] = useState(() => assignments.length > 0);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<EntraIDGroup[]>([]);
@@ -817,13 +821,20 @@ export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSupe
                 If a version cannot be compared, Intune checks whether the app is installed.
               </p>
               {assignments.some((a) => a.intent !== 'updateOnly') && (
-                <p className="text-amber-400 text-sm">
-                  <span className="font-medium">Warning:</span>{' '}
-                  Requirement rules apply to the entire app, not individual assignments.
-                  Mixing &quot;Update Only&quot; with other intents will gate all assignments
-                  behind the Update Only requirement. Consider using &quot;Update Only&quot; for all
-                  assignments or none.
-                </p>
+                <>
+                  {onSeparateUpdateOnlyAppChange && (
+                    <label className="flex items-start gap-2 text-sm text-text-primary">
+                      <input type="checkbox" className="mt-0.5" checked={separateUpdateOnlyApp === true}
+                        onChange={event => onSeparateUpdateOnlyAppChange(event.target.checked)} />
+                      Publish Update Only assignments as a separate app
+                    </label>
+                  )}
+                  {!separateUpdateOnlyApp && (
+                    <p className="text-amber-400 text-sm">
+                      With a single app, the Update Only requirement applies to every assignment.
+                    </p>
+                  )}
+                </>
               )}
             </div>
           )}

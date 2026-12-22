@@ -112,6 +112,7 @@ interface PackagingJob {
   package_config?: {
     assignments?: PackageAssignment[];
     appSource?: string;
+    updateOnlyCompanion?: true;
   };
 }
 
@@ -501,6 +502,7 @@ export default function UploadsPage() {
         body: JSON.stringify({
           items: [job.package_config],
           forceCreate,
+          ...(job.package_config.updateOnlyCompanion === true ? { retryCompanionJobId: job.id } : {}),
         }),
       });
 

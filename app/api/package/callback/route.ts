@@ -263,7 +263,8 @@ export async function POST(request: NextRequest) {
       // Materialize an update policy chosen in the cart, now that the
       // upload_history row exists to anchor original_upload_history_id.
       const chosenPolicy = sameApp ? null : parseCartUpdatePolicy(currentJob.package_config);
-      if (chosenPolicy && currentJob.tenant_id) {
+      const variant = currentJob.package_config as { separateUpdateOnlyApp?: true; updateOnlyCompanion?: true } | null;
+      if (!sameApp && (chosenPolicy || variant?.separateUpdateOnlyApp === true || variant?.updateOnlyCompanion === true) && currentJob.tenant_id) {
         const policyResult = await ensureUpdatePolicy({
           userId: currentJob.user_id,
           tenantId: currentJob.tenant_id,
@@ -271,6 +272,8 @@ export async function POST(request: NextRequest) {
           policyType: chosenPolicy,
           deployedVersion: currentJob.version,
           packagingJobId: currentJob.id,
+          ...(variant?.separateUpdateOnlyApp === true ? { separateUpdateOnlyApp: true } : {}),
+          ...(variant?.updateOnlyCompanion === true ? { updateOnlyCompanion: true, intuneAppId: data.intuneAppId } : {}),
         });
         if (policyResult.status !== 'saved') {
           console.warn(`[Callback] Update policy not saved for ${data.jobId}:`, policyResult);

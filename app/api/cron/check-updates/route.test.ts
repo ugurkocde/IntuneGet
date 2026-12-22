@@ -30,6 +30,7 @@ function query(table: string) {
   let limit: number | null = null;
   let orderBy: string | null = null;
   let inFilterChars = 0;
+  let projection: string | undefined;
   let matchesNamedJob = (row: Row) => row.intuneDisplayName != null;
   const eqPairs: string[] = [];
   const rows = () => (state.tables[table] ??= []);
@@ -58,13 +59,18 @@ function query(table: string) {
       });
     }
     const limited = matched.slice(0, Math.min(limit ?? state.maxRows, state.maxRows));
-    const copies = limited.map((row) => ({ ...row }));
+    const copies = limited.map(row => ({
+      ...row,
+      ...(table === 'upload_history' && projection?.includes('packaging_jobs(package_config)')
+        ? { packaging_jobs: state.tables.packaging_jobs?.find(job => job.id === row.packaging_job_id) ?? null }
+        : {}),
+    }));
     state.afterSelect?.(table);
     return { data: single ? copies[0] ?? null : copies, error: null };
   };
 
   const builder = {
-    select: () => builder,
+    select: (columns: string) => { projection = columns; return builder; },
     delete: () => {
       mode = 'delete';
       return builder;
@@ -606,6 +612,22 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     // up to date, so removed.
     expect(rowById('pinned')).toMatchObject({ notified_at: NOTIFIED_AT, latest_version: '3.0.0' });
     expect(rowIds()).not.toContain('pinned-latest');
+  });
+
+  it('excludes a newer Update Only companion from update discovery', async () => {
+    state.tables.upload_history = [
+      { ...deployment('h-standard', 'Own.Outdated', 'intune-standard', '1.0.0'), packaging_job_id: 'standard-job' },
+      { ...deployment('h-companion', 'Own.Outdated', 'intune-companion', '1.1.0'), packaging_job_id: 'companion-job' },
+    ];
+    state.tables.packaging_jobs = [
+      { id: 'standard-job', package_config: {} },
+      { id: 'companion-job', package_config: { updateOnlyCompanion: true } },
+    ];
+
+    await runCron();
+
+    const detected = state.tables.update_check_results.filter(row => row.winget_id === 'Own.Outdated');
+    expect(detected.map(row => row.intune_app_id)).toEqual(['intune-standard']);
   });
 
   it('breaks a version tie by the most recent deployment', async () => {

@@ -3,6 +3,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+vi.mock('@/lib/db', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  isSqliteMode: () => true,
+  getDatabase: () => adapter,
+}));
+let adapter: Awaited<ReturnType<typeof loadAdapter>>;
 let tempDir: string;
 
 beforeEach(() => {
@@ -24,6 +30,52 @@ async function loadAdapter() {
 }
 
 describe('sqlite update policies', () => {
+  it.each(['standard first', 'companion first', 'concurrent'])('merges both completed variants (%s)', async order => {
+    adapter = await loadAdapter();
+    const { ensureUpdatePolicy } = await import('@/lib/update-policies/ensure-policy');
+    const target = { userId: 'u1', tenantId: 't1', wingetId: 'Vendor.App', deployedVersion: '1.2.0' };
+    const assignments = [{ type: 'allUsers', intent: 'updateOnly' }] as const;
+    for (const id of ['standard', 'companion']) {
+      const updateOnlyCompanion = id === 'companion';
+      await adapter.jobs.create({
+        id, user_id: target.userId, tenant_id: target.tenantId, winget_id: target.wingetId,
+        display_name: 'Vendor App', version: target.deployedVersion, status: 'deployed',
+        installer_type: 'exe', installer_url: 'https://example.test/vendor.exe',
+        package_config: updateOnlyCompanion
+          ? { updateOnlyCompanion, intuneDisplayName: 'Vendor App (Update Only)', assignments: [...assignments] }
+          : { assignments: [] },
+      });
+      await adapter.uploadHistory.create({
+        id: `${id}-upload`, user_id: target.userId, intune_tenant_id: target.tenantId,
+        winget_id: target.wingetId, version: target.deployedVersion, display_name: 'Vendor App',
+        intune_app_id: `${id}-app`, packaging_job_id: id,
+      });
+    }
+    const complete = (packagingJobId: string) => ensureUpdatePolicy({
+      ...target, policyType: 'auto_update', packagingJobId, intuneAppId: `${packagingJobId}-app`,
+      updateOnlyCompanion: packagingJobId === 'companion', separateUpdateOnlyApp: true,
+    });
+    if (order === 'concurrent') {
+      expect(await Promise.all([complete('standard'), complete('companion')])).toEqual([{ status: 'saved' }, { status: 'saved' }]);
+    } else {
+      const [first, second] = order === 'companion first' ? ['companion', 'standard'] : ['standard', 'companion'];
+      expect(await complete(first)).toEqual({ status: 'saved' });
+      if (first === 'companion') expect(await adapter.updatePolicies.listAll()).toMatchObject([{
+        deployment_config: { pendingStandard: true }, original_upload_history_id: null,
+      }]);
+      expect(await complete(second)).toEqual({ status: 'saved' });
+    }
+
+    expect(await adapter.updatePolicies.listAll()).toMatchObject([{
+      original_upload_history_id: 'standard-upload', deployment_config: {
+        assignments: [], updateOnlyCompanion: {
+          intuneDisplayName: 'Vendor App (Update Only)', assignments: [...assignments],
+          currentIntuneAppId: 'companion-app', uploadHistoryId: 'companion-upload', deployedVersion: '1.2.0',
+        },
+      },
+    }]);
+  });
+
   it('upserts on the user, tenant, app key and reads by id and key', async () => {
     const db = await loadAdapter();
     const created = await db.updatePolicies.upsert({

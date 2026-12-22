@@ -313,7 +313,12 @@ export async function POST(request: NextRequest) {
             assignmentMigrationOverride: { carryOverAssignments: globalCarryOver, removeAssignmentsFromPreviousApp: false } }
         );
 
-        if (triggerResult.success && triggerResult.packagingJobId) {
+        const dispatchJob = async (
+          packagingJobId: string,
+          historyId: string | undefined,
+          ownsHistory: boolean,
+          response: Pick<TriggerUpdateResponse, 'triggered' | 'failed' | 'results'>,
+        ) => {
           // Dispatch the GitHub Actions workflow to actually run the packaging
           const features = getFeatureFlags();
           const isLocalPackagerMode = features.localPackager;
@@ -329,7 +334,7 @@ export async function POST(request: NextRequest) {
 
             // First dispatch and resume must hash the same persisted execution input.
             const { data: job, error: readError } = await supabase.from('packaging_jobs')
-              .select('*').eq('id', triggerResult.packagingJobId)
+              .select('*').eq('id', packagingJobId)
               .eq('user_id', user.userId).eq('tenant_id', req.tenant_id)
               .eq('auto_update_policy_id', policy.id).eq('is_auto_update', true)
               .in('status', ['queued', 'awaiting_qa'])
@@ -340,30 +345,30 @@ export async function POST(request: NextRequest) {
                 const message = 'Packaging could not start safely. Refresh the deployment status.';
                 const { data: won, error: writeError } = await supabase.from('packaging_jobs')
                   .update({ status: 'failed', error_message: message, completed_at: new Date().toISOString() })
-                  .eq('id', triggerResult.packagingJobId).eq('user_id', user.userId)
+                  .eq('id', packagingJobId).eq('user_id', user.userId)
                   .eq('tenant_id', req.tenant_id).eq('auto_update_policy_id', policy.id)
                   .eq('is_auto_update', true).in('status', ['queued', 'awaiting_qa'])
                   .is('github_run_id', null).is('callback_run_id', null)
                   .is('cancelled_at', null).is('archived_at', null).is('error_details', null)
                   .select('id').maybeSingle();
-                if (won && !writeError) {
+                if (won && !writeError && ownsHistory) {
                   await supabase.from('app_update_policies').update({ last_auto_update_version: null, updated_at: new Date().toISOString() })
                     .eq('id', policy.id).eq('user_id', user.userId).eq('tenant_id', req.tenant_id)
                     .eq('last_auto_update_version', installerInfo.latestVersion);
-                  if (triggerResult.historyId) {
+                  if (historyId) {
                     await supabase.from('auto_update_history').update({ status: 'failed',
                       error_message: message, completed_at: new Date().toISOString(),
-                    }).eq('id', triggerResult.historyId);
+                    }).eq('id', historyId);
                   }
                 }
               }
               response.failed++;
               response.results.push({ winget_id: req.winget_id, tenant_id: req.tenant_id,
-                success: false, packaging_job_id: triggerResult.packagingJobId,
+                success: false, packaging_job_id: packagingJobId,
                 error: readError ? 'Packaging could not start safely. Refresh the deployment status.'
                   : 'Deployment status changed before packaging could start. Refresh the deployment status.',
               });
-              continue;
+              return false;
             }
             const item = storedJobItem(job);
             const workflowInputs = buildStoredJobWorkflowInputs(job, item, {
@@ -413,7 +418,7 @@ export async function POST(request: NextRequest) {
                 response.results.push({ winget_id: req.winget_id, tenant_id: req.tenant_id,
                   success: false, packaging_job_id: job.id,
                   error: 'Deployment status changed before packaging could start. Refresh the deployment status.' });
-                continue;
+                return false;
               }
               if (error instanceof WorkflowDispatchUnconfirmedError || error instanceof WorkflowDispatchRateLimitError) {
                 // Only a fresh ownerless admission can be deferred. The resume
@@ -443,26 +448,26 @@ export async function POST(request: NextRequest) {
                   response.triggered++;
                   response.results.push({
                     winget_id: req.winget_id, tenant_id: req.tenant_id,
-                    success: true, packaging_job_id: triggerResult.packagingJobId,
+                    success: true, packaging_job_id: packagingJobId,
                     code: error.code,
                   });
-                  continue;
+                  return false;
                 }
-                if (won && !writeError && triggerResult.historyId) {
+                if (won && !writeError && historyId) {
                   await supabase.from('auto_update_history').update({
                     status: 'failed', error_message: error.message,
                     completed_at: new Date().toISOString(),
-                  }).eq('id', triggerResult.historyId);
+                  }).eq('id', historyId);
                 }
                 response.failed++;
                 response.results.push({
                   winget_id: req.winget_id, tenant_id: req.tenant_id, success: false,
-                  packaging_job_id: triggerResult.packagingJobId, code: error.code,
+                  packaging_job_id: packagingJobId, code: error.code,
                   error: writeError ? 'Could not schedule the automatic retry. Refresh the deployment status.'
                     : won ? 'Packaging could not start safely. Refresh the deployment status.'
                     : 'Deployment status changed before the retry could be scheduled. Refresh the deployment status.',
                 });
-                continue;
+                return false;
               }
               if (!isQaGateError(error)) {
                 if (claimedAt) {
@@ -484,7 +489,7 @@ export async function POST(request: NextRequest) {
                   cancelled_at: completedAt,
                   completed_at: completedAt,
                 });
-              if (cancelled && !cancelError && triggerResult.historyId) {
+              if (cancelled && !cancelError && historyId) {
                 await supabase
                   .from('auto_update_history')
                   .update({
@@ -492,7 +497,7 @@ export async function POST(request: NextRequest) {
                     error_message: message,
                     completed_at: completedAt,
                   })
-                  .eq('id', triggerResult.historyId);
+                  .eq('id', historyId);
               }
 
               response.failed++;
@@ -504,8 +509,23 @@ export async function POST(request: NextRequest) {
                 code: error.code,
                 error: cancelled && !cancelError ? message : 'Deployment status changed before packaging could start. Refresh the deployment status.',
               });
-              continue;
+              return false;
             }
+          }
+          return true;
+        };
+
+        if (triggerResult.success && triggerResult.packagingJobId) {
+          const companionJobId = triggerResult.companionPackagingJobId;
+          const dispatched = await dispatchJob(triggerResult.packagingJobId, triggerResult.historyId, true, response)
+            .finally(async () => {
+              if (!companionJobId) return;
+              await dispatchJob(companionJobId, undefined, false, { triggered: 0, failed: 0, results: [] })
+                .catch(error => console.error('Update Only companion dispatch failed:', error));
+            });
+          if (!dispatched) {
+            if (companionJobId) response.results.at(-1)!.companion_packaging_job_id = companionJobId;
+            continue;
           }
           // If local packager mode, the job stays in 'queued'/'packaging' for local pickup
 
@@ -515,6 +535,8 @@ export async function POST(request: NextRequest) {
             tenant_id: req.tenant_id,
             success: true,
             packaging_job_id: triggerResult.packagingJobId,
+            ...(triggerResult.companionPackagingJobId
+              ? { companion_packaging_job_id: triggerResult.companionPackagingJobId } : {}),
           });
         } else if (!triggerResult.success) {
           response.failed++;

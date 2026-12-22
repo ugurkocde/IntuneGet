@@ -1,25 +1,16 @@
 /**
- * Deploy-time update policy creation.
- *
- * When a user picks an update policy in the cart (PackageConfig /
- * CartItemConfig), the choice travels on the cart item into
- * packaging_jobs.package_config and is materialized here once the deployment
- * completes, i.e. the moment an upload_history row exists. That row is what
- * makes an auto_update policy usable by the cron trigger (the
- * requirePriorDeployment gate needs original_upload_history_id).
- *
- * "Notify" is the implicit default and never writes a row, so redeploying
- * without an explicit choice preserves any policy set earlier on the Updates
- * page.
+ * Save the update policy selected at deployment. A split deployment keeps its
+ * companion and standard configuration on the same user, tenant and app row.
  */
 
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getDatabase, isSqliteMode } from '@/lib/db';
+import { supabaseDb } from '@/lib/db/supabase-adapter';
 import {
   buildDeploymentConfigForApp,
   buildDeploymentConfigFromAdapter,
 } from '@/lib/update-policies/build-deployment-config';
-import type { Json } from '@/types/database';
+import type { DeploymentConfig, UpdateOnlyCompanionConfig } from '@/types/update-policies';
 
 export type CartUpdatePolicyChoice = 'auto_update' | 'ignore';
 
@@ -36,109 +27,91 @@ export type EnsureUpdatePolicyResult =
   | { status: 'skipped'; reason: 'not_configured' | 'config_unavailable' }
   | { status: 'error'; error: unknown };
 
-/**
- * Upsert an app_update_policies row for a just-deployed app. Never throws;
- * callers run this as a post-deployment side effect that must not affect the
- * callback response.
- */
+/** Call after upload history exists. Deployment succeeds independently of this write. */
 export async function ensureUpdatePolicy(args: {
   userId: string;
   tenantId: string;
   wingetId: string;
-  policyType: CartUpdatePolicyChoice;
+  policyType: CartUpdatePolicyChoice | null;
   deployedVersion: string;
   packagingJobId?: string;
+  separateUpdateOnlyApp?: boolean;
+  updateOnlyCompanion?: boolean;
+  intuneAppId?: string;
 }): Promise<EnsureUpdatePolicyResult> {
   const { userId, tenantId, wingetId, policyType, deployedVersion, packagingJobId } = args;
+  const unavailable = { status: 'skipped', reason: 'config_unavailable' } as const;
 
   try {
-    // Self-hosted SQLite mode: no Supabase client, so build the config and
-    // write the policy through the database adapter.
-    if (isSqliteMode()) {
-      const database = getDatabase();
-      let deploymentConfig = null;
-      let originalUploadHistoryId = null;
+    const sqlite = isSqliteMode();
+    if (!sqlite && !isSupabaseServerConfigured()) return { status: 'skipped', reason: 'not_configured' };
+    const database = sqlite ? getDatabase() : supabaseDb;
+    let deploymentConfig: DeploymentConfig | null = null;
+    let originalUploadHistoryId: string | null = null;
+    let companion: UpdateOnlyCompanionConfig | undefined;
 
-      if (policyType === 'auto_update') {
-        const built = await buildDeploymentConfigFromAdapter(database, {
-          userId,
-          tenantId,
-          wingetId,
-          latestVersion: deployedVersion,
-          ...(packagingJobId ? { packagingJobId } : {}),
-        });
-        if (built.status !== 'ok') {
-          return { status: 'skipped', reason: 'config_unavailable' };
-        }
+    if (policyType === 'auto_update' || args.separateUpdateOnlyApp || args.updateOnlyCompanion) {
+      const input = {
+        userId, tenantId, wingetId, latestVersion: deployedVersion,
+        ...(packagingJobId ? { packagingJobId } : {}),
+      };
+      const built = sqlite ? await buildDeploymentConfigFromAdapter(database, input)
+        : await buildDeploymentConfigForApp(createServerClient(), input);
+      if (built.status !== 'ok') return unavailable;
+
+      if (args.updateOnlyCompanion) {
+        const { intuneDisplayName, assignments, requirementRules } = built.deploymentConfig;
+        if (!intuneDisplayName || !args.intuneAppId || !built.originalUploadHistoryId) return unavailable;
+        companion = {
+          intuneDisplayName,
+          assignments: assignments?.filter(assignment => assignment.intent === 'updateOnly') ?? [],
+          requirementRules,
+          currentIntuneAppId: args.intuneAppId,
+          uploadHistoryId: built.originalUploadHistoryId,
+          deployedVersion,
+        };
+      } else {
         deploymentConfig = built.deploymentConfig;
         originalUploadHistoryId = built.originalUploadHistoryId;
       }
-
-      await database.updatePolicies.upsert({
-        user_id: userId,
-        tenant_id: tenantId,
-        winget_id: wingetId,
-        policy_type: policyType,
-        pinned_version: null,
-        deployment_config: deploymentConfig,
-        original_upload_history_id: originalUploadHistoryId,
-        is_enabled: true,
-        updated_at: new Date().toISOString(),
-      });
-
-      return { status: 'saved' };
     }
 
-    if (!isSupabaseServerConfigured()) {
-      return { status: 'skipped', reason: 'not_configured' };
-    }
+    const policies = database.updatePolicies;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const existing = await policies.getByKey(userId, tenantId, wingetId);
+      if (!existing && companion && !args.separateUpdateOnlyApp) return unavailable;
+      const previousUpdateTime = existing ? Date.parse(existing.updated_at) : NaN;
+      const updatedAt = new Date(Math.max(Date.now(), (previousUpdateTime || 0) + 1)).toISOString();
+      const savedCompanion = companion ?? existing?.deployment_config?.updateOnlyCompanion;
+      // A companion finishing first has no standard deployment data to save yet.
+      const base = companion
+        ? existing ? existing.deployment_config : { pendingStandard: true as const }
+        : deploymentConfig;
+      const config = (savedCompanion ? { ...base, updateOnlyCompanion: savedCompanion } : base) as DeploymentConfig | null;
 
-    const supabase = createServerClient();
-
-    let deploymentConfig: Json | null = null;
-    let originalUploadHistoryId: string | null = null;
-
-    if (policyType === 'auto_update') {
-      const built = await buildDeploymentConfigForApp(supabase, {
-        userId,
-        tenantId,
-        wingetId,
-        latestVersion: deployedVersion,
-        ...(packagingJobId ? { packagingJobId } : {}),
-      });
-
-      // A null-config auto_update policy is worse than no policy: nothing
-      // backfills it and it blocks the trigger route's rebuild branch.
-      if (built.status !== 'ok') {
-        return { status: 'skipped', reason: 'config_unavailable' };
-      }
-
-      deploymentConfig = built.deploymentConfig as unknown as Json;
-      originalUploadHistoryId = built.originalUploadHistoryId;
-    }
-
-    const { error } = await supabase
-      .from('app_update_policies')
-      .upsert(
-        {
-          user_id: userId,
-          tenant_id: tenantId,
-          winget_id: wingetId,
-          policy_type: policyType,
-          pinned_version: null,
-          deployment_config: deploymentConfig,
+      if (existing) {
+        const standardFields = {
           original_upload_history_id: originalUploadHistoryId,
-          is_enabled: true,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'user_id,tenant_id,winget_id' }
-      );
-
-    if (error) {
-      return { status: 'error', error };
+          ...(policyType ? { policy_type: policyType, pinned_version: null, is_enabled: true } : {}),
+        };
+        const written = await policies.update(existing.id, userId, {
+          ...(companion ? {} : standardFields),
+          deployment_config: config,
+          updated_at: updatedAt,
+        }, existing.updated_at);
+        if (written) return { status: 'saved' };
+      } else if (await policies.insertIfAbsent({
+        user_id: userId, tenant_id: tenantId, winget_id: wingetId,
+        policy_type: companion ? 'notify' : policyType ?? 'notify',
+        deployment_config: config,
+        original_upload_history_id: originalUploadHistoryId,
+        updated_at: updatedAt,
+      })) {
+        return { status: 'saved' };
+      }
     }
 
-    return { status: 'saved' };
+    return { status: 'error', error: new Error('Update policy changed during deployment completion') };
   } catch (error) {
     return { status: 'error', error };
   }

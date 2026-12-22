@@ -20,6 +20,20 @@ import {
 import type { AppUpdatePolicyInput, AppUpdatePolicy, DeploymentConfig } from '@/types/update-policies';
 import type { Json } from '@/types/database';
 
+function preserveCompanionConfig(
+  config: DeploymentConfig | null | undefined,
+  stored: DeploymentConfig | null | undefined,
+): DeploymentConfig | null {
+  const cleaned = sanitizePolicyDeploymentConfig(config, stored);
+  if (!cleaned) return stored?.updateOnlyCompanion ? stored : null;
+  const { updateOnlyCompanion: _incomingCompanion, pendingStandard: _incomingPending, ...standard } = cleaned;
+  return {
+    ...standard,
+    ...(stored?.updateOnlyCompanion ? { updateOnlyCompanion: stored.updateOnlyCompanion } : {}),
+    ...(stored?.pendingStandard ? { pendingStandard: true } : {}),
+  };
+}
+
 /**
  * SQLite (self-hosted) implementation of the policy upsert. Derives a pinned
  * version from the local deployment history and an auto-update deployment
@@ -30,6 +44,13 @@ async function savePolicySqlite(userId: string, body: AppUpdatePolicyInput): Pro
   let derivedPinnedVersion = body.pinned_version || null;
   let derivedDeploymentConfig: DeploymentConfig | null = body.deployment_config || null;
   let derivedOriginalUploadHistoryId = body.original_upload_history_id || null;
+
+  const existing = await database.updatePolicies.getByKey(userId, body.tenant_id, body.winget_id);
+  const storedConfig = existing?.deployment_config;
+  if (storedConfig?.updateOnlyCompanion && storedConfig.displayName && !storedConfig.pendingStandard) {
+    derivedDeploymentConfig ??= storedConfig;
+    derivedOriginalUploadHistoryId ??= existing?.original_upload_history_id ?? null;
+  }
 
   if (body.policy_type === 'pin_version' && !derivedPinnedVersion) {
     const latest = await database.uploadHistory.getLatest(userId, body.tenant_id, body.winget_id);
@@ -68,8 +89,6 @@ async function savePolicySqlite(userId: string, body: AppUpdatePolicyInput): Pro
     derivedOriginalUploadHistoryId = built.originalUploadHistoryId;
   }
 
-  const existing = await database.updatePolicies.getByKey(userId, body.tenant_id, body.winget_id);
-  const storedConfig = existing?.deployment_config;
   const policyData = {
     user_id: userId,
     tenant_id: body.tenant_id,
@@ -79,7 +98,7 @@ async function savePolicySqlite(userId: string, body: AppUpdatePolicyInput): Pro
     pinned_version: body.policy_type === 'pin_version' ? derivedPinnedVersion : null,
     deployment_config: derivedDeploymentConfig === null && hasStoredX64OnlyOptIn(storedConfig)
       ? storedConfig ?? null
-      : sanitizePolicyDeploymentConfig(derivedDeploymentConfig, storedConfig) ?? null,
+      : preserveCompanionConfig(derivedDeploymentConfig, storedConfig),
     original_upload_history_id: derivedOriginalUploadHistoryId,
     is_enabled: body.is_enabled ?? true,
     ...(body.policy_type === 'auto_update' && body.is_enabled !== false ? { consecutive_failures: 0 } : {}),
@@ -225,12 +244,26 @@ export async function POST(request: NextRequest) {
       return tenantResolution.errorResponse;
     }
 
+    const { data: existingPolicy } = await supabase
+      .from('app_update_policies')
+      .select('id, deployment_config, original_upload_history_id')
+      .eq('user_id', user.userId)
+      .eq('tenant_id', body.tenant_id)
+      .eq('winget_id', body.winget_id)
+      .maybeSingle();
+    const storedConfig = existingPolicy?.deployment_config as DeploymentConfig | null | undefined;
+
     // Fields the client may omit for pin_version / auto_update. We derive them
     // server-side below so the bell-icon dropdown can set these policies with
     // just { winget_id, tenant_id, policy_type }.
     let derivedPinnedVersion = body.pinned_version || null;
     let derivedDeploymentConfig: DeploymentConfig | null = body.deployment_config || null;
     let derivedOriginalUploadHistoryId = body.original_upload_history_id || null;
+
+    if (storedConfig?.updateOnlyCompanion && storedConfig.displayName && !storedConfig.pendingStandard) {
+      derivedDeploymentConfig ??= storedConfig;
+      derivedOriginalUploadHistoryId ??= existingPolicy?.original_upload_history_id ?? null;
+    }
 
     // Pin version requires a version. If the client didn't send one, derive the
     // currently deployed version for this app.
@@ -309,20 +342,10 @@ export async function POST(request: NextRequest) {
       derivedOriginalUploadHistoryId = built.originalUploadHistoryId;
     }
 
-    // Check if policy already exists for this user/tenant/app
-    const { data: existingPolicy } = await supabase
-      .from('app_update_policies')
-      .select('id, deployment_config')
-      .eq('user_id', user.userId)
-      .eq('tenant_id', body.tenant_id)
-      .eq('winget_id', body.winget_id)
-      .maybeSingle();
-
     // Keep an existing restriction even on saves that have no replacement config.
-    const storedConfig = existingPolicy?.deployment_config;
     const deploymentConfig = derivedDeploymentConfig === null && hasStoredX64OnlyOptIn(storedConfig)
       ? storedConfig
-      : sanitizePolicyDeploymentConfig(derivedDeploymentConfig, storedConfig);
+      : preserveCompanionConfig(derivedDeploymentConfig, storedConfig);
 
     const policyData = {
       user_id: user.userId,
@@ -331,7 +354,7 @@ export async function POST(request: NextRequest) {
       policy_type: body.policy_type,
       ...(body.auto_update_scope !== undefined ? { auto_update_scope: body.auto_update_scope } : {}),
       pinned_version: body.policy_type === 'pin_version' ? derivedPinnedVersion : null,
-      deployment_config: (deploymentConfig ?? null) as Json,
+      deployment_config: (deploymentConfig ?? null) as unknown as Json,
       original_upload_history_id: derivedOriginalUploadHistoryId,
       is_enabled: body.is_enabled ?? true,
       ...(body.policy_type === 'auto_update' && body.is_enabled !== false ? { consecutive_failures: 0 } : {}),

@@ -158,6 +158,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
   // description the item had when this dialog opened.
   const initialDescription = item.description ?? '';
   const [description, setDescription] = useState(initialDescription);
+  const [separateUpdateOnlyApp, setSeparateUpdateOnlyApp] = useState(isWin32 && item.separateUpdateOnlyApp === true);
   const [updatePolicy, setUpdatePolicy] = useState<CartUpdatePolicyValue>(
     isWin32 ? item.updatePolicy : undefined
   );
@@ -183,6 +184,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
     x64Only,
     installCommand, uninstallCommand, description,
     updatePolicy: updatePolicy ?? null,
+    separateUpdateOnlyApp,
     carryOverAssignments,
     curatedSettingsMode,
   });
@@ -371,6 +373,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
           uninstallCommand,
           description: description.trim() || item.description,
           updatePolicy: sameApp ? undefined : updatePolicy,
+          separateUpdateOnlyApp: !sameApp && separateUpdateOnlyApp ? true : undefined,
           assignmentMigration:
             !sameApp && updatePolicy === 'auto_update'
               ? {
@@ -1379,6 +1382,8 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                   assignments={assignments}
                   onChange={setAssignments}
                   supportsAutoUpdateSuperseded={!isStore}
+                  separateUpdateOnlyApp={separateUpdateOnlyApp}
+                  onSeparateUpdateOnlyAppChange={!isStore ? setSeparateUpdateOnlyApp : undefined}
                 />
                 {showAllowAvailableUninstallToggle && (
                   <div className="mt-4 pt-4 border-t border-overlay/10">

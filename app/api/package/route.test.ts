@@ -942,6 +942,69 @@ describe('POST /api/package (workflow dispatch)', () => {
     );
   });
 
+  it.each([true, false])('publishes the Update Only app separately when selected (%s)', async separateUpdateOnlyApp => {
+    const required = { type: 'allDevices', intent: 'required' } as const;
+    const updateOnly = { type: 'allUsers', intent: 'updateOnly' } as const;
+    const { buildCartItemRequirementRules } = await import('@/lib/requirement-rules');
+    const requirementRules = buildCartItemRequirementRules('Test App', 'exe', undefined, [updateOnly], '1.0.0');
+    const response = await POST(new NextRequest('http://localhost:3000/api/package', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [makeWin32Item({
+        assignments: [required, updateOnly], requirementRules, separateUpdateOnlyApp,
+      })] }),
+    }));
+
+    expect(response.status).toBe(200);
+    expect(createMock).toHaveBeenCalledTimes(separateUpdateOnlyApp ? 2 : 1);
+    expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(separateUpdateOnlyApp ? 2 : 1);
+    const [standard, companion] = createMock.mock.calls.map(([job]) => job);
+    expect(standard.package_config.assignments).toEqual(separateUpdateOnlyApp ? [required] : [required, updateOnly]);
+    expect(standard.package_config.requirementRules).toEqual(separateUpdateOnlyApp ? undefined : requirementRules);
+    if (separateUpdateOnlyApp) {
+      expect(companion).toMatchObject({
+        installer_url: standard.installer_url, detection_rules: standard.detection_rules, version: standard.version,
+        package_config: {
+          intuneDisplayName: 'Test App (Update Only)', assignments: [updateOnly], updateOnlyCompanion: true,
+          updateOnlyCompanionOf: standard.id, requirementRules,
+        },
+      });
+    }
+  });
+
+  it('retries an owned companion on its own and keeps its policy marker', async () => {
+    const item = makeWin32Item({
+      intuneDisplayName: 'Test App (Update Only)', assignments: [{ type: 'allUsers', intent: 'updateOnly' }],
+      updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard-job', separateUpdateOnlyApp: true,
+    });
+    getDatabaseMock.mockReturnValue({
+      jobs: {
+        getById: vi.fn(async () => ({
+          id: 'companion-job', user_id: 'user-1', tenant_id: 'tenant-1', status: 'failed',
+          winget_id: item.wingetId, version: item.version, display_name: item.displayName,
+          publisher: item.publisher, installer_url: item.installerUrl, installer_sha256: item.installerSha256,
+          architecture: item.architecture, installer_type: item.installerType, install_scope: item.installScope,
+          package_config: item,
+        })),
+        getApprovalFailures: getApprovalFailuresMock,
+        create: createMock,
+        update: updateMock,
+      },
+    });
+
+    const response = await POST(new NextRequest('http://localhost:3000/api/package', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [item], retryCompanionJobId: 'companion-job' }),
+    }));
+
+    expect(response.status).toBe(200);
+    expect(createMock).toHaveBeenCalledOnce();
+    expect(createMock.mock.calls[0][0].package_config).toMatchObject({
+      intuneDisplayName: 'Test App (Update Only)', updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard-job',
+    });
+  });
+
   it('omits relationships from the workflow inputs when none are configured', async () => {
     const request = new NextRequest('http://localhost:3000/api/package', {
       method: 'POST',

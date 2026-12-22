@@ -153,6 +153,14 @@ async function scanUpdates(request: NextRequest, deadlineAt: number) {
     const liveIntuneAppIds = new Set(apps.map((a) => a.id));
 
     // Build explicit app-id to winget-id mappings from deployment history.
+    // The app is separate in Intune but belongs to the standard app's update
+    // policy. Exclude companions even when a teammate deployed them.
+    const { data: companionHistory } = await supabase.from('upload_history')
+      .select('intune_app_id,companion_job:packaging_jobs!inner()')
+      .eq('intune_tenant_id', tenantId)
+      .eq('companion_job.package_config->>updateOnlyCompanion', 'true');
+    const companionAppIds = new Set(companionHistory?.map(row => row.intune_app_id));
+
     const uploadHistoryWingetMap = new Map<string, string>();
     const uploadHistoryVersionMap = new Map<string, string>();
     const { data: tenantHistoryRows } = await supabase
@@ -234,6 +242,7 @@ async function scanUpdates(request: NextRequest, deadlineAt: number) {
     const matchedApps: MatchedApp[] = [];
 
     for (const app of apps) {
+      if (companionAppIds.has(app.id)) continue;
       const historyWingetId = uploadHistoryWingetMap.get(app.id);
       if (historyWingetId) {
         matchedApps.push({

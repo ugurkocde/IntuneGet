@@ -324,7 +324,7 @@ export interface DatabaseAdapter {
      * Every recorded deployment, newest first. Used by the update check to scan
      * the whole local fleet without knowing the user ids up front.
      */
-    listAll(limit?: number): Promise<UploadHistoryRecord[]>;
+    listAll(limit?: number, excludeUpdateOnlyCompanions?: boolean): Promise<UploadHistoryRecord[]>;
   };
 
   updateCheckResults: {
@@ -392,7 +392,9 @@ export interface DatabaseAdapter {
     /**
      * Update a policy owned by the user. Returns null when no row matched.
      */
-    update(id: string, userId: string, data: Partial<AppUpdatePolicy>): Promise<AppUpdatePolicy | null>;
+    update(id: string, userId: string, data: Partial<AppUpdatePolicy>, expectedUpdatedAt?: string): Promise<AppUpdatePolicy | null>;
+
+    insertIfAbsent(policy: Pick<AppUpdatePolicy, 'user_id' | 'tenant_id' | 'winget_id' | 'policy_type' | 'deployment_config' | 'original_upload_history_id' | 'updated_at'>): Promise<boolean>;
 
     /**
      * Delete a policy owned by the user. Returns false when no row matched.

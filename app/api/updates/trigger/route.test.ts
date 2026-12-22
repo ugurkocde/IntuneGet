@@ -166,7 +166,12 @@ function createTriggerSupabaseMocks(
             maybeSingle: async () => {
               const info = (await getLatestInstallerInfoMock.mock.results.at(-1)?.value)?.info ?? {};
               const config = policy.deployment_config ?? {};
-              const id = (await triggerAutoUpdateMock.mock.results.at(-1)?.value)?.packagingJobId;
+              const result = await triggerAutoUpdateMock.mock.results.at(-1)?.value;
+              const id = [result?.packagingJobId, result?.companionPackagingJobId]
+                .find(id => id && filters.every(filter => filter({
+                  id, user_id: policy.user_id, tenant_id: triggerAutoUpdateMock.mock.calls.at(-1)?.[0]?.tenant_id ?? policy.tenant_id,
+                  auto_update_policy_id: policy.id, is_auto_update: true, status: 'queued', ...options?.storedJob,
+                }))) ?? result?.packagingJobId;
               const row = { id, user_id: policy.user_id, tenant_id: triggerAutoUpdateMock.mock.calls.at(-1)?.[0]?.tenant_id ?? policy.tenant_id,
                 auto_update_policy_id: policy.id, is_auto_update: true, status: 'queued',
                 winget_id: policy.winget_id, version: info.latestVersion,
@@ -460,7 +465,7 @@ describe('POST /api/updates/trigger', () => {
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
   });
 
-  it('forwards stored relationships and auto-supersedence to the packaging workflow', async () => {
+  it.each([false, true])('dispatches both returned jobs when there is a companion (%s)', async withCompanion => {
     const relationships = [
       {
         relationshipType: 'dependency' as const,
@@ -521,6 +526,7 @@ describe('POST /api/updates/trigger', () => {
     triggerAutoUpdateMock.mockResolvedValue({
       success: true,
       packagingJobId: 'pkg-job-1',
+      ...(withCompanion ? { companionPackagingJobId: 'companion-job' } : {}),
     });
     getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: false });
     isGitHubActionsConfiguredMock.mockReturnValue(true);
@@ -545,7 +551,8 @@ describe('POST /api/updates/trigger', () => {
     expect(response.status).toBe(200);
     expect(body.success).toBe(true);
     expect(body.triggered).toBe(1);
-    expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(1);
+    expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(withCompanion ? 2 : 1);
+    if (withCompanion) expect(triggerPackagingWorkflowMock.mock.calls.map(([input]) => input.jobId)).toContain('companion-job');
     expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(
       expect.objectContaining({
         jobId: 'pkg-job-1',
