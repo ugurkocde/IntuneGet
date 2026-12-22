@@ -1,5 +1,52 @@
 import { describe, expect, it } from 'vitest';
+import { generateInstallCommand, generateUninstallCommand } from '@/lib/detection-rules';
+import { normalizeInstaller, normalizeManifestInstallers } from '@/lib/manifest-api';
 import { buildQaCatalogTestConfig } from './test-config';
+
+describe('WinGet EXE bootstrappers that deliver an AppX package', () => {
+  const family = 'Contoso.Example_v10z8vjag6ke6';
+  const baseInstaller = {
+    Architecture: 'x64',
+    InstallerUrl: 'https://example.com/setup.exe',
+    InstallerSwitches: { Silent: '/quiet' },
+    Scope: 'machine',
+  };
+  const entry = { InstallerType: 'msix', PackageFamilyName: family };
+  const marker = 'MSIX_UNINSTALL:Contoso.Example';
+  const registry = 'REGISTRY_UNINSTALL:Contoso Example';
+
+  it.each([
+    { type: 'exe', root: {}, installer: { PackageFamilyName: family, AppsAndFeaturesEntries: [entry] }, expected: marker },
+    { type: 'exe', root: { PackageFamilyName: family, AppsAndFeaturesEntries: [{ InstallerType: 'msix' }] }, installer: {}, expected: marker },
+    { type: 'inno', root: { PackageFamilyName: family }, installer: { AppsAndFeaturesEntries: [{ InstallerType: 'msix' }] }, expected: marker },
+    { type: 'nullsoft', root: {}, installer: { AppsAndFeaturesEntries: [{}, { ...entry, InstallerType: 'appx' }] }, expected: marker },
+    { type: 'burn', root: { PackageFamilyName: family, AppsAndFeaturesEntries: [{ InstallerType: 'msix' }] }, installer: {}, expected: marker },
+    { type: 'exe', root: { PackageFamilyName: 'Contoso.Other_v10z8vjag6ke6' }, installer: { AppsAndFeaturesEntries: [entry] }, expected: registry },
+    { type: 'exe', root: {}, installer: { PackageFamilyName: 'Contoso.Other_v10z8vjag6ke6', AppsAndFeaturesEntries: [entry] }, expected: registry },
+    { type: 'exe', root: {}, installer: { AppsAndFeaturesEntries: [entry, { InstallerType: 'exe' }] }, expected: registry },
+    { type: 'exe', root: { AppsAndFeaturesEntries: [{ InstallerType: 'exe' }] }, installer: { AppsAndFeaturesEntries: [entry] }, expected: registry },
+    { type: 'exe', root: { PackageFamilyName: family }, installer: { AppsAndFeaturesEntries: [{ DisplayName: 'Contoso Example' }] }, expected: registry },
+    { type: 'exe', root: { PackageFamilyName: family }, installer: {}, expected: registry },
+    { type: 'exe', root: { PackageFamilyName: 'Contoso.*_v10z8vjag6ke6' }, installer: { AppsAndFeaturesEntries: [{ InstallerType: 'msix' }] }, expected: registry },
+  ])('uses $expected for $type with $root / $installer', ({ type, root, installer, expected }) => {
+    const app = { wingetId: 'Contoso.Example', name: 'Contoso Example', publisher: 'Contoso', version: '1.2.3' };
+    const source = { ...baseInstaller, ...installer };
+    const manifest = { InstallerType: type, ...root, Installers: [source] };
+    const normalized = normalizeInstaller(normalizeManifestInstallers(manifest)[0]);
+    const qa = buildQaCatalogTestConfig({ app, installer: source, manifest });
+
+    expect(normalized.type).toBe(type);
+    expect(generateInstallCommand(normalized)).toMatch(/setup\.exe/);
+    expect(generateUninstallCommand(normalized, app.name)).toBe(expected);
+    expect(qa.sourceInstallerType).toBe(type);
+    expect(qa.uninstallCommand).toBe(expected);
+    expect(qa.detectionRules[0]).toMatchObject({
+      type: 'registry',
+      valueName: 'Version',
+      detectionValue: app.version,
+    });
+  });
+});
 
 describe('buildQaCatalogTestConfig', () => {
   it('keeps OneKey machine mode while using its exact bare NSIS registry identity', () => {

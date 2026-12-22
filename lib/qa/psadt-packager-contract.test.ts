@@ -745,6 +745,89 @@ if ($script:CapturedArgumentList -notlike '*REBOOT=ReallySuppress /QN /norestart
   }
 }
 
+describe('EXE bootstrapper AppX lifecycle', () => {
+  const marker = 'MSIX_UNINSTALL:Contoso.Example';
+  const displayName = 'Contoso Example';
+  const processor = Object.create(JobProcessor.prototype) as {
+    generateDeployScript(job: PackagingJob, fileName: string): string;
+  };
+  const generate = {
+    hosted: () => generateRegistryUninstallPackage('exe', displayName, [], { verifyInstall: true }, [],
+      'Contoso.Example', displayName, '1.2.3', marker, '/quiet'),
+    'self-hosted': () => processor.generateDeployScript({
+      winget_id: 'Contoso.Example',
+      display_name: displayName,
+      publisher: 'Contoso',
+      version: '1.2.3',
+      installer_type: 'exe',
+      install_scope: 'machine',
+      install_command: 'setup.exe /quiet',
+      uninstall_command: marker,
+      package_config: { psadtConfig: { verifyInstall: true } },
+    } as PackagingJob, 'setup.exe'),
+  };
+
+  it.runIf(canRunWindowsPowerShellPackager).each(['hosted', 'self-hosted'] as const)(
+    '%s runs the EXE, waits for exact AppX evidence, then writes the version marker',
+    (packager) => {
+      const script = generate[packager]().replace(/\r\n/g, '\n');
+      expect(script).toMatch(/Start-ADTProcess[^\n]*setup\.exe/);
+      expect(script).not.toContain('Add-AppxPackage');
+      expect(script).not.toContain('$capturedUninstallKey');
+      expect(script).not.toContain('$verifyApps = Get-ADTApplication');
+      expect(script).toContain('Remove-AppxPackage -Package $pkg.PackageFullName -AllUsers');
+      expect(script).toContain('Remove-AppxProvisionedPackage -Online -PackageName $provPackage.PackageName');
+
+      const start = script.indexOf("    $expectedAppxPackageName = 'Contoso.Example'");
+      expect(start).toBeGreaterThan(script.indexOf('setup.exe'));
+      const successLog = '    Write-ADTLogEntry -Message "Verified AppX bootstrapper package';
+      const end = script.indexOf(successLog, start);
+      expect(end).toBeGreaterThan(start);
+      const verification = script.slice(start, end).trimEnd();
+      // The version marker must follow the package evidence check in both generators.
+      expect(script.indexOf("-Name 'Version'", start)).toBeGreaterThan(end);
+
+      const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command',
+        '& ([scriptblock]::Create([Console]::In.ReadToEnd()))'], {
+        encoding: 'utf8',
+        timeout: 30_000,
+        input: `
+$ErrorActionPreference = 'Stop'
+function Test-Verification {
+    param([string]$Scenario)
+    $script:attempts = 0
+    function Start-Sleep { param([int]$Seconds) $script:attempts++ }
+    function Write-ADTLogEntry { param($Message, $Source, $Severity) }
+    function Get-AppxPackage {
+        param($Name, [switch]$AllUsers, $ErrorAction)
+        if ($Name -cne 'Contoso.Example' -or -not $AllUsers) { throw 'Unexpected AppX query.' }
+        if ($Scenario -eq 'registered' -and $script:attempts -eq 1) { [pscustomobject]@{ Name = $Name } }
+    }
+    function Get-AppxProvisionedPackage {
+        param([switch]$Online, $ErrorAction)
+        [pscustomobject]@{ DisplayName = 'Contoso.Example.Unrelated' }
+        if ($Scenario -eq 'provisioned') { [pscustomobject]@{ DisplayName = 'Contoso.Example' } }
+    }
+    try {
+${verification}
+        if ($Scenario -eq 'missing') { throw 'Accepted an unrelated package.' }
+        if ($Scenario -eq 'registered' -and $script:attempts -ne 1) { throw 'Did not wait for registration.' }
+    } catch {
+        if ($Scenario -ne 'missing' -or $_.Exception.Message -notlike '*AppX*Contoso.Example*' -or $script:attempts -ne 29) { throw }
+    }
+}
+Test-Verification registered
+Test-Verification provisioned
+Test-Verification missing
+`,
+      });
+      expect(result.stderr).toBe('');
+      expect(result.status).toBe(0);
+    },
+    30_000
+  );
+});
+
 describe('PSADT Inno packaging contract', () => {
   it.runIf(canRunWindowsPowerShellPackager)('captures the LegendCTL registration through the existing marker grammar', () => {
     const command = resolveApplicationUninstallCommand('EvilHumphrey.LegendCTL', 'REGISTRY_UNINSTALL:LegendCTL');

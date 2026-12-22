@@ -458,6 +458,26 @@ describe('catalog installer reconciliation', () => {
     expect(reconciled.item.uninstallCommand).toBe('custom-uninstall.exe /tenant-approved');
   });
 
+  it.each([
+    ['REGISTRY_UNINSTALL_KEY:Legacy.Key:Contoso Example', true, 'MSIX_UNINSTALL:Contoso.Example'],
+    ['REGISTRY_UNINSTALL_KEY:Legacy.Key:Contoso Example', false, 'REGISTRY_UNINSTALL_KEY:Legacy.Key:Contoso Example'],
+    ['custom-uninstall.exe /quiet', true, 'custom-uninstall.exe /quiet'],
+  ])('reconciles uninstall command %s with AppX delivery %s', async (uninstallCommand, deliversAppx, expected) => {
+    getLiveInstallersMock.mockResolvedValue([{
+      ...operaInstallers[1],
+      msixBootstrapperPackageFamilyName: deliversAppx ? 'Contoso.Example_v10z8vjag6ke6' : undefined,
+    }]);
+
+    const { item } = await reconcileCatalogInstaller(operaItem({
+      wingetId: 'Contoso.Example',
+      displayName: 'Contoso Example',
+      psadtConfig: { uninstallCommand } as Win32CartItem['psadtConfig'],
+    }));
+
+    expect(item.installerType).toBe('exe');
+    expect(item.uninstallCommand).toBe(expected);
+  });
+
   it('blocks an opaque EXE before a customer package can be created', async () => {
     getLiveInstallersMock.mockResolvedValue([{
       ...operaInstallers[1],
