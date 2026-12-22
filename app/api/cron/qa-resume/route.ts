@@ -1087,7 +1087,7 @@ export async function GET(request: Request) {
     catch { recoveryDeferred = true; }
   }
   try {
-    reopened = await reopenSupersededQaFailures(supabase);
+    reopened = await reopenSupersededQaFailures(supabase, startedAt + 45_000);
   } catch {
     recoveryDeferred = true;
   }
