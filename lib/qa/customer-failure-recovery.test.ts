@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@/types/database';
 import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config';
-import { buildQaPackageIdentity } from '@/lib/qa/package-profile';
+import { buildQaPackageIdentity, canonicalQaJson, qaSha256 } from '@/lib/qa/package-profile';
 import { buildQaCatalogTestConfig } from '@/lib/qa/test-config';
 import { reopenSupersededQaFailures } from './customer-failure-recovery';
 
@@ -29,26 +29,32 @@ const repairedProfile = 'B'.repeat(64);
 const presentationProfile = 'C'.repeat(64);
 const installerHash = 'D'.repeat(64);
 
-function query(data: unknown) {
+function query(data: unknown, single = data) {
   const result = { data, error: null };
   const builder = {
     select: vi.fn(() => builder),
     eq: vi.fn(() => builder),
+    gt: vi.fn(() => builder),
+    ilike: vi.fn(() => builder),
     is: vi.fn(() => builder),
     neq: vi.fn(() => builder),
     order: vi.fn(() => builder),
     limit: vi.fn(() => builder),
     update: vi.fn<(patch: Record<string, unknown>) => unknown>(() => builder),
-    maybeSingle: vi.fn(async () => result),
+    maybeSingle: vi.fn(async () => ({ ...result, data: single })),
     then: (resolve: (value: typeof result) => unknown) => Promise.resolve(result).then(resolve),
   };
   return builder;
 }
 
+type Candidate = Database['public']['Tables']['qa_candidates']['Row'];
+
 function fixture(
   candidateProfile = repairedProfile.toLowerCase(),
   outcome = 'Passed',
   jobOverrides: Partial<Database['public']['Tables']['packaging_jobs']['Row']> = {},
+  candidateOverrides: Partial<Candidate> = {},
+  linkedStatus = 'passed',
 ) {
   const job = {
     id: 'job', tenant_id: 'tenant', winget_id: 'Example.App', version: '1.0',
@@ -64,23 +70,28 @@ function fixture(
     id: job.qa_candidate_id, status: 'passed', winget_id: job.winget_id, version: job.version,
     architecture: job.architecture, installer_sha256: job.installer_sha256,
     package_profile_sha256: candidateProfile, finished_at: '2026-12-19T04:42:00Z',
+    ...candidateOverrides,
   };
   const result = query({
     outcome, winget_id: job.winget_id, tested_version: job.version,
     architecture: job.architecture, installer_sha256: job.installer_sha256,
   });
   const update = query({ id: job.id });
-  const jobs = vi.fn().mockReturnValueOnce(query([job])).mockReturnValueOnce(query([])).mockReturnValueOnce(update);
+  const scan = query([job]);
+  const jobs = vi.fn().mockReturnValueOnce(scan).mockReturnValueOnce(query([])).mockReturnValueOnce(update);
+  const candidates = query([candidate], job.qa_candidate_id
+    ? { ...candidate, id: job.qa_candidate_id, status: linkedStatus }
+    : null);
   const queries = {
     packaging_jobs: jobs,
-    qa_candidates: () => query(candidate),
+    qa_candidates: () => candidates,
     qa_package_results: () => result,
     upload_history: () => query([]),
   };
   const client = {
     from: vi.fn((table: keyof typeof queries) => queries[table]()),
   } as unknown as SupabaseClient<Database>;
-  return { client, job, candidate, result, update };
+  return { client, job, candidate, candidates, result, scan, update };
 }
 
 describe('reopenSupersededQaFailures', () => {
@@ -194,6 +205,102 @@ describe('reopenSupersededQaFailures', () => {
     const [patch] = update.update.mock.calls[0];
     expect(patch).not.toHaveProperty('execution_profile_sha256');
     expect(patch).not.toHaveProperty('presentation_profile_sha256');
+  });
+
+  it('finds an exact-profile pass for an unlinked failure and binds the candidate', async () => {
+    const { client, job, candidate, candidates, scan, update } = fixture(
+      oldProfile, 'Passed', { qa_candidate_id: null }, {
+        id: 'newer', installer_sha256: installerHash.toLowerCase(),
+      },
+    );
+
+    await expect(reopenSupersededQaFailures(client)).resolves.toBe(1);
+
+    expect(scan.select).toHaveBeenCalledWith('*');
+    expect(scan.eq).not.toHaveBeenCalledWith('qa_candidates.status', 'passed');
+    expect(candidates.eq).toHaveBeenCalledWith('status', 'passed');
+    expect(candidates.eq).toHaveBeenCalledWith('winget_id', job.winget_id);
+    expect(candidates.eq).toHaveBeenCalledWith('version', job.version);
+    expect(candidates.eq).toHaveBeenCalledWith('architecture', job.architecture);
+    expect(candidates.ilike).toHaveBeenCalledWith('installer_sha256', installerHash);
+    expect(candidates.order).toHaveBeenCalledWith('finished_at', { ascending: false });
+    expect(update.is).toHaveBeenCalledWith('qa_candidate_id', null);
+    expect(update.update).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'awaiting_qa', qa_candidate_id: candidate.id,
+    }));
+    expect(mocks.buildIdentity).not.toHaveBeenCalled();
+  });
+
+  it.each(['superseded', 'failed', 'error'])('reopens a job when the linked candidate status is %s and its rebuilt profile passes', async (status) => {
+    const { client, job, candidate, update } = fixture(
+      undefined, 'Passed', {}, { id: 'newer' }, status,
+    );
+
+    await expect(reopenSupersededQaFailures(client)).resolves.toBe(1);
+
+    expect(update.eq).toHaveBeenCalledWith('qa_candidate_id', job.qa_candidate_id);
+    expect(update.update).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'awaiting_qa', qa_candidate_id: candidate.id, execution_profile_sha256: repairedProfile,
+    }));
+  });
+
+  it('rejects a newer pass for a different installer hash', async () => {
+    const { client, candidates, result, update } = fixture(
+      oldProfile, 'Passed', {}, { id: 'newer', installer_sha256: 'E'.repeat(64) }, 'failed',
+    );
+
+    await expect(reopenSupersededQaFailures(client)).resolves.toBe(0);
+
+    expect(candidates.ilike).toHaveBeenCalledWith('installer_sha256', installerHash);
+    expect(result.select).not.toHaveBeenCalled();
+    expect(update.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects a newer pass when neither the stored nor rebuilt profile matches', async () => {
+    const { client, candidate, result, update } = fixture(
+      'E'.repeat(64), 'Passed', {}, { id: 'newer' }, 'superseded',
+    );
+
+    await expect(reopenSupersededQaFailures(client)).resolves.toBe(0);
+
+    expect(result.eq).toHaveBeenCalledWith('package_profile_sha256', candidate.package_profile_sha256);
+    expect(mocks.buildIdentity).toHaveBeenCalledOnce();
+    expect(update.update).not.toHaveBeenCalled();
+  });
+
+  it('rebuilds the reviewed Office x86 timeout from the existing adapter', async () => {
+    const real = await vi.importActual<typeof import('@/lib/qa/package-profile')>('@/lib/qa/package-profile');
+    const wingetId = 'Microsoft.Office';
+    const displayName = 'Microsoft Office';
+    const publisher = 'Microsoft';
+    const version = '16.0.20527.20150';
+    const architecture = 'x86';
+    const installCommand = 'setup.exe /configure configuration.xml';
+    const uninstallCommand = 'REGISTRY_UNINSTALL:Microsoft Office';
+    const reviewed = real.buildQaPackageIdentityFromWorkflowInput({
+      wingetId, displayName, publisher, version, architecture, installerSha256: installerHash,
+      installerType: 'exe', silentSwitches: '/configure configuration.xml', installScope: 'machine',
+      uninstallCommand, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies: [],
+    });
+    const previous = JSON.parse(reviewed.canonicalJson);
+    expect(previous.psadtConfig.reviewedInstallCompletionTimeoutMinutes).toBe(45);
+    delete previous.psadtConfig.reviewedInstallCompletionTimeoutMinutes;
+    previous.psadtConfigSha256 = qaSha256(canonicalQaJson(previous.psadtConfig));
+    const previousProfile = qaSha256(canonicalQaJson(previous));
+
+    const { client, candidate, update } = fixture(reviewed.executionProfileSha256, 'Passed', {
+      winget_id: wingetId, display_name: displayName, publisher, version, architecture,
+      qa_candidate_id: null, execution_profile_sha256: previousProfile,
+      package_config: { sourceType: 'winget', architecture, installerType: 'exe', installCommand, uninstallCommand },
+    }, { id: 'reviewed-office' });
+    mocks.buildIdentity.mockImplementation(real.buildQaPackageIdentityFromWorkflowInput);
+
+    await expect(reopenSupersededQaFailures(client)).resolves.toBe(1);
+
+    expect(update.eq).toHaveBeenCalledWith('execution_profile_sha256', previousProfile);
+    expect(update.update).toHaveBeenCalledWith(expect.objectContaining({
+      qa_candidate_id: candidate.id, execution_profile_sha256: reviewed.executionProfileSha256,
+    }));
   });
 
   it('skips the job when dependency resolution throws', async () => {

@@ -53,6 +53,8 @@ function database(f: ReturnType<typeof fixture>, options: { history?: boolean; d
         return b;
       },
       neq: (k: string, v: unknown) => { predicates.push(row => row[k] !== v); return b; },
+      gt: (k: string, v: string) => { predicates.push(row => Date.parse(String(row[k])) > Date.parse(v)); return b; },
+      ilike: (k: string, v: string) => { predicates.push(row => String(row[k]).toUpperCase() === v.toUpperCase()); return b; },
       lte: (k: string, v: string) => { predicates.push(row => String(row[k]) <= v); return b; },
       is: (k: string, v: unknown) => { predicates.push(row => row[k] === v); return b; },
       in: (k: string, v: unknown[]) => { predicates.push(row => v.includes(row[k])); return b; },
