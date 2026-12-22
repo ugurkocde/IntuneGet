@@ -19,7 +19,12 @@ export interface WingetInstallerCandidate {
   };
   InstallLocationRequired?: boolean;
   DefaultInstallLocation?: string;
-  AppsAndFeaturesEntries?: Array<{ ProductCode?: string }>;
+  AppsAndFeaturesEntries?: Array<{
+    ProductCode?: string;
+    InstallerType?: string;
+    PackageFamilyName?: string;
+    DisplayName?: string;
+  }>;
 }
 
 export interface QaInstallerSelection {
