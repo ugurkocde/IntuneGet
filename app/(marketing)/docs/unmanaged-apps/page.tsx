@@ -394,9 +394,9 @@ export default function UnmanagedAppsPage() {
           How Detection Works
         </h3>
         <p className="text-text-secondary mb-4">
-          <T>The requirement script checks the Windows uninstall registry for
-          machine and user installations, including 32-bit apps on 64-bit Windows.
-          It matches entries by display name or by MSI product code when available
+          <T>The requirement script runs as SYSTEM and checks the machine-wide Windows
+          uninstall registry, including 32-bit apps on 64-bit Windows. It matches
+          entries by display name or by MSI product code when available
           and checks each matching entry&apos;s <code>DisplayVersion</code>.</T>
         </p>
         <p className="text-text-secondary mb-6">

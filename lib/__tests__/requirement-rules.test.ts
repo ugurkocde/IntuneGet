@@ -74,10 +74,10 @@ function versionScript(version: string, productCode?: string) {
 describe('version-aware Update Only requirements', () => {
   it('embeds a normalized target and compares every matching uninstall entry', () => {
     const script = versionScript('v2.10 (stable)');
-    expect(script).toContain("[version]'2.10'");
+    expect(script).toContain("[version]'2.10.0.0'");
     expect(script).toContain('[version]::TryParse');
     expect(script).toContain('foreach ($app in $apps)');
-    expect(script).toContain('$installedVersion -lt $targetVersion');
+    expect(script).toContain('$installedVersion -ge $targetVersion');
   });
 
   it.each(['release', '2', '1.2.3.4.5', '2147483648.0'])(
@@ -92,6 +92,18 @@ describe('version-aware Update Only requirements', () => {
   it.runIf(pwshAvailable).each([
     { label: 'lower', entries: [{ DisplayName: 'Contoso App', DisplayVersion: 'v2.9' }], expected: 'True' },
     { label: 'equal', entries: [{ DisplayName: 'Contoso App', DisplayVersion: '2.10' }], expected: 'False' },
+    { label: 'missing installed build and revision', target: '1.2.0', entries: [
+      { DisplayName: 'Contoso App', DisplayVersion: '1.2' },
+    ], expected: 'False' },
+    { label: 'missing target build and revision', target: '2.10', entries: [
+      { DisplayName: 'Contoso App', DisplayVersion: '2.10.0.0' },
+    ], expected: 'False' },
+    { label: 'installed version with a numeric suffix', target: '6.1.5.50000', entries: [
+      { DisplayName: 'Contoso App', DisplayVersion: '6.1.1 (43316)' },
+    ], expected: 'True' },
+    { label: 'target version with a prerelease suffix', target: '1.2.3-beta4', entries: [
+      { DisplayName: 'Contoso App', DisplayVersion: '1.2.4' },
+    ], expected: 'False' },
     { label: 'newer', entries: [{ DisplayName: 'Contoso App', DisplayVersion: '2.11' }], expected: 'False' },
     { label: 'unparseable', entries: [{ DisplayName: 'Contoso App', DisplayVersion: 'unknown' }], expected: 'True' },
     { label: 'missing version', entries: [{ DisplayName: 'Contoso App' }], expected: 'True' },
@@ -106,7 +118,7 @@ describe('version-aware Update Only requirements', () => {
     { label: 'older MSI with a different product code', code: '{PRODUCT-CODE}', entries: [
       { PSChildName: '{OLDER-PRODUCT-CODE}', DisplayName: 'Contoso App', DisplayVersion: '2.9' },
     ], expected: 'True' },
-  ])('evaluates $label with PowerShell', ({ entries, expected, code }) => {
+  ])('evaluates $label with PowerShell', ({ entries, expected, code, target = '2.10' }) => {
     const encoded = Buffer.from(JSON.stringify(entries)).toString('base64');
     const fixture = [
       `$entries = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')) | ConvertFrom-Json`,
@@ -116,7 +128,7 @@ describe('version-aware Update Only requirements', () => {
       '}',
     ].join('\n');
     const result = spawnSync('pwsh', [
-      '-NoProfile', '-NonInteractive', '-Command', `${fixture}\n${versionScript('2.10', code)}`,
+      '-NoProfile', '-NonInteractive', '-Command', `${fixture}\n${versionScript(target, code)}`,
     ], { encoding: 'utf8', timeout: 10_000 });
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);

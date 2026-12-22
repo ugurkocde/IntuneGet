@@ -1,4 +1,3 @@
-import { refreshUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 /**
  * Auto-Update Trigger Service
  * Handles automated app update deployments based on configured policies
@@ -40,6 +39,7 @@ import {
   generateInstallCommand,
   generateUninstallCommand,
 } from '@/lib/detection-rules';
+import { refreshUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import { normalizeInstaller } from '@/lib/manifest-api';
 import { upgradeLegacyPackageDefaults } from '@/lib/update-policies/upgrade-legacy-package-defaults';
 import {

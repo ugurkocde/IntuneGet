@@ -178,9 +178,8 @@ export default function UpdatesPoliciesPage() {
             >
               discovered/unmanaged apps
             </Link>
-            . It updates existing installations without force-installing the app
-            on devices that do not already have it. See the Unmanaged Apps
-            documentation for full details on how requirement rules are
+            . It targets devices with existing machine-wide installations. See the
+            Unmanaged Apps documentation for details on how requirement rules are
             generated and the app-level caveat when mixing intents.</T>
           </p>
         </Callout>

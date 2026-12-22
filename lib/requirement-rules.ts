@@ -37,11 +37,11 @@ function generateRequirementRules(
   version: string | undefined
 ): RequirementRule[] {
   const msiProductCode = installerType === 'msi' || installerType === 'wix' ? productCode : undefined;
-  const normalizedVersion = typeof version === 'string' ? version.replace(/[^0-9.]/g, '') : '';
-  // System.Version requires 2 to 4 non-negative Int32 components.
-  if (normalizedVersion && /^[0-9]+(?:\.[0-9]+){1,3}$/.test(normalizedVersion) &&
-      normalizedVersion.split('.').every((part) => Number(part) <= 2_147_483_647)) {
-    return [generateUninstallRegistryScriptRule(displayName, normalizedVersion, msiProductCode)];
+  // Read the whole first numeric run so a version with more than four parts stays invalid.
+  const parts = (typeof version === 'string' ? version : '').match(/\d+(?:\.\d+)*/)?.[0].split('.') ?? [];
+  if (parts.length >= 2 && parts.length <= 4 && parts.every((part) => Number(part) <= 2_147_483_647)) {
+    const targetVersion = [...parts, '0', '0'].slice(0, 4).join('.');
+    return [generateUninstallRegistryScriptRule(displayName, targetVersion, msiProductCode)];
   }
   return msiProductCode
     ? [generateMsiRegistryRequirementRule(msiProductCode)]
@@ -65,6 +65,7 @@ export function refreshUpdateOnlyRequirementRules(
     if (rule['@odata.type'] !== '#microsoft.graph.win32LobAppPowerShellScriptRule' ||
         typeof rule.scriptContent !== 'string') return false;
     const script = Buffer.from(rule.scriptContent, 'base64').toString('utf8');
+    // Refresh a live version rule even when updateOnly is false so its target stays current.
     return script.startsWith(VERSION_HEADER) || (updateOnly && script.startsWith(EXISTENCE_HEADER));
   });
   const managedMsiRule = updateOnly && !managedScripts?.length
@@ -106,7 +107,7 @@ function generateMsiRegistryRequirementRule(
  * Searches:
  * - HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*
  * - HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*
- * - HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*
+ * - HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\* (SYSTEM account)
  *
  * Returns True for any matching older or unparseable installation. Without a
  * target version, any match returns True.
@@ -142,12 +143,20 @@ function generateUninstallRegistryScriptRule(
     `        Where-Object { ${match} }`,
     ...(targetVersion ? [
       '    foreach ($app in $apps) {',
-      "        $versionText = [string]$app.DisplayVersion -replace '[^0-9.]', ''",
-      '        $installedVersion = $null',
-      '        if (-not [version]::TryParse($versionText, [ref]$installedVersion) -or $installedVersion -lt $targetVersion) {',
-      '            Write-Output "True"',
-      '            exit 0',
+      "        if ([string]$app.DisplayVersion -match '(\\d+(?:\\.\\d+)*)') {",
+      '            $versionText = $Matches[1]',
+      '        } else {',
+      "            $versionText = ''",
       '        }',
+      '        $installedVersion = $null',
+      '        if ([version]::TryParse($versionText, [ref]$installedVersion)) {',
+      '            $installedVersion = [version]::new(',
+      '                $installedVersion.Major, $installedVersion.Minor,',
+      '                [math]::Max($installedVersion.Build, 0), [math]::Max($installedVersion.Revision, 0))',
+      '            if ($installedVersion -ge $targetVersion) { continue }',
+      '        }',
+      '        Write-Output "True"',
+      '        exit 0',
       '    }',
     ] : [
       '    if ($apps) {',

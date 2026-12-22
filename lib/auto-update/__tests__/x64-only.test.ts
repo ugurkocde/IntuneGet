@@ -149,8 +149,8 @@ describe.each(['hosted', 'self-hosted'])('%s automatic update packaging', (backe
       throw new Error('Expected a PowerShell script requirement rule');
     }
     const script = Buffer.from(rule.scriptContent, 'base64').toString('utf8');
-    expect(script).toContain("[version]'2.0.0'");
-    expect(script).not.toContain("[version]'1.0.0'");
+    expect(script).toContain("[version]'2.0.0.0'");
+    expect(script).not.toContain("[version]'1.0.0.0'");
     if (backend === 'hosted') {
       const inputs = buildStoredJobWorkflowInputs(job, item, {
         callbackUrl: 'https://app.example.test/api/package/callback', qaOverride: false, sanitizeAssignments: true,
