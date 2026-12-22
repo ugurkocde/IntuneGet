@@ -79,7 +79,7 @@ begin
     winget_id,version,display_name,installer_type,installer_url,installer_sha256)
   select gen_random_uuid(),c.id,'awaiting_qa','fixture-prefilter','fixture-user',
     c.winget_id,'1','Coverage fixture','exe','https://example.invalid/fixture.exe',hashes[i]
-  from generate_series(1,65) i join public.qa_candidates c on c.id=ids[i];
+  from generate_series(1,64) i join public.qa_candidates c on c.id=ids[i];
 
   for n in 1..67 loop
     if public.qa_vt_coverage_upload_source_fixture_original(ids[n],hashes[n]) is distinct from (n>=66) then
@@ -104,7 +104,7 @@ begin
     or public.claim_qa_vt_coverage_upload(secret) is distinct from '{"stop":"no_eligible_work"}'::jsonb then
     raise exception 'Prefilter and authoritative source disagreed on the fixture candidate set';
   end if;
-  raise notice '65 rejected demanded rows bypassed in % ms',elapsed_ms;
+  raise notice '64 rejected demanded rows bypassed in % ms',elapsed_ms;
 end;
 $$;
 
@@ -166,20 +166,20 @@ begin
   truncate pg_temp.coverage_source_checks;
   offer:=public.claim_qa_vt_coverage_upload(secret)->'nextCoverage';
   select array_agg(candidate_id order by call_id) into checked_ids from pg_temp.coverage_source_checks;
-  if offer->>'candidateId' is distinct from first_ids[3]::text
-    or checked_ids is distinct from array[first_ids[2],first_ids[3]] then
-    raise exception 'Expected the next-ranked offer after the top candidate failed its source check';
+  if offer->>'candidateId' is distinct from older_valid::text
+    or checked_ids is distinct from array[first_ids[2],older_valid] then
+    raise exception 'Expected the older source-valid candidate for the highest-demand hash';
   end if;
 
   truncate pg_temp.coverage_source_checks;
   offer:=public.claim_qa_vt_coverage_upload(secret)->'nextCoverage';
   select array_agg(candidate_id order by call_id) into checked_ids from pg_temp.coverage_source_checks;
-  if offer->>'candidateId' is distinct from older_valid::text
-    or checked_ids is distinct from array[first_ids[2],older_valid] then
-    raise exception 'Expected the older source-valid candidate for the same hash';
+  if offer->>'candidateId' is distinct from first_ids[3]::text
+    or checked_ids is distinct from array[first_ids[3]] then
+    raise exception 'Expected the next demanded hash after claiming the higher-demand hash';
   end if;
 
-  -- ID-only demand for an older candidate must not transfer to its valid newer alias.
+  -- ID-only demand should prefer the linked candidate for that hash.
   insert into public.packaging_jobs(id,qa_candidate_id,status,tenant_id,user_id,
     winget_id,version,display_name,installer_type,installer_url)
   select gen_random_uuid(),id,'awaiting_qa','fixture-lazy-'||tenant,'fixture-user',
@@ -190,17 +190,17 @@ begin
   truncate pg_temp.coverage_source_checks;
   offer:=public.claim_qa_vt_coverage_upload(secret)->'nextCoverage';
   select array_agg(candidate_id order by call_id) into checked_ids from pg_temp.coverage_source_checks;
-  if offer->>'candidateId' is distinct from first_ids[5]::text
-    or checked_ids is distinct from array[first_ids[4],first_ids[5]] then
-    raise exception 'Expected the next-ranked offer ahead of the newer alias with no demand';
+  if offer->>'candidateId' is distinct from older_demanded::text
+    or checked_ids is distinct from array[older_demanded] then
+    raise exception 'Expected the linked candidate to win ahead of its newer alias';
   end if;
 
   truncate pg_temp.coverage_source_checks;
   offer:=public.claim_qa_vt_coverage_upload(secret)->'nextCoverage';
   select array_agg(candidate_id order by call_id) into checked_ids from pg_temp.coverage_source_checks;
-  if offer->>'candidateId' is distinct from first_ids[4]::text
-    or checked_ids is distinct from array[first_ids[4]] then
-    raise exception 'Expected the cached newer alias to win at its own rank with one source check';
+  if offer->>'candidateId' is distinct from first_ids[5]::text
+    or checked_ids is distinct from array[first_ids[5]] then
+    raise exception 'Expected the next demanded hash with one source check';
   end if;
 
   insert into pg_temp.coverage_source_rejections
