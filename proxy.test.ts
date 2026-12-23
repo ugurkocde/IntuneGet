@@ -1,4 +1,6 @@
 import { prepareFlightRouterStateForRequest } from 'next/dist/client/flight-data-helpers';
+import { parseRequestHeaders } from 'next/dist/server/route-modules/app-page/parse-request-headers';
+import { adapter } from 'next/dist/server/web/adapter';
 import { NextRequest, NextResponse } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,6 +10,7 @@ vi.mock('gt-next/middleware', () => ({
   createNextMiddleware: () => localeMiddleware,
 }));
 
+import nextConfig from './next.config';
 import { proxy } from './proxy';
 
 const ROUTER_STATE_HEADER = 'Next-Router-State-Tree';
@@ -48,6 +51,33 @@ describe('proxy', () => {
     expect(await response.text()).toBe('Invalid router state header');
     expect(localeMiddleware).not.toHaveBeenCalled();
   });
+
+  it.each(['/api', '/api/auth', '/api/trpc'])(
+    'returns 400 through the Next.js adapter for a malformed router state on POST %s',
+    async (pathname) => {
+      const headers = { rsc: '1', 'next-router-state-tree': 'invalid' };
+      expect(() =>
+        parseRequestHeaders(headers, { isRoutePPREnabled: false, previewModeId: undefined }),
+      ).toThrow(
+        'The router state header was sent but could not be parsed.',
+      );
+
+      const { response } = await adapter({
+        page: '/',
+        skipProxyUrlNormalize: Boolean(nextConfig.skipProxyUrlNormalize),
+        handler: async (request) => proxy(request),
+        request: {
+          headers,
+          method: 'POST',
+          signal: new AbortController().signal,
+          url: `https://example.com${pathname}`,
+        },
+      });
+
+      expect(response.status).toBe(400);
+      expect(await response.text()).toBe('Invalid router state header');
+    },
+  );
 
   it('passes a page request without the header through normal middleware', () => {
     const request = new NextRequest('https://example.com/apps');
