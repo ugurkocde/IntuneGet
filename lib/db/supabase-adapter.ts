@@ -212,6 +212,18 @@ export const supabaseDb: DatabaseAdapter = {
       return data as PackagingJob | null;
     },
 
+    async findLatestReplacement(tenantId, sourceAppId) {
+      // App IDs are tenant-scoped, so other users' uploads count. Archived jobs count because archiving leaves the upload in Intune.
+      const { data, error } = await createServerClient().from('packaging_jobs').select('intune_app_id')
+        .eq('tenant_id', tenantId).eq('status', 'deployed')
+        .eq('package_config->>sourceIntuneAppId', sourceAppId).neq('intune_app_id', sourceAppId)
+        .order('completed_at', { ascending: false, nullsFirst: false })
+        .order('created_at', { ascending: false }).order('id', { ascending: false })
+        .limit(1).maybeSingle();
+      if (error) throw error;
+      return data?.intune_app_id ?? null;
+    },
+
     async hasX64OnlyDeployment(tenantId, intuneAppId) {
       const { data, error } = await createServerClient().from('packaging_jobs').select('id')
         .eq('tenant_id', tenantId).eq('intune_app_id', intuneAppId).eq('status', 'deployed')

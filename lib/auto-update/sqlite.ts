@@ -25,6 +25,7 @@ import type { DetectionRule } from '@/types/intune';
 import { reconcileManagedMarkerDetectionRules } from '@/lib/registry-marker';
 import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import { companionUpdatePackageConfig } from './update-only-companion';
+import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { parseAssignmentMigration, parsePackageAssignments } from '@/lib/update-policies/build-deployment-config';
 import { logAllowAvailableUninstallDecision } from '@/lib/allow-available-uninstall';
 import { isX64Architecture, parseX64OnlyFromRecord } from '@/lib/x64-only';
@@ -233,6 +234,13 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
         skipReason: approvalBlocks[0].message };
     }
 
+    let relationships: DeploymentConfig['relationships'];
+    try {
+      relationships = await remapDependencyRelationships(db.jobs, policy.tenant_id, config.relationships);
+    } catch {
+      return deferDependencyUpdate();
+    }
+
     const updateType = classifyUpdateType(updateInfo.currentVersion, updateInfo.latestVersion);
     const now = new Date().toISOString();
 
@@ -307,7 +315,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
             config.requirementRules,
             updateInfo.productCode
           ),
-          relationships: config.relationships,
+          relationships,
           psadtConfig: config.psadtConfig,
           nestedInstallerType: updateInfo.nestedInstallerType,
           nestedInstallerPath: updateInfo.nestedInstallerPath,

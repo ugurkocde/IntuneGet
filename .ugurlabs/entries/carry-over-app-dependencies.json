@@ -1,0 +1,5 @@
+{
+  "title": "App updates carry over current dependencies",
+  "summary": "When IntuneGet updates an app, it now points the new version to the latest replacement of each dependency that IntuneGet has updated in the same tenant.",
+  "type": "fixed"
+}

@@ -273,6 +273,18 @@ export const sqliteDb: DatabaseAdapter = {
       return row ? parseJobRow(row) : null;
     },
 
+    async findLatestReplacement(tenantId, sourceAppId) {
+      // App IDs are tenant-scoped, so other users' uploads count. Archived jobs count because archiving leaves the upload in Intune.
+      const row = getDb().prepare(`
+        SELECT intune_app_id FROM packaging_jobs
+        WHERE tenant_id = ? AND status = 'deployed'
+          AND json_extract(package_config, '$.sourceIntuneAppId') = ?
+          AND intune_app_id <> ?
+        ORDER BY completed_at DESC, created_at DESC, id DESC LIMIT 1
+      `).get(tenantId, sourceAppId, sourceAppId) as { intune_app_id: string } | undefined;
+      return row?.intune_app_id ?? null;
+    },
+
     async hasX64OnlyDeployment(tenantId, intuneAppId) {
       return Boolean(getDb().prepare(`
         SELECT 1 FROM packaging_jobs
