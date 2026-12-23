@@ -7,7 +7,7 @@ const active = '22222222-2222-4222-8222-222222222222';
 const twin = '33333333-3333-4333-8333-333333333333';
 const waitingSummary = 'VirusTotal: awaiting engine coverage, rechecking daily';
 
-async function fixture() {
+async function fixture(secondStatus?: string) {
   const f = await historicalFixture();
   await f.pg.exec(f.read('../../supabase/migrations/20261012153307_qa_installer_security_holds.sql'));
   await f.pg.exec(f.read('../../supabase/migrations/20261016190552_qa_vt_coverage_holds_and_quota.sql'));
@@ -21,6 +21,14 @@ async function fixture() {
   }
   await f.pg.query(`insert into qa_candidates(id,winget_id,version,architecture,status,test_level,installer_sha256,failure_summary)
     values($1,'Vendor.App','1.0','x64','error','psadt-package',$2,$3)`, [waiting, hash, waitingSummary]);
+  // An existing dispatch must predate the hold. New dispatches are rejected by the trigger.
+  if (secondStatus) {
+    await f.pg.query("update qa_candidates set enqueued_at=now(), next_retry_at=now()+interval '1 day' where id=$1", [waiting]);
+    await f.pg.query(`insert into qa_candidates(id,winget_id,version,architecture,status,test_level,
+      installer_sha256,failure_summary,enqueued_at,next_retry_at)
+      values($1,'vendor.app','1.0','X64',$2,'psadt-package',$3,$4,
+        now()+interval '1 minute',now()+interval '1 day')`, [active, secondStatus, hash.toUpperCase(), waitingSummary]);
+  }
   await f.pg.exec(`insert into qa_installer_security_holds(sha256,malicious_verdicts,first_held_at,next_check_at)
     values('${hash}',0,now()-interval '10 days',now()-interval '1 second')`);
   return f;
@@ -72,3 +80,25 @@ it('requeues only one of two waiting candidates for the same payload', async () 
     expect(statuses.map(row => row.status)).toEqual(['queued', 'error']);
   } finally { await pg.close(); }
 }, 30000);
+
+it.each(['queued', 'dispatched', 'running', 'error'])(
+  'refreshes a clean cached verdict with a second %s profile without duplicating the payload',
+  async status => {
+    const { pg, read } = await fixture(status);
+    try {
+      await pg.exec(read('../../supabase/migrations/20261223034500_qa_cached_verdict_requeue_conflict.sql'));
+      await pg.exec("update qa_installer_security_holds set verdict_at=now()-interval '1 hour'");
+      await pg.query(`insert into catalog_file_reputation(sha256,status,malicious,suspicious,total_engines,analyzed_at,checked_at)
+        values($1,'found',0,0,60,now(),now())`, [hash]);
+
+      expect((await pg.query('select refresh_qa_installer_security_holds() as checked')).rows).toEqual([{ checked: 1 }]);
+      expect((await pg.query('select released_at is not null as released from qa_installer_security_holds')).rows)
+        .toEqual([{ released: true }]);
+      const rows = (await pg.query('select status, next_retry_at <= now() as ready from qa_candidates order by id')).rows;
+      expect(rows).toEqual([
+        { status: status === 'error' ? 'queued' : 'error', ready: status === 'error' },
+        { status, ready: status === 'queued' },
+      ]);
+    } finally { await pg.close(); }
+  }, 30000,
+);
