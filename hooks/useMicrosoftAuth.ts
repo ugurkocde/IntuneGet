@@ -103,9 +103,9 @@ export function useMicrosoftAuth() {
   }, [instance, active]);
 
   /**
-   * Get access token, with automatic refresh if expiring soon
+   * Get an access token. Background requests can opt out of interactive sign-in.
    */
-  const getAccessToken = useCallback(async (): Promise<string | null> => {
+  const getAccessToken = useCallback(async (options?: { silentOnly?: boolean }): Promise<string | null> => {
     if (!active) {
       return null;
     }
@@ -113,6 +113,7 @@ export function useMicrosoftAuth() {
 
     // Check if we have a cached token that's expiring soon (< 5 minutes)
     if (
+      !options?.silentOnly &&
       cachedTokenRef.current &&
       isTokenExpiringSoon(cachedTokenRef.current, 5)
     ) {
@@ -131,7 +132,7 @@ export function useMicrosoftAuth() {
 
       return tokenResponse.accessToken;
     } catch (error) {
-      if (error instanceof InteractionRequiredAuthError) {
+      if (!options?.silentOnly && error instanceof InteractionRequiredAuthError) {
         try {
           const tokenResponse = await instance.acquireTokenPopup({
             scopes: graphScopes,
