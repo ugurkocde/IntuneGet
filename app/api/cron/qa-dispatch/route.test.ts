@@ -122,6 +122,7 @@ function createSupabaseStub(
     grantError?: { message: string; code?: string };
     vtRetryAtBySha?: Record<string, string>;
     vtBudgetError?: { message: string; code?: string };
+    vtBudgetThrownError?: Error;
     claimBlockedIds?: string[];
     claimErrorById?: Record<string, { message: string; code?: string }>;
     supersedeError?: { message: string; code?: string };
@@ -151,10 +152,13 @@ function createSupabaseStub(
         data: options.grantEligibleIds?.includes(args.p_candidate_id!) === true,
         error: options.grantError || null,
       };
-      if (name === 'qa_vt_candidate_lookup_retry_at') return {
-        data: options.vtRetryAtBySha?.[args.p_sha256!] ?? null,
-        error: options.vtBudgetError ?? null,
-      };
+      if (name === 'qa_vt_candidate_lookup_retry_at') {
+        if (options.vtBudgetThrownError) throw options.vtBudgetThrownError;
+        return {
+          data: options.vtRetryAtBySha?.[args.p_sha256!] ?? null,
+          error: options.vtBudgetError ?? null,
+        };
+      }
       if (name !== 'claim_qa_work') return { data: '2026-09-24T12:30:00.000Z', error: null };
       const id = args.p_id!;
       claimAttemptIds.push(id);
@@ -1043,22 +1047,29 @@ describe('GET /api/cron/qa-dispatch', () => {
     expect(dispatchQaCandidateMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: second.id }));
   });
 
-  it('dispatches the candidate when the VirusTotal budget RPC fails', async () => {
+  it.each([
+    { kind: 'returns an error', vtBudgetError: { message: 'Budget lookup failed', code: 'PGRST202' } },
+    { kind: 'throws', vtBudgetThrownError: new Error('Budget lookup failed') },
+  ])('dispatches the candidate when the VirusTotal budget RPC $kind', async options => {
     const row = candidate('catalog-default');
-    const { client, claimAttemptIds, retryUpdates } = createSupabaseStub([row], [], {
-      vtBudgetError: { message: 'Budget lookup failed', code: 'PGRST202' },
-    });
+    const { client, claimAttemptIds, retryUpdates } = createSupabaseStub([row], [], options);
     createServerClientMock.mockReturnValue(client);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-    const response = await GET(cronRequest());
+    try {
+      const response = await GET(cronRequest());
 
-    expect(await response.json()).toMatchObject({ dispatched: true, candidateId: row.id, vtBudgetDeferred: 0 });
-    expect(client.rpc).toHaveBeenCalledWith('qa_vt_candidate_lookup_retry_at', {
-      p_sha256: row.installer_sha256.toLowerCase(),
-    });
-    expect(retryUpdates).toEqual([]);
-    expect(claimAttemptIds).toEqual([row.id]);
-    expect(dispatchQaCandidateMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: row.id }));
+      expect(await response.json()).toMatchObject({ dispatched: true, candidateId: row.id, vtBudgetDeferred: 0 });
+      expect(client.rpc).toHaveBeenCalledWith('qa_vt_candidate_lookup_retry_at', {
+        p_sha256: row.installer_sha256.toLowerCase(),
+      });
+      expect(retryUpdates).toEqual([]);
+      expect(claimAttemptIds).toEqual([row.id]);
+      expect(dispatchQaCandidateMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: row.id }));
+      expect(warn).toHaveBeenCalledWith('Could not check the VirusTotal budget before QA dispatch');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('stops when a compare-and-set claim is lost instead of claiming another row', async () => {

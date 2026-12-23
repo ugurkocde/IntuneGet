@@ -397,12 +397,18 @@ export async function GET(request: Request) {
         if (error) throw error;
         continue;
       }
-      const { data: vtRetryAt, error: vtBudgetError } = await supabase.rpc('qa_vt_candidate_lookup_retry_at', {
-        p_sha256: candidate.installer_sha256.toLowerCase(),
-      });
-      if (vtBudgetError) {
+      let vtRetryAt: string | null = null;
+      try {
+        const { data, error } = await supabase.rpc('qa_vt_candidate_lookup_retry_at', {
+          p_sha256: candidate.installer_sha256.toLowerCase(),
+        });
+        if (error) throw error;
+        vtRetryAt = data;
+      } catch {
+        // The workflow still checks the authoritative request budget.
         console.warn('Could not check the VirusTotal budget before QA dispatch');
-      } else if (vtRetryAt && Date.parse(vtRetryAt) > Date.now()) {
+      }
+      if (vtRetryAt && Date.parse(vtRetryAt) > Date.now()) {
         const { error } = await supabase.from('qa_candidates')
           .update({ next_retry_at: vtRetryAt })
           .eq('id', candidate.id).eq('status', 'queued');
