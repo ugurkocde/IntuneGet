@@ -1,0 +1,5 @@
+{
+  "title": "Refresh saved assignment group names",
+  "summary": "Assignment settings show the current Entra ID names for included and excluded groups. If a name cannot be looked up, the saved label stays visible.",
+  "type": "fixed"
+}
