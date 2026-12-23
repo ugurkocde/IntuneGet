@@ -2741,6 +2741,10 @@ export interface Database {
         Args: { p_source_key: string; p_candidate_id: string; p_attempt: number };
         Returns: string;
       };
+      qa_vt_candidate_lookup_retry_at: {
+        Args: { p_sha256: string };
+        Returns: string | null;
+      };
       authorize_qa_live_frame_ingest: {
         Args: {
           p_secret: string;

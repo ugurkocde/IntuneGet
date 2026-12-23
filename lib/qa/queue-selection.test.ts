@@ -15,8 +15,8 @@ import { getQaLiveSnapshot } from './live';
 import { buildQaPackageIdentity } from './package-profile';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { qaSourceKey } from './source-backoff';
-function candidate(index: number, priority: number, retry = '-infinity') {
-  const input = { profileKind: 'catalog-default' as const, wingetId: `Example.App${index}`, displayName: 'Example', publisher: 'Contoso', version: '1.2.3', architecture: 'x64' as const, installerSha256: 'A'.repeat(64), sourceInstallerType: 'nullsoft', silentArgs: '/S', uninstallCommand: 'REGISTRY_UNINSTALL:Example:/S', installScope: 'machine' as const, nestedInstallerType: '', nestedInstallerFiles: [], psadtConfig: DEFAULT_PSADT_CONFIG, detectionRules: [] };
+function candidate(index: number, priority: number, retry = '-infinity', installerSha256 = 'A'.repeat(64)) {
+  const input = { profileKind: 'catalog-default' as const, wingetId: `Example.App${index}`, displayName: 'Example', publisher: 'Contoso', version: '1.2.3', architecture: 'x64' as const, installerSha256, sourceInstallerType: 'nullsoft', silentArgs: '/S', uninstallCommand: 'REGISTRY_UNINSTALL:Example:/S', installScope: 'machine' as const, nestedInstallerType: '', nestedInstallerFiles: [], psadtConfig: DEFAULT_PSADT_CONFIG, detectionRules: [] };
   const identity = buildQaPackageIdentity(input);
   return { id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`, winget_id: input.wingetId, version: input.version, architecture: input.architecture as string, installer_sha256: input.installerSha256, installer_url: 'https://example.com/app.exe', package_profile_sha256: identity.packageProfileSha256, test_config: { profileKind: input.profileKind, packageProfileCanonicalJson: identity.canonicalJson, packageProfileSha256: identity.packageProfileSha256 }, priority, enqueued_at: '2026-10-10T12:00:00Z', next_retry_at: retry as string | null, status: 'queued', test_level: 'psadt-package', attempts: 0 };
 }
@@ -25,6 +25,7 @@ function fixture() {
   arm.architecture = 'arm64'; missing.next_retry_at = null;
   const rows = [second, missing, arm, held, source, deferred, first], claimed: string[] = [];
   const grants = new Set<string>(), recentRows: Array<Record<string, unknown>> = [];
+  const vtRetryAtByHash = new Map<string, string>();
   const catalogRows: Array<Record<string, unknown>> = [];
   const customerJobs: Array<Record<string, unknown>> = [];
   const repairRows: Array<Record<string, unknown>> = [];
@@ -39,11 +40,12 @@ function fixture() {
   const blocks: Array<Record<string, unknown>> = [{ winget_id: held.winget_id, version: held.version, architecture: held.architecture, installer_sha256: held.installer_sha256, block_code: 'failed_managed_lifecycle', detail: 'reviewed tuple' }];
   const retries = [{ source_key: qaSourceKey(source), next_retry_at: '2099-01-02T00:00:00Z' }];
   const client = {
-    rpc: vi.fn(async (name: string, args: { p_id?: string; p_candidate_id?: string }) => {
+    rpc: vi.fn(async (name: string, args: { p_id?: string; p_candidate_id?: string; p_sha256?: string }) => {
       if (name === 'qa_retest_grant_eligible') return { data: grants.has(args.p_candidate_id!), error: errors.has(name) ? { message: 'grant unavailable' } : null };
       if (name === 'refresh_qa_installer_security_holds') return { data: 0, error: null };
       if (name === 'qa_installer_security_recheck_schedule') return { data: securitySchedule.length ? securitySchedule : securityHolds.map(h => ({ sha256: h.sha256, demand: true, malicious: h.malicious_verdicts, eligible_at: h.next_check_at })), error: errors.has(name) ? { message: 'schedule unavailable' } : null };
       if (name === 'qa_installer_security_waiting_errors') return { data: heldErrors, error: null };
+      if (name === 'qa_vt_candidate_lookup_retry_at') return { data: vtRetryAtByHash.get(args.p_sha256!) ?? null, error: null };
       if (name !== 'claim_qa_work') throw new Error('Unexpected RPC');
       if (control.claimReason) return { data: { reason: control.claimReason, queue: 'ordinary' }, error: null };
       claimed.push(args.p_id!); return { data: { row: rows.find(r => r.id === args.p_id) }, error: null };
@@ -84,7 +86,7 @@ function fixture() {
       return builder;
     },
   };
-  return { client, claimed, first, deferred, source, held, rows, errors, blocks, retries, grants, recentRows, securityHolds, heldErrors, securitySchedule, catalogRows, customerJobs, repairRows, grantRows, superseded, control, compatibilityReads: () => compatibilityReads, sourceReads: () => sourceReads };
+  return { client, claimed, first, deferred, source, held, rows, errors, blocks, retries, grants, recentRows, securityHolds, heldErrors, securitySchedule, catalogRows, customerJobs, repairRows, grantRows, superseded, control, vtRetryAtByHash, compatibilityReads: () => compatibilityReads, sourceReads: () => sourceReads };
 }
 
 function staleBackground(f: ReturnType<typeof fixture>) {
@@ -210,6 +212,29 @@ it('makes the first public ordinary next row equal the actual dispatch claim wit
   const response = await GET(new Request('https://example.com/api/cron/qa-dispatch', { headers: { authorization: 'Bearer test-secret' } }));
   expect((await response.json()).dispatched).toBe(true); expect(f.claimed).toEqual([f.first.id]);
   expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({ winget_id: live.queue.next[0].wingetId }));
+});
+it('moves the budget-deferred head from public next to waiting and dispatches the next eligible row', async () => {
+  const f = fixture();
+  const next = candidate(7, 1, '-infinity', 'B'.repeat(64));
+  f.rows.splice(0, f.rows.length, f.first, next);
+  const retryAt = '2099-01-03T00:00:00Z';
+  f.vtRetryAtByHash.set(f.first.installer_sha256.toLowerCase(), retryAt);
+  mocks.client.mockReturnValue(f.client);
+  mocks.dispatch.mockResolvedValue(undefined);
+  process.env.CRON_SECRET = 'test-secret';
+
+  const before = await getQaLiveSnapshot();
+  expect(before.queue.next.map(row => row.wingetId)).toEqual([f.first.winget_id, next.winget_id]);
+
+  const response = await GET(new Request('https://example.com/api/cron/qa-dispatch', { headers: { authorization: 'Bearer test-secret' } }));
+  expect(await response.json()).toMatchObject({ dispatched: true, candidateId: next.id, vtBudgetDeferred: 1 });
+  expect(f.first).toMatchObject({ status: 'queued', attempts: 0, next_retry_at: retryAt });
+  expect(f.claimed).toEqual([next.id]);
+  expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: next.id }));
+
+  const after = await getQaLiveSnapshot();
+  expect(after.queue.next.map(row => row.wingetId)).not.toContain(f.first.winget_id);
+  expect(after.queue.waiting).toEqual([expect.objectContaining({ wingetId: f.first.winget_id, next_check_at: retryAt })]);
 });
 it('stops eligibility lookups after filling ten next rows', async () => {
   const f = fixture(); f.rows.splice(0, f.rows.length, ...Array.from({ length: 50 }, (_, i) => candidate(i + 20, 1))); mocks.client.mockReturnValue(f.client);
