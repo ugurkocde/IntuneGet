@@ -1086,9 +1086,14 @@ export async function GET(request: Request) {
     try { upstreamReopened = await reopenCustomerUpstreamJobs(supabase, startedAt + 45_000); }
     catch { recoveryDeferred = true; }
   }
-  try {
-    reopened = await reopenSupersededQaFailures(supabase, startedAt + 45_000);
-  } catch {
+  const recoveryDeadline = Math.max(startedAt + 45_000, Date.now() + 8_000);
+  if (recoveryDeadline <= startedAt + maxDuration * 1_000 - 5_000) {
+    try {
+      reopened = await reopenSupersededQaFailures(supabase, recoveryDeadline);
+    } catch {
+      recoveryDeferred = true;
+    }
+  } else {
     recoveryDeferred = true;
   }
   return NextResponse.json({ success: true, scanned: jobs?.length || 0, resumed, failed, waiting,

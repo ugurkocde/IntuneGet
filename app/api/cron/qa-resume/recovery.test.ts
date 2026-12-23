@@ -1,5 +1,5 @@
 vi.mock('@/lib/customer-upstream-recovery', () => ({ holdCustomerUpstreamJob: vi.fn(async () => false), reopenCustomerUpstreamJobs: vi.fn(async () => 0) }));
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ client: vi.fn(), consent: vi.fn() }));
 vi.mock('@/lib/supabase', () => ({ createServerClient: mocks.client }));
@@ -92,12 +92,39 @@ function database(f: ReturnType<typeof fixture>, options: { history?: boolean; d
 
 describe('QA failure recovery in the existing resume cron', () => {
   beforeEach(() => { process.env.CRON_SECRET = 'fixture-secret'; vi.clearAllMocks(); mocks.consent.mockResolvedValue({ verified: true }); });
+  afterEach(() => vi.useRealTimers());
   const invokeCron = () => GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer fixture-secret' } }));
   async function run(f: ReturnType<typeof fixture>, options: Parameters<typeof database>[1] = {}) {
     const db = database(f, options); mocks.client.mockReturnValue(db.client);
     const response = await invokeCron();
     return { db, response: await response.json() };
   }
+
+  it.each([
+    { elapsed: 41_000, consentTime: 7_999, attempted: true, reopened: 1, recoveryDeferred: false },
+    { elapsed: 47_000, consentTime: 8_000, attempted: true, reopened: 0, recoveryDeferred: false },
+    { elapsed: 48_000, consentTime: 0, attempted: false, reopened: 0, recoveryDeferred: true },
+  ])('budgets recovery with $elapsed ms elapsed and retains five seconds of headroom', async ({
+    elapsed, consentTime, attempted, reopened, recoveryDeferred,
+  }) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const startedAt = Date.now();
+    const db = database(fixture());
+    mocks.client.mockImplementationOnce(() => {
+      vi.setSystemTime(startedAt + elapsed);
+      return db.client;
+    });
+    if (attempted) {
+      mocks.consent.mockImplementationOnce(async () => {
+        vi.setSystemTime(Date.now() + consentTime);
+        return { verified: true };
+      });
+    }
+
+    expect(await (await invokeCron()).json()).toMatchObject({ reopened, recoveryDeferred });
+    expect(mocks.consent).toHaveBeenCalledTimes(attempted ? 1 : 0);
+    expect(db.writes).toHaveLength(reopened);
+  });
 
   it('reopens a failure superseded by an exact later pass without dispatching a second QA lifecycle', async () => {
     const f = fixture(), config = structuredClone(f.job.package_config);
