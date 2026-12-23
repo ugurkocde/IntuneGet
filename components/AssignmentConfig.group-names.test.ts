@@ -72,8 +72,9 @@ async function render(initialAssignments: PackageAssignment[], { initializeMsal 
   const container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
-  await act(async () => root.render(createElement(Editor)));
-  return onChange;
+  const rerender = () => act(async () => root.render(createElement(Editor)));
+  await rerender();
+  return { onChange, rerender };
 }
 
 it('shows current names for included and excluded groups and updates only the saved labels', async () => {
@@ -85,7 +86,7 @@ it('shows current names for included and excluded groups and updates only the sa
   }));
   vi.stubGlobal('fetch', lookup);
 
-  const onChange = await render([included, excluded]);
+  const { onChange } = await render([included, excluded]);
 
   expect(document.body.textContent).toContain('Renamed include');
   expect(document.body.textContent).toContain('Renamed exclude');
@@ -104,22 +105,59 @@ it('shows current names for included and excluded groups and updates only the sa
   });
 });
 
-it('keeps the saved name for a returning user while MSAL is still initializing', async () => {
-  const lookup = vi.fn();
+it('shows the saved name and refreshes it without AbortSignal.any', async () => {
+  const anyDescriptor = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+  Object.defineProperty(AbortSignal, 'any', { configurable: true, value: undefined });
+  try {
+    expect(AbortSignal.any).toBeUndefined();
+    const pending = Promise.withResolvers<Response>();
+    const lookup = vi.fn().mockReturnValue(pending.promise);
+    vi.stubGlobal('fetch', lookup);
+
+    await render([included]);
+
+    expect(document.body.textContent).toContain(included.groupName);
+    const query = new URLSearchParams({ ids: included.groupId!.toLowerCase() });
+    expect(lookup).toHaveBeenCalledExactlyOnceWith(
+      `/api/intune/groups?${query}`,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+
+    await act(async () => {
+      pending.resolve(Response.json({ names: { [included.groupId!.toLowerCase()]: 'Renamed include' } }));
+    });
+
+    expect(document.body.textContent).toContain('Renamed include');
+  } finally {
+    if (anyDescriptor) Object.defineProperty(AbortSignal, 'any', anyDescriptor);
+    else Reflect.deleteProperty(AbortSignal, 'any');
+  }
+});
+
+it('keeps the saved name until MSAL finishes initializing and then refreshes it once', async () => {
+  const lookup = vi.fn().mockResolvedValue(Response.json({
+    names: { [excluded.groupId!.toLowerCase()]: 'Renamed exclude' },
+  }));
   vi.stubGlobal('fetch', lookup);
   const initialization = msal.instance.initialize();
+  let editor: Awaited<ReturnType<typeof render>>;
   try {
-    const onChange = await render([excluded], { initializeMsal: false });
+    editor = await render([excluded], { initializeMsal: false });
 
     expect(document.body.textContent).toContain(excluded.groupName);
     expect(msal.instance.getActiveAccount).not.toHaveBeenCalled();
     expect(msal.instance.acquireTokenSilent).not.toHaveBeenCalled();
     expect(lookup).not.toHaveBeenCalled();
-    expect(onChange).not.toHaveBeenCalled();
+    expect(editor.onChange).not.toHaveBeenCalled();
   } finally {
     msal.finishInitialization();
     await initialization;
   }
+
+  await editor.rerender();
+
+  expect(lookup).toHaveBeenCalledOnce();
+  expect(document.body.textContent).toContain('Renamed exclude');
 });
 
 it('keeps the saved name when silent token acquisition requires interaction', async () => {
@@ -129,7 +167,7 @@ it('keeps the saved name when silent token acquisition requires interaction', as
   Object.assign(msal.instance, { acquireTokenPopup });
   msal.instance.acquireTokenSilent.mockRejectedValueOnce(new InteractionRequiredAuthError());
 
-  const onChange = await render([excluded]);
+  const { onChange } = await render([excluded]);
 
   expect(document.body.textContent).toContain(excluded.groupName);
   expect(msal.instance.acquireTokenSilent).toHaveBeenCalledExactlyOnceWith({
@@ -145,7 +183,7 @@ it.each([403, 404])('keeps the saved name when the lookup returns %s', async (st
   const lookup = vi.fn().mockResolvedValue(new Response(null, { status }));
   vi.stubGlobal('fetch', lookup);
 
-  const onChange = await render([excluded]);
+  const { onChange } = await render([excluded]);
 
   expect(lookup).toHaveBeenCalledTimes(1);
   expect(document.body.textContent).toContain(excluded.groupName);
@@ -156,7 +194,7 @@ it('preserves edits made while looking up a name', async () => {
   const pending = Promise.withResolvers<Response>();
   const lookup = vi.fn().mockReturnValue(pending.promise);
   vi.stubGlobal('fetch', lookup);
-  const onChange = await render([included]);
+  const { onChange } = await render([included]);
 
   const select = document.querySelector<HTMLSelectElement>('select:not(#assignment-new-group-intent)')!;
   await act(async () => {
