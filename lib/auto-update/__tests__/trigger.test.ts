@@ -24,6 +24,7 @@ const {
   ensureQaDemandMock,
   getApprovalFailuresMock,
   defaultApprovalFailuresMock,
+  findLatestReplacementMock,
   curatedState,
 } = vi.hoisted(() => ({
   notifyPaused: vi.fn(),
@@ -35,6 +36,7 @@ const {
   ensureQaDemandMock: vi.fn(),
   getApprovalFailuresMock: vi.fn().mockResolvedValue([]),
   defaultApprovalFailuresMock: vi.fn().mockResolvedValue([]),
+  findLatestReplacementMock: vi.fn().mockResolvedValue(null),
 }));
 vi.mock('@/lib/notification-service', () => ({ notifyAutoUpdatePaused: notifyPaused }));
 vi.mock('@/lib/catalog', () => ({
@@ -68,6 +70,7 @@ vi.mock('@/lib/db/supabase-adapter', () => ({
   supabaseDb: { jobs: {
     getApprovalFailures: getApprovalFailuresMock,
     hasX64OnlyDeployment: vi.fn().mockResolvedValue(false),
+    findLatestReplacement: findLatestReplacementMock,
   } },
 }));
 
@@ -1353,7 +1356,8 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       expect(jobData.package_config.nestedInstallerPath).toBe('setup-2.0.0.exe');
     });
 
-    it('persists relationships and auto-supersedence info on the new job package_config', async () => {
+    it('carries forward the latest dependency and keeps auto supersedence information on the new job', async () => {
+      findLatestReplacementMock.mockResolvedValueOnce('dep-app-2').mockResolvedValueOnce('dep-app-3');
       const relationships = [
         {
           relationshipType: 'dependency' as const,
@@ -1405,7 +1409,11 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       const jobData = insertSpy.mock.calls[0][0] as {
         package_config: Record<string, unknown>;
       };
-      expect(jobData.package_config.relationships).toEqual(relationships);
+      expect(jobData.package_config.relationships).toEqual([{ ...relationships[0], targetId: 'dep-app-3' }]);
+      expect(findLatestReplacementMock.mock.calls).toEqual([
+        ['tenant-1', 'dep-app-1'], ['tenant-1', 'dep-app-2'], ['tenant-1', 'dep-app-3'],
+      ]);
+      expect(policy.deployment_config?.relationships).toEqual(relationships);
       expect(jobData.package_config.assignmentMigration).toEqual({
         carryOverAssignments: true,
         removeAssignmentsFromPreviousApp: false,

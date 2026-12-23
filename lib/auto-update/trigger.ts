@@ -41,6 +41,7 @@ import {
 } from '@/lib/detection-rules';
 import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import { companionUpdatePackageConfig } from './update-only-companion';
+import { remapDependencyRelationships } from './dependency-relationships';
 import { normalizeInstaller } from '@/lib/manifest-api';
 import { upgradeLegacyPackageDefaults } from '@/lib/update-policies/upgrade-legacy-package-defaults';
 import {
@@ -1111,7 +1112,7 @@ export class AutoUpdateTrigger {
         ),
         // App relationships (dependencies/supersedence) from the original
         // deployment are read from package_config by the packager
-        relationships: config.relationships,
+        relationships: await remapDependencyRelationships(supabaseDb.jobs, policy.tenant_id, config.relationships),
         // PSADT settings and nested installer info are read from
         // package_config by the local packager (job-processor.ts)
         psadtConfig: config.psadtConfig,

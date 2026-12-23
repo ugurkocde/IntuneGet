@@ -46,6 +46,18 @@ describe('scoped deployed settings query on Supabase', () => {
     expect(await supabaseDb.jobs.hasX64OnlyDeployment('fixture-tenant', 'fixture-app')).toBe(false);
   });
 
+  it('finds the latest successful replacement through the saved source app in the same tenant', async () => {
+    fetchMock.mockResolvedValue(Response.json([{ intune_app_id: 'replacement' }]));
+    expect(await supabaseDb.jobs.findLatestReplacement('fixture-tenant', 'original')).toBe('replacement');
+    const url = new URL(String(fetchMock.mock.calls[0][0]));
+    expect(url.pathname).toBe('/rest/v1/packaging_jobs');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      select: 'intune_app_id', tenant_id: 'eq.fixture-tenant', status: 'eq.deployed',
+      'package_config->>sourceIntuneAppId': 'eq.original', intune_app_id: 'neq.original',
+      order: 'completed_at.desc.nullslast,created_at.desc,id.desc', limit: '1',
+    });
+  });
+
   it('propagates a storage failure rather than inventing an absent deployment', async () => {
     fetchMock.mockResolvedValue(Response.json({ message: 'Fixture denied', code: '42501' }, { status: 403 }));
     await expect(supabaseDb.jobs.getLatestDeployed('fixture-owner', 'fixture-tenant', 'Fixture.App'))

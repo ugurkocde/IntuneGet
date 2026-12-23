@@ -225,6 +225,9 @@ export interface DatabaseAdapter {
     /** True when any successful job, archived or not, set x64Only for this Intune app in this tenant. */
     hasX64OnlyDeployment(tenantId: string, intuneAppId: string): Promise<boolean>;
 
+    /** Latest successful deployment of a different Intune app that used this app as its source. */
+    findLatestReplacement(tenantId: string, sourceAppId: string): Promise<string | null>;
+
     /**
      * Get jobs by user ID
      */
