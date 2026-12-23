@@ -2,7 +2,9 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@/types/database';
 import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config';
-import { buildQaPackageIdentity, canonicalQaJson, qaSha256 } from '@/lib/qa/package-profile';
+import {
+  buildQaPackageIdentity, canonicalQaJson, compatiblePriorExecutionProfileReason, qaSha256,
+} from '@/lib/qa/package-profile';
 import { buildQaCatalogTestConfig } from '@/lib/qa/test-config';
 import { reopenSupersededQaFailures } from './customer-failure-recovery';
 
@@ -209,6 +211,57 @@ describe('reopenSupersededQaFailures', () => {
     }));
     expect(update.eq).toHaveBeenCalledWith('execution_profile_sha256', oldProfile);
     expect(update.eq).toHaveBeenCalledWith('updated_at', job.updated_at);
+  });
+
+  it.each([
+    { title: 'compatible prior release', expectedReason: null, reopened: 1 },
+    { title: 'different PSADT configuration', expectedReason: 'compatible-execution-profile-changed', reopened: 0 },
+    { title: 'unknown prior release', expectedReason: 'compatible-packager-history-unknown', reopened: 0 },
+    { title: 'null packager commit', expectedReason: null, reopened: 0 },
+  ])('handles a later pass with $title', async ({ title, expectedReason, reopened }) => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const real = await vi.importActual<typeof import('@/lib/qa/package-profile')>('@/lib/qa/package-profile');
+    const identity = real.buildQaPackageIdentityFromWorkflowInput({
+      wingetId: 'Microsoft.Office', displayName: 'Microsoft Office', publisher: 'Microsoft',
+      version: '16.0.20527.20150', architecture: 'x86', installerSha256: installerHash,
+      installerType: 'exe', silentSwitches: '/configure configuration.xml', installScope: 'machine',
+      uninstallCommand: 'REGISTRY_UNINSTALL:Microsoft Office',
+      psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies: [],
+    });
+    const priorPackagerCommit = title === 'unknown prior release'
+      ? 'f'.repeat(40)
+      : '49277e83f5cf0b1576213835a9b8ff22f8d26588';
+    const prior = JSON.parse(identity.canonicalJson);
+    prior.toolchain.packagerCommit = priorPackagerCommit;
+    if (title === 'different PSADT configuration') {
+      prior.psadtConfig.reviewedInstallCompletionTimeoutMinutes = 30;
+      prior.psadtConfigSha256 = qaSha256(canonicalQaJson(prior.psadtConfig));
+    }
+    const priorProfile = qaSha256(canonicalQaJson(prior));
+    expect(qaSha256(identity.canonicalJson)).toBe(identity.executionProfileSha256);
+    expect(compatiblePriorExecutionProfileReason(identity.canonicalJson, priorPackagerCommit, priorProfile))
+      .toBe(expectedReason);
+    if (title === 'null packager commit') prior.toolchain.packagerCommit = null;
+    const { client, candidate, result, update } = fixture(priorProfile, 'Passed', {
+      winget_id: 'Microsoft.Office', version: '16.0.20527.20150', architecture: 'x86',
+      package_config: { sourceType: 'winget', architecture: 'x86', installerType: 'exe', installerSha256: installerHash },
+    }, { test_config: { packageProfileCanonicalJson: canonicalQaJson(prior) } });
+    mocks.buildIdentity.mockReturnValue(identity);
+
+    await expect(reopenSupersededQaFailures(client)).resolves.toBe(reopened);
+
+    expect(JSON.parse(info.mock.calls[0][0]).reasons.profileMismatch).toBe(reopened ? 0 : 1);
+    if (reopened) {
+      expect(result.eq).toHaveBeenCalledWith('package_profile_sha256', candidate.package_profile_sha256);
+      expect(update.update).toHaveBeenCalledWith(expect.objectContaining({
+        status: 'awaiting_qa',
+        execution_profile_sha256: identity.executionProfileSha256,
+        presentation_profile_sha256: identity.presentationProfileSha256,
+      }));
+    } else {
+      expect(result.select).not.toHaveBeenCalled();
+      expect(update.update).not.toHaveBeenCalled();
+    }
   });
 
   it.each([
