@@ -11,6 +11,16 @@ import { resolveWingetPackageDependencies } from '@/lib/winget-dependencies';
 const RECOVERY_BATCH_SIZE = 10;
 const RECOVERY_SCAN_SIZE = 100;
 const CANDIDATE_SCAN_SIZE = 25;
+const INITIAL_RECOVERY_COUNTS = {
+  visited: 0,
+  examined: 0,
+  reopened: 0,
+  interruptedByDeadline: false,
+  reasons: {
+    invalidJob: 0, candidateReadError: 0, noCandidate: 0, duplicate: 0, history: 0,
+    consent: 0, profileMismatch: 0, resultReadError: 0, resultMismatch: 0,
+  },
+};
 const RECOVERY_CURSOR_ID = 'customer-qa-failure-recovery';
 const LIVE_STATUSES = new Set([
   'awaiting_qa', 'blocked_upstream', 'queued', 'packaging', 'uploading', 'completed', 'deployed',
@@ -47,11 +57,30 @@ export async function reopenSupersededQaFailures(
   supabase: SupabaseClient<Database>,
   deadline = Date.now() + 10_000,
 ): Promise<number> {
-  if (Date.now() >= deadline) return 0;
+  const counts = { ...INITIAL_RECOVERY_COUNTS, reasons: { ...INITIAL_RECOVERY_COUNTS.reasons } };
+  try {
+    return await scanSupersededQaFailures(supabase, deadline, counts);
+  } finally {
+    console.info(JSON.stringify({ event: 'qa_failure_recovery', ...counts }));
+  }
+}
+
+async function scanSupersededQaFailures(
+  supabase: SupabaseClient<Database>,
+  deadline: number,
+  counts: typeof INITIAL_RECOVERY_COUNTS,
+): Promise<number> {
+  const { reasons } = counts;
+  const deadlineReached = () => {
+    if (Date.now() < deadline) return false;
+    counts.interruptedByDeadline = true;
+    return true;
+  };
+  if (deadlineReached()) return 0;
   const { data: checkpoint, error: checkpointError } = await supabase.from('qa_automation_state')
     .select('value, updated_at').eq('id', RECOVERY_CURSOR_ID).maybeSingle();
   if (checkpointError) throw checkpointError;
-  if (Date.now() >= deadline) return 0;
+  if (deadlineReached()) return 0;
   const cursor = checkpoint?.value;
   const afterId = cursor && typeof cursor === 'object' && !Array.isArray(cursor)
     && typeof cursor.afterId === 'string' ? cursor.afterId : null;
@@ -65,26 +94,33 @@ export async function reopenSupersededQaFailures(
   const { data, error } = await scan.order('id', { ascending: true }).limit(RECOVERY_SCAN_SIZE);
   if (error) throw error;
   const jobs = data ?? [];
-  let reopened = 0;
-  let examined = 0;
-  let visited = 0;
   let resultReadError: PostgrestError | undefined;
   const seen = new Set<string>();
-  for (const job of jobs) {
-    if (examined >= RECOVERY_BATCH_SIZE || Date.now() >= deadline) break;
-    visited++;
+  // Exiting on a deadline bypasses the increment and keeps the job eligible for the next scan.
+  scanJobs: for (; counts.visited < jobs.length; counts.visited++) {
+    if (counts.examined >= RECOVERY_BATCH_SIZE || deadlineReached()) break;
+    const job = jobs[counts.visited];
     if (job.status !== 'qa_failed' || job.error_code !== 'QA_FAILED_EXECUTION_PROFILE'
       || job.archived_at || job.cancelled_at || job.intune_app_id || job.is_auto_update
       || !job.tenant_id || !job.execution_profile_sha256 || !SHA256_PATTERN.test(job.execution_profile_sha256)
       || !job.installer_sha256 || !SHA256_PATTERN.test(job.installer_sha256)
-      || !job.architecture || !job.updated_at) continue;
+      || !job.architecture || !job.updated_at) {
+      reasons.invalidJob++;
+      continue;
+    }
     const key = JSON.stringify([job.tenant_id, job.winget_id, job.version]);
-    if (seen.has(key)) continue;
+    if (seen.has(key)) {
+      reasons.duplicate++;
+      continue;
+    }
     const failureTimes = [job.qa_completed_at, job.completed_at].filter(Boolean).map(value => Date.parse(value!));
     // Legacy failure rows lack completion times. Their server maintained update
     // time still proves that the observed failure preceded the later pass.
     if (!failureTimes.length) failureTimes.push(Date.parse(job.updated_at));
-    if (failureTimes.some(value => !Number.isFinite(value))) continue;
+    if (failureTimes.some(value => !Number.isFinite(value))) {
+      reasons.invalidJob++;
+      continue;
+    }
     const failureTime = Math.max(...failureTimes);
 
     const { data: candidates, error: candidateError } = await supabase.from('qa_candidates')
@@ -93,10 +129,17 @@ export async function reopenSupersededQaFailures(
       .eq('architecture', job.architecture).ilike('installer_sha256', job.installer_sha256)
       .gt('finished_at', new Date(failureTime).toISOString())
       .order('finished_at', { ascending: false }).limit(CANDIDATE_SCAN_SIZE);
-    if (Date.now() >= deadline) break;
-    if (candidateError || !candidates?.length) continue;
+    if (candidateError) {
+      reasons.candidateReadError++;
+      continue;
+    }
+    if (!candidates?.length) {
+      reasons.noCandidate++;
+      continue;
+    }
+    if (deadlineReached()) break;
     // Failures without a later pass spend scan capacity only.
-    examined++;
+    counts.examined++;
 
     const { data: otherJobs, error: duplicateError } = await supabase.from('packaging_jobs')
       .select('id, status, intune_app_id, created_at, archived_at, cancelled_at')
@@ -105,19 +148,28 @@ export async function reopenSupersededQaFailures(
     if (duplicateError || !otherJobs || otherJobs.length >= 51 || otherJobs.some(other =>
       other.intune_app_id || LIVE_STATUSES.has(other.status)
       || (!other.archived_at && !other.cancelled_at && other.status === 'qa_failed'
-        && Date.parse(other.created_at) >= Date.parse(job.created_at)))) continue;
+        && Date.parse(other.created_at) >= Date.parse(job.created_at)))) {
+      reasons.duplicate++;
+      continue;
+    }
     // ID order can visit an older sibling before the latest request for this tuple.
     seen.add(key);
-    if (Date.now() >= deadline) break;
+    if (deadlineReached()) break;
     const { data: history, error: historyError } = await supabase.from('upload_history')
       .select('id').eq('intune_tenant_id', job.tenant_id)
       .eq('winget_id', job.winget_id).eq('version', job.version).limit(1);
-    if (historyError || !history || history.length) continue;
-    if (Date.now() >= deadline) break;
+    if (historyError || !history || history.length) {
+      reasons.history++;
+      continue;
+    }
+    if (deadlineReached()) break;
 
     const consent = await verifyTenantConsent(job.tenant_id);
-    if (!consent.verified) continue;
-    if (Date.now() >= deadline) break;
+    if (!consent.verified) {
+      reasons.consent++;
+      continue;
+    }
+    if (deadlineReached()) break;
 
     // A rebuild failure still allows the job's original exact profile.
     const identity = candidates.some(candidate =>
@@ -125,7 +177,7 @@ export async function reopenSupersededQaFailures(
       && !equalHash(candidate.package_profile_sha256, job.execution_profile_sha256))
       ? await rebuildJobIdentity(job).catch(() => undefined)
       : undefined;
-    if (Date.now() >= deadline) break;
+    if (deadlineReached()) break;
     const storedProfile = job.execution_profile_sha256.toUpperCase();
     const acceptedProfiles = new Set([storedProfile]);
     if (identity && SHA256_PATTERN.test(identity.executionProfileSha256)) {
@@ -143,28 +195,35 @@ export async function reopenSupersededQaFailures(
       ? [linkedPass, ...candidates.filter(candidate => candidate !== linkedPass)]
       : candidates;
     for (const candidate of orderedCandidates) {
-      if (Date.now() >= deadline) break;
+      if (deadlineReached()) break scanJobs;
       // Recheck the candidate tuple and finish time for defense in depth.
       if (candidate.status !== 'passed'
         || candidate.winget_id !== job.winget_id || candidate.version !== job.version
         || candidate.architecture !== job.architecture
         || !equalHash(candidate.installer_sha256, job.installer_sha256)
-        || !candidate.package_profile_sha256 || !SHA256_PATTERN.test(candidate.package_profile_sha256)
-        || !acceptedProfiles.has(candidate.package_profile_sha256.toUpperCase())
         || !candidate.finished_at || !(Date.parse(candidate.finished_at) > failureTime)) continue;
+      if (!candidate.package_profile_sha256 || !SHA256_PATTERN.test(candidate.package_profile_sha256)
+        || !acceptedProfiles.has(candidate.package_profile_sha256.toUpperCase())) {
+        reasons.profileMismatch++;
+        continue;
+      }
 
       const { data: result, error: resultError } = await supabase.from('qa_package_results')
         .select('outcome, winget_id, tested_version, architecture, installer_sha256')
         .eq('package_profile_sha256', candidate.package_profile_sha256).maybeSingle();
       if (resultError) {
         resultReadError ??= resultError;
+        reasons.resultReadError++;
         break;
       }
-      if (Date.now() >= deadline) break;
       if (!result || result.outcome !== 'Passed'
         || result.winget_id !== job.winget_id || result.tested_version !== job.version
         || result.architecture !== job.architecture
-        || !equalHash(result.installer_sha256, job.installer_sha256)) continue;
+        || !equalHash(result.installer_sha256, job.installer_sha256)) {
+        reasons.resultMismatch++;
+        continue;
+      }
+      if (deadlineReached()) break scanJobs;
 
       const repairedIdentity = !equalHash(candidate.package_profile_sha256, storedProfile)
         && identity && equalHash(identity.executionProfileSha256, candidate.package_profile_sha256)
@@ -193,15 +252,14 @@ export async function reopenSupersededQaFailures(
       update = update.eq('updated_at', job.updated_at);
       const { data: changed, error: updateError } = await update.select('id').maybeSingle();
       if (updateError) throw updateError;
-      if (changed) reopened++;
+      if (changed) counts.reopened++;
       break;
     }
   }
-  // Resume after the last visited job, including when a deadline cuts the page short.
   // A short, fully visited page reaches the end and lets the next scan start over.
-  const nextAfterId = visited === jobs.length && jobs.length < RECOVERY_SCAN_SIZE
+  const nextAfterId = counts.visited === jobs.length && jobs.length < RECOVERY_SCAN_SIZE
     ? null
-    : jobs[visited - 1]?.id ?? afterId;
+    : jobs[counts.visited - 1]?.id ?? afterId;
   if (nextAfterId !== afterId) {
     const state = { value: { afterId: nextAfterId }, updated_at: new Date().toISOString() };
     const { error: saveError } = await (checkpoint
@@ -211,5 +269,5 @@ export async function reopenSupersededQaFailures(
     if (saveError) throw saveError;
   }
   if (resultReadError) throw resultReadError;
-  return reopened;
+  return counts.reopened;
 }

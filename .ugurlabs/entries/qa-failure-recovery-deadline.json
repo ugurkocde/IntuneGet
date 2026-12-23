@@ -1,0 +1,5 @@
+{
+  "title": "Retry interrupted installation test recovery",
+  "summary": "When time runs out during recovery, IntuneGet retries the unfinished deployment request on the next scheduled run so it can use a later matching installation test pass.",
+  "type": "fixed"
+}
