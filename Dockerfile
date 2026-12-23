@@ -22,6 +22,9 @@ COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN npm run build:ci
 
+# Give the upgrade smoke test the migration target for this image.
+RUN node --input-type=module -e 'import { MIGRATIONS } from "./lib/db/sqlite-migrations.ts"; process.stdout.write(String(Math.max(...MIGRATIONS.map(migration => migration.version))));' > /app/sqlite-schema-version
+
 # Production stage
 FROM node:26.14.0-alpine3.23@sha256:b8c56f4bf34a261b6f580d6b0bc56cee3bd0271208a8457935d47d5778b411cc AS runner
 
@@ -47,6 +50,7 @@ RUN mkdir -p /data/logs && chmod 0750 /data/logs && chown -R nextjs:nodejs /data
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=builder /app/sqlite-schema-version ./sqlite-schema-version
 
 # Copy Supabase migrations (for reference)
 COPY --from=builder /app/supabase ./supabase
