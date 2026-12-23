@@ -120,6 +120,8 @@ function createSupabaseStub(
     claimNullIds?: string[];
     grantEligibleIds?: string[];
     grantError?: { message: string; code?: string };
+    vtRetryAtBySha?: Record<string, string>;
+    vtBudgetError?: { message: string; code?: string };
     claimBlockedIds?: string[];
     claimErrorById?: Record<string, { message: string; code?: string }>;
     supersedeError?: { message: string; code?: string };
@@ -131,6 +133,7 @@ function createSupabaseStub(
   const supersededIds: string[] = [];
   const claimedIds: string[] = [];
   const claimAttemptIds: string[] = [];
+  const retryUpdates: Array<{ values: Record<string, unknown>; filters: Record<string, string> }> = [];
   const rollbackIds: string[] = [];
   const rollbackPayloads: Array<Record<string, unknown>> = [];
   const terminalErrorIds: string[] = [];
@@ -143,10 +146,14 @@ function createSupabaseStub(
   let queuePageIndex = 0;
 
   const client = {
-    rpc: vi.fn(async (name: string, args: { p_id?: string; p_candidate_id?: string }) => {
+    rpc: vi.fn(async (name: string, args: { p_id?: string; p_candidate_id?: string; p_sha256?: string }) => {
       if (name === 'qa_retest_grant_eligible') return {
         data: options.grantEligibleIds?.includes(args.p_candidate_id!) === true,
         error: options.grantError || null,
+      };
+      if (name === 'qa_vt_candidate_lookup_retry_at') return {
+        data: options.vtRetryAtBySha?.[args.p_sha256!] ?? null,
+        error: options.vtBudgetError ?? null,
       };
       if (name !== 'claim_qa_work') return { data: '2026-09-24T12:30:00.000Z', error: null };
       const id = args.p_id!;
@@ -261,6 +268,17 @@ function createSupabaseStub(
             return builder;
           }
 
+          if ('next_retry_at' in values) {
+            const filters: Record<string, string> = {};
+            retryUpdates.push({ values, filters });
+            const builder = query({ data: null, error: null });
+            builder.eq = vi.fn((column: string, value: string) => {
+              filters[column] = value;
+              return builder;
+            });
+            return builder;
+          }
+
           throw new Error(`Unexpected update: ${JSON.stringify(values)}`);
         }),
       };
@@ -272,6 +290,7 @@ function createSupabaseStub(
     supersedePayloads,
     claimedIds,
     claimAttemptIds,
+    retryUpdates,
     rollbackIds,
     rollbackPayloads,
     terminalErrorIds,
@@ -1002,6 +1021,44 @@ describe('GET /api/cron/qa-dispatch', () => {
     expect(orFilters).toEqual([
       `priority.lt.0,and(priority.eq.0,enqueued_at.gt."2026-08-08T12:00:00.000Z"),and(priority.eq.0,enqueued_at.eq."2026-08-08T12:00:00.000Z",id.gt."${testUuid(199)}")`,
     ]);
+  });
+
+  it('defers a candidate when the VirusTotal budget is full and dispatches the next candidate', async () => {
+    const first = candidate('catalog-default');
+    const second = candidate('catalog-default', 'B'.repeat(64));
+    second.id = testUuid(21);
+    const retryAt = new Date(Date.now() + 60_000).toISOString();
+    const { client, claimAttemptIds, retryUpdates } = createSupabaseStub([first, second], [], {
+      vtRetryAtBySha: { [first.installer_sha256.toLowerCase()]: retryAt },
+    });
+    createServerClientMock.mockReturnValue(client);
+
+    const response = await GET(cronRequest());
+
+    expect(await response.json()).toMatchObject({ dispatched: true, candidateId: second.id, vtBudgetDeferred: 1 });
+    expect(retryUpdates).toEqual([
+      { values: { next_retry_at: retryAt }, filters: { id: first.id, status: 'queued' } },
+    ]);
+    expect(claimAttemptIds).toEqual([second.id]);
+    expect(dispatchQaCandidateMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: second.id }));
+  });
+
+  it('dispatches the candidate when the VirusTotal budget RPC fails', async () => {
+    const row = candidate('catalog-default');
+    const { client, claimAttemptIds, retryUpdates } = createSupabaseStub([row], [], {
+      vtBudgetError: { message: 'Budget lookup failed', code: 'PGRST202' },
+    });
+    createServerClientMock.mockReturnValue(client);
+
+    const response = await GET(cronRequest());
+
+    expect(await response.json()).toMatchObject({ dispatched: true, candidateId: row.id, vtBudgetDeferred: 0 });
+    expect(client.rpc).toHaveBeenCalledWith('qa_vt_candidate_lookup_retry_at', {
+      p_sha256: row.installer_sha256.toLowerCase(),
+    });
+    expect(retryUpdates).toEqual([]);
+    expect(claimAttemptIds).toEqual([row.id]);
+    expect(dispatchQaCandidateMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: row.id }));
   });
 
   it('stops when a compare-and-set claim is lost instead of claiming another row', async () => {

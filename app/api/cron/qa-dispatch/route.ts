@@ -271,6 +271,7 @@ export async function GET(request: Request) {
   if (curated.handled) return NextResponse.json({ success: true, ...curated, reconciled });
   let scanned = 0;
   let superseded = 0;
+  let vtBudgetDeferred = 0;
   let lastInstallerQuarantine: { candidateId: string; code: string } | null = null;
   let lastInstallerUnavailable: {
     candidateId: string;
@@ -380,6 +381,7 @@ export async function GET(request: Request) {
         reconciled,
         scanned,
         superseded,
+        vtBudgetDeferred,
       });
     }
     cursor = nextCursor;
@@ -395,6 +397,19 @@ export async function GET(request: Request) {
         if (error) throw error;
         continue;
       }
+      const { data: vtRetryAt, error: vtBudgetError } = await supabase.rpc('qa_vt_candidate_lookup_retry_at', {
+        p_sha256: candidate.installer_sha256.toLowerCase(),
+      });
+      if (vtBudgetError) {
+        console.warn('Could not check the VirusTotal budget before QA dispatch');
+      } else if (vtRetryAt && Date.parse(vtRetryAt) > Date.now()) {
+        const { error } = await supabase.from('qa_candidates')
+          .update({ next_retry_at: vtRetryAt })
+          .eq('id', candidate.id).eq('status', 'queued');
+        if (error) throw error;
+        vtBudgetDeferred++;
+        continue;
+      }
       const { data: claimData, error: claimError } = await supabase.rpc('claim_qa_work', {
         p_kind: 'ordinary', p_id: candidate.id, p_packager_commit: QA_PSADT_TOOLCHAIN.packagerCommit,
       });
@@ -408,6 +423,7 @@ export async function GET(request: Request) {
           reconciled,
           scanned,
           superseded,
+          vtBudgetDeferred,
         });
       }
       if (claimError) throw claimError;
@@ -433,6 +449,7 @@ export async function GET(request: Request) {
           reconciled,
           scanned,
           superseded,
+          vtBudgetDeferred,
         });
       }
 
@@ -451,6 +468,7 @@ export async function GET(request: Request) {
           reconciled,
           scanned,
           superseded,
+          vtBudgetDeferred,
         });
       } catch (error) {
         console.error(`QA dispatch failed for candidate ${claimed.id}:`, error);
@@ -527,6 +545,7 @@ export async function GET(request: Request) {
               reconciled,
               scanned,
               superseded,
+              vtBudgetDeferred,
               installerUnavailable: lastInstallerUnavailable,
             });
           }
@@ -564,7 +583,7 @@ export async function GET(request: Request) {
         : 'queue_empty';
   if (reason !== 'scan_limit' && await dispatchReaderStaticScan(supabase)) {
     return NextResponse.json({ success: true, dispatched: true,
-      reason: 'reader_static_scan_dispatched', reconciled, scanned, superseded });
+      reason: 'reader_static_scan_dispatched', reconciled, scanned, superseded, vtBudgetDeferred });
   }
   return NextResponse.json({
     success: true,
@@ -575,6 +594,7 @@ export async function GET(request: Request) {
     reconciled,
     scanned,
     superseded,
+    vtBudgetDeferred,
   });
 }
 
