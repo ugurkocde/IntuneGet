@@ -11,6 +11,7 @@ import { isAuthorizedCronRequest } from '@/lib/cron-auth';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { getDatabase, isSqliteMode } from '@/lib/db';
 import { runSqliteUpdateCheck } from '@/lib/auto-update/sqlite';
+import { retryPendingDependencyRewires } from '@/lib/auto-update/parent-dependency-rewire';
 import { getLatestSupabaseUpload } from '@/lib/db/supabase-upload-history';
 import { parseVersion, compareVersions } from '@/lib/version-compare';
 import {
@@ -366,6 +367,8 @@ export async function GET(request: Request) {
   const autoUpdateTrigger = new AutoUpdateTrigger(supabaseUrl, supabaseServiceKey);
 
   try {
+    await retryPendingDependencyRewires(getDatabase());
+
     // Get users with notifications enabled
     const { data: notificationUsers, error: usersError } = await supabase
       .from('notification_preferences')

@@ -67,15 +67,18 @@ function getManagedIdentityCredential(): ManagedIdentityCredential {
  * In managed-identity mode the tenant is the managed identity's home tenant and
  * `tenantId` is ignored.
  */
-export async function acquireAppOnlyToken(tenantId: string): Promise<AppTokenResult> {
+export async function acquireAppOnlyToken(tenantId: string, signal?: AbortSignal): Promise<AppTokenResult> {
   return isManagedIdentityMode()
-    ? acquireViaManagedIdentity()
-    : acquireViaClientSecret(tenantId);
+    ? acquireViaManagedIdentity(signal)
+    : acquireViaClientSecret(tenantId, signal);
 }
 
-async function acquireViaManagedIdentity(): Promise<AppTokenResult> {
+async function acquireViaManagedIdentity(signal?: AbortSignal): Promise<AppTokenResult> {
   try {
-    const token = await getManagedIdentityCredential().getToken(GRAPH_DEFAULT_SCOPE);
+    const credential = getManagedIdentityCredential();
+    const token = signal
+      ? await credential.getToken(GRAPH_DEFAULT_SCOPE, { abortSignal: signal })
+      : await credential.getToken(GRAPH_DEFAULT_SCOPE);
     if (!token?.token) {
       return { ok: false, error: 'missing_credentials' };
     }
@@ -96,7 +99,7 @@ async function acquireViaManagedIdentity(): Promise<AppTokenResult> {
   }
 }
 
-async function acquireViaClientSecret(tenantId: string): Promise<AppTokenResult> {
+async function acquireViaClientSecret(tenantId: string, signal?: AbortSignal): Promise<AppTokenResult> {
   const clientId = resolveClientId();
   const clientSecret = process.env.AZURE_CLIENT_SECRET || process.env.AZURE_AD_CLIENT_SECRET;
   if (!clientId || !clientSecret) {
@@ -110,6 +113,7 @@ async function acquireViaClientSecret(tenantId: string): Promise<AppTokenResult>
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        ...(signal && { signal }),
         body: new URLSearchParams({
           client_id: clientId,
           client_secret: clientSecret,

@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { logValue } from '@/lib/server-log';
 import { getDatabase, verifyPackagerApiKey } from '@/lib/db';
+import { rewireParentsAfterDeployment } from '@/lib/auto-update/parent-dependency-rewire';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { enforceQaGate, describeQaGateError, isQaGateError } from '@/lib/qa/gate';
 import type { Win32CartItem } from '@/types/upload';
@@ -288,6 +289,8 @@ export async function PATCH(request: NextRequest) {
           historyError
         );
       }
+
+      await rewireParentsAfterDeployment(db, job);
 
       // Materialize an update policy chosen in the cart, now that the
       // upload_history row exists to anchor original_upload_history_id.

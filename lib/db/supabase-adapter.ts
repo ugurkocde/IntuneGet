@@ -128,6 +128,35 @@ function getUploadHistoryQuery(supabase: ReturnType<typeof createServerClient>):
  * Supabase implementation of the database adapter
  */
 export const supabaseDb: DatabaseAdapter = {
+  dependencyRewires: {
+    async list(now, limit, replacementJobId) {
+      let query = createServerClient().from('app_dependency_rewires').select('*').lte('available_at', now);
+      if (replacementJobId) query = query.eq('replacement_job_id', replacementJobId);
+      const { data, error } = await query.order('available_at').order('replacement_job_id').order('parent_app_id').limit(limit);
+      if (error) throw error;
+      return data;
+    },
+    async claim(item, parentKey, now, expiresAt) {
+      const supabase = createServerClient();
+      const { error: unlockError } = await supabase.from('app_dependency_rewires')
+        .update({ locked_parent: null }).eq('locked_parent', parentKey).lte('available_at', now);
+      if (unlockError) throw unlockError;
+      const { data, error } = await supabase.from('app_dependency_rewires')
+        .update({ locked_parent: parentKey, available_at: expiresAt, attempts: item.attempts + 1 })
+        .eq('replacement_job_id', item.replacement_job_id).eq('parent_app_id', item.parent_app_id)
+        .eq('attempts', item.attempts).lte('available_at', now).select('parent_app_id').maybeSingle();
+      if (error?.code === '23505') return false;
+      if (error) throw error;
+      return Boolean(data);
+    },
+    async finish(item, retryAt) {
+      const table = createServerClient().from('app_dependency_rewires');
+      const query = retryAt ? table.update({ locked_parent: null, available_at: retryAt }) : table.delete();
+      const { error } = await query.eq('replacement_job_id', item.replacement_job_id)
+        .eq('parent_app_id', item.parent_app_id).eq('attempts', item.attempts);
+      if (error) throw error;
+    },
+  },
   customAppDefinitions: {
     async list(userId, tenantId, limit, offset) {
       const { data, error } = await createServerClient().from('custom_app_definitions').select('*').eq('user_id', userId).eq('tenant_id', tenantId).order('updated_at', { ascending: false }).order('id', { ascending: false }).range(offset, offset + limit - 1);
@@ -210,6 +239,17 @@ export const supabaseDb: DatabaseAdapter = {
         .limit(1).maybeSingle();
       if (error) throw error;
       return data as PackagingJob | null;
+    },
+
+    async getLatestDeployedByApp(tenantId, intuneAppId) {
+      const { data, error } = await createServerClient().from('packaging_jobs').select('id, package_config, updated_at')
+        .eq('tenant_id', tenantId).eq('status', 'deployed').eq('intune_app_id', intuneAppId)
+        .or('package_config->>updateMode.is.null,package_config->>updateMode.neq.sameApp,package_config->>relationships.not.is.null')
+        .order('completed_at', { ascending: false, nullsFirst: false })
+        .order('created_at', { ascending: false }).order('id', { ascending: false })
+        .limit(1).maybeSingle();
+      if (error) throw error;
+      return data;
     },
 
     async findLatestReplacement(tenantId, sourceAppId) {

@@ -3,6 +3,7 @@ import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { MIGRATIONS } from '../sqlite-migrations';
 import type { PackagingJob } from '../types';
 
 // Adapted from Catscrash's PR #1112. sqlite.test.ts copies the adapter's SQL,
@@ -49,8 +50,9 @@ function readStoredJob(id: string): Record<string, unknown> {
   closeDb?.();
   const stored = new Database(databasePath, { readonly: true, fileMustExist: true });
   try {
-    // Version 9 also includes authenticated callback run ownership.
-    expect(stored.pragma('user_version', { simple: true })).toBe(9);
+    expect(stored.pragma('user_version', { simple: true })).toBe(
+      Math.max(...MIGRATIONS.map(migration => migration.version)),
+    );
     return stored.prepare('SELECT * FROM packaging_jobs WHERE id = ?').get(id) as Record<string, unknown>;
   } finally {
     stored.close();

@@ -3,7 +3,9 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { runInNewContext } from 'node:vm'
 import { parse } from 'yaml'
+import { MIGRATIONS } from '../lib/db/sqlite-migrations'
 
 const bash = process.platform === 'win32' && existsSync('C:/Program Files/Git/bin/bash.exe')
   ? 'C:/Program Files/Git/bin/bash.exe' : 'bash'
@@ -30,7 +32,7 @@ case "$(basename "$0")" in
           stat) if [[ "$SCENARIO" == owner ]]; then echo 0:0; else echo 1001:1001; fi;;
           node)
             if [[ "$4" != -e ]]; then exit 2; fi
-            printf '%s\\n' "$5" >> "$MOCK_CODE"
+            if [[ "$5" == *'SELECT value'* ]]; then printf '%s\\n' "$5" > "$MOCK_CODE"; fi
             if [[ "$5" == *'SELECT value'* && "$SCENARIO" == persistence ]]; then exit 1; fi
             if [[ "$5" == *'SELECT value'* && "$SCENARIO" == migration && "$6" == upgrade ]]; then exit 1; fi;;
           *) exit 2;;
@@ -79,7 +81,35 @@ describe('actual SQLite image probe with command adapters', () => {
     expect(result.log).toContain('--user 0 --entrypoint sh --mount type=volume,source=intuneget-ci-')
     expect(result.log).toContain('baseline-image -c chown 1001:1001 /data')
     expect(result.code).toContain('ci-release-fixture')
-    expect(result.code).toContain('db.pragma("user_version", {simple:true}) !== 9')
+  })
+  it('accepts the latest schema version and rejects an incomplete upgrade', () => {
+    const result = probe('success', true)
+    expect(result.status, result.output).toBe(0)
+    expect(result.code).not.toBe('')
+
+    const latestVersion = Math.max(...MIGRATIONS.map(migration => migration.version))
+    const verify = (schemaVersion: number) => runInNewContext(result.code, {
+      process: { argv: ['node', 'upgrade'], env: { DATABASE_PATH: '/data/intuneget.db' } },
+      require(module: string) {
+        switch (module) {
+          case 'better-sqlite3':
+            return class {
+              prepare(sql: string) {
+                return { get: () => sql.includes('SELECT value') ? { value: 'persisted' } : { status: 'completed' } }
+              }
+              pragma() { return schemaVersion }
+              close() {}
+            }
+          case 'node:fs':
+            return { readFileSync: () => String(latestVersion) }
+          default:
+            throw new Error(`Unexpected module: ${module}`)
+        }
+      },
+    })
+
+    expect(() => verify(latestVersion)).not.toThrow()
+    expect(() => verify(latestVersion - 1)).toThrow('SQLite upgrade did not preserve the fixture or complete migrations')
   })
   it.each(['health', 'owner', 'persistence', 'migration'])('fails truthfully on %s and cleans owned fixtures', scenario => {
     const result = probe(scenario, scenario === 'migration')

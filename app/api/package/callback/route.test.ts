@@ -2,10 +2,11 @@ import { createHmac } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
-const state = vi.hoisted(() => ({ job: {} as Record<string, unknown>, update: vi.fn(), get: vi.fn(), history: vi.fn(), completed: vi.fn(), cleanup: vi.fn(), policy: vi.fn(), chosenPolicy: vi.fn(), getPolicy: vi.fn(), updatePolicy: vi.fn() }));
+const state = vi.hoisted(() => ({ job: {} as Record<string, unknown>, update: vi.fn(), get: vi.fn(), history: vi.fn(), completed: vi.fn(), cleanup: vi.fn(), policy: vi.fn(), chosenPolicy: vi.fn(), getPolicy: vi.fn(), updatePolicy: vi.fn(), rewire: vi.fn() }));
 vi.mock('@/lib/db', () => ({ getDatabase: () => ({ jobs: { getById: state.get, update: state.update }, uploadHistory: { create: state.history }, updatePolicies: { getByKey: state.getPolicy, update: state.updatePolicy } }) }));
 vi.mock('@/lib/msp/batch-orchestrator', () => ({ onJobCompleted: state.completed }));
 vi.mock('@/lib/auto-update/cleanup', () => ({ handleAutoUpdateJobCompletion: state.cleanup }));
+vi.mock('@/lib/auto-update/parent-dependency-rewire', () => ({ rewireParentsAfterDeployment: state.rewire }));
 vi.mock('@/lib/update-policies/ensure-policy', () => ({ ensureUpdatePolicy: state.policy, parseCartUpdatePolicy: state.chosenPolicy }));
 vi.mock('@/lib/installer-preflight', () => ({ quarantineInstaller: vi.fn() }));
 import { POST } from './route';
@@ -26,6 +27,7 @@ describe('retired customer run callback fences', () => {
     state.history.mockReset().mockResolvedValue({});
     state.completed.mockReset().mockResolvedValue(undefined);
     state.cleanup.mockReset().mockResolvedValue(undefined);
+    state.rewire.mockReset().mockResolvedValue(undefined);
     state.policy.mockReset().mockResolvedValue({ status: 'saved' });
     state.chosenPolicy.mockReset().mockReturnValue(null);
     state.getPolicy.mockReset().mockResolvedValue(null);
@@ -48,6 +50,19 @@ describe('retired customer run callback fences', () => {
         policyType: null, packagingJobId: jobId,
       });
     }
+  });
+
+  it('starts parent rewires after the winning replacement callback records the deployment', async () => {
+    const sourceIntuneAppId = '11111111-1111-4111-8111-111111111111';
+    const intuneAppId = '22222222-2222-4222-8222-222222222222';
+    Object.assign(state.job, { is_auto_update: true, tenant_id: 'fixture-tenant', package_config: { sourceIntuneAppId } });
+    expect(await (await send('43', undefined, 'deployed', { intuneAppId })).json()).toMatchObject({ success: true });
+    expect(state.rewire).toHaveBeenCalledOnce();
+    expect(state.rewire).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({ id: jobId, status: 'deployed', intune_app_id: intuneAppId }),
+    );
+    expect(state.rewire.mock.invocationCallOrder[0]).toBeGreaterThan(state.history.mock.invocationCallOrder[0]);
   });
 
   it('ignores a late callback while fresh QA admission is pending', async () => {

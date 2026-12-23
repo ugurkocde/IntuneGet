@@ -311,6 +311,47 @@ export const MIGRATIONS: SqliteMigration[] = [
     name: 'authenticated callback run ownership',
     up: db => addColumnIfMissing(db, 'packaging_jobs', 'callback_run_id', 'TEXT'),
   },
+  {
+    version: 10,
+    name: 'automatic dependency rewires',
+    up: db => db.exec(`
+      CREATE TABLE app_dependency_rewires (
+        replacement_job_id TEXT NOT NULL REFERENCES packaging_jobs(id) ON DELETE CASCADE,
+        parent_app_id TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        available_at TEXT NOT NULL DEFAULT '1970-01-01T00:00:00.000Z',
+        locked_parent TEXT UNIQUE,
+        PRIMARY KEY (replacement_job_id, parent_app_id)
+      );
+      CREATE INDEX app_dependency_rewires_due_idx
+        ON app_dependency_rewires (available_at, replacement_job_id, parent_app_id);
+      CREATE TRIGGER enqueue_app_dependency_rewires
+      AFTER UPDATE OF status ON packaging_jobs
+      WHEN OLD.status IS NOT 'deployed' AND NEW.status = 'deployed'
+        AND NEW.is_auto_update = 1 AND NEW.tenant_id IS NOT NULL
+        AND json_extract(NEW.package_config, '$.updateMode') IS NOT 'sameApp'
+        AND lower(NEW.intune_app_id) <> lower(json_extract(NEW.package_config, '$.sourceIntuneAppId'))
+      BEGIN
+        INSERT INTO app_dependency_rewires (replacement_job_id, parent_app_id)
+        SELECT NEW.id, parent.intune_app_id
+        FROM packaging_jobs AS parent
+        WHERE parent.tenant_id = NEW.tenant_id AND parent.status = 'deployed'
+          AND parent.intune_app_id <> NEW.intune_app_id
+          AND EXISTS (
+            SELECT 1
+            FROM json_each(CASE WHEN json_valid(parent.package_config)
+              AND json_type(parent.package_config, '$.relationships') = 'array'
+              THEN json_extract(parent.package_config, '$.relationships') ELSE '[]' END) AS relationship
+            WHERE CASE WHEN relationship.type = 'object' THEN
+              json_extract(relationship.value, '$.relationshipType') = 'dependency'
+                AND lower(json_extract(relationship.value, '$.targetId'))
+                  = lower(json_extract(NEW.package_config, '$.sourceIntuneAppId'))
+              ELSE 0 END
+          )
+        ON CONFLICT (replacement_job_id, parent_app_id) DO NOTHING;
+      END;
+    `),
+  },
 ];
 
 export function getSqliteSchemaVersion(db: BetterSqlite3.Database): number {

@@ -1,0 +1,5 @@
+{
+  "title": "Apps keep working with updated dependencies",
+  "summary": "When IntuneGet replaces a dependency with a newer version, apps deployed by IntuneGet in the same tenant now point to the replacement automatically.",
+  "type": "fixed"
+}
