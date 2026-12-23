@@ -57,24 +57,27 @@ export function computeRelationshipUpdate(live: Edge[], baseline: AppRelationshi
     ...(x.supersedenceType ? { supersedenceType: x.supersedenceType } : {}) }));
 }
 
-export async function syncAppRelationships(token: string, appId: string, baseline: AppRelationship[], desired: AppRelationship[]): Promise<AppRelationship[]> {
+export async function syncAppRelationships(
+  token: string,
+  appId: string,
+  baseline: AppRelationship[],
+  desired: AppRelationship[],
+  options?: { rewireDependency?: boolean; signal?: AbortSignal },
+): Promise<AppRelationship[]> {
   validateRelationships(desired, appId);
   validateRelationships(baseline, appId);
+  if (options?.rewireDependency && (baseline.length !== 1 || desired.length !== 1
+    || baseline[0].relationshipType !== 'dependency' || desired[0].relationshipType !== 'dependency')) {
+    throw new RelationshipUpdateError('invalid');
+  }
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
   const request = async (url: string, init: RequestInit = {}) => {
-    const response = await fetch(url, { ...init, headers, redirect: 'error', signal: AbortSignal.timeout(15000) });
+    const timeout = AbortSignal.timeout(15000);
+    const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    const response = await fetch(url, { ...init, headers, redirect: 'error', signal });
     if (response.headers.get('x-msft-approval-code')) throw new RelationshipUpdateError('approval_pending', init.method === 'POST');
     return response;
   };
-  const canonical: AppRelationship[] = [];
-  for (const item of desired) {
-    const response = await request(`${BASE}${item.targetId}`);
-    if (response.status === 404) throw new RelationshipUpdateError('invalid');
-    if (!response.ok) throw new RelationshipUpdateError('rejected');
-    const target = await response.json();
-    if (typeof target.id !== 'string' || target.id.toLowerCase() !== item.targetId.toLowerCase()) throw new RelationshipUpdateError('invalid');
-    canonical.push({ ...item, targetDisplayName: target.displayName ?? '', targetVersion: target.displayVersion ?? undefined });
-  }
   const list = async (): Promise<Edge[]> => {
     const rows: Edge[] = [];
     const path = `${BASE}${appId}/relationships`;
@@ -92,7 +95,29 @@ export async function syncAppRelationships(token: string, appId: string, baselin
     if (url) throw new RelationshipUpdateError('rejected');
     return rows;
   };
-  const live = await list();
+  let live: Edge[] | undefined;
+  if (options?.rewireDependency) {
+    live = await list();
+    const outgoing = live.filter(item => item.targetType === 'child');
+    const from = outgoing.find(item => key(item) === key(edge(baseline[0])));
+    const to = outgoing.find(item => key(item) === key(edge(desired[0])));
+    // Respect removals in Intune and avoid changing a dependency already present there.
+    if ((!from && !to) || (from && to)) return [];
+    const dependencyType = (from ?? to)?.dependencyType;
+    if (dependencyType !== 'detect' && dependencyType !== 'autoInstall') throw new RelationshipUpdateError('conflict');
+    baseline = [{ ...baseline[0], dependencyType }];
+    desired = [{ ...desired[0], dependencyType }];
+  }
+  const canonical: AppRelationship[] = [];
+  for (const item of desired) {
+    const response = await request(`${BASE}${item.targetId}`);
+    if (response.status === 404) throw new RelationshipUpdateError('invalid');
+    if (!response.ok) throw new RelationshipUpdateError('rejected');
+    const target = await response.json();
+    if (typeof target.id !== 'string' || target.id.toLowerCase() !== item.targetId.toLowerCase()) throw new RelationshipUpdateError('invalid');
+    canonical.push({ ...item, targetDisplayName: target.displayName ?? '', targetVersion: target.displayVersion ?? undefined });
+  }
+  live ??= await list();
   const payload = computeRelationshipUpdate(live, baseline, canonical);
   if (JSON.stringify(live.filter(x => x.targetType === 'child').map(signature).sort()) === JSON.stringify(payload.map(signature).sort())) return canonical;
   let response: Response;

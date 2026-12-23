@@ -23,6 +23,12 @@ type GenericRelationship = {
 export interface Database {
   public: {
     Tables: {
+      app_dependency_rewires: {
+        Row: { replacement_job_id: string; parent_app_id: string; attempts: number; available_at: string; locked_parent: string | null };
+        Insert: { replacement_job_id: string; parent_app_id: string; attempts?: number; available_at?: string; locked_parent?: string | null };
+        Update: { attempts?: number; available_at?: string; locked_parent?: string | null };
+        Relationships: GenericRelationship[];
+      };
       custom_app_definitions: {
         Row: { id: string; user_id: string; tenant_id: string; definition: Json; created_at: string; updated_at: string };
         Insert: { id?: string; user_id: string; tenant_id: string; definition: Json; created_at?: string; updated_at?: string };

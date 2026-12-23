@@ -9,6 +9,7 @@ import { getDatabase } from '@/lib/db';
 import { verifyCallbackSignature } from '@/lib/callback-signature';
 import { onJobCompleted } from '@/lib/msp/batch-orchestrator';
 import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
+import { rewireParentsAfterDeployment } from '@/lib/auto-update/parent-dependency-rewire';
 import { ensureUpdatePolicy, parseCartUpdatePolicy } from '@/lib/update-policies/ensure-policy';
 import { quarantineInstaller } from '@/lib/installer-preflight';
 import {
@@ -259,6 +260,8 @@ export async function POST(request: NextRequest) {
         // retry a callback that can no longer repeat this side effect.
         console.error(`[Callback] Failed to create upload history for ${data.jobId}:`, historyError);
       }
+
+      await rewireParentsAfterDeployment(db, updatedJob);
 
       // Materialize an update policy chosen in the cart, now that the
       // upload_history row exists to anchor original_upload_history_id.

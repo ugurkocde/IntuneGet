@@ -16,8 +16,8 @@ export interface GraphTokenResult {
  * registration's client secret by default, or an Azure managed identity when
  * AZURE_AUTH_MODE=managed-identity (see lib/azure-app-credential).
  */
-export async function acquireGraphToken(tenantId: string): Promise<GraphTokenResult> {
-  const result = await acquireAppOnlyToken(tenantId);
+export async function acquireGraphToken(tenantId: string, signal?: AbortSignal): Promise<GraphTokenResult> {
+  const result = await acquireAppOnlyToken(tenantId, signal);
   if (!result.ok) {
     throw new Error(
       `Token acquisition failed (${result.error})${result.errorDescription ? `: ${result.errorDescription}` : ''}`

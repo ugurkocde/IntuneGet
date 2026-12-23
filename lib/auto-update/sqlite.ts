@@ -26,6 +26,7 @@ import { reconcileManagedMarkerDetectionRules } from '@/lib/registry-marker';
 import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import { companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
+import { retryPendingDependencyRewires } from './parent-dependency-rewire';
 import { parseAssignmentMigration, parsePackageAssignments } from '@/lib/update-policies/build-deployment-config';
 import { logAllowAvailableUninstallDecision } from '@/lib/allow-available-uninstall';
 import { isX64Architecture, parseX64OnlyFromRecord } from '@/lib/x64-only';
@@ -412,6 +413,8 @@ export async function runSqliteUpdateCheck(
   db: DatabaseAdapter,
   options?: { userId?: string; now?: Date }
 ): Promise<SqliteUpdateCheckSummary> {
+  if (!options?.userId) await retryPendingDependencyRewires(db);
+
   const catalog = getCatalogSource();
   const deployments = await db.uploadHistory.listAll(2000, true);
   const now = options?.now ?? new Date();

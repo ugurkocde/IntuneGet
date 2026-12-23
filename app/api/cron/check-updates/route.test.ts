@@ -150,7 +150,10 @@ function query(table: string) {
 vi.mock('@supabase/supabase-js', () => ({
   createClient: () => ({ from: (table: string) => query(table) }),
 }));
-vi.mock('@/lib/db', () => ({ isSqliteMode: () => false, getDatabase: vi.fn() }));
+vi.mock('@/lib/db', () => ({
+  isSqliteMode: () => false,
+  getDatabase: () => ({ dependencyRewires: { list: async () => [] } }),
+}));
 vi.mock('@/lib/auto-update/sqlite', () => ({ runSqliteUpdateCheck: vi.fn() }));
 vi.mock('@/lib/auto-update/trigger', () => ({
   AutoUpdateTrigger: class {

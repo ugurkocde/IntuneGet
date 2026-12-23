@@ -15,6 +15,7 @@ import path from 'path';
 import fs from 'fs';
 import type {
   DatabaseAdapter,
+  AppDependencyRewire,
   AnalyticsJob,
   AnalyticsJobScope,
   PackagingJob,
@@ -208,6 +209,36 @@ export const sqliteManualMappings = {
 
 /** SQLite implementation of the database adapter. */
 export const sqliteDb: DatabaseAdapter = {
+  dependencyRewires: {
+    async list(now, limit, replacementJobId) {
+      return getDb().prepare(`
+        SELECT * FROM app_dependency_rewires WHERE available_at <= ?
+        ${replacementJobId ? 'AND replacement_job_id = ?' : ''}
+        ORDER BY available_at, replacement_job_id, parent_app_id LIMIT ?
+      `).all(now, ...(replacementJobId ? [replacementJobId] : []), limit) as AppDependencyRewire[];
+    },
+    async claim(item, parentKey, now, expiresAt) {
+      const database = getDb();
+      return database.transaction(() => {
+        database.prepare('UPDATE app_dependency_rewires SET locked_parent = NULL WHERE locked_parent = ? AND available_at <= ?')
+          .run(parentKey, now);
+        const result = database.prepare(`
+          UPDATE OR IGNORE app_dependency_rewires SET locked_parent = ?, available_at = ?, attempts = attempts + 1
+          WHERE replacement_job_id = ? AND parent_app_id = ? AND attempts = ? AND available_at <= ?
+        `).run(parentKey, expiresAt, item.replacement_job_id, item.parent_app_id, item.attempts, now);
+        return result.changes === 1;
+      })();
+    },
+    async finish(item, retryAt) {
+      const where = 'WHERE replacement_job_id = ? AND parent_app_id = ? AND attempts = ?';
+      const identity = [item.replacement_job_id, item.parent_app_id, item.attempts];
+      if (retryAt) {
+        getDb().prepare(`UPDATE app_dependency_rewires SET locked_parent = NULL, available_at = ? ${where}`).run(retryAt, ...identity);
+      } else {
+        getDb().prepare(`DELETE FROM app_dependency_rewires ${where}`).run(...identity);
+      }
+    },
+  },
   customAppDefinitions: {
     async list(userId, tenantId, limit, offset) {
       const rows = getDb().prepare('SELECT * FROM custom_app_definitions WHERE user_id = ? AND tenant_id = ? ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?').all(userId, tenantId, limit, offset) as Array<Omit<SavedCustomAppDefinition, 'definition'> & { definition: string }>;
@@ -271,6 +302,17 @@ export const sqliteDb: DatabaseAdapter = {
         ORDER BY completed_at DESC, created_at DESC, id DESC LIMIT 1
       `).get(...values) as Record<string, unknown> | undefined;
       return row ? parseJobRow(row) : null;
+    },
+
+    async getLatestDeployedByApp(tenantId, intuneAppId) {
+      const row = getDb().prepare(`
+        SELECT id, package_config, updated_at FROM packaging_jobs
+        WHERE tenant_id = ? AND intune_app_id = ? AND status = 'deployed'
+          AND (json_extract(package_config, '$.updateMode') IS NOT 'sameApp'
+            OR json_type(package_config, '$.relationships') = 'array')
+        ORDER BY completed_at DESC, created_at DESC, id DESC LIMIT 1
+      `).get(tenantId, intuneAppId) as { id: string; package_config: string | null; updated_at: string } | undefined;
+      return row ? { ...row, package_config: row.package_config ? JSON.parse(row.package_config) as Json : null } : null;
     },
 
     async findLatestReplacement(tenantId, sourceAppId) {

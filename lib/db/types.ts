@@ -3,7 +3,7 @@
  * Shared interfaces between SQLite and Supabase implementations
  */
 
-import type { Json } from '@/types/database';
+import type { Database, Json } from '@/types/database';
 import type { CustomAppDefinition, SavedCustomAppDefinition } from '@/lib/custom-app-definitions';
 import type {
   AppUpdatePolicy,
@@ -186,6 +186,7 @@ export interface UploadHistoryRecord {
  */
 export type AnalyticsJob = Pick<PackagingJob, 'id' | 'user_id' | 'user_email' | 'status' | 'completed_at' | 'created_at' | 'winget_id' | 'display_name' | 'intune_app_url'> & Partial<Pick<PackagingJob, 'publisher' | 'error_message' | 'version' | 'architecture' | 'installer_type' | 'intune_app_id'>>;
 export type AnalyticsJobScope = { userId: string; tenantId?: never } | { tenantId: string; userId?: never };
+export type AppDependencyRewire = Database['public']['Tables']['app_dependency_rewires']['Row'];
 
 export interface JobStats {
   /** Distinct workers observed through recent job heartbeats, when supported. */
@@ -203,6 +204,11 @@ export interface JobStats {
  * Both SQLite and Supabase implementations must conform to this interface
  */
 export interface DatabaseAdapter {
+  dependencyRewires: {
+    list(now: string, limit: number, replacementJobId?: string): Promise<AppDependencyRewire[]>;
+    claim(item: AppDependencyRewire, parentKey: string, now: string, expiresAt: string): Promise<boolean>;
+    finish(item: AppDependencyRewire, retryAt?: string): Promise<void>;
+  };
   customAppDefinitions: {
     list(userId: string, tenantId: string, limit: number, offset: number): Promise<SavedCustomAppDefinition[]>;
     save(userId: string, tenantId: string, definition: CustomAppDefinition, id?: string): Promise<SavedCustomAppDefinition | null>;
@@ -221,6 +227,9 @@ export interface DatabaseAdapter {
 
     /** Most recently completed, unarchived deployment within an exact owner and tenant. */
     getLatestDeployed(userId: string, tenantId: string, wingetId: string, intuneAppId?: string): Promise<PackagingJob | null>;
+
+    /** Latest relationship settings snapshot, skipping content-only updates that did not save relationships. */
+    getLatestDeployedByApp(tenantId: string, intuneAppId: string): Promise<Pick<PackagingJob, 'id' | 'package_config' | 'updated_at'> | null>;
 
     /** True when any successful job, archived or not, set x64Only for this Intune app in this tenant. */
     hasX64OnlyDeployment(tenantId: string, intuneAppId: string): Promise<boolean>;

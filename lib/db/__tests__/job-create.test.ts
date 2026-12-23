@@ -49,8 +49,7 @@ function readStoredJob(id: string): Record<string, unknown> {
   closeDb?.();
   const stored = new Database(databasePath, { readonly: true, fileMustExist: true });
   try {
-    // Version 9 also includes authenticated callback run ownership.
-    expect(stored.pragma('user_version', { simple: true })).toBe(9);
+    expect(stored.pragma('user_version', { simple: true })).toBe(10);
     return stored.prepare('SELECT * FROM packaging_jobs WHERE id = ?').get(id) as Record<string, unknown>;
   } finally {
     stored.close();
