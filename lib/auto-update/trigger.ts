@@ -41,7 +41,7 @@ import {
 } from '@/lib/detection-rules';
 import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import { companionUpdatePackageConfig } from './update-only-companion';
-import { remapDependencyRelationships } from './dependency-relationships';
+import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { normalizeInstaller } from '@/lib/manifest-api';
 import { upgradeLegacyPackageDefaults } from '@/lib/update-policies/upgrade-legacy-package-defaults';
 import {
@@ -511,6 +511,13 @@ export class AutoUpdateTrigger {
         };
       }
 
+      let relationships: DeploymentConfig['relationships'];
+      try {
+        relationships = await remapDependencyRelationships(supabaseDb.jobs, policy.tenant_id, deploymentConfig.relationships);
+      } catch {
+        return deferDependencyUpdate();
+      }
+
       // Create auto-update history record
       const historyRecord = await this.createHistoryRecord(policy.id, updateInfo, updateType);
       historyId = historyRecord.id;
@@ -525,7 +532,8 @@ export class AutoUpdateTrigger {
         options?.assignmentMigrationOverride,
         hostedAllowAvailableUninstallSupported ? allowAvailableUninstallResolution.value : undefined,
         hostedAllowAvailableUninstallSupported ? allowAvailableUninstallResolution.source : undefined,
-        options?.catalogDescriptions
+        options?.catalogDescriptions,
+        relationships
       );
 
       // Update history with job reference
@@ -1042,7 +1050,8 @@ export class AutoUpdateTrigger {
     assignmentMigrationOverride?: DeploymentConfig['assignmentMigration'],
     resolvedAllowAvailableUninstall?: boolean,
     resolvedAllowAvailableUninstallSource?: AllowAvailableUninstallSource,
-    catalogDescriptions?: ReadonlyMap<string, string>
+    catalogDescriptions?: ReadonlyMap<string, string>,
+    relationships?: DeploymentConfig['relationships']
   ): Promise<{ id: string; companionPackagingJobId?: string }> {
     const config = policy.deployment_config as DeploymentConfig;
     const companion = config.updateOnlyCompanion;
@@ -1112,7 +1121,7 @@ export class AutoUpdateTrigger {
         ),
         // App relationships (dependencies/supersedence) from the original
         // deployment are read from package_config by the packager
-        relationships: await remapDependencyRelationships(supabaseDb.jobs, policy.tenant_id, config.relationships),
+        relationships,
         // PSADT settings and nested installer info are read from
         // package_config by the local packager (job-processor.ts)
         psadtConfig: config.psadtConfig,

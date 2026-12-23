@@ -14,6 +14,7 @@ import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
 import { buildCuratedCartItem } from '@/lib/curated-catalog/package';
 import { releaseFixture, signedFixture } from '@/lib/curated-catalog/test-fixtures';
 import { buildStoredJobWorkflowInputs } from '../stored-job-workflow-inputs';
+import { remapDependencyRelationships } from '../dependency-relationships';
 
 const {
   notifyPaused,
@@ -1279,6 +1280,44 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
     });
   });
 
+  it('defers a hosted update when a dependency replacement lookup fails', async () => {
+    const insertJob = vi.fn();
+    const trigger = makeTrigger(createSupabaseMock({ packaging_jobs: { insertSpy: insertJob } }));
+    const policy = { ...makePolicy({
+      psadtConfig: DEFAULT_PSADT_CONFIG,
+      relationships: [{ relationshipType: 'dependency', targetId: 'dependency-1', targetDisplayName: 'Dependency' }],
+    }), consecutive_failures: 2 };
+    findLatestReplacementMock.mockRejectedValueOnce(new Error('Synthetic lookup failure for dependency-1'));
+    vi.spyOn(trigger as never, 'verifyTenantConsent').mockResolvedValue(true as never);
+    const createHistory = vi.spyOn(trigger as never, 'createHistoryRecord').mockResolvedValue({ id: 'history-1' } as never);
+    const markFailed = vi.spyOn(trigger, 'markUpdateFailed').mockResolvedValue();
+    const incrementFailure = vi.spyOn(trigger as never, 'incrementFailureCount').mockResolvedValue(undefined as never);
+
+    const result = await trigger.triggerAutoUpdate(policy, UPDATE_INFO, { skipRateLimits: true, skipPriorDeploymentCheck: true });
+
+    expect(findLatestReplacementMock).toHaveBeenCalledWith('tenant-1', 'dependency-1');
+    expect(result).toMatchObject({ success: false, skipped: true, skipReason: expect.stringContaining('retry automatically') });
+    expect(createHistory).not.toHaveBeenCalled();
+    expect(markFailed).not.toHaveBeenCalled();
+    expect(incrementFailure).not.toHaveBeenCalled();
+    expect(insertJob).not.toHaveBeenCalled();
+  });
+
+  it('keeps the dependency reached after 50 replacement hops', async () => {
+    const relationship = {
+      relationshipType: 'dependency' as const, targetId: 'dep-0', targetDisplayName: 'Dependency',
+    };
+    const findLatestReplacement = vi.fn(async (_tenantId: string, appId: string) => {
+      const hop = Number(appId.slice(4));
+      return hop < 51 ? `dep-${hop + 1}` : null;
+    });
+
+    const result = await remapDependencyRelationships({ findLatestReplacement }, 'tenant-1', [relationship]);
+
+    expect(result).toEqual([{ ...relationship, targetId: 'dep-50' }]);
+    expect(findLatestReplacement).toHaveBeenCalledTimes(50);
+  });
+
   describe('createPackagingJob', () => {
     it.each([false, true])('creates a companion with the standard status (QA resume %s)', async admitViaQaResume => {
       const insertSpy = vi.fn();
@@ -1391,20 +1430,19 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
         installScope: 'machine',
         detectionRules: [],
         relationships,
-      } as Partial<DeploymentConfig>);
+        psadtConfig: DEFAULT_PSADT_CONFIG,
+      });
+      policy.consecutive_failures = 0;
+      vi.spyOn(trigger as never, 'verifyTenantConsent').mockResolvedValue(true as never);
+      vi.spyOn(trigger as never, 'createHistoryRecord').mockResolvedValue({ id: 'history-1' } as never);
 
-      await (trigger as unknown as {
-        createPackagingJob: (
-          p: AppUpdatePolicy,
-          u: typeof UPDATE_INFO & { currentIntuneAppId?: string },
-          h: string
-        ) => Promise<{ id: string }>;
-      }).createPackagingJob(
+      const result = await trigger.triggerAutoUpdate(
         policy,
         { ...UPDATE_INFO, currentIntuneAppId: 'prev-app-1' },
-        'history-1'
+        { skipRateLimits: true, skipPriorDeploymentCheck: true }
       );
 
+      expect(result.success).toBe(true);
       expect(insertSpy).toHaveBeenCalledTimes(1);
       const jobData = insertSpy.mock.calls[0][0] as {
         package_config: Record<string, unknown>;

@@ -194,6 +194,33 @@ describe('sqlite auto-update check', () => {
     expect((await db.updatePolicies.getById(policy.id, 'u1'))?.deployment_config?.relationships).toEqual(relationships);
   });
 
+  it('defers a SQLite update after a dependency lookup error and retries on the next check', async () => {
+    const { db, runSqliteUpdateCheck } = await load();
+    const original = await seedDeployment(db);
+    const policy = await db.updatePolicies.upsert({ ...original, deployment_config: {
+      ...deploymentConfig,
+      relationships: [{ relationshipType: 'dependency', targetId: 'dependency-1', targetDisplayName: 'Dependency' }],
+    } });
+    await db.updatePolicies.update(policy.id, 'u1', { consecutive_failures: 2 });
+    const lookup = vi.spyOn(db.jobs, 'findLatestReplacement')
+      .mockRejectedValueOnce(new Error('Synthetic lookup failure for dependency-1'));
+    const createHistory = vi.spyOn(db.autoUpdateHistory, 'create');
+    const updateHistory = vi.spyOn(db.autoUpdateHistory, 'update');
+    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: '1.1.0' }]);
+    getLatestInstallerInfoMock.mockResolvedValue(installerResolution());
+
+    const result = await runSqliteUpdateCheck(db);
+
+    expect(lookup).toHaveBeenCalledWith('t1', 'dependency-1');
+    expect(result).toEqual({ available: 1, triggered: 0, skipped: 1, errors: 0 });
+    expect(createHistory).not.toHaveBeenCalled();
+    expect(updateHistory).not.toHaveBeenCalled();
+    expect(await db.updatePolicies.getById(policy.id, 'u1')).toMatchObject({ consecutive_failures: 2, is_enabled: true });
+    expect(await db.jobs.getByTenantId('t1')).toEqual([]);
+
+    expect(await runSqliteUpdateCheck(db)).toEqual({ available: 1, triggered: 1, skipped: 0, errors: 0 });
+  });
+
   describe('catalog description (#2163)', () => {
     async function queueWith(config: Record<string, unknown>) {
       const { db, triggerSqliteAutoUpdate } = await load();

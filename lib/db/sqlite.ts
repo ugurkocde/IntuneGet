@@ -274,6 +274,7 @@ export const sqliteDb: DatabaseAdapter = {
     },
 
     async findLatestReplacement(tenantId, sourceAppId) {
+      // App IDs are tenant-scoped, so other users' uploads count. Archived jobs count because archiving leaves the upload in Intune.
       const row = getDb().prepare(`
         SELECT intune_app_id FROM packaging_jobs
         WHERE tenant_id = ? AND status = 'deployed'
