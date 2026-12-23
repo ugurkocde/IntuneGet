@@ -86,7 +86,9 @@ export function AssignmentConfig({
     if (!enabled || ids.length === 0) return;
 
     const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+    const { signal } = controller;
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    let cancelled = false;
 
     async function refreshGroupNames() {
       const names: Record<string, string> = {};
@@ -112,11 +114,15 @@ export function AssignmentConfig({
       } catch {
         // Keep any names already resolved before the optional refresh failed.
       }
-      if (!controller.signal.aborted && Object.keys(names).length > 0) applyGroupNames(names);
+      if (!cancelled && Object.keys(names).length > 0) applyGroupNames(names);
     }
 
     void refreshGroupNames();
-    return () => controller.abort();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [enabled, getAccessToken, groupIdsKey, mspTenantId]);
 
   // When toggling off, clear assignments

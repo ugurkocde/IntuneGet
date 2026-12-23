@@ -370,9 +370,14 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     !sameApp &&
     (canUpdateSettings || canSetAllowAvailableUninstallOnCreate);
 
-  const comparableAssignments = withoutAssignmentGroupNames(assignments);
-  const hasAssignmentChanges =
-    JSON.stringify(comparableAssignments) !== JSON.stringify(withoutAssignmentGroupNames(deployedConfig?.assignments));
+  const { comparableAssignments, hasAssignmentChanges } = useMemo(() => {
+    const comparableAssignments = withoutAssignmentGroupNames(assignments);
+    const deployedAssignments = withoutAssignmentGroupNames(deployedConfig?.assignments);
+    return {
+      comparableAssignments,
+      hasAssignmentChanges: JSON.stringify(comparableAssignments) !== JSON.stringify(deployedAssignments),
+    };
+  }, [assignments, deployedConfig]);
 
   // Change detection: categorize modifications as Graph-patchable vs requires-redeploy
   const changeState = useMemo(() => {
