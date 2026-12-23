@@ -36,6 +36,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { cn } from '@/lib/utils';
 import { AssignmentConfig } from '@/components/AssignmentConfig';
+import { withoutAssignmentGroupNames } from '@/lib/intune/assignment-settings';
 import { CartUpdatePolicyPicker, type CartUpdatePolicyValue } from '@/components/updates/CartUpdatePolicyPicker';
 import { CategoryConfig } from '@/components/CategoryConfig';
 import { DependencyConfig } from '@/components/DependencyConfig';
@@ -179,7 +180,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
   // Unsaved-changes guard: compare current edits against the mount-time baseline
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const configSnapshot = JSON.stringify({
-    storeInstallExperience, intuneDisplayName, selectedScope, config, assignments, categories,
+    storeInstallExperience, intuneDisplayName, selectedScope, config, assignments: withoutAssignmentGroupNames(assignments), categories,
     espProfiles, relationships, allowAvailableUninstall: allowAvailableUninstall ?? null,
     x64Only,
     installCommand, uninstallCommand, description,

@@ -1,6 +1,6 @@
 /**
  * Intune Groups API Route
- * Searches Entra ID groups for assignment configuration
+ * Searches Entra ID groups and resolves saved assignment names by ID.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -9,12 +9,13 @@ import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { getEntraIDGroups } from '@/lib/intune-api';
 import { getServicePrincipalToken } from '@/lib/intune/graph-client';
+import { resolveGroupNamesById } from '@/lib/intune/assignment-group-names';
 
 export async function GET(request: NextRequest) {
   try {
-    // Get search query parameter
     const { searchParams } = new URL(request.url);
     const search = searchParams.get('search') || '';
+    const ids = searchParams.get('ids');
 
     const user = await parseAccessToken(request.headers.get('Authorization'));
     if (!user) {
@@ -63,6 +64,11 @@ export async function GET(request: NextRequest) {
         { error: 'Failed to get Graph API token' },
         { status: 500 }
       );
+    }
+
+    if (ids !== null) {
+      const { names } = await resolveGroupNamesById(ids.split(','), graphToken, request.signal);
+      return NextResponse.json({ names });
     }
 
     // Fetch groups from Graph API using the intune-api helper
