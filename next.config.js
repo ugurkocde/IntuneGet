@@ -10,6 +10,8 @@ if (process.env.NODE_ENV === "production") {
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: "standalone",
+  // Keep flight headers visible so the proxy can reject malformed router state.
+  skipProxyUrlNormalize: true,
   images: {
     remotePatterns: [
       {
