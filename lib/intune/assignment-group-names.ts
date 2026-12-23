@@ -5,7 +5,6 @@ const GROUP_TYPES = new Set([
   '#microsoft.graph.exclusionGroupAssignmentTarget',
 ]);
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-export const ASSIGNMENT_GROUP_LOOKUP_LIMIT = 50;
 
 export interface AssignmentGroupLookup {
   names: Record<string, string>;
@@ -14,21 +13,13 @@ export interface AssignmentGroupLookup {
 }
 
 /** Resolve optional labels within one tenant request; lookup failures preserve the ID fallback. */
-export function resolveAssignmentGroupNames(
+export async function resolveAssignmentGroupNames(
   assignments: IntuneAppAssignment[], token: string, signal: AbortSignal,
 ): Promise<AssignmentGroupLookup> {
-  const groupIds = assignments.flatMap(({ target }) =>
-    GROUP_TYPES.has(target?.['@odata.type']) && typeof target.groupId === 'string'
-      ? [target.groupId] : [],
-  );
-  return resolveGroupNamesById(groupIds, token, signal);
-}
-
-export async function resolveGroupNamesById(
-  groupIds: string[], token: string, signal: AbortSignal,
-): Promise<AssignmentGroupLookup> {
-  const ids = [...new Set(groupIds.filter((id) => GUID.test(id)).map((id) => id.toLowerCase()))]
-    .slice(0, ASSIGNMENT_GROUP_LOOKUP_LIMIT);
+  const ids = [...new Set(assignments.flatMap(({ target }) =>
+    GROUP_TYPES.has(target?.['@odata.type']) && typeof target.groupId === 'string' && GUID.test(target.groupId)
+      ? [target.groupId.toLowerCase()] : [],
+  ))].slice(0, 50);
   const names: Record<string, string> = {};
   const failures: Record<string, AssignmentGroupLookupFailure> = {};
   // One shared deadline bounds the entire optional lookup, including queued requests.

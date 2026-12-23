@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useEffectEvent, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import {
   Users,
   Monitor,
@@ -22,7 +22,6 @@ import {
   buildGroupAssignment,
   type AssignmentIntent,
 } from '@/lib/assignment-intents';
-import { ASSIGNMENT_GROUP_LOOKUP_LIMIT } from '@/lib/intune/assignment-group-names';
 import type { PackageAssignment } from '@/types/upload';
 import type { EntraIDGroup, IntuneAssignmentFilter } from '@/types/intune';
 
@@ -32,12 +31,6 @@ interface AssignmentConfigProps {
   supportsAutoUpdateSuperseded?: boolean;
   separateUpdateOnlyApp?: boolean;
   onSeparateUpdateOnlyAppChange?: (enabled: boolean) => void;
-}
-
-function getAssignmentGroupId(assignment: PackageAssignment) {
-  if (assignment.type === 'group' || assignment.type === 'exclusionGroup') {
-    return assignment.groupId?.toLowerCase();
-  }
 }
 
 export function AssignmentConfig({
@@ -61,63 +54,6 @@ export function AssignmentConfig({
 
   const { getAccessToken } = useMicrosoftAuth();
   const { isMspUser, selectedTenantId } = useMspOptional();
-  const mspTenantId = isMspUser ? selectedTenantId : null;
-  const groupIdsKey = JSON.stringify([...new Set(assignments.flatMap((assignment) => {
-    const id = getAssignmentGroupId(assignment);
-    return id ? [id] : [];
-  }))].sort());
-
-  const applyGroupNames = useEffectEvent((names: Record<string, string>) => {
-    // Merge into the latest rows so edits made during the lookup are preserved.
-    const updated = assignments.map((assignment) => {
-      const id = getAssignmentGroupId(assignment);
-      const groupName = id && names[id];
-      return typeof groupName === 'string' && groupName && groupName !== assignment.groupName
-        ? { ...assignment, groupName }
-        : assignment;
-    });
-    if (updated.some((assignment, index) => assignment !== assignments[index])) {
-      onChange(updated);
-    }
-  });
-
-  useEffect(() => {
-    const ids: string[] = JSON.parse(groupIdsKey);
-    if (!enabled || ids.length === 0) return;
-
-    const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
-
-    async function refreshGroupNames() {
-      const names: Record<string, string> = {};
-      try {
-        const accessToken = await getAccessToken({ silentOnly: true });
-        if (!accessToken) return;
-
-        for (let offset = 0; offset < ids.length && !signal.aborted; offset += ASSIGNMENT_GROUP_LOOKUP_LIMIT) {
-          const batch = ids.slice(offset, offset + ASSIGNMENT_GROUP_LOOKUP_LIMIT);
-          const query = new URLSearchParams({ ids: batch.join(',') });
-          const response = await fetch(`/api/intune/groups?${query}`, {
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              ...(mspTenantId ? { 'X-MSP-Tenant-Id': mspTenantId } : {}),
-            },
-            signal,
-          });
-          if (!response.ok) break;
-
-          const data = await response.json();
-          if (!signal.aborted) Object.assign(names, data.names);
-        }
-      } catch {
-        // Keep any names already resolved before the optional refresh failed.
-      }
-      if (!controller.signal.aborted && Object.keys(names).length > 0) applyGroupNames(names);
-    }
-
-    void refreshGroupNames();
-    return () => controller.abort();
-  }, [enabled, getAccessToken, groupIdsKey, mspTenantId]);
 
   // When toggling off, clear assignments
   const handleToggle = () => {
