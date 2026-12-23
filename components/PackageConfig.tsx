@@ -44,7 +44,6 @@ import { cn } from '@/lib/utils';
 import { AppIcon } from '@/components/AppIcon';
 import { isWin32CartItem } from '@/types/upload';
 import { AssignmentConfig } from '@/components/AssignmentConfig';
-import { withoutAssignmentGroupNames } from '@/lib/intune/assignment-settings';
 import { CartUpdatePolicyPicker, type CartUpdatePolicyValue } from '@/components/updates/CartUpdatePolicyPicker';
 import { CategoryConfig } from '@/components/CategoryConfig';
 import { DependencyConfig } from '@/components/DependencyConfig';
@@ -370,10 +369,6 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     !sameApp &&
     (canUpdateSettings || canSetAllowAvailableUninstallOnCreate);
 
-  const comparableAssignments = withoutAssignmentGroupNames(assignments);
-  const hasAssignmentChanges =
-    JSON.stringify(comparableAssignments) !== JSON.stringify(withoutAssignmentGroupNames(deployedConfig?.assignments));
-
   // Change detection: categorize modifications as Graph-patchable vs requires-redeploy
   const changeState = useMemo(() => {
     if (!isDeployed || !deployedConfig) {
@@ -381,6 +376,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     }
 
     // Graph-patchable: assignments + categories
+    const hasAssignmentChanges =
+      JSON.stringify(assignments) !== JSON.stringify(deployedConfig.assignments || []);
     const hasCategoryChanges =
       JSON.stringify(categories) !== JSON.stringify(deployedConfig.categories || []);
     const hasEspChanges =
@@ -413,7 +410,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       hasVersionChange || hasArchChange || hasScopeChange || hasLocaleChange || hasPsadtChange || hasDescriptionChange || hasX64OnlyChange;
 
     return { hasGraphChanges, hasRedeployChanges };
-  }, [isDeployed, isStoreApp, deployedConfig, hasAssignmentChanges, categories, espProfiles, allowAvailableUninstall, deployedAllowAvailableUninstall,
+  }, [isDeployed, isStoreApp, deployedConfig, assignments, categories, espProfiles, allowAvailableUninstall, deployedAllowAvailableUninstall,
       selectedVersion, selectedArch, selectedScope, selectedLocale, config, description, pkg.description, relationships, baselineRelationships,
       showX64OnlyToggle, x64OnlyLocked, x64Only, deployedX64Only]);
 
@@ -486,7 +483,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const configSnapshot = JSON.stringify({
     storeInstallExperience, selectedVersion, selectedArch, selectedScope,
-    selectedLocale, config, description, assignments: comparableAssignments, separateUpdateOnlyApp, allowAvailableUninstall, x64Only, categories,
+    selectedLocale, config, description, assignments, separateUpdateOnlyApp, allowAvailableUninstall, x64Only, categories,
     espProfiles, relationships,
   });
   const latestSnapshotRef = useRef(configSnapshot);
@@ -720,7 +717,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       await updateSettings({
         intuneAppId,
         wingetId: effectiveWingetId,
-        assignments: hasAssignmentChanges ? assignments : undefined,
+        assignments: JSON.stringify(assignments) !== JSON.stringify(deployedConfig?.assignments || []) ? assignments : undefined,
         categories: JSON.stringify(categories) !== JSON.stringify(deployedConfig?.categories || []) ? categories : undefined,
         relationships: JSON.stringify(relationships) !== JSON.stringify(baselineRelationships) ? relationships : undefined,
         baselineRelationships,
