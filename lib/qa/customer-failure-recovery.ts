@@ -1,11 +1,13 @@
 import type { PostgrestError, SupabaseClient } from '@supabase/supabase-js';
-import type { Database } from '@/types/database';
+import type { Database, Json } from '@/types/database';
 import { buildStoredJobWorkflowInputs, storedJobItem } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { getAppConfig } from '@/lib/config';
 import { verifyTenantConsent } from '@/lib/msp/consent-verification';
 import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config';
-import { buildQaPackageIdentityFromWorkflowInput, canonicalQaJson, qaSha256 } from '@/lib/qa/package-profile';
+import {
+  buildQaPackageIdentityFromWorkflowInput, canonicalQaJson, compatiblePriorExecutionProfileReason, qaSha256,
+} from '@/lib/qa/package-profile';
 import { resolveWingetPackageDependencies } from '@/lib/winget-dependencies';
 
 const RECOVERY_BATCH_SIZE = 10;
@@ -50,7 +52,17 @@ async function rebuildJobIdentity(job: Database['public']['Tables']['packaging_j
   });
 }
 
-/** Reopen only failures superseded by a later exact QA pass. The next normal
+function candidatePackagerCommit(config: Json): unknown {
+  if (!config || typeof config !== 'object' || Array.isArray(config)
+    || typeof config.packageProfileCanonicalJson !== 'string') return;
+  try {
+    return JSON.parse(config.packageProfileCanonicalJson)?.toolchain?.packagerCommit;
+  } catch {
+    return;
+  }
+}
+
+/** Reopen only failures superseded by a later matching QA pass. The next normal
  * resume invocation applies the existing compatibility, licence and dispatch gates.
  * Candidate and result rows remain read only; dismissed jobs remain dismissed. */
 export async function reopenSupersededQaFailures(
@@ -124,7 +136,7 @@ async function scanSupersededQaFailures(
     const failureTime = Math.max(...failureTimes);
 
     const { data: candidates, error: candidateError } = await supabase.from('qa_candidates')
-      .select('id, status, winget_id, version, architecture, installer_sha256, package_profile_sha256, finished_at')
+      .select('id, status, winget_id, version, architecture, installer_sha256, package_profile_sha256, finished_at, test_config')
       .eq('status', 'passed').eq('winget_id', job.winget_id).eq('version', job.version)
       .eq('architecture', job.architecture).ilike('installer_sha256', job.installer_sha256)
       .gt('finished_at', new Date(failureTime).toISOString())
@@ -202,15 +214,23 @@ async function scanSupersededQaFailures(
         || candidate.architecture !== job.architecture
         || !equalHash(candidate.installer_sha256, job.installer_sha256)
         || !candidate.finished_at || !(Date.parse(candidate.finished_at) > failureTime)) continue;
-      if (!candidate.package_profile_sha256 || !SHA256_PATTERN.test(candidate.package_profile_sha256)
-        || !acceptedProfiles.has(candidate.package_profile_sha256.toUpperCase())) {
+      const candidateProfile = candidate.package_profile_sha256;
+      if (!candidateProfile || !SHA256_PATTERN.test(candidateProfile)) {
+        reasons.profileMismatch++;
+        continue;
+      }
+      const exactProfile = acceptedProfiles.has(candidateProfile.toUpperCase());
+      const priorCommit = !exactProfile && identity ? candidatePackagerCommit(candidate.test_config) : undefined;
+      const compatiblePrior = identity && typeof priorCommit === 'string' && priorCommit.length > 0
+        && compatiblePriorExecutionProfileReason(identity.canonicalJson, priorCommit, candidateProfile) === null;
+      if (!exactProfile && !compatiblePrior) {
         reasons.profileMismatch++;
         continue;
       }
 
       const { data: result, error: resultError } = await supabase.from('qa_package_results')
         .select('outcome, winget_id, tested_version, architecture, installer_sha256')
-        .eq('package_profile_sha256', candidate.package_profile_sha256).maybeSingle();
+        .eq('package_profile_sha256', candidateProfile).maybeSingle();
       if (resultError) {
         resultReadError ??= resultError;
         reasons.resultReadError++;
@@ -225,8 +245,8 @@ async function scanSupersededQaFailures(
       }
       if (deadlineReached()) break scanJobs;
 
-      const repairedIdentity = !equalHash(candidate.package_profile_sha256, storedProfile)
-        && identity && equalHash(identity.executionProfileSha256, candidate.package_profile_sha256)
+      const repairedIdentity = !equalHash(candidateProfile, storedProfile)
+        && identity && (compatiblePrior || equalHash(identity.executionProfileSha256, candidateProfile))
         ? identity : undefined;
 
       // Bind the write to the full observed execution identity and the dismissal
