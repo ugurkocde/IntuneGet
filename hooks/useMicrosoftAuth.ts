@@ -111,6 +111,7 @@ export function useMicrosoftAuth() {
     }
     const account = active;
 
+    // silentOnly relies on acquireTokenSilent to renew expiring tokens.
     // Check if we have a cached token that's expiring soon (< 5 minutes)
     if (
       !options?.silentOnly &&
