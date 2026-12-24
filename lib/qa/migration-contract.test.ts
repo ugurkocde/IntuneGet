@@ -1473,6 +1473,23 @@ describe('ReSharper EAP host-dependent install block migration contract', () => 
   });
 });
 
+describe('dotUltimate full-suite install block migration contract', () => {
+  it('blocks only the suite across customer packaging and QA', () => {
+    const sql = readFileSync(resolve(process.cwd(),
+      'supabase/migrations/20261224062819_block_dotultimate_full_suite_install.sql'), 'utf8');
+    const statements = sql.replace(/^--.*$/gm, '').replace(/\s+/g, ' ');
+
+    expect(sql).toContain('51498537044');
+    expect(statements).toMatch(/insert into public\.package_eligibility_blocks .* values \( 'JetBrains\.dotUltimate', 'unsupported_managed_install',/);
+    expect(statements).toContain('on conflict (winget_id) do update');
+    expect(statements).toContain(
+      "update public.curated_apps set is_verified = false where winget_id = 'JetBrains.dotUltimate';"
+    );
+    expect(statements).toMatch(/update public\.qa_candidates set status = 'superseded', [^;]* where winget_id = 'JetBrains\.dotUltimate' and status in \('queued', 'failed'\);/);
+    expect(statements.trim().split(';').filter(Boolean)).toHaveLength(3);
+  });
+});
+
 describe('ReSharper stable host-dependent install block migration contract', () => {
   const sql = readFileSync(
     resolve(
