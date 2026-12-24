@@ -14,6 +14,7 @@ vi.mock('@azure/msal-react', () => ({
 
 vi.mock('@/lib/msal-config', () => ({ graphScopes: ['fixture.read'] }));
 
+vi.mock('@/components/providers/UserSettingsProvider', () => ({ useUserSettings: () => ({ packageDefaults: null }) }));
 vi.mock('@/hooks/useMspOptional', () => ({
   useMspOptional: () => ({ isMspUser: true, selectedTenantId: 'customer-tenant' }),
 }));

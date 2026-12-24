@@ -1,14 +1,14 @@
+import type { AssignmentGroupPatterns } from "@/lib/assignment-group-patterns";
 import type { DeployMode, DialogPosition, RestartBehavior, RestartPromptConfig } from "./psadt";
 
 export type ThemeMode = "light" | "dark";
 export type ViewMode = "grid" | "list";
 
 /**
- * Saved PSADT defaults for newly configured Win32 packages (#2085).
- * Enums, booleans, bounded integers and a personal company name. Never
- * commands, detection, paths, process names, images or verifyInstall.
+ * Saved PSADT defaults for new Win32 packages and group assignment presets.
  */
 export interface PackageDefaults {
+  assignmentGroupPatterns?: AssignmentGroupPatterns;
   brandingCompanyName?: string;
   deployMode?: DeployMode;
   restartBehavior?: RestartBehavior;

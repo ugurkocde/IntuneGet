@@ -270,7 +270,9 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       const configToSave = isTenantCopiedCompanyName(config)
         ? { ...config, brandingCompanyName: savedPackageDefaults?.brandingCompanyName }
         : config;
-      await savePackageDefaults(clear ? null : pickPackageDefaults(configToSave));
+      const defaults = clear ? null : pickPackageDefaults(configToSave);
+      const assignmentGroupPatterns = savedPackageDefaults?.assignmentGroupPatterns;
+      await savePackageDefaults(!clear && assignmentGroupPatterns ? { ...defaults, assignmentGroupPatterns } : defaults);
       setDefaultsStatus(clear
         ? { kind: 'cleared', message: 'Saved defaults cleared. New packages use the standard settings.' }
         : { kind: 'saved', message: 'Saved. New packages you configure will start with these settings.' });

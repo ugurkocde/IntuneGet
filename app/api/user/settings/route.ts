@@ -3,7 +3,7 @@ import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { DEFAULT_USER_SETTINGS } from '@/types/user-settings';
 import type { UserSettings, StoredUserSettingsUpdate as UserSettingsUpdate } from '@/types/user-settings';
-import { isValidDefaultCompanyName, sanitizePackageDefaults } from '@/lib/package-defaults';
+import { isValidDefaultCompanyName, sanitizeAssignmentGroupPatterns, sanitizePackageDefaults } from '@/lib/package-defaults';
 
 function isBoolean(value: unknown): value is boolean {
   return typeof value === 'boolean';
@@ -169,9 +169,18 @@ export async function PATCH(request: NextRequest) {
         { status: 400 }
       );
     }
-    const settingsUpdate = sanitizeSettings(payload);
+    const defaults = payload.packageDefaults;
+    const hasPatterns = isStoredSettings(defaults) && 'assignmentGroupPatterns' in defaults;
+    if (hasPatterns && sanitizeAssignmentGroupPatterns(defaults.assignmentGroupPatterns) === null) {
+      return NextResponse.json(
+        { error: 'Assignment group patterns must use supported intents and contain at most 64 characters each.' },
+        { status: 400 }
+      );
+    }
 
-    if (isStoredSettings(payload.packageDefaults) && settingsUpdate.packageDefaults === null) {
+    const settingsUpdate = sanitizeSettings(payload);
+    const clearingPatternsOnly = hasPatterns && Object.keys(defaults).length === 1;
+    if (isStoredSettings(defaults) && settingsUpdate.packageDefaults === null && !clearingPatternsOnly) {
       return NextResponse.json(
         { error: 'No valid package defaults provided. Send null to clear saved defaults.' },
         { status: 400 }

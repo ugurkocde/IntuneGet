@@ -4,6 +4,8 @@ import { useState } from 'react';
 import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
 import { useUserSettings } from '@/components/providers/UserSettingsProvider';
 import { pickPackageDefaults } from '@/lib/package-defaults';
+import { ASSIGNMENT_INTENT_OPTIONS } from '@/lib/assignment-intents';
+import { ASSIGNMENT_GROUP_PATTERN_MAX_LENGTH } from '@/lib/assignment-group-patterns';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import type { PackageDefaults } from '@/types/user-settings';
 
@@ -125,6 +127,33 @@ function DefaultsCard({ signedIn }: { signedIn: boolean }) {
           ))}
         </fieldset>
       )}
+      <form className="mt-4 border-t border-overlay/10 pt-4" onSubmit={(event) => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        const assignmentGroupPatterns = Object.fromEntries(ASSIGNMENT_INTENT_OPTIONS.map(({ value }) => [
+          value, String(fields.get(value) ?? '').trim(),
+        ]));
+        void save({ ...packageDefaults, assignmentGroupPatterns });
+      }}>
+        <fieldset disabled={disabled}>
+          <legend className="text-sm font-semibold text-text-primary">Assignment group patterns</legend>
+          <p className="mt-1 text-sm text-text-muted">Case insensitive, matches when the group name contains the text.</p>
+          <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {ASSIGNMENT_INTENT_OPTIONS.map(({ value, label }) => {
+              const pattern = packageDefaults?.assignmentGroupPatterns?.[value] ?? '';
+              return (
+                <label key={value} className="flex flex-col gap-1 text-sm text-text-secondary">
+                  {label}
+                  <input key={pattern} name={value} className={INPUT_CLASS} type="text" maxLength={ASSIGNMENT_GROUP_PATTERN_MAX_LENGTH} defaultValue={pattern} />
+                </label>
+              );
+            })}
+          </div>
+          <button type="submit" className="mt-3 rounded-md border border-overlay/15 bg-bg-elevated px-3 py-2 text-sm text-text-primary hover:bg-overlay/10 disabled:opacity-50">
+            Save assignment group patterns
+          </button>
+        </fieldset>
+      </form>
       {!signedIn && <p className="mt-2 text-sm text-text-muted">Sign in to manage package defaults.</p>}
       {signedIn && packageDefaultsStatus === 'error' && <p role="alert" className="mt-2 text-sm text-red-400">Saved defaults could not be loaded. Reload to edit them.</p>}
       {(saving || isLoading) && <p role="status" className="mt-2 text-sm text-text-muted">{saving ? 'Saving package defaults...' : 'Loading package defaults...'}</p>}
