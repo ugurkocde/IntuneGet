@@ -44,6 +44,27 @@ export function validateEntry(entry, filename) {
   return entry;
 }
 
+export function introducingCommit(gitLogOutput, filename) {
+  const history = gitLogOutput.replace(/\r?\n$/, '');
+  if (!history) throw new Error(`Entry must have an introducing commit: ${filename}`);
+
+  const lines = history.split(/\r?\n/);
+  if (lines.length % 2 !== 0) throw new Error(`Invalid entry history: ${filename}`);
+  for (let index = 0; index < lines.length; index += 2) {
+    const commit = lines[index];
+    const date = lines[index + 1];
+    const timestamp = Date.parse(`${date}T00:00:00Z`);
+    if (!/^[a-f0-9]{40}$/.test(commit) || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+        !Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== date) {
+      throw new Error(`Invalid entry history: ${filename}`);
+    }
+  }
+
+  // Git lists additions newest first. The original add supplies the published metadata.
+  const [commit, date] = lines.slice(-2);
+  return { commit, date };
+}
+
 export function publicationPayload(config, entry, filename, commit, date) {
   validateConfig(config);
   validateEntry(entry, filename);
@@ -105,11 +126,11 @@ export async function main(validateOnly = false) {
 
   const createdIds = [];
   for (const { filename, entry } of entries) {
-    // The entry's introducing commit is stable across subsequent CI runs.
+    // The original introducing commit stays stable even if the entry is re-added.
     // Keep published files immutable, and add a new file for each later update.
-    const history = execFileSync('git', ['log', '--diff-filter=A', '--format=%H%n%cs', '--', `${entriesDirectory}/${filename}`], { encoding: 'utf8' }).trim().split('\n');
-    if (history.length !== 2) throw new Error(`Entry must have one introducing commit: ${filename}`);
-    const result = await publishEntry(url, token, publicationPayload(config, entry, filename, ...history));
+    const history = execFileSync('git', ['log', '--diff-filter=A', '--format=%H%n%cs', '--', `${entriesDirectory}/${filename}`], { encoding: 'utf8' });
+    const { commit, date } = introducingCommit(history, filename);
+    const result = await publishEntry(url, token, publicationPayload(config, entry, filename, commit, date));
     console.log(`${result.created ? 'Published' : 'Already published'}: ${filename} (${result.id})`);
     if (result.created) createdIds.push(result.id);
   }
