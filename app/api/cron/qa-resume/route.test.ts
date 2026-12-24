@@ -175,6 +175,7 @@ function jobStore(initial: Record<string, unknown>, touchUpdatedAt = false) {
 describe('GET /api/cron/qa-resume', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    securityHoldsMock.mockReset().mockResolvedValue(new Map());
     findPendingApprovalBlocksMock.mockResolvedValue([]);
     delete process.env.QA_MAINTENANCE_MODE;
     delete process.env.QA_DEFERRED_CUSTOMER_UPLOADS_UNTIL;
@@ -3010,6 +3011,10 @@ describe('GET /api/cron/qa-resume', () => {
     { malicious: 1, mode: 'hold' },
     { malicious: 1, mode: 'hold', newerPass: 'found' },
     { malicious: 1, mode: 'hold', newerPass: 'newest-blocked' },
+    { malicious: 1, mode: 'hold', newerPass: 'newest-security-held' },
+    { malicious: 1, mode: 'hold', newerPass: 'only-security-held' },
+    { malicious: 1, mode: 'hold', newerPass: 'security-lookup-error' },
+    { malicious: 1, mode: 'hold', newerPass: 'stale-test' },
     { malicious: 1, mode: 'hold', newerPass: 'all-unavailable' },
     { malicious: 1, mode: 'hold', newerPass: 'block-error' },
     { malicious: 1, mode: 'hold', newerPass: 'lost-race' },
@@ -3032,18 +3037,20 @@ describe('GET /api/cron/qa-resume', () => {
     const job = { id: 'security-job', status: 'awaiting_qa', tenant_id: 'tenant-1', winget_id: 'Example.App', version: '1.9',
       architecture: 'x64', installer_sha256: hash, execution_profile_sha256: profile, qa_candidate_id: 'security-candidate',
       package_config: { sourceType: 'winget', architecture: 'x64', installerSha256: hash }, error_code: null,
-      cancelled_at: null, archived_at: null, github_run_id: null, intune_app_id: null, updated_at: '2026-11-10T00:00:00Z' };
+      cancelled_at: null, archived_at: null, github_run_id: null, intune_app_id: null,
+      created_at: '2026-11-09T00:00:00Z', updated_at: '2026-11-10T00:00:00Z' };
     const candidate = { id: job.qa_candidate_id, status: 'error', phase: 'scanning_installer', github_run_id: '42',
       failure_summary: summary ?? 'reputation check stopped', winget_id: job.winget_id, version: job.version,
       architecture: job.architecture, installer_sha256: hash, package_profile_sha256: profile };
     if(mode === 'wrong-profile') candidate.package_profile_sha256 = 'C'.repeat(64);
     const store = jobStore(job); let calls = 0;
     const nextCheckAt = new Date(Date.now() + 3600_000).toISOString();
-    securityHoldsMock.mockImplementation(async () => {
+    securityHoldsMock.mockImplementationOnce(async () => {
       if (mode === 'changed-identity') store.row.installer_sha256 = 'D'.repeat(64);
       return new Map([[hash.toLowerCase(), { reason: malicious >= 2 ? 'VirusTotal refused execution for this installer hash.' : malicious ? 'VirusTotal: 1 engine flagged, rechecking daily' : 'VirusTotal: awaiting engine coverage, rechecking daily', nextCheckAt }]]);
     });
-    const older = { tested_version: '1.8', installer_sha256: 'C'.repeat(64), virustotal_malicious: null, virustotal_suspicious: null };
+    const older = { tested_version: '1.8', installer_sha256: 'C'.repeat(64), virustotal_malicious: 0, virustotal_suspicious: 0,
+      tested_at_utc: '2026-11-10T00:00:00Z' };
     const lower = { ...older, tested_version: '1.10', installer_sha256: 'D'.repeat(64) };
     const newest = { ...older, tested_version: '1.11', installer_sha256: 'E'.repeat(64) };
     const compatibilityInput = (row: Pick<typeof older, 'tested_version' | 'installer_sha256'>) => ({
@@ -3052,12 +3059,37 @@ describe('GET /api/cron/qa-resume', () => {
     });
     const checkNewer = newerPass && !['missing', 'read-error'].includes(newerPass);
     const allUnavailable = newerPass === 'all-unavailable';
-    const newerRows = allUnavailable ? [
-      { ...lower, virustotal_malicious: 1 },
-      { ...newest, virustotal_suspicious: 1 },
-      { ...newest, tested_version: '1.12' },
-    ] : [lower, newest];
-    const expectedChecks = allUnavailable ? [newerRows[2]] : newerRows;
+    let newerRows: Array<Omit<typeof older, 'tested_at_utc'> & { tested_at_utc?: string | null }> = [lower, newest];
+    let expectedChecks = newerRows;
+    if (allUnavailable) {
+      newerRows = [
+        { ...lower, virustotal_malicious: 1 },
+        { ...newest, virustotal_suspicious: 1 },
+        { ...newest, tested_version: '1.12' },
+      ];
+      expectedChecks = [newerRows[2]];
+    }
+    if (newerPass === 'only-security-held') {
+      newerRows = [newest];
+      expectedChecks = newerRows;
+    }
+    if (newerPass === 'stale-test') {
+      newerRows = [
+        { ...lower, tested_at_utc: '2026-11-08T23:59:59Z' },
+        { ...lower, tested_at_utc: job.created_at },
+        { ...newest, tested_at_utc: null },
+        { tested_version: '1.11', installer_sha256: newest.installer_sha256, virustotal_malicious: 0, virustotal_suspicious: 0 },
+      ];
+      expectedChecks = [];
+    }
+    if (newerPass === 'newest-security-held' || newerPass === 'only-security-held') {
+      securityHoldsMock.mockResolvedValueOnce(new Map([
+        [newest.installer_sha256.toLowerCase(), { reason: 'VirusTotal: 1 engine flagged, rechecking daily', nextCheckAt, malicious: 1 }],
+      ]));
+    }
+    if (newerPass === 'security-lookup-error') {
+      securityHoldsMock.mockRejectedValueOnce(new Error('security lookup unavailable'));
+    }
     if (newerPass === 'newest-blocked' || allUnavailable) {
       getPackageCompatibilityBlocksMock.mockResolvedValue(new Set([
         packageCompatibilityKey(compatibilityInput(allUnavailable ? newerRows[2] : newest)),
@@ -3076,11 +3108,18 @@ describe('GET /api/cron/qa-resume', () => {
     if (newerPass === 'completion-error') {
       handleAutoUpdateJobCompletionMock.mockRejectedValueOnce(new Error('completion unavailable'));
     }
-    const passedVersions = chain({
+    const passedResult = {
       data: newerPass === 'read-error' ? null : [
         older, { ...older, tested_version: '1.9.0' }, ...(checkNewer ? newerRows : []),
       ],
       error: newerPass === 'read-error' ? { message: 'newer version lookup failed' } : null,
+    };
+    const passedVersions = chain(passedResult);
+    passedVersions.gt = vi.fn((_column: string, cutoff: string) => {
+      // Keep missing timestamps in the fixture to exercise the route's row guard.
+      passedResult.data = passedResult.data?.filter(row => !row.tested_at_utc ||
+        Date.parse(row.tested_at_utc) > Date.parse(cutoff)) ?? null;
+      return passedVersions;
     });
     let resultReads = 0;
     const from = vi.fn((table: string) => {
@@ -3101,8 +3140,8 @@ describe('GET /api/cron/qa-resume', () => {
       expect(store.row).toMatchObject({ status: 'cancelled', cancelled_at: expect.any(String), error_code: null });
       expect(store.writes[0].update).toHaveBeenCalledWith(expect.objectContaining({ error_code: 'QA_SUPERSEDED_BY_NEWER_VERSION' }));
       expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
-    } else if (['found', 'newest-blocked', 'completion-error'].includes(newerPass ?? '')) {
-      const replacement = newerPass === 'newest-blocked' ? '1.10' : '1.11';
+    } else if (['found', 'newest-blocked', 'newest-security-held', 'completion-error'].includes(newerPass ?? '')) {
+      const replacement = ['newest-blocked', 'newest-security-held'].includes(newerPass ?? '') ? '1.10' : '1.11';
       const message = `A security check is still holding this version. Version ${replacement} has since passed validation. Deploy ${replacement} instead.`;
       expect(result).toMatchObject({ failed: 1, resumed: 0, held: 0, waiting: 0 });
       expect(store.row).toMatchObject({
@@ -3149,8 +3188,15 @@ describe('GET /api/cron/qa-resume', () => {
       expect(passedVersions.eq).toHaveBeenCalledWith('winget_id', job.winget_id);
       expect(passedVersions.eq).toHaveBeenCalledWith('architecture', job.architecture);
       expect(passedVersions.eq).toHaveBeenCalledWith('outcome', 'Passed');
+      expect(passedVersions.gt).toHaveBeenCalledWith('tested_at_utc', job.created_at);
     }
-    if (checkNewer) {
+    if (checkNewer && expectedChecks.length) {
+      expect(securityHoldsMock).toHaveBeenCalledTimes(2);
+      expect(securityHoldsMock).toHaveBeenNthCalledWith(2, client, expectedChecks.map(row => row.installer_sha256));
+    } else if (newerPass) {
+      expect(securityHoldsMock).toHaveBeenCalledExactlyOnceWith(client, [hash]);
+    }
+    if (checkNewer && expectedChecks.length && newerPass !== 'security-lookup-error') {
       expect(getPackageCompatibilityBlocksMock).toHaveBeenCalledExactlyOnceWith(client, expectedChecks.map(compatibilityInput));
     } else {
       expect(getPackageCompatibilityBlocksMock).not.toHaveBeenCalled();

@@ -51,17 +51,20 @@ async function findNewerPassedVersion(
   wingetId: string,
   architecture: string,
   version: string,
+  jobCreatedAt: string,
 ): Promise<string | null> {
   const pageSize = 500;
   const candidates: Parameters<typeof getPackageCompatibilityBlocks>[1] = [];
   try {
     for (let offset = 0; ; offset += pageSize) {
       const { data, error } = await client.from('qa_package_results')
-        .select('tested_version, installer_sha256, virustotal_malicious, virustotal_suspicious')
+        .select('tested_version, installer_sha256, virustotal_malicious, virustotal_suspicious, tested_at_utc')
         .eq('winget_id', wingetId).eq('architecture', architecture).eq('outcome', 'Passed')
+        .gt('tested_at_utc', jobCreatedAt)
         .order('package_profile_sha256').range(offset, offset + pageSize - 1);
       if (error || !data) return null;
       for (const row of data) {
+        if (!row.tested_at_utc) continue;
         if ((row.virustotal_malicious ?? 0) > 0 || (row.virustotal_suspicious ?? 0) > 0) continue;
         if (compareVersions(row.tested_version, version) <= 0) continue;
         candidates.push({ wingetId, version: row.tested_version, architecture, installerSha256: row.installer_sha256 });
@@ -70,10 +73,11 @@ async function findNewerPassedVersion(
     }
 
     if (!candidates.length) return null;
+    const holds = await loadInstallerSecurityHolds(client, candidates.map(candidate => candidate.installerSha256));
     const blocks = await getPackageCompatibilityBlocks(client, candidates);
     let newest: string | null = null;
     for (const candidate of candidates) {
-      if (blocks.has(packageCompatibilityKey(candidate))) continue;
+      if (holds.has(candidate.installerSha256.toLowerCase()) || blocks.has(packageCompatibilityKey(candidate))) continue;
       if (newest === null || compareVersions(candidate.version, newest) > 0) newest = candidate.version;
     }
     return newest;
@@ -540,7 +544,7 @@ export async function GET(request: Request) {
               if (hold.reason === installerSecurityReason(2)) {
                 pretestSecurityRefusal = hold.reason;
               } else {
-                const newerVersion = await findNewerPassedVersion(supabase, job.winget_id, candidate.architecture!, job.version);
+                const newerVersion = await findNewerPassedVersion(supabase, job.winget_id, candidate.architecture!, job.version, job.created_at);
                 if (newerVersion) {
                   const message = `A security check is still holding this version. Version ${newerVersion} has since passed validation. Deploy ${newerVersion} instead.`;
                   const { data: supersededJob, error: supersededError } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
