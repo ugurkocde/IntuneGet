@@ -617,6 +617,47 @@ describe('GET /api/cron/qa-resume', () => {
       return { jobsQuery, reads };
     }
 
+    it.each([31_000, 46_000])('rotates a queued due job after consecutive ticks with a %i ms passed approval check', async (elapsed) => {
+      const due = { ...passedJob('due-queued', 'tenant-due', 'Vendor.Queued'),
+        qa_resume_due_at: new Date(BASE - 600_000).toISOString(),
+        status_message: 'Waiting for installation validation before deployment' };
+      const passed = [
+        { ...passedJob('passed-first', 'tenant-first', 'Vendor.First'), qa_resume_due_at: new Date(BASE - 800_000).toISOString() },
+        { ...passedJob('passed-second', 'tenant-second', 'Vendor.Second'), qa_resume_due_at: new Date(BASE - 700_000).toISOString() },
+        { ...passedJob('passed-third', 'tenant-third', 'Vendor.Third'), qa_resume_due_at: new Date(BASE - 650_000).toISOString() },
+      ];
+      const candidates = [...passed, due].map(job => ({
+        id: job.qa_candidate_id, status: job === due ? 'queued' : 'passed',
+        package_profile_sha256: PROFILE,
+      }));
+      const { jobsQuery, reads } = liveJobs([...passed, due], candidates);
+      const { loadDecidedResumeJobs } = await vi.importActual<typeof import('@/lib/qa/resume-lanes')>('@/lib/qa/resume-lanes');
+      createServerClientMock.mockReturnValue({ from: vi.fn((table: string) => {
+        if (table === 'packaging_jobs') return jobsQuery();
+        if (table === 'qa_candidates') return candidateQuery(candidates);
+        if (table === 'qa_package_results') return chain({ data: { outcome: 'Passed' }, error: null });
+        throw new Error(`Unexpected table ${table}`);
+      }) });
+      findPendingApprovalBlocksMock.mockImplementation(async (_input, deps) => {
+        deps.probeBudget!.remaining = 0;
+        vi.setSystemTime(Date.now() + elapsed);
+        return [];
+      });
+
+      for (const tick of [BASE, BASE + 300_000]) {
+        vi.setSystemTime(tick);
+        decidedLaneMock.mockImplementationOnce(loadDecidedResumeJobs);
+        expect(await (await GET(request())).json()).toMatchObject({ budgetExhausted: true });
+      }
+
+      expect(findPendingApprovalBlocksMock.mock.calls.map(([input]) => input.wingetIds)).toEqual([
+        ['Vendor.First'], ['Vendor.Second'],
+      ]);
+      expect(reads.filter(read => !read.inner).map(read => read.returned[0])).toEqual(['passed-first', 'passed-second']);
+      expect(due).toMatchObject({ status: 'awaiting_qa', status_message: 'Waiting for installation validation before deployment' });
+      expect(Date.parse(due.qa_resume_due_at)).toBeGreaterThan(BASE + 300_000);
+    });
+
     it.each(['linked pass', 'unlinked passed demand'])('advances past a slow head with %s on the next tick', async (mode) => {
       const unlinked = mode === 'unlinked passed demand';
       const originalDue = new Date(BASE - 600_000).toISOString();
@@ -664,7 +705,7 @@ describe('GET /api/cron/qa-resume', () => {
         expect(head.qa_requested_at).toBe(new Date(BASE + 44_000).toISOString());
       }
       expect(findPendingApprovalBlocksMock).not.toHaveBeenCalled();
-      expect(next.qa_resume_due_at).toBe(nextDue);
+      expect(next.qa_resume_due_at).toBe(new Date(BASE + 60_000).toISOString());
 
       vi.setSystemTime(BASE + 300_000);
       const second = await (await GET(request())).json();

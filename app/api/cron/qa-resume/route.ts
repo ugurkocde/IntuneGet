@@ -127,6 +127,7 @@ export async function GET(request: Request) {
   let deferred = 0;
   let budgetExhausted = false;
   let visited = 0;
+  let timeDeferredFrom = jobs.length;
   const keepDueIds = new Set<string>();
   // The turn lane's first guarded job gets the whole probe limit (see resumeProbeShares).
   let turnPending = true;
@@ -134,6 +135,7 @@ export async function GET(request: Request) {
   const jobErrors: unknown[] = [];
   for (const job of jobs) {
     if (Date.now() - startedAt >= 45_000) {
+      timeDeferredFrom = visited;
       budgetExhausted = true;
       deferred += jobs.length - visited;
       break;
@@ -778,6 +780,7 @@ export async function GET(request: Request) {
       let blocks = approvalCache.get(cacheKey);
       if (!blocks && job.tenant_id) {
         if (Date.now() - startedAt >= 30_000 || approvalSignal.aborted) {
+          timeDeferredFrom = visited - 1;
           if (visited > 1 && Date.now() - jobStartedAt < 30_000) keepDueIds.add(job.id);
           budgetExhausted = true;
           deferred += (jobs?.length || 0) - visited + 1;
@@ -1114,12 +1117,15 @@ export async function GET(request: Request) {
     }
   }
 
-  // Jobs deferred for a fresh approval budget keep their place. Rotate the
-  // other visited jobs still on their original schedule with guarded writes.
-  const rotateJobs = jobs.slice(0, visited).filter(job => !keepDueIds.has(job.id));
-  const reschedules = await Promise.allSettled(rotateJobs.map(async job => {
+  // Keep the fresh probe budget retry unless this tick hit the time cutoff.
+  // Then rotate deferred due jobs too, while keeping passed-lane priority.
+  const reschedules = await Promise.allSettled(jobs.map(async (job, index) => {
+    const keepDue = keepDueIds.has(job.id);
+    if ((keepDue || index >= visited) && (timeDeferredFrom === jobs.length || priorityIds.has(job.id))) return;
+    // Let deferred due jobs retry ahead of jobs that completed this tick's checks.
+    const rotationTime = keepDue || index >= timeDeferredFrom ? startedAt : Date.now();
     const reschedule = supabase.from('packaging_jobs').update({
-      qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),
+      qa_resume_due_at: new Date(rotationTime + 60_000).toISOString(),
     }).eq('id', job.id).eq('status', 'awaiting_qa');
     const { error } = await (job.qa_resume_due_at == null
       ? reschedule.is('qa_resume_due_at', null)
