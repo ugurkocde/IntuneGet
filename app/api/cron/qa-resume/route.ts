@@ -34,7 +34,7 @@ import { fetchAvailableVersionsLive, getLiveInstallers } from '@/lib/manifest-ap
 import { resolveListedWingetVersion } from '@/lib/winget-version';
 import { compareVersions } from '@/lib/version-compare';
 import { reconcileCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
-import { getPackageCompatibilityBlock, PACKAGE_VERSION_UNAVAILABLE_MESSAGE } from '@/lib/package-eligibility';
+import { getPackageCompatibilityBlock, getPackageCompatibilityBlocks, packageCompatibilityKey, PACKAGE_VERSION_UNAVAILABLE_MESSAGE } from '@/lib/package-eligibility';
 import { enforceQaGate, describeQaGateError, QaGateError, QaGateNotPassedError, QaSecurityGateError, QaCompatibilityGateError } from '@/lib/qa/gate';
 import { CuratedCatalogError, CuratedEvidenceMismatchError } from '@/lib/curated-catalog/core.mjs';
 import type { Win32CartItem } from '@/types/upload';
@@ -53,18 +53,30 @@ async function findNewerPassedVersion(
   version: string,
 ): Promise<string | null> {
   const pageSize = 500;
-  let newest = version;
+  const candidates: Parameters<typeof getPackageCompatibilityBlocks>[1] = [];
   try {
     for (let offset = 0; ; offset += pageSize) {
-      const { data, error } = await client.from('qa_package_results').select('tested_version')
+      const { data, error } = await client.from('qa_package_results')
+        .select('tested_version, installer_sha256, virustotal_malicious, virustotal_suspicious')
         .eq('winget_id', wingetId).eq('architecture', architecture).eq('outcome', 'Passed')
         .order('package_profile_sha256').range(offset, offset + pageSize - 1);
       if (error || !data) return null;
-      for (const { tested_version } of data) {
-        if (compareVersions(tested_version, newest) > 0) newest = tested_version;
+      for (const row of data) {
+        if ((row.virustotal_malicious ?? 0) > 0 || (row.virustotal_suspicious ?? 0) > 0) continue;
+        if (compareVersions(row.tested_version, version) <= 0) continue;
+        candidates.push({ wingetId, version: row.tested_version, architecture, installerSha256: row.installer_sha256 });
       }
-      if (data.length < pageSize) return newest === version ? null : newest;
+      if (data.length < pageSize) break;
     }
+
+    if (!candidates.length) return null;
+    const blocks = await getPackageCompatibilityBlocks(client, candidates);
+    let newest: string | null = null;
+    for (const candidate of candidates) {
+      if (blocks.has(packageCompatibilityKey(candidate))) continue;
+      if (newest === null || compareVersions(candidate.version, newest) > 0) newest = candidate.version;
+    }
+    return newest;
   } catch {
     return null;
   }
@@ -539,7 +551,8 @@ export async function GET(request: Request) {
                   if (supersededError) throw new Error('Could not end superseded security-held deployment');
                   if (supersededJob) {
                     failed++;
-                    await handleAutoUpdateJobCompletion(job.id, 'failed', message);
+                    try { await handleAutoUpdateJobCompletion(job.id, 'failed', message); }
+                    catch { console.error('[QA Resume] Could not finish auto update tracking after superseding a security-held deployment.'); }
                   }
                   continue;
                 }

@@ -24,6 +24,7 @@ const {
   triggerPackagingWorkflowMock,
   assertCuratedLicenceAcceptedMock,
   getPackageCompatibilityBlockMock,
+  getPackageCompatibilityBlocksMock,
   enforceQaGateMock,
   getApprovedCuratedReleaseMock,
 } = vi.hoisted(() => ({
@@ -37,6 +38,7 @@ const {
   triggerPackagingWorkflowMock: vi.fn(),
   assertCuratedLicenceAcceptedMock: vi.fn(),
   getPackageCompatibilityBlockMock: vi.fn(),
+  getPackageCompatibilityBlocksMock: vi.fn(),
   enforceQaGateMock: vi.fn(),
   getApprovedCuratedReleaseMock: vi.fn(),
 }));
@@ -70,6 +72,7 @@ vi.mock('@/lib/qa/customer-failure-recovery', () => ({ reopenSupersededQaFailure
 vi.mock('@/lib/package-eligibility', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/package-eligibility')>()),
   getPackageCompatibilityBlock: getPackageCompatibilityBlockMock,
+  getPackageCompatibilityBlocks: getPackageCompatibilityBlocksMock,
 }));
 vi.mock('@/lib/catalog-installer-reconciliation', () => ({
   reconcileCatalogInstaller: reconcileCatalogInstallerMock,
@@ -96,7 +99,7 @@ import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
 import { CuratedLicenceError } from '@/lib/curated-catalog/licence';
 import { CuratedCatalogError, CuratedEvidenceMismatchError } from '@/lib/curated-catalog/core.mjs';
 import { QA_PRIORITY_CUSTOMER } from '@/lib/qa/constants';
-import { PACKAGE_VERSION_UNAVAILABLE_MESSAGE } from '@/lib/package-eligibility';
+import { packageCompatibilityKey, PACKAGE_VERSION_UNAVAILABLE_MESSAGE } from '@/lib/package-eligibility';
 import { QaGateNotPassedError, QaGateError, QaSecurityGateError, QaCompatibilityGateError } from '@/lib/qa/gate';
 
 function chain(result: { data: unknown; error: unknown }) {
@@ -179,6 +182,7 @@ describe('GET /api/cron/qa-resume', () => {
     getFeatureFlagsMock.mockReturnValue({ localPackager: true });
     assertCuratedLicenceAcceptedMock.mockResolvedValue(null);
     getPackageCompatibilityBlockMock.mockResolvedValue(null);
+    getPackageCompatibilityBlocksMock.mockReset().mockResolvedValue(new Set());
     enforceQaGateMock.mockReset();
     enforceQaGateMock.mockResolvedValue(undefined);
     reconcileCatalogInstallerMock.mockImplementation(async (item) => ({
@@ -3005,6 +3009,11 @@ describe('GET /api/cron/qa-resume', () => {
     { malicious: 0, mode: 'hold' },
     { malicious: 1, mode: 'hold' },
     { malicious: 1, mode: 'hold', newerPass: 'found' },
+    { malicious: 1, mode: 'hold', newerPass: 'newest-blocked' },
+    { malicious: 1, mode: 'hold', newerPass: 'all-unavailable' },
+    { malicious: 1, mode: 'hold', newerPass: 'block-error' },
+    { malicious: 1, mode: 'hold', newerPass: 'lost-race' },
+    { malicious: 1, mode: 'hold', newerPass: 'completion-error' },
     { malicious: 1, mode: 'hold', newerPass: 'missing' },
     { malicious: 1, mode: 'hold', newerPass: 'read-error' },
     { malicious: 2, mode: 'hold' },
@@ -3034,10 +3043,42 @@ describe('GET /api/cron/qa-resume', () => {
       if (mode === 'changed-identity') store.row.installer_sha256 = 'D'.repeat(64);
       return new Map([[hash.toLowerCase(), { reason: malicious >= 2 ? 'VirusTotal refused execution for this installer hash.' : malicious ? 'VirusTotal: 1 engine flagged, rechecking daily' : 'VirusTotal: awaiting engine coverage, rechecking daily', nextCheckAt }]]);
     });
+    const older = { tested_version: '1.8', installer_sha256: 'C'.repeat(64), virustotal_malicious: null, virustotal_suspicious: null };
+    const lower = { ...older, tested_version: '1.10', installer_sha256: 'D'.repeat(64) };
+    const newest = { ...older, tested_version: '1.11', installer_sha256: 'E'.repeat(64) };
+    const compatibilityInput = (row: Pick<typeof older, 'tested_version' | 'installer_sha256'>) => ({
+      wingetId: job.winget_id, version: row.tested_version, architecture: job.architecture,
+      installerSha256: row.installer_sha256,
+    });
+    const checkNewer = newerPass && !['missing', 'read-error'].includes(newerPass);
+    const allUnavailable = newerPass === 'all-unavailable';
+    const newerRows = allUnavailable ? [
+      { ...lower, virustotal_malicious: 1 },
+      { ...newest, virustotal_suspicious: 1 },
+      { ...newest, tested_version: '1.12' },
+    ] : [lower, newest];
+    const expectedChecks = allUnavailable ? [newerRows[2]] : newerRows;
+    if (newerPass === 'newest-blocked' || allUnavailable) {
+      getPackageCompatibilityBlocksMock.mockResolvedValue(new Set([
+        packageCompatibilityKey(compatibilityInput(allUnavailable ? newerRows[2] : newest)),
+      ]));
+    }
+    if (newerPass === 'block-error') {
+      getPackageCompatibilityBlocksMock.mockRejectedValueOnce(new Error('compatibility lookup unavailable'));
+    }
+    if (newerPass === 'lost-race') {
+      getPackageCompatibilityBlocksMock.mockImplementationOnce(async () => {
+        store.row.status = 'cancelled';
+        store.row.cancelled_at = new Date().toISOString();
+        return new Set();
+      });
+    }
+    if (newerPass === 'completion-error') {
+      handleAutoUpdateJobCompletionMock.mockRejectedValueOnce(new Error('completion unavailable'));
+    }
     const passedVersions = chain({
       data: newerPass === 'read-error' ? null : [
-        { tested_version: '1.8' }, { tested_version: '1.9.0' },
-        ...(newerPass === 'found' ? [{ tested_version: '1.10' }, { tested_version: '1.11' }] : []),
+        older, { ...older, tested_version: '1.9.0' }, ...(checkNewer ? newerRows : []),
       ],
       error: newerPass === 'read-error' ? { message: 'newer version lookup failed' } : null,
     });
@@ -3051,12 +3092,19 @@ describe('GET /api/cron/qa-resume', () => {
       }
       throw new Error('Unexpected table ' + table);
     });
-    createServerClientMock.mockReturnValue({ from });
+    const client = { from };
+    createServerClientMock.mockReturnValue(client);
     const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
     const result = await response.json();
-    if (newerPass === 'found') {
-      const message = 'A security check is still holding this version. Version 1.11 has since passed validation. Deploy 1.11 instead.';
-      expect(result).toMatchObject({ failed: 1, resumed: 0, held: 0 });
+    if (newerPass === 'lost-race') {
+      expect(result).toMatchObject({ failed: 0, resumed: 0, held: 0, waiting: 0 });
+      expect(store.row).toMatchObject({ status: 'cancelled', cancelled_at: expect.any(String), error_code: null });
+      expect(store.writes[0].update).toHaveBeenCalledWith(expect.objectContaining({ error_code: 'QA_SUPERSEDED_BY_NEWER_VERSION' }));
+      expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+    } else if (['found', 'newest-blocked', 'completion-error'].includes(newerPass ?? '')) {
+      const replacement = newerPass === 'newest-blocked' ? '1.10' : '1.11';
+      const message = `A security check is still holding this version. Version ${replacement} has since passed validation. Deploy ${replacement} instead.`;
+      expect(result).toMatchObject({ failed: 1, resumed: 0, held: 0, waiting: 0 });
       expect(store.row).toMatchObject({
         status: 'failed', version: job.version, status_message: message, error_message: message,
         error_code: 'QA_SUPERSEDED_BY_NEWER_VERSION', error_stage: 'validation', error_category: 'installer',
@@ -3101,6 +3149,11 @@ describe('GET /api/cron/qa-resume', () => {
       expect(passedVersions.eq).toHaveBeenCalledWith('winget_id', job.winget_id);
       expect(passedVersions.eq).toHaveBeenCalledWith('architecture', job.architecture);
       expect(passedVersions.eq).toHaveBeenCalledWith('outcome', 'Passed');
+    }
+    if (checkNewer) {
+      expect(getPackageCompatibilityBlocksMock).toHaveBeenCalledExactlyOnceWith(client, expectedChecks.map(compatibilityInput));
+    } else {
+      expect(getPackageCompatibilityBlocksMock).not.toHaveBeenCalled();
     }
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
     expect(ensureQaDemandMock).not.toHaveBeenCalled();
