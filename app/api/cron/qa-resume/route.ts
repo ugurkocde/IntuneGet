@@ -131,17 +131,23 @@ export async function GET(request: Request) {
   let timeDeferredFrom = jobs.length;
   let rotationsAttempted = 0;
   let rotationsMatched = 0;
+  let dueLaneRotationsAttempted = 0;
+  let dueLaneRotationsMatched = 0;
   const keepDueIds = new Set<string>();
 
   async function rotateObservedJob(job: (typeof jobs)[number], dueAt: string) {
+    const isDueLane = !priorityIds.has(job.id);
     rotationsAttempted++;
+    if (isDueLane) dueLaneRotationsAttempted++;
     const rotate = supabase.from('packaging_jobs').update({ qa_resume_due_at: dueAt })
       .eq('id', job.id).eq('status', 'awaiting_qa');
     // Keep the database timestamp as returned, including submillisecond precision.
     const { data, error } = await (job.qa_resume_due_at == null
       ? rotate.is('qa_resume_due_at', null)
       : rotate.eq('qa_resume_due_at', job.qa_resume_due_at)).select('id');
-    rotationsMatched += data?.length ?? 0;
+    const matched = data?.length ?? 0;
+    rotationsMatched += matched;
+    if (isDueLane) dueLaneRotationsMatched += matched;
     return error;
   }
 
@@ -1167,8 +1173,11 @@ export async function GET(request: Request) {
   } else {
     recoveryDeferred = true;
   }
+  const tickCounts = { visited, cutoffSeconds, rotationsAttempted, rotationsMatched,
+    dueLaneRotationsAttempted, dueLaneRotationsMatched };
+  console.info('[QA Resume] tick', tickCounts);
   return NextResponse.json({ success: true, scanned: jobs?.length || 0, resumed, failed, waiting,
-    held, deferred, budgetExhausted, visited, cutoffSeconds, rotationsAttempted, rotationsMatched,
+    held, deferred, budgetExhausted, ...tickCounts,
     reopened: reopened + upstreamReopened, recoveryDeferred,
     ...(decidedSelected ? { decidedSelected } : {}), ...(decidedLane.deferred ? { decidedLaneDeferred: true } : {}) });
 }

@@ -668,13 +668,25 @@ describe('GET /api/cron/qa-resume', () => {
           reason: 'release_check_failed', message: 'Approval pending' }];
       });
 
-      const responses = [];
-      for (const tick of [BASE, BASE + 300_000]) {
+      using tickLog = vi.spyOn(console, 'info').mockImplementation(() => {});
+      for (const [index, tick] of [BASE, BASE + 300_000].entries()) {
         vi.setSystemTime(tick);
         decidedLaneMock.mockImplementationOnce(loadDecidedResumeJobs);
         const response = await (await GET(request())).json();
-        expect(response).toMatchObject({ budgetExhausted: true, held: 1 });
-        responses.push(response);
+        // The passed row's hold rewrites its due time before rotation. Every
+        // attempted due-lane rotation still matches the originally read time.
+        const dueLaneRotations = 22 + index;
+        const tickCounts = {
+          visited: elapsed === 31_000 ? 4 : 2,
+          cutoffSeconds: elapsed === 31_000 ? 30 : 45,
+          rotationsAttempted: dueLaneRotations + 1,
+          rotationsMatched: dueLaneRotations,
+          dueLaneRotationsAttempted: dueLaneRotations,
+          dueLaneRotationsMatched: dueLaneRotations,
+        };
+        expect(response).toMatchObject({ budgetExhausted: true, held: 1, ...tickCounts });
+        expect(tickLog).toHaveBeenCalledTimes(index + 1);
+        expect(tickLog.mock.calls[index]).toStrictEqual(['[QA Resume] tick', tickCounts]);
       }
 
       const dueReads = reads.filter(read => !read.inner);
@@ -687,14 +699,6 @@ describe('GET /api/cron/qa-resume', () => {
       expect(passed[0].qa_resume_due_at).toBe(new Date(BASE + approvalElapsed + 300_000).toISOString());
       expect(passed[1].qa_resume_due_at).toBe(new Date(BASE + approvalElapsed + 600_000).toISOString());
       expect(dueReads[1].returned.slice(0, 3)).toEqual(['due-22', 'due-23', 'due-24']);
-      // The rotation for the visited passed row misses because its hold already
-      // changed the due time. Every attempted queued rotation still matches.
-      expect(responses[0]).toMatchObject({
-        visited: elapsed === 31_000 ? 4 : 2,
-        cutoffSeconds: elapsed === 31_000 ? 30 : 45,
-        rotationsAttempted: 23,
-        rotationsMatched: 22,
-      });
       expect(due.every(job => job.status === 'awaiting_qa' && job.status_message === waitingMessage)).toBe(true);
     });
 
