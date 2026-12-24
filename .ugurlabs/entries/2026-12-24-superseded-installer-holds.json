@@ -1,0 +1,5 @@
+{
+  "title": "End deployments superseded during installer security checks",
+  "summary": "When a newer version of the same app and architecture passes validation, a deployment waiting on a daily installer security recheck ends with a link to choose a newer version.",
+  "type": "fixed"
+}

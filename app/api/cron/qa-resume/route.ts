@@ -32,8 +32,9 @@ import { QA_PRIORITY_AUTO_UPDATE_CUSTOMER, QA_PRIORITY_CUSTOMER } from '@/lib/qa
 import { InstallerPreflightError, isRetryableForBackgroundDispatch } from '@/lib/installer-preflight';
 import { fetchAvailableVersionsLive, getLiveInstallers } from '@/lib/manifest-api';
 import { resolveListedWingetVersion } from '@/lib/winget-version';
+import { compareVersions } from '@/lib/version-compare';
 import { reconcileCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
-import { getPackageCompatibilityBlock, PACKAGE_VERSION_UNAVAILABLE_MESSAGE } from '@/lib/package-eligibility';
+import { getPackageCompatibilityBlock, getPackageCompatibilityBlocks, packageCompatibilityKey, PACKAGE_VERSION_UNAVAILABLE_MESSAGE } from '@/lib/package-eligibility';
 import { enforceQaGate, describeQaGateError, QaGateError, QaGateNotPassedError, QaSecurityGateError, QaCompatibilityGateError } from '@/lib/qa/gate';
 import { CuratedCatalogError, CuratedEvidenceMismatchError } from '@/lib/curated-catalog/core.mjs';
 import type { Win32CartItem } from '@/types/upload';
@@ -44,6 +45,46 @@ import { RESUME_BATCH_SIZE, RESUME_PROBE_LIMIT, resumeProbeShares, loadDecidedRe
 const MANIFEST_FAILURE_MESSAGE = 'The selected package could not be validated. Review your selection before trying again.';
 const TERMINAL_MANIFEST_CODES = new Set(['MANIFEST_UNAVAILABLE', 'INSTALLER_TYPE_UNAVAILABLE', 'INSTALL_SCOPE_UNAVAILABLE', 'SILENT_INSTALL_UNAVAILABLE']);
 export const maxDuration = 60;
+
+async function findNewerPassedVersion(
+  client: ReturnType<typeof createServerClient>,
+  wingetId: string,
+  architecture: string,
+  version: string,
+  jobCreatedAt: string,
+): Promise<string | null> {
+  const pageSize = 500;
+  const candidates: Parameters<typeof getPackageCompatibilityBlocks>[1] = [];
+  try {
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await client.from('qa_package_results')
+        .select('tested_version, installer_sha256, virustotal_malicious, virustotal_suspicious, tested_at_utc')
+        .eq('winget_id', wingetId).eq('architecture', architecture).eq('outcome', 'Passed')
+        .gt('tested_at_utc', jobCreatedAt)
+        .order('package_profile_sha256').range(offset, offset + pageSize - 1);
+      if (error || !data) return null;
+      for (const row of data) {
+        if (!row.tested_at_utc) continue;
+        if ((row.virustotal_malicious ?? 0) > 0 || (row.virustotal_suspicious ?? 0) > 0) continue;
+        if (compareVersions(row.tested_version, version) <= 0) continue;
+        candidates.push({ wingetId, version: row.tested_version, architecture, installerSha256: row.installer_sha256 });
+      }
+      if (data.length < pageSize) break;
+    }
+
+    if (!candidates.length) return null;
+    const holds = await loadInstallerSecurityHolds(client, candidates.map(candidate => candidate.installerSha256));
+    const blocks = await getPackageCompatibilityBlocks(client, candidates);
+    let newest: string | null = null;
+    for (const candidate of candidates) {
+      if (holds.has(candidate.installerSha256.toLowerCase()) || blocks.has(packageCompatibilityKey(candidate))) continue;
+      if (newest === null || compareVersions(candidate.version, newest) > 0) newest = candidate.version;
+    }
+    return newest;
+  } catch {
+    return null;
+  }
+}
 
 export async function GET(request: Request) {
   if (!isAuthorizedCronRequest(request)) {
@@ -503,6 +544,22 @@ export async function GET(request: Request) {
               if (hold.reason === installerSecurityReason(2)) {
                 pretestSecurityRefusal = hold.reason;
               } else {
+                const newerVersion = await findNewerPassedVersion(supabase, job.winget_id, candidate.architecture!, job.version, job.created_at);
+                if (newerVersion) {
+                  const message = `A security check is still holding this version. Version ${newerVersion} has since passed validation. Deploy ${newerVersion} instead.`;
+                  const { data: supersededJob, error: supersededError } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
+                    status: 'failed', status_message: message, error_message: message,
+                    error_code: 'QA_SUPERSEDED_BY_NEWER_VERSION', error_stage: 'validation', error_category: 'installer',
+                    qa_completed_at: null, completed_at: new Date().toISOString(),
+                  }).eq('id', job.id).eq('status', 'awaiting_qa')).select('id').maybeSingle();
+                  if (supersededError) throw new Error('Could not end superseded security-held deployment');
+                  if (supersededJob) {
+                    failed++;
+                    try { await handleAutoUpdateJobCompletion(job.id, 'failed', message); }
+                    catch { console.error('[QA Resume] Could not finish auto update tracking after superseding a security-held deployment.'); }
+                  }
+                  continue;
+                }
                 const now = Date.now();
                 const next = Date.parse(hold.nextCheckAt);
                 if (!Number.isFinite(next)) throw new Error('Security hold schedule unavailable');
