@@ -18,7 +18,7 @@ export interface CustomerSecurityHoldSkip {
 
 export interface CustomerQaStatus {
   category: 'blocked_upstream' | 'installer_security_hold' | 'source_retry' | 'reputation_unknown' | 'publication' | 'queued' | 'testing' | 'unavailable';
-  reasonCode?: 'UPSTREAM_SOURCE_BACKOFF' | 'UPSTREAM_METADATA_MISMATCH' | 'VERSION_UNAVAILABLE' | 'PACKAGE_UNAVAILABLE' | 'ARCHITECTURE_UNAVAILABLE';
+  reasonCode?: 'UPSTREAM_SOURCE_BACKOFF' | 'UPSTREAM_METADATA_MISMATCH' | 'VERSION_UNAVAILABLE' | 'PACKAGE_UNAVAILABLE' | 'ARCHITECTURE_UNAVAILABLE' | 'QA_SUPERSEDED_BY_NEWER_VERSION';
   message: string;
   nextEventAt: string | null;
   installerFindings?: CustomerInstallerFindings;

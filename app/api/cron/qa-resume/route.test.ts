@@ -101,7 +101,7 @@ import { QaGateNotPassedError, QaGateError, QaSecurityGateError, QaCompatibility
 
 function chain(result: { data: unknown; error: unknown }) {
   const builder: Record<string, unknown> = {};
-  for (const method of ['select', 'eq', 'is', 'not', 'filter', 'order', 'limit', 'update', 'lte', 'in']) {
+  for (const method of ['select', 'eq', 'is', 'not', 'filter', 'order', 'limit', 'range', 'update', 'lte', 'in']) {
     builder[method] = vi.fn(() => builder);
   }
   builder.maybeSingle = vi.fn(async () => result);
@@ -3004,6 +3004,9 @@ describe('GET /api/cron/qa-resume', () => {
   it.each([
     { malicious: 0, mode: 'hold' },
     { malicious: 1, mode: 'hold' },
+    { malicious: 1, mode: 'hold', newerPass: 'found' },
+    { malicious: 1, mode: 'hold', newerPass: 'missing' },
+    { malicious: 1, mode: 'hold', newerPass: 'read-error' },
     { malicious: 2, mode: 'hold' },
     { malicious: 0, mode: 'failed-result' },
     { malicious: 2, mode: 'failed-result' },
@@ -3014,10 +3017,10 @@ describe('GET /api/cron/qa-resume', () => {
     { malicious: 0, mode: 'wrong-profile' },
     { malicious: 2, mode: 'wrong-profile' },
     { malicious: 2, mode: 'changed-identity' },
-  ])('classifies pretest hold only with exact evidence %j', async ({ malicious, mode, summary }) => {
+  ])('classifies pretest hold only with exact evidence %j', async ({ malicious, mode, summary, newerPass }) => {
     getFeatureFlagsMock.mockReturnValue({ localPackager: false });
     const hash = 'A'.repeat(64), profile = 'B'.repeat(64);
-    const job = { id: 'security-job', status: 'awaiting_qa', tenant_id: 'tenant-1', winget_id: 'Example.App', version: '1.0',
+    const job = { id: 'security-job', status: 'awaiting_qa', tenant_id: 'tenant-1', winget_id: 'Example.App', version: '1.9',
       architecture: 'x64', installer_sha256: hash, execution_profile_sha256: profile, qa_candidate_id: 'security-candidate',
       package_config: { sourceType: 'winget', architecture: 'x64', installerSha256: hash }, error_code: null,
       cancelled_at: null, archived_at: null, github_run_id: null, intune_app_id: null, updated_at: '2026-11-10T00:00:00Z' };
@@ -3026,20 +3029,41 @@ describe('GET /api/cron/qa-resume', () => {
       architecture: job.architecture, installer_sha256: hash, package_profile_sha256: profile };
     if(mode === 'wrong-profile') candidate.package_profile_sha256 = 'C'.repeat(64);
     const store = jobStore(job); let calls = 0;
+    const nextCheckAt = new Date(Date.now() + 3600_000).toISOString();
     securityHoldsMock.mockImplementation(async () => {
       if (mode === 'changed-identity') store.row.installer_sha256 = 'D'.repeat(64);
-      return new Map([[hash.toLowerCase(), { reason: malicious >= 2 ? 'VirusTotal refused execution for this installer hash.' : malicious ? 'VirusTotal: 1 engine flagged, rechecking daily' : 'VirusTotal: awaiting engine coverage, rechecking daily', nextCheckAt: new Date(Date.now() + 3600_000).toISOString() }]]);
+      return new Map([[hash.toLowerCase(), { reason: malicious >= 2 ? 'VirusTotal refused execution for this installer hash.' : malicious ? 'VirusTotal: 1 engine flagged, rechecking daily' : 'VirusTotal: awaiting engine coverage, rechecking daily', nextCheckAt }]]);
     });
+    const passedVersions = chain({
+      data: newerPass === 'read-error' ? null : [
+        { tested_version: '1.8' }, { tested_version: '1.9.0' },
+        ...(newerPass === 'found' ? [{ tested_version: '1.10' }, { tested_version: '1.11' }] : []),
+      ],
+      error: newerPass === 'read-error' ? { message: 'newer version lookup failed' } : null,
+    });
+    let resultReads = 0;
     const from = vi.fn((table: string) => {
       if (table === 'packaging_jobs') return ++calls === 1 ? chain({ data: [structuredClone(store.row)], error: null }) : store.updateQuery();
       if (table === 'qa_candidates') return candidateQuery([candidate]);
-      if (table === 'qa_package_results') return chain({ data: mode === 'failed-result' ? { outcome: 'Failed' } : null, error: mode === 'read-error' ? { message: 'lookup failed' } : null });
+      if (table === 'qa_package_results') {
+        if (++resultReads > 1) return passedVersions;
+        return chain({ data: mode === 'failed-result' ? { outcome: 'Failed' } : null, error: mode === 'read-error' ? { message: 'lookup failed' } : null });
+      }
       throw new Error('Unexpected table ' + table);
     });
     createServerClientMock.mockReturnValue({ from });
     const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
     const result = await response.json();
-    if(mode === 'hold' && malicious >= 2) {
+    if (newerPass === 'found') {
+      const message = 'A security check is still holding this version. Version 1.11 has since passed validation. Deploy 1.11 instead.';
+      expect(result).toMatchObject({ failed: 1, resumed: 0, held: 0 });
+      expect(store.row).toMatchObject({
+        status: 'failed', version: job.version, status_message: message, error_message: message,
+        error_code: 'QA_SUPERSEDED_BY_NEWER_VERSION', error_stage: 'validation', error_category: 'installer',
+        qa_completed_at: null, completed_at: expect.any(String),
+      });
+      expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledExactlyOnceWith(job.id, 'failed', message);
+    } else if(mode === 'hold' && malicious >= 2) {
       expect(result).toMatchObject({ failed: 1, resumed: 0, held: 0 });
       expect(store.row.status).toBe('failed');
       expect(store.row.error_code).toBe('QA_SECURITY_FLAGGED_CURRENT_VERSION');
@@ -3062,6 +3086,7 @@ describe('GET /api/cron/qa-resume', () => {
       expect(store.row.error_code).toBeNull();
       expect(store.row).not.toHaveProperty('qa_completed_at');
       expect(store.row.status_message).toContain(malicious ? '1 engine flagged' : 'awaiting engine coverage');
+      expect(store.row.qa_resume_due_at).toBe(nextCheckAt);
       expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
     } else if(mode === 'read-error') {
       expect(result).toMatchObject({failed:0,resumed:0,waiting:1});
@@ -3071,6 +3096,11 @@ describe('GET /api/cron/qa-resume', () => {
       expect(result).toMatchObject({failed:1,resumed:0,held:0});
       expect(store.row.status).toBe('qa_failed');
       expect(store.row.error_code).toBe('QA_FAILED_EXECUTION_PROFILE');
+    }
+    if (newerPass) {
+      expect(passedVersions.eq).toHaveBeenCalledWith('winget_id', job.winget_id);
+      expect(passedVersions.eq).toHaveBeenCalledWith('architecture', job.architecture);
+      expect(passedVersions.eq).toHaveBeenCalledWith('outcome', 'Passed');
     }
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
     expect(ensureQaDemandMock).not.toHaveBeenCalled();

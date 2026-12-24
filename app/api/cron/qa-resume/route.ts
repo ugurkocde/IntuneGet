@@ -32,6 +32,7 @@ import { QA_PRIORITY_AUTO_UPDATE_CUSTOMER, QA_PRIORITY_CUSTOMER } from '@/lib/qa
 import { InstallerPreflightError, isRetryableForBackgroundDispatch } from '@/lib/installer-preflight';
 import { fetchAvailableVersionsLive, getLiveInstallers } from '@/lib/manifest-api';
 import { resolveListedWingetVersion } from '@/lib/winget-version';
+import { compareVersions } from '@/lib/version-compare';
 import { reconcileCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
 import { getPackageCompatibilityBlock, PACKAGE_VERSION_UNAVAILABLE_MESSAGE } from '@/lib/package-eligibility';
 import { enforceQaGate, describeQaGateError, QaGateError, QaGateNotPassedError, QaSecurityGateError, QaCompatibilityGateError } from '@/lib/qa/gate';
@@ -44,6 +45,30 @@ import { RESUME_BATCH_SIZE, RESUME_PROBE_LIMIT, resumeProbeShares, loadDecidedRe
 const MANIFEST_FAILURE_MESSAGE = 'The selected package could not be validated. Review your selection before trying again.';
 const TERMINAL_MANIFEST_CODES = new Set(['MANIFEST_UNAVAILABLE', 'INSTALLER_TYPE_UNAVAILABLE', 'INSTALL_SCOPE_UNAVAILABLE', 'SILENT_INSTALL_UNAVAILABLE']);
 export const maxDuration = 60;
+
+async function findNewerPassedVersion(
+  client: ReturnType<typeof createServerClient>,
+  wingetId: string,
+  architecture: string,
+  version: string,
+): Promise<string | null> {
+  const pageSize = 500;
+  let newest = version;
+  try {
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await client.from('qa_package_results').select('tested_version')
+        .eq('winget_id', wingetId).eq('architecture', architecture).eq('outcome', 'Passed')
+        .order('package_profile_sha256').range(offset, offset + pageSize - 1);
+      if (error || !data) return null;
+      for (const { tested_version } of data) {
+        if (compareVersions(tested_version, newest) > 0) newest = tested_version;
+      }
+      if (data.length < pageSize) return newest === version ? null : newest;
+    }
+  } catch {
+    return null;
+  }
+}
 
 export async function GET(request: Request) {
   if (!isAuthorizedCronRequest(request)) {
@@ -503,6 +528,21 @@ export async function GET(request: Request) {
               if (hold.reason === installerSecurityReason(2)) {
                 pretestSecurityRefusal = hold.reason;
               } else {
+                const newerVersion = await findNewerPassedVersion(supabase, job.winget_id, candidate.architecture!, job.version);
+                if (newerVersion) {
+                  const message = `A security check is still holding this version. Version ${newerVersion} has since passed validation. Deploy ${newerVersion} instead.`;
+                  const { data: supersededJob, error: supersededError } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
+                    status: 'failed', status_message: message, error_message: message,
+                    error_code: 'QA_SUPERSEDED_BY_NEWER_VERSION', error_stage: 'validation', error_category: 'installer',
+                    qa_completed_at: null, completed_at: new Date().toISOString(),
+                  }).eq('id', job.id).eq('status', 'awaiting_qa')).select('id').maybeSingle();
+                  if (supersededError) throw new Error('Could not end superseded security-held deployment');
+                  if (supersededJob) {
+                    failed++;
+                    await handleAutoUpdateJobCompletion(job.id, 'failed', message);
+                  }
+                  continue;
+                }
                 const now = Date.now();
                 const next = Date.parse(hold.nextCheckAt);
                 if (!Number.isFinite(next)) throw new Error('Security hold schedule unavailable');

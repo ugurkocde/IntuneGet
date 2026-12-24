@@ -885,6 +885,7 @@ function UploadJobCard({
 }) {
   const prefersReducedMotion = useReducedMotion();
 
+  const superseded = job.status === 'failed' && job.error_code === 'QA_SUPERSEDED_BY_NEWER_VERSION';
   const securityBlocked = job.status === 'qa_failed' && job.qa_status?.category === 'installer_security_hold';
   const recordedScanMessage = job.status === 'qa_failed' && !job.qa_status
     && job.error_code === 'QA_FAILED_EXECUTION_PROFILE'
@@ -1289,7 +1290,9 @@ function UploadJobCard({
           {/* Error message */}
           {['failed', 'qa_failed'].includes(job.status) && (job.error_message || job.error_code || job.status_message) && (
             <ErrorDisplay
-              errorMessage={availabilityCode ? job.qa_status?.message : (recordedScanMessage || job.error_message || job.status_message)}
+              errorMessage={availabilityCode || superseded
+                ? (job.qa_status?.message || job.error_message || job.status_message)
+                : (recordedScanMessage || job.error_message || job.status_message)}
               errorStage={job.error_stage}
               errorCategory={job.error_category}
               errorCode={availabilityCode || job.error_code}
@@ -1305,8 +1308,15 @@ function UploadJobCard({
             </p>
           )}
 
-          {/* Retry button for failures */}
-            {['failed', 'qa_failed'].includes(job.status) &&
+          {superseded ? (
+            <div className="mt-3">
+              <Button asChild size="sm" variant="outline" className="border-accent-cyan/30 text-accent-cyan bg-accent-cyan/5 hover:bg-accent-cyan/10">
+                <Link href={`/dashboard/apps?search=${encodeURIComponent(job.winget_id)}`}>
+                  <T>Choose a newer version</T>
+                </Link>
+              </Button>
+            </div>
+          ) : ['failed', 'qa_failed'].includes(job.status) &&
               !isIntuneApprovalFailure(job) && storeFailureAllowsRetry(job.error_code, job.package_config?.appSource) && (
             <div className="mt-3">
               <Button
