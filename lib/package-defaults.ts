@@ -1,5 +1,7 @@
 import type { DeployMode, DialogPosition, PSADTConfig, RestartBehavior } from '@/types/psadt';
 import type { PackageDefaults } from '@/types/user-settings';
+import { ASSIGNMENT_INTENT_OPTIONS } from '@/lib/assignment-intents';
+import { ASSIGNMENT_GROUP_PATTERN_MAX_LENGTH, type AssignmentGroupPatterns } from '@/lib/assignment-group-patterns';
 
 /**
  * Saved defaults for newly configured Win32 packages (#2085).
@@ -108,10 +110,27 @@ export function stripTenantCompanyMarkerJson(json: string): string {
   }
 }
 
+/** Returns trimmed patterns, or null for a malformed pattern map. */
+export function sanitizeAssignmentGroupPatterns(value: unknown): AssignmentGroupPatterns | null {
+  if (!isPlainObject(value)) return null;
+
+  const patterns: AssignmentGroupPatterns = {};
+  for (const [key, rawPattern] of Object.entries(value)) {
+    const intent = ASSIGNMENT_INTENT_OPTIONS.find((option) => option.value === key)?.value;
+    if (!intent || typeof rawPattern !== 'string') return null;
+    const pattern = rawPattern.trim();
+    if (pattern.length > ASSIGNMENT_GROUP_PATTERN_MAX_LENGTH) return null;
+    if (pattern) patterns[intent] = pattern;
+  }
+  return patterns;
+}
+
 /** Returns a clean defaults object, or null when nothing valid remains. */
 export function sanitizePackageDefaults(value: unknown): PackageDefaults | null {
   if (!isPlainObject(value)) return null;
   const result: PackageDefaults = {};
+  const patterns = sanitizeAssignmentGroupPatterns(value.assignmentGroupPatterns);
+  if (patterns && Object.keys(patterns).length > 0) result.assignmentGroupPatterns = patterns;
   if (isValidDefaultCompanyName(value.brandingCompanyName)) {
     result.brandingCompanyName = value.brandingCompanyName;
   }
@@ -162,8 +181,8 @@ export function pickPackageDefaults(config: PSADTConfig): PackageDefaults | null
 
 /** Seeds a new package's starting config. Package specific fields are kept. */
 export function applyPackageDefaults(config: PSADTConfig, defaults: PackageDefaults | null): PSADTConfig {
-  const clean = sanitizePackageDefaults(defaults);
-  if (!clean) return config;
+  const { assignmentGroupPatterns: _patterns, ...clean } = sanitizePackageDefaults(defaults) ?? {};
+  if (Object.keys(clean).length === 0) return config;
   return {
     ...config,
     ...clean,

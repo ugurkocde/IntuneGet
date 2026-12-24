@@ -68,6 +68,22 @@ afterEach(async () => {
 });
 
 describe('saved package defaults', () => {
+  it('hides Clear saved defaults with only saved patterns', async () => {
+    settingsState.packageDefaults = { assignmentGroupPatterns: { required: '-Req' } };
+    await render();
+    await act(async () => button('Advanced').click());
+    expect(button('Clear saved defaults')).toBeUndefined();
+  });
+
+  it('preserves the patterns when clearing package defaults', async () => {
+    const assignmentGroupPatterns = { required: '-Req' };
+    settingsState.packageDefaults = { assignmentGroupPatterns, brandingCompanyName: '' };
+    await render();
+    await act(async () => button('Advanced').click());
+    await act(async () => button('Clear saved defaults').click());
+    expect(settingsState.save).toHaveBeenCalledExactlyOnceWith({ assignmentGroupPatterns });
+  });
+
   it.each(['loading', 'error'])('blocks saving and clearing unseen defaults while %s', async (status) => {
     settingsState.packageDefaultsStatus = status;
     settingsState.packageDefaults = { deployMode: 'Auto' };

@@ -4,6 +4,8 @@ import { useState } from 'react';
 import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
 import { useUserSettings } from '@/components/providers/UserSettingsProvider';
 import { pickPackageDefaults } from '@/lib/package-defaults';
+import { ASSIGNMENT_INTENT_OPTIONS } from '@/lib/assignment-intents';
+import { ASSIGNMENT_GROUP_PATTERN_MAX_LENGTH } from '@/lib/assignment-group-patterns';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import type { PackageDefaults } from '@/types/user-settings';
 
@@ -40,6 +42,8 @@ function DefaultsCard({ signedIn }: { signedIn: boolean }) {
   const { packageDefaults, packageDefaultsStatus, savePackageDefaults, isLoading } = useUserSettings();
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{ error: boolean; text: string } | null>(null);
+  const { assignmentGroupPatterns, ...savedDefaults } = packageDefaults ?? {};
+  const hasSavedDefaults = Object.keys(savedDefaults).length > 0;
   const values = { ...pickPackageDefaults(DEFAULT_PSADT_CONFIG), ...packageDefaults };
   const disabled = !signedIn || isLoading || saving || packageDefaultsStatus !== 'loaded';
 
@@ -50,12 +54,12 @@ function DefaultsCard({ signedIn }: { signedIn: boolean }) {
     return false;
   }
 
-  async function save(next: PackageDefaults | null) {
+  async function save(next: PackageDefaults | null, cleared = false) {
     setSaving(true);
     setStatus(null);
     try {
       await savePackageDefaults(next);
-      setStatus({ error: false, text: next ? 'Package defaults saved.' : 'Saved defaults cleared.' });
+      setStatus({ error: false, text: cleared ? 'Saved defaults cleared.' : 'Package defaults saved.' });
     } catch (error) {
       setStatus({ error: true, text: error instanceof Error ? error.message : 'Package defaults were not saved.' });
     } finally {
@@ -69,10 +73,16 @@ function DefaultsCard({ signedIn }: { signedIn: boolean }) {
       <p className="mt-1 text-sm text-text-muted">Applies to new Win32 packages, including quick add and bulk add. Packages already in your cart keep their settings.</p>
       <p className="mt-1 text-sm text-text-muted">Company name can be saved from the package configuration dialog. Defaults belong to your account across the tenants you select. Commands, detection, processes, images and installer verification are never saved. Saving requires hosted services.</p>
       <label className="mt-4 flex items-center gap-2 text-sm text-text-primary">
-        <input type="checkbox" checked={Boolean(packageDefaults)} disabled={disabled} onChange={(event) => void save(event.target.checked ? values : null)} />
+        <input type="checkbox" checked={hasSavedDefaults} disabled={disabled} onChange={(event) => {
+          if (event.target.checked) {
+            void save(values);
+          } else {
+            void save(assignmentGroupPatterns ? { assignmentGroupPatterns } : null, true);
+          }
+        }} />
         Use saved package defaults
       </label>
-      {packageDefaults && (
+      {hasSavedDefaults && (
         <fieldset disabled={disabled} className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
           <legend className="sr-only">Package defaults</legend>
           {SELECT_FIELDS.map(([key, label, options]) => (
@@ -125,6 +135,33 @@ function DefaultsCard({ signedIn }: { signedIn: boolean }) {
           ))}
         </fieldset>
       )}
+      <form className="mt-4 border-t border-overlay/10 pt-4" onSubmit={(event) => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        const assignmentGroupPatterns = Object.fromEntries(ASSIGNMENT_INTENT_OPTIONS.map(({ value }) => [
+          value, String(fields.get(value) ?? '').trim(),
+        ]));
+        void save({ ...packageDefaults, assignmentGroupPatterns });
+      }}>
+        <fieldset disabled={disabled}>
+          <legend className="text-sm font-semibold text-text-primary">Assignment group patterns</legend>
+          <p className="mt-1 text-sm text-text-muted">Case insensitive, matches when the group name contains the text.</p>
+          <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {ASSIGNMENT_INTENT_OPTIONS.map(({ value, label }) => {
+              const pattern = packageDefaults?.assignmentGroupPatterns?.[value] ?? '';
+              return (
+                <label key={value} className="flex flex-col gap-1 text-sm text-text-secondary">
+                  {label}
+                  <input key={pattern} name={value} className={INPUT_CLASS} type="text" maxLength={ASSIGNMENT_GROUP_PATTERN_MAX_LENGTH} defaultValue={pattern} />
+                </label>
+              );
+            })}
+          </div>
+          <button type="submit" className="mt-3 rounded-md border border-overlay/15 bg-bg-elevated px-3 py-2 text-sm text-text-primary hover:bg-overlay/10 disabled:opacity-50">
+            Save assignment group patterns
+          </button>
+        </fieldset>
+      </form>
       {!signedIn && <p className="mt-2 text-sm text-text-muted">Sign in to manage package defaults.</p>}
       {signedIn && packageDefaultsStatus === 'error' && <p role="alert" className="mt-2 text-sm text-red-400">Saved defaults could not be loaded. Reload to edit them.</p>}
       {(saving || isLoading) && <p role="status" className="mt-2 text-sm text-text-muted">{saving ? 'Saving package defaults...' : 'Loading package defaults...'}</p>}

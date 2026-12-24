@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { AssignmentConfig } from './AssignmentConfig';
 import type { PackageAssignment } from '@/types/upload';
 vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({getAccessToken:async()=> 'fake-token'}) }));
+vi.mock('@/components/providers/UserSettingsProvider', () => ({ useUserSettings: () => ({ packageDefaults: null }) }));
 vi.mock('@/hooks/useMspOptional', () => ({ useMspOptional: () => ({isMspUser:false,selectedTenantId:null}) }));
 let root: Root;
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT=true;

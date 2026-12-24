@@ -219,3 +219,37 @@ it('requires authentication for company defaults reads and writes', async () => 
   expect((await PATCH(new NextRequest('http://localhost/api/user/settings', { method: 'PATCH', body: JSON.stringify({ packageDefaults: { brandingCompanyName: 'Personal company' } }) }))).status).toBe(401);
   expect(h.state.lastUpsert).toBeNull();
 });
+
+describe('assignment group patterns in package defaults', () => {
+  it('saves trimmed patterns and reads all four intents back', async () => {
+    const assignmentGroupPatterns = { required: '-Req', available: '-Avl', uninstall: '-Uni', updateOnly: '-Upd' };
+    const response = await patch({ packageDefaults: { assignmentGroupPatterns: { ...assignmentGroupPatterns, required: ' -Req ' } } });
+    expect(response.status).toBe(200);
+    expect((await response.json()).settings.packageDefaults).toEqual({ assignmentGroupPatterns });
+    expect((await (await get()).json()).settings.packageDefaults).toEqual({ assignmentGroupPatterns });
+  });
+
+  it.each([
+    ['an overlong pattern', { required: 'x'.repeat(65) }],
+    ['an unknown intent', { required: '-Req', other: '-Other' }],
+    ['a non-string pattern', { required: 42 }],
+    ['a non-object pattern map', '-Req'],
+    ['an array pattern map', ['-Req']],
+    ['a null pattern map', null],
+  ])('rejects %s alongside otherwise valid defaults', async (_label, assignmentGroupPatterns) => {
+    expect((await patch({ packageDefaults: { allowDefer: true, assignmentGroupPatterns } })).status).toBe(400);
+    expect(h.state.lastUpsert).toBeNull();
+  });
+
+  it('drops empty and whitespace-only patterns', async () => {
+    const response = await patch({ packageDefaults: { assignmentGroupPatterns: { required: '-Req', available: '', uninstall: '  ' } } });
+    expect(response.status).toBe(200);
+    expect((await (await get()).json()).settings.packageDefaults).toEqual({ assignmentGroupPatterns: { required: '-Req' } });
+  });
+
+  it('clears the pattern map when every pattern is empty', async () => {
+    h.state.stored = { packageDefaults: { assignmentGroupPatterns: { required: '-Req' } } };
+    expect((await patch({ packageDefaults: { assignmentGroupPatterns: { required: '' } } })).status).toBe(200);
+    expect((await (await get()).json()).settings.packageDefaults).toBeNull();
+  });
+});
