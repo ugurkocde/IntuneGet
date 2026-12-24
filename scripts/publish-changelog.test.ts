@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
-import { apiRequest, publicationPayload, publishEntry, validateConfig, validateEntry } from './publish-changelog.mjs';
+import { apiRequest, introducingCommit, publicationPayload, publishEntry, validateConfig, validateEntry } from './publish-changelog.mjs';
 import config from '../.ugurlabs/changelog.json';
 
 const entry = { title: 'A faster app catalog', summary: 'Browse large catalogs with smoother scrolling.', type: 'improved' };
@@ -14,6 +14,57 @@ const commit = 'a'.repeat(40);
 const url = 'https://changelog.ugurlabs.com/api/changelog/intuneget';
 
 describe('automatic changelog publication', () => {
+  it('uses the hash and date of a single introducing commit', () => {
+    expect(introducingCommit(`${commit}\n2026-09-05\n`, filename)).toEqual({ commit, date: '2026-09-05' });
+  });
+
+  it('uses the oldest introducing commit when an entry is re-added', () => {
+    const history = `${'b'.repeat(40)}\n2026-09-07\n${commit}\n2026-09-05\n`;
+    expect(introducingCommit(history, filename)).toEqual({ commit, date: '2026-09-05' });
+  });
+
+  it('rejects missing entry history', () => {
+    expect(() => introducingCommit('', filename)).toThrow(`Entry must have an introducing commit: ${filename}`);
+  });
+
+  it.each([
+    `${commit}\n2026-09-05\n${'b'.repeat(40)}\n`,
+    `invalid-hash\n2026-09-07\n${commit}\n2026-09-05\n`,
+    `${commit}\n2026-02-30\n`,
+  ])('rejects malformed entry history: %j', history => {
+    expect(() => introducingCommit(history, filename)).toThrow(`Invalid entry history: ${filename}`);
+  });
+
+  it('uses the original add from Git history after a deletion and re-add', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'intuneget-changelog-test-'));
+    try {
+      function git(args: string[]) {
+        const result = spawnSync('git', args, { cwd: directory, encoding: 'utf8' });
+        expect(result.status, result.stderr).toBe(0);
+        return result.stdout;
+      }
+
+      const commitOptions = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+        '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', 'commit', '-qm'];
+      git(['init', '-q']);
+      writeFileSync(join(directory, filename), JSON.stringify(entry));
+      git(['add', '--', filename]);
+      git([...commitOptions, 'Add entry']);
+      const [originalCommit, date] = git(['show', '-s', '--format=%H%n%cs', 'HEAD']).trim().split(/\r?\n/);
+      git(['rm', '-q', '--', filename]);
+      git([...commitOptions, 'Delete entry']);
+      writeFileSync(join(directory, filename), JSON.stringify(entry));
+      git(['add', '--', filename]);
+      git([...commitOptions, 'Re-add entry']);
+
+      const history = git(['log', '--diff-filter=A', '--format=%H%n%cs', '--', filename]);
+      expect(history.trim().split(/\r?\n/)).toHaveLength(4);
+      expect(introducingCommit(history, filename)).toEqual({ commit: originalCommit, date });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('uses stable product-scoped keys and commit dates across reruns', () => {
     const payload = publicationPayload(config, entry, filename, commit, '2026-09-05');
     expect(payload).toEqual({ ...entry, publishedOn: '2026-09-05', sourceCommit: commit, idempotencyKey: 'intuneget:entry:frontend-performance' });
