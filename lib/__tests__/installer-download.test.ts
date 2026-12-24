@@ -90,6 +90,18 @@ describe('installer download safety helpers', () => {
     )).toBe(false);
   });
 
+  it('selects ranged hashing only for the exact DATEV HTTPS host', () => {
+    expect(shouldUseRangedInstallerHash(
+      'http://download.datev.de/download/smartit/smartitconnect.exe',
+    )).toBe(false);
+    expect(shouldUseRangedInstallerHash(
+      'https://download.datev.de.example.com/download/smartit/smartitconnect.exe',
+    )).toBe(false);
+    expect(shouldUseRangedInstallerHash(
+      'https://download.datev.de/download/smartit/smartitconnect.exe',
+    )).toBe(true);
+  });
+
   it('uses a publisher checksum only for exact official PostgresPro installer URLs', () => {
     expect(publisherChecksumUrlForInstaller(
       'https://repo.postgrespro.com/win/64/PostgreSQL_17.7_64bit_Setup.exe',
