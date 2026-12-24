@@ -569,7 +569,7 @@ describe('GET /api/cron/qa-resume', () => {
     });
 
     type Row = Record<string, unknown>;
-    function liveJobs(jobs: Row[], candidates: Row[]) {
+    function liveJobs(jobs: Row[], candidates: Row[], onWrite?: (patch: Row) => void) {
       const valueOf = (row: Row, column: string) => {
         const [field, key] = column.split('->>');
         return (key ? (row[field] as Row | null)?.[key] : row[field]) ?? null;
@@ -581,6 +581,7 @@ describe('GET /api/cron/qa-resume', () => {
         const eqs: Array<[string, unknown]> = [];
         let lte: [string, string] | undefined; let inFilter: [string, unknown[]] | undefined;
         const orders: Array<[string, boolean]> = []; let limit = Infinity; let inner = false; let patch: Row | undefined;
+        let returnIds = false;
         const builder: Record<string, unknown> = {};
         const matching = () => jobs.filter(job => eqs.every(([column, value]) => valueOf(job, column) === value)
           && (!lte || (job[lte[0]] != null && String(job[lte[0]]) <= lte[1]))
@@ -598,10 +599,17 @@ describe('GET /api/cron/qa-resume', () => {
         };
         const write = () => {
           const [target] = matching();
-          if (target && patch) Object.assign(target, structuredClone(patch));
+          if (target && patch) {
+            onWrite?.(patch);
+            Object.assign(target, structuredClone(patch));
+          }
           return { data: target ? structuredClone(target) : null, error: null };
         };
-        builder.select = (projection: string) => { inner ||= !patch && projection.includes('qa_candidates!inner'); return builder; };
+        builder.select = (projection: string) => {
+          inner ||= !patch && projection.includes('qa_candidates!inner');
+          returnIds = Boolean(patch && projection === 'id');
+          return builder;
+        };
         builder.update = (value: Row) => { patch = value; return builder; };
         builder.eq = (column: string, value: unknown) => { eqs.push([column, value]); return builder; };
         builder.is = (column: string, value: unknown) => { eqs.push([column, value]); return builder; };
@@ -611,26 +619,42 @@ describe('GET /api/cron/qa-resume', () => {
         builder.limit = (value: number) => { limit = value; return builder; };
         builder.abortSignal = () => Promise.resolve(read());
         builder.maybeSingle = async () => (patch ? write() : read());
-        builder.then = (resolve: (value: unknown) => unknown) => Promise.resolve(patch ? write() : read()).then(resolve);
+        builder.then = (resolve: (value: unknown) => unknown) => {
+          if (!patch) return Promise.resolve(read()).then(resolve);
+          const result = write();
+          return Promise.resolve(returnIds ? {
+            data: result.data ? [{ id: result.data.id }] : [], error: result.error,
+          } : result).then(resolve);
+        };
         return builder;
       };
       return { jobsQuery, reads };
     }
 
-    it.each([31_000, 46_000])('rotates a queued due job after consecutive ticks with a %i ms passed approval check', async (elapsed) => {
-      const due = { ...passedJob('due-queued', 'tenant-due', 'Vendor.Queued'),
-        qa_resume_due_at: new Date(BASE - 600_000).toISOString(),
-        status_message: 'Waiting for installation validation before deployment' };
-      const passed = [
-        { ...passedJob('passed-first', 'tenant-first', 'Vendor.First'), qa_resume_due_at: new Date(BASE - 800_000).toISOString() },
-        { ...passedJob('passed-second', 'tenant-second', 'Vendor.Second'), qa_resume_due_at: new Date(BASE - 700_000).toISOString() },
-        { ...passedJob('passed-third', 'tenant-third', 'Vendor.Third'), qa_resume_due_at: new Date(BASE - 650_000).toISOString() },
-      ];
-      const candidates = [...passed, due].map(job => ({
-        id: job.qa_candidate_id, status: job === due ? 'queued' : 'passed',
-        package_profile_sha256: PROFILE,
+    it.each([31_000, 46_000])('rotates the oldest queued batch over two ticks after %i ms processing a passed job', async (elapsed) => {
+      // Model a cohort already rotated by an earlier tick. Keep the database
+      // timestamp spelling, including its offset and submillisecond precision.
+      const originalDue = '2026-11-30T23:50:00.123456+00:00';
+      const waitingMessage = 'Waiting for installation validation before deployment';
+      const due = Array.from({ length: 25 }, (_, index) => {
+        const id = `due-${String(index).padStart(2, '0')}`;
+        return { ...passedJob(id, 'tenant-due', 'Vendor.Queued'),
+          qa_resume_due_at: originalDue, status_message: waitingMessage };
+      });
+      const passed = ['First', 'Second', 'Third'].map((name, index) => ({
+        ...passedJob(`passed-${index}`, `tenant-${index}`, `Vendor.${name}`),
+        qa_resume_due_at: new Date(BASE - (3 - index) * 60_000).toISOString(),
       }));
-      const { jobsQuery, reads } = liveJobs([...passed, due], candidates);
+      const candidates = [
+        ...due.map(job => ({ id: job.qa_candidate_id, status: 'queued', package_profile_sha256: PROFILE })),
+        ...passed.map(job => ({ id: job.qa_candidate_id, status: 'passed', package_profile_sha256: PROFILE })),
+      ];
+      const approvalElapsed = 31_000;
+      const { jobsQuery, reads } = liveJobs([...due, ...passed], candidates, patch => {
+        // The guard returns before its abort deadline. A slow hold write can
+        // still push the next iteration past the outer 45-second cutoff.
+        if (patch.status_message === 'Approval pending') vi.setSystemTime(Date.now() + elapsed - approvalElapsed);
+      });
       const { loadDecidedResumeJobs } = await vi.importActual<typeof import('@/lib/qa/resume-lanes')>('@/lib/qa/resume-lanes');
       createServerClientMock.mockReturnValue({ from: vi.fn((table: string) => {
         if (table === 'packaging_jobs') return jobsQuery();
@@ -638,24 +662,40 @@ describe('GET /api/cron/qa-resume', () => {
         if (table === 'qa_package_results') return chain({ data: { outcome: 'Passed' }, error: null });
         throw new Error(`Unexpected table ${table}`);
       }) });
-      findPendingApprovalBlocksMock.mockImplementation(async (_input, deps) => {
-        deps.probeBudget!.remaining = 0;
-        vi.setSystemTime(Date.now() + elapsed);
-        return [];
+      findPendingApprovalBlocksMock.mockImplementation(async ({ wingetIds }) => {
+        vi.setSystemTime(Date.now() + approvalElapsed);
+        return [{ wingetId: wingetIds[0], code: 'INTUNE_APPROVAL_PENDING',
+          reason: 'release_check_failed', message: 'Approval pending' }];
       });
 
+      const responses = [];
       for (const tick of [BASE, BASE + 300_000]) {
         vi.setSystemTime(tick);
         decidedLaneMock.mockImplementationOnce(loadDecidedResumeJobs);
-        expect(await (await GET(request())).json()).toMatchObject({ budgetExhausted: true });
+        const response = await (await GET(request())).json();
+        expect(response).toMatchObject({ budgetExhausted: true, held: 1 });
+        responses.push(response);
       }
 
+      const dueReads = reads.filter(read => !read.inner);
+      expect(dueReads[0].returned).toEqual(due.map(job => job.id));
+      expect(due[0].qa_resume_due_at).not.toBe(originalDue);
+      expect(due[4].qa_resume_due_at).not.toBe(originalDue);
       expect(findPendingApprovalBlocksMock.mock.calls.map(([input]) => input.wingetIds)).toEqual([
         ['Vendor.First'], ['Vendor.Second'],
       ]);
-      expect(reads.filter(read => !read.inner).map(read => read.returned[0])).toEqual(['passed-first', 'passed-second']);
-      expect(due).toMatchObject({ status: 'awaiting_qa', status_message: 'Waiting for installation validation before deployment' });
-      expect(Date.parse(due.qa_resume_due_at)).toBeGreaterThan(BASE + 300_000);
+      expect(passed[0].qa_resume_due_at).toBe(new Date(BASE + approvalElapsed + 300_000).toISOString());
+      expect(passed[1].qa_resume_due_at).toBe(new Date(BASE + approvalElapsed + 600_000).toISOString());
+      expect(dueReads[1].returned.slice(0, 3)).toEqual(['due-22', 'due-23', 'due-24']);
+      // The rotation for the visited passed row misses because its hold already
+      // changed the due time. Every attempted queued rotation still matches.
+      expect(responses[0]).toMatchObject({
+        visited: elapsed === 31_000 ? 4 : 2,
+        cutoffSeconds: elapsed === 31_000 ? 30 : 45,
+        rotationsAttempted: 23,
+        rotationsMatched: 22,
+      });
+      expect(due.every(job => job.status === 'awaiting_qa' && job.status_message === waitingMessage)).toBe(true);
     });
 
     it.each(['linked pass', 'unlinked passed demand'])('advances past a slow head with %s on the next tick', async (mode) => {
@@ -1313,7 +1353,8 @@ describe('GET /api/cron/qa-resume', () => {
     const response = await GET(new Request('https://example.test/api/cron/qa-resume', {
       headers: { authorization: 'Bearer secret' },
     }));
-    expect.soft(await response.json()).toEqual({ success: true, scanned: jobCount, resumed: 0, failed: 0, waiting: jobCount,
+    expect.soft(await response.json()).toMatchObject({ success: true, scanned: jobCount, visited: jobCount,
+      cutoffSeconds: null, rotationsAttempted: jobCount, resumed: 0, failed: 0, waiting: jobCount,
       held: 0, deferred: 0, budgetExhausted: false, reopened: 0, recoveryDeferred: false });
     expect.soft(updates.update).toHaveBeenCalledTimes(jobCount);
     expect.soft(updates.update).toHaveBeenCalledWith({ qa_resume_due_at: expect.any(String) });
@@ -2129,7 +2170,7 @@ describe('GET /api/cron/qa-resume', () => {
       headers: { authorization: 'Bearer secret' },
     }));
     const released = current === 'queued';
-    expect(await response.json()).toEqual({ success: true, scanned: 1,
+    expect(await response.json()).toMatchObject({ success: true, scanned: 1,
       resumed: released ? 1 : 0, failed: 0, waiting: released ? 0 : 1,
       held: 0, deferred: 0, budgetExhausted: false, reopened: 0, recoveryDeferred: false });
     expect(store.row.qa_candidate_id).toBe('publication-candidate');

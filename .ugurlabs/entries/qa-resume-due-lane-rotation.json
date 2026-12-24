@@ -1,5 +1,5 @@
 {
-  "title": "Fewer delays after installation validation",
-  "summary": "Deployments waiting for installation validation now keep moving when background checks take longer than expected, so they can reach their final status sooner.",
+  "title": "Fewer delays while waiting for installation validation",
+  "summary": "Deployments waiting for installation validation get rechecked sooner when background checks take longer than expected.",
   "type": "fixed"
 }
