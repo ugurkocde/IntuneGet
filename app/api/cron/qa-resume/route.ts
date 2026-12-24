@@ -127,13 +127,38 @@ export async function GET(request: Request) {
   let deferred = 0;
   let budgetExhausted = false;
   let visited = 0;
+  let cutoffSeconds: 30 | 45 | null = null;
+  let timeDeferredFrom = jobs.length;
+  let rotationsAttempted = 0;
+  let rotationsMatched = 0;
+  let dueLaneRotationsAttempted = 0;
+  let dueLaneRotationsMatched = 0;
   const keepDueIds = new Set<string>();
+
+  async function rotateObservedJob(job: (typeof jobs)[number], dueAt: string) {
+    const isDueLane = !priorityIds.has(job.id);
+    rotationsAttempted++;
+    if (isDueLane) dueLaneRotationsAttempted++;
+    const rotate = supabase.from('packaging_jobs').update({ qa_resume_due_at: dueAt })
+      .eq('id', job.id).eq('status', 'awaiting_qa');
+    // Keep the database timestamp as returned, including submillisecond precision.
+    const { data, error } = await (job.qa_resume_due_at == null
+      ? rotate.is('qa_resume_due_at', null)
+      : rotate.eq('qa_resume_due_at', job.qa_resume_due_at)).select('id');
+    const matched = data?.length ?? 0;
+    rotationsMatched += matched;
+    if (isDueLane) dueLaneRotationsMatched += matched;
+    return error;
+  }
+
   // The turn lane's first guarded job gets the whole probe limit (see resumeProbeShares).
   let turnPending = true;
 
   const jobErrors: unknown[] = [];
   for (const job of jobs) {
     if (Date.now() - startedAt >= 45_000) {
+      cutoffSeconds = 45;
+      timeDeferredFrom = visited;
       budgetExhausted = true;
       deferred += jobs.length - visited;
       break;
@@ -778,6 +803,8 @@ export async function GET(request: Request) {
       let blocks = approvalCache.get(cacheKey);
       if (!blocks && job.tenant_id) {
         if (Date.now() - startedAt >= 30_000 || approvalSignal.aborted) {
+          cutoffSeconds = 30;
+          timeDeferredFrom = visited - 1;
           if (visited > 1 && Date.now() - jobStartedAt < 30_000) keepDueIds.add(job.id);
           budgetExhausted = true;
           deferred += (jobs?.length || 0) - visited + 1;
@@ -824,12 +851,7 @@ export async function GET(request: Request) {
             // passed job on each tick. Move it back by ten minutes (one or two cron
             // slots); its status and message stay unchanged. The write matches the
             // observed due time, so a newer schedule saved meanwhile is kept.
-            const rotate = supabase.from('packaging_jobs').update({
-              qa_resume_due_at: new Date(Date.now() + 600_000).toISOString(),
-            }).eq('id', job.id).eq('status', 'awaiting_qa');
-            const { error: rotateError } = await (job.qa_resume_due_at == null
-              ? rotate.is('qa_resume_due_at', null)
-              : rotate.eq('qa_resume_due_at', job.qa_resume_due_at));
+            const rotateError = await rotateObservedJob(job, new Date(Date.now() + 600_000).toISOString());
             if (rotateError) approvalWriteFailed = true;
           }
           continue;
@@ -1114,16 +1136,14 @@ export async function GET(request: Request) {
     }
   }
 
-  // Jobs deferred for a fresh approval budget keep their place. Rotate the
-  // other visited jobs still on their original schedule with guarded writes.
-  const rotateJobs = jobs.slice(0, visited).filter(job => !keepDueIds.has(job.id));
-  const reschedules = await Promise.allSettled(rotateJobs.map(async job => {
-    const reschedule = supabase.from('packaging_jobs').update({
-      qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),
-    }).eq('id', job.id).eq('status', 'awaiting_qa');
-    const { error } = await (job.qa_resume_due_at == null
-      ? reschedule.is('qa_resume_due_at', null)
-      : reschedule.eq('qa_resume_due_at', job.qa_resume_due_at));
+  // Keep fresh probe retries in place during ordinary ticks. On cutoff ticks,
+  // also move unvisited and kept due-lane jobs behind the overdue backlog.
+  const reschedules = await Promise.allSettled(jobs.map(async (job, index) => {
+    const keepDue = keepDueIds.has(job.id);
+    if ((keepDue || index >= visited) && (cutoffSeconds === null || priorityIds.has(job.id))) return;
+    // Let deferred due jobs retry ahead of jobs that completed this tick's checks.
+    const rotationTime = keepDue || index >= timeDeferredFrom ? startedAt : Date.now();
+    const error = await rotateObservedJob(job, new Date(rotationTime + 60_000).toISOString());
     if (error) throw new Error(`Could not save a waiting QA reschedule: ${error.message}`);
   }));
   const rescheduleFailures = reschedules.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
@@ -1153,7 +1173,11 @@ export async function GET(request: Request) {
   } else {
     recoveryDeferred = true;
   }
+  const tickCounts = { visited, cutoffSeconds, rotationsAttempted, rotationsMatched,
+    dueLaneRotationsAttempted, dueLaneRotationsMatched };
+  console.info('[QA Resume] tick', tickCounts);
   return NextResponse.json({ success: true, scanned: jobs?.length || 0, resumed, failed, waiting,
-    held, deferred, budgetExhausted, reopened: reopened + upstreamReopened, recoveryDeferred,
+    held, deferred, budgetExhausted, ...tickCounts,
+    reopened: reopened + upstreamReopened, recoveryDeferred,
     ...(decidedSelected ? { decidedSelected } : {}), ...(decidedLane.deferred ? { decidedLaneDeferred: true } : {}) });
 }
