@@ -15,7 +15,7 @@ values (
   'JetBrains.dotUltimate',
   'unsupported_managed_install',
   'The dotUltimate full-suite web installer exceeds the isolated QA lifecycle time and disk capacity. Individual JetBrains products are evaluated separately for automated deployment.',
-  'https://www.jetbrains.com/help/dotultimate/'
+  'https://www.jetbrains.com/help/resharper/Installation_Guide.html'
 )
 on conflict (winget_id) do update
 set block_code = excluded.block_code,
