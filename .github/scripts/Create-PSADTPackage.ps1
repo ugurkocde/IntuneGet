@@ -2747,16 +2747,118 @@ if ($reviewedAppxInstallEvidenceConfigured) {
     )
 }
 
+# Share the identity tiers with default uninstall. Pre-install removal requires
+# one constrained candidate and keeps ambiguity from falling through to a weaker tier.
+function Get-RegisteredApplicationMatcherLines {
+    param([string]$registeredInstallerTypeLower, [switch]$PreInstall)
+
+    $querySuffix = if ($PreInstall) { ' -ErrorAction Stop | Where-Object -FilterScript $matchesPreInstallIdentity' } else { '' }
+    $arrayStart = if ($PreInstall) { '@(' } else { '' }
+    $arrayEnd = if ($PreInstall) { ')' } else { '' }
+    @(
+        ('    $installedApps = ' + $arrayStart + 'if ($capturedUninstallKey) {')
+        if ($PreInstall) {
+            '        $matcherTier = ''captured uninstall key'''
+        } else {
+            '        Write-ADTLogEntry -Message "Searching for captured vendor uninstall entry: $capturedUninstallKey" -Source ''Uninstall-ADTDeployment'''
+        }
+        ('        @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $capturedUninstallKey }' + $querySuffix + ')')
+        '    } elseif ($configuredProductCode) {'
+        if ($PreInstall) {
+            '        $matcherTier = ''manifest registry key'''
+        } else {
+            '        Write-ADTLogEntry -Message "No captured entry; searching for manifest registry key: $configuredProductCode" -Severity ''Warning'' -Source ''Uninstall-ADTDeployment'''
+        }
+        ('        @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $configuredProductCode }' + $querySuffix + ')')
+        '    } else {'
+        if ($PreInstall) {
+            '        $matcherTier = ''exact display name'''
+        } else {
+            '        Write-ADTLogEntry -Message "No captured uninstall entry; searching by exact configured application name: $appName" -Severity ''Warning'' -Source ''Uninstall-ADTDeployment'''
+        }
+        ('        @(Get-ADTApplication -Name $appName -NameMatch ''Exact''' + $querySuffix + ')')
+        ('    }' + $arrayEnd)
+        ''
+        '    if ($installedApps.Count -eq 0 -and -not $capturedUninstallKey -and -not $configuredProductCode -and $configuredVersionedAppName) {'
+        ('        $versionedMatches = @(Get-ADTApplication -Name $configuredVersionedAppName -NameMatch ''Exact''' + $querySuffix + ' | Where-Object {')
+        '            [string]$_.DisplayVersion -eq $configuredVersion'
+        '        })'
+        if ($PreInstall) {
+            '        $installedApps = $versionedMatches'
+            '        $matcherTier = ''exact versioned name'''
+        } else {
+            '        if ($versionedMatches.Count -eq 1) { $installedApps = $versionedMatches }'
+        }
+        '    }'
+        ''
+        "    `$allowContainsFallback = '$(ConvertTo-PSSingleQuotedContent $registeredInstallerTypeLower)' -notin @('msi', 'wix')"
+        '    if ($installedApps.Count -eq 0 -and -not $capturedUninstallKey -and -not $configuredProductCode -and $allowContainsFallback) {'
+        ('        $containsMatches = @(Get-ADTApplication -Name $appName -NameMatch ''Contains''' + $querySuffix + ')')
+        '        $bundleMatches = @($containsMatches | Where-Object {'
+        '            $systemComponentProperty = $_.PSObject.Properties[''SystemComponent'']'
+        '            $isVisibleApplication = -not $systemComponentProperty -or -not [bool]$systemComponentProperty.Value'
+        '            $isVisibleApplication -and -not $_.WindowsInstaller'
+        '        })'
+        if ($PreInstall) {
+            '        $installedApps = $bundleMatches'
+            '        $matcherTier = ''visible non-MSI contains'''
+        } else {
+            '        if ($bundleMatches.Count -eq 1) {'
+            '            $installedApps = $bundleMatches'
+            '        } elseif ($containsMatches.Count -eq 1) {'
+            '            $installedApps = $containsMatches'
+            '        }'
+        }
+        '    }'
+    )
+}
+
+if ($removeExistingInstall -or $useRegistryUninstall) {
+    $markerProviderPath = if ($IsUserScope) {
+        "Registry::HKEY_CURRENT_USER\$registryMarkerPathEscaped\$sanitizedWingetIdEscaped"
+    } else {
+        "Registry::HKEY_LOCAL_MACHINE\$registryMarkerPathEscaped\$sanitizedWingetIdEscaped"
+    }
+}
+
 # Optional pre-install removal of existing installations (opt-in via PSADT config)
 if ($removeExistingInstall) {
     Write-Host "Pre-install removal of existing installations enabled"
+    $preInstallName = if ($useRegistryUninstall) { $registryUninstallDisplayNameEscaped } else { $displayNameSingleQuoteEscaped }
+    $expectedArchitecture = ConvertTo-PSSingleQuotedContent ([string]$env:INPUT_ARCHITECTURE).Trim().ToLowerInvariant()
+    $preInstallMatcherLines = Get-RegisteredApplicationMatcherLines -registeredInstallerTypeLower $registeredInstallerTypeLower -PreInstall
     $lines += @(
         '    ## Remove any existing installation before installing'
         '    try {'
-        "        `$existingApps = Get-ADTApplication -Name '$displayNameSingleQuoteEscaped' -NameMatch 'Contains' -ErrorAction SilentlyContinue"
-        '        if ($existingApps) {'
-        '            Write-ADTLogEntry -Message "Found $($existingApps.Count) existing installation(s), removing before install" -Source ''Install-ADTDeployment'''
-        '            Uninstall-ADTApplication -InstalledApplication $existingApps -ErrorAction SilentlyContinue'
+        '        & {'
+        "            `$appName = '$preInstallName'"
+        "            `$configuredProductCode = '$(ConvertTo-PSSingleQuotedContent $registryUninstallProductCode)'"
+        '            $configuredVersion = [string]$adtSession.AppVersion'
+        '            $configuredVersionedAppName = if (-not [string]::IsNullOrWhiteSpace($configuredVersion)) { "$appName $configuredVersion" } else { $null }'
+        "            `$markerValues = Get-ItemProperty -LiteralPath '$markerProviderPath' -ErrorAction SilentlyContinue"
+        '            $capturedUninstallKey = [string]$markerValues.UninstallRegistryKey'
+        "            `$expectedPublisher = '$publisherSingleQuoteEscaped'"
+        "            `$expectedArchitecture = '$expectedArchitecture'"
+        '            $matchesPreInstallIdentity = {'
+        '                if (-not [string]::IsNullOrWhiteSpace($expectedPublisher) -and -not [string]::Equals([string]$_.Publisher, $expectedPublisher, [System.StringComparison]::OrdinalIgnoreCase)) { return $false }'
+        '                # PSADT exposes registry bitness. A 64-bit entry on ARM64 cannot establish x64 vs ARM64 identity.'
+        '                $is64BitApplication = $_.Is64BitApplication'
+        '                switch ($expectedArchitecture) {'
+        '                    ''x86'' { return $is64BitApplication -eq $false }'
+        '                    ''x64'' { return $is64BitApplication -eq $true -and [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq ''X64'' }'
+        '                    ''arm'' { return $false }'
+        '                    ''arm64'' { return $false }'
+        '                    default { return $true }'
+        '                }'
+        '            }'
+        ($preInstallMatcherLines | ForEach-Object { if ($_ -ne '') { '        ' + $_ } else { '' } })
+        '            if ($installedApps.Count -eq 1) {'
+        '                $matchedApplication = $installedApps[0]'
+        '                Write-ADTLogEntry -Message "Pre-install removal matched [$($matchedApplication.DisplayName)] version [$($matchedApplication.DisplayVersion)] by $matcherTier." -Source ''Install-ADTDeployment'''
+        '                Uninstall-ADTApplication -InstalledApplication $matchedApplication -ErrorAction Stop'
+        '            } else {'
+        '                Write-ADTLogEntry -Message "Found $($installedApps.Count) matching installed applications; pre-install removal was skipped." -Severity ''Warning'' -Source ''Install-ADTDeployment'''
+        '            }'
         '        }'
         '    }'
         '    catch {'
@@ -4117,11 +4219,6 @@ if ($useManagedDirectoryLifecycle) {
         "    Start-ADTProcess -FilePath `"`$env:SystemRoot\System32\cmd.exe`" -ArgumentList '/c $customUninstallCommandEscaped' -WorkingDirectory `$adtSession.DirFiles -WindowStyle Hidden"
     )
 } elseif ($useRegistryUninstall) {
-    $markerProviderPath = if ($IsUserScope) {
-        "Registry::HKEY_CURRENT_USER\$registryMarkerPathEscaped\$sanitizedWingetIdEscaped"
-    } else {
-        "Registry::HKEY_LOCAL_MACHINE\$registryMarkerPathEscaped\$sanitizedWingetIdEscaped"
-    }
     $lines += @(
         ''
         '    # Use PSADT v4 Uninstall-ADTApplication to find and uninstall'
@@ -4138,39 +4235,8 @@ if ($useManagedDirectoryLifecycle) {
         '    $capturedUninstallName = [string]$markerValues.UninstallDisplayName'
         '    $capturedUninstallPublisher = [string]$markerValues.UninstallPublisher'
         "    `$expectedUninstallPublisher = '$publisherSingleQuoteEscaped'"
-        '    $installedApps = if ($capturedUninstallKey) {'
-        '        Write-ADTLogEntry -Message "Searching for captured vendor uninstall entry: $capturedUninstallKey" -Source ''Uninstall-ADTDeployment'''
-        '        @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $capturedUninstallKey })'
-        '    } elseif ($configuredProductCode) {'
-        '        Write-ADTLogEntry -Message "No captured entry; searching for manifest registry key: $configuredProductCode" -Severity ''Warning'' -Source ''Uninstall-ADTDeployment'''
-        '        @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $configuredProductCode })'
-        '    } else {'
-        '        Write-ADTLogEntry -Message "No captured uninstall entry; searching by exact configured application name: $appName" -Severity ''Warning'' -Source ''Uninstall-ADTDeployment'''
-        '        @(Get-ADTApplication -Name $appName -NameMatch ''Exact'')'
-        '    }'
-        ''
-        '    if ($installedApps.Count -eq 0 -and -not $capturedUninstallKey -and -not $configuredProductCode -and $configuredVersionedAppName) {'
-        '        $versionedMatches = @(Get-ADTApplication -Name $configuredVersionedAppName -NameMatch ''Exact'' | Where-Object {'
-        '            [string]$_.DisplayVersion -eq $configuredVersion'
-        '        })'
-        '        if ($versionedMatches.Count -eq 1) { $installedApps = $versionedMatches }'
-        '    }'
-        ''
-        "    `$allowContainsFallback = '$(ConvertTo-PSSingleQuotedContent $registeredInstallerTypeLower)' -notin @('msi', 'wix')"
-        '    if ($installedApps.Count -eq 0 -and -not $capturedUninstallKey -and -not $configuredProductCode -and $allowContainsFallback) {'
-        '        $containsMatches = @(Get-ADTApplication -Name $appName -NameMatch ''Contains'')'
-        '        $bundleMatches = @($containsMatches | Where-Object {'
-        '            $systemComponentProperty = $_.PSObject.Properties[''SystemComponent'']'
-        '            $isVisibleApplication = -not $systemComponentProperty -or -not [bool]$systemComponentProperty.Value'
-        '            $isVisibleApplication -and -not $_.WindowsInstaller'
-        '        })'
-        '        if ($bundleMatches.Count -eq 1) {'
-        '            $installedApps = $bundleMatches'
-        '        } elseif ($containsMatches.Count -eq 1) {'
-        '            $installedApps = $containsMatches'
-        '        }'
-        '    }'
     )
+    $lines += Get-RegisteredApplicationMatcherLines -registeredInstallerTypeLower $registeredInstallerTypeLower
     if ($reviewedRecoverCapturedUninstallByExactIdentity) {
         $lines += @(
             '    $recoveryUninstallPublisher = if (-not [string]::IsNullOrWhiteSpace($capturedUninstallPublisher)) { $capturedUninstallPublisher } else { $expectedUninstallPublisher }'
