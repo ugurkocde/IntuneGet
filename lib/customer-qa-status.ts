@@ -86,6 +86,14 @@ function storedAvailabilityStatus(job: PackagingJob): CustomerQaStatus | null {
 async function enrichExistingCustomerQaStatus<T extends PackagingJob>(jobs: T[]): Promise<Array<T & { qa_status?: CustomerQaStatus }>> {
   jobs = jobs.map(job => {
     if (job.status === 'blocked_upstream') return { ...job, qa_status: customerUpstreamStatus(job.error_code) };
+    if (job.status === 'failed' && job.error_code === 'QA_SUPERSEDED_BY_NEWER_VERSION') {
+      const superseded: CustomerQaStatus = {
+        category: 'unavailable', reasonCode: job.error_code,
+        message: job.error_message || job.status_message || 'Choose a newer version from the app catalog.',
+        nextEventAt: null,
+      };
+      return { ...job, qa_status: superseded };
+    }
     const availability = storedAvailabilityStatus(job);
     return availability ? { ...job, qa_status: availability } : job;
   });

@@ -94,6 +94,17 @@ it('does not query for completed jobs or invalid candidate ids', async () => {
   expect((await enrichCustomerQaStatus([job({ qa_candidate_id: 'untrusted' })]))[0].qa_status?.category).toBe('unavailable'); expect(from).not.toHaveBeenCalled();
 });
 
+it('shows the stored supersession message as a terminal status', async () => {
+  const message = 'A security check is still holding this version. Version 2.0 has since passed validation. Deploy 2.0 instead.';
+  const [superseded] = await enrichCustomerQaStatus([job({
+    status: 'failed', error_code: 'QA_SUPERSEDED_BY_NEWER_VERSION', error_message: message,
+  })]);
+  expect(superseded.qa_status).toEqual({
+    category: 'unavailable', reasonCode: 'QA_SUPERSEDED_BY_NEWER_VERSION', message, nextEventAt: null,
+  });
+  expect(holds).not.toHaveBeenCalled();
+});
+
 const reputationMessage = (patch = {}) => describeQaGateError(new QaGateNotPassedError({
   wingetId: 'Example.App', version: '1.0', architecture: 'x64', installerSha256: hash,
   packageProfileSha256: profile, reason: 'reputation', ...patch,
