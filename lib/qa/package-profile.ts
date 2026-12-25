@@ -727,8 +727,11 @@ export function splitQaPsadtConfig(input: PSADTConfig): {
   presentation: Record<string, unknown>;
 } {
   // The editor-only tenant marker is neither execution nor presentation.
-  const config = withoutTenantCompanyMarker(input);
+  const { installTitlePattern, omitVendorWhenNamePrefixed, ...config } = withoutTenantCompanyMarker(input);
+  const title = { installTitlePattern, omitVendorWhenNamePrefixed };
+  normalizeInstallTitleSettings(title);
   const presentation = {
+    ...title,
     brandingCompanyName: config.brandingCompanyName,
     brandingWelcomeTitle: config.brandingWelcomeTitle,
     brandingWelcomeMessage: config.brandingWelcomeMessage,
@@ -794,7 +797,6 @@ export function splitQaPsadtConfig(input: PSADTConfig): {
   };
 
   if (execution.skipInstallIfCurrentVersionPresent !== true) delete execution.skipInstallIfCurrentVersionPresent;
-  normalizeInstallTitleSettings(execution);
   return { execution, presentation };
 }
 

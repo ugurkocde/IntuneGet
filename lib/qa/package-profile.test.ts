@@ -41,18 +41,60 @@ describe('PSADT QA package identity', () => {
     psadtConfig: JSON.stringify(psadtConfig), detectionRules: '[]',
   });
 
-  it('preserves default install title hashes and dispatch and hashes custom titles', () => {
-    const defaults = { installTitlePattern: '', omitVendorWhenNamePrefixed: false };
-    expect(buildTitleProfile(defaults)).toEqual(buildTitleProfile({}));
-    expect(buildQaPackageIdentity({ ...input, psadtConfig: { ...input.psadtConfig, ...defaults } }))
-      .toEqual(buildQaPackageIdentity(input));
-    const custom = { installTitlePattern: '{AppVendor} {AppName}' };
-    expect(buildTitleProfile(custom).identity.psadtConfigSha256).not.toBe(buildTitleProfile({}).identity.psadtConfigSha256);
-    expect(buildTitleProfile({ ...custom, omitVendorWhenNamePrefixed: true }).identity.psadtConfigSha256)
-      .not.toBe(buildTitleProfile(custom).identity.psadtConfigSha256);
+  it('preserves the pre-split workflow hashes when no title is configured', () => {
+    // Captured from the unchanged no-pattern workflow before splitting title settings.
+    const execution = 'EF0AE1E12C4E1493E0BFF4A2D1EAE6A333C6FAE6EB63A0B2ACBED80591B7F5B6';
+    expect(buildTitleProfile({}).identity).toMatchObject({
+      psadtConfigSha256: '8847BF837DDC5DD2CB8D39832D7CFFAB843605DA46484748DC1B599462F645F2',
+      packageProfileSha256: execution,
+      executionProfileSha256: execution,
+      presentationProfileSha256: 'A0F497E468398AEE94C8806EFF2F8F6968B56D43290EB8BD787847AAF56F98DB',
+      detectionRulesSha256: '61B95E0523A9CDC623662702688E9372C436152281864484E479A78D95EE77D4',
+    });
+  });
+
+  it('tracks effective title settings only in presentation', () => {
+    const pattern = { installTitlePattern: '{AppVendor} {AppName}' };
+    const baseline = buildTitleProfile({}).identity;
+    const presentations = new Set([baseline.presentationProfileSha256]);
+    for (const settings of [pattern, { ...pattern, omitVendorWhenNamePrefixed: true }, { installTitlePattern: '{AppName}' }]) {
+      const { identity } = buildTitleProfile(settings);
+      expect(identity).toMatchObject({
+        psadtConfigSha256: baseline.psadtConfigSha256,
+        packageProfileSha256: baseline.packageProfileSha256,
+        executionProfileSha256: baseline.executionProfileSha256,
+      });
+      presentations.add(identity.presentationProfileSha256);
+    }
+    expect(presentations.size).toBe(4);
+  });
+
+  it('reuses a title-free deployment pass while dispatching the customer title', () => {
+    const prior = buildTitleProfile({}).identity;
+    const settings = { installTitlePattern: '{AppVendor} {AppName}', omitVendorWhenNamePrefixed: true };
+    const job = buildTitleProfile(settings);
+    expect(JSON.parse(job.psadtConfigJson)).toMatchObject(settings);
+    expect(validateCompatiblePassedDeploymentQaProfile({
+      prior: {
+        testConfig: {
+          profileKind: 'deployment-config',
+          packageProfileCanonicalJson: prior.canonicalJson,
+          packageProfileSha256: prior.packageProfileSha256,
+        },
+        candidatePackageProfileSha256: prior.packageProfileSha256,
+        candidateWingetId: input.wingetId,
+        candidateVersion: input.version,
+        candidateArchitecture: input.architecture,
+        candidateInstallerSha256: input.installerSha256,
+      },
+      currentCanonicalJson: job.identity.canonicalJson,
+      currentPackageProfileSha256: job.identity.packageProfileSha256,
+    })).toMatchObject({ valid: true });
   });
 
   it.each([
+    { installTitlePattern: '', omitVendorWhenNamePrefixed: false },
+    { installTitlePattern: ' ', omitVendorWhenNamePrefixed: true },
     { installTitlePattern: ' \t\uFEFF ' },
     { installTitlePattern: '\u0001\u0085' },
     { installTitlePattern: 42 },
@@ -61,6 +103,8 @@ describe('PSADT QA package identity', () => {
     { omitVendorWhenNamePrefixed: true },
   ])('ignores ineffective title settings %j', (settings) => {
     expect(buildTitleProfile(settings)).toEqual(buildTitleProfile({}));
+    const raw = { ...input.psadtConfig, ...settings } as typeof input.psadtConfig;
+    expect(splitQaPsadtConfig(raw)).toStrictEqual(splitQaPsadtConfig(input.psadtConfig));
   });
 
   it('keeps current-version skipping out of profiles and dispatch unless explicitly enabled', () => {
@@ -73,6 +117,7 @@ describe('PSADT QA package identity', () => {
     };
     expect(build(false)).toEqual(build());
     expect(build(true).psadtConfig.skipInstallIfCurrentVersionPresent).toBe(true);
+    expect(build(true).identity.executionProfileSha256).not.toBe(build().identity.executionProfileSha256);
     expect(build(true).identity.psadtConfigSha256).not.toBe(build().identity.psadtConfigSha256);
     expect(buildQaPackageIdentity({ ...input, psadtConfig: {
       ...input.psadtConfig, skipInstallIfCurrentVersionPresent: false,
