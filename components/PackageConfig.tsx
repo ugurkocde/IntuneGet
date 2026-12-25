@@ -228,6 +228,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   // Saved defaults (#2085) only seed brand new Win32 packages. Deployed
   // configs, replaced cart items and Store apps keep their own settings.
   const { packageDefaults: savedPackageDefaults, packageDefaultsStatus, savePackageDefaults } = useUserSettings();
+  const { assignmentGroupPatterns, ...savedDefaults } = savedPackageDefaults ?? {};
+  const hasSavedDefaults = Object.keys(savedDefaults).length > 0;
   const mspSelectedTenant = useMspOptional()?.selectedTenant;
   const selectedTenantName = companyNameFromTenant(mspSelectedTenant?.display_name || mspSelectedTenant?.tenant_name);
   const companyNameId = useId();
@@ -270,7 +272,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       const configToSave = isTenantCopiedCompanyName(config)
         ? { ...config, brandingCompanyName: savedPackageDefaults?.brandingCompanyName }
         : config;
-      await savePackageDefaults(clear ? null : pickPackageDefaults(configToSave));
+      const defaults = clear ? null : pickPackageDefaults(configToSave);
+      await savePackageDefaults(assignmentGroupPatterns ? { ...defaults, assignmentGroupPatterns } : defaults);
       setDefaultsStatus(clear
         ? { kind: 'cleared', message: 'Saved defaults cleared. New packages use the standard settings.' }
         : { kind: 'saved', message: 'Saved. New packages you configure will start with these settings.' });
@@ -1228,7 +1231,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                     <button type="button" disabled={isDefaultsSaving || packageDefaultsStatus !== 'loaded'} onClick={() => void saveCurrentAsDefaults(false)} className="rounded-md border border-overlay/15 px-2 py-1 text-text-primary hover:bg-overlay/5 disabled:opacity-50">
                       {isDefaultsSaving ? 'Saving defaults...' : 'Save as my defaults'}
                     </button>
-                    {savedPackageDefaults && (
+                    {hasSavedDefaults && (
                       <button type="button" disabled={isDefaultsSaving || packageDefaultsStatus !== 'loaded'} onClick={() => void saveCurrentAsDefaults(true)} className="rounded-md px-2 py-1 text-text-muted hover:text-text-primary disabled:opacity-50">
                         Clear saved defaults
                       </button>

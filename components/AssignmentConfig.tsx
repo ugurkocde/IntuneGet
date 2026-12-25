@@ -17,6 +17,8 @@ import {
 import { cn } from '@/lib/utils';
 import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
 import { useMspOptional } from '@/hooks/useMspOptional';
+import { useUserSettings } from '@/components/providers/UserSettingsProvider';
+import { presetIntentForGroup } from '@/lib/assignment-group-patterns';
 import {
   ASSIGNMENT_INTENT_OPTIONS,
   buildGroupAssignment,
@@ -46,6 +48,7 @@ export function AssignmentConfig({
   const [enabled, setEnabled] = useState(() => assignments.length > 0);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<EntraIDGroup[]>([]);
+  const [selectedGroupIds, setSelectedGroupIds] = useState(new Set<string>());
   const [isSearching, setIsSearching] = useState(false);
   const [showDropdown, setShowDropdown] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -59,6 +62,7 @@ export function AssignmentConfig({
   const [filtersError, setFiltersError] = useState<string | null>(null);
   const [expandedFilterRow, setExpandedFilterRow] = useState<number | null>(null);
 
+  const { packageDefaults } = useUserSettings();
   const { getAccessToken } = useMicrosoftAuth();
   const { isMspUser, selectedTenantId } = useMspOptional();
   const mspTenantId = isMspUser ? selectedTenantId : null;
@@ -130,6 +134,7 @@ export function AssignmentConfig({
     const newEnabled = !enabled;
     setEnabled(newEnabled);
     if (!newEnabled) {
+      setSelectedGroupIds(new Set());
       onChange([]);
     }
   };
@@ -179,17 +184,13 @@ export function AssignmentConfig({
 
   // Debounced group search
   const searchGroups = useCallback(
-    async (query: string) => {
-      if (!query || query.length < 2) {
-        setSearchResults([]);
-        return;
-      }
-
+    async (query: string, signal: AbortSignal) => {
       setIsSearching(true);
       setSearchError(null);
 
       try {
         const accessToken = await getAccessToken();
+        if (signal.aborted) return;
         if (!accessToken) {
           setSearchError('Not authenticated');
           return;
@@ -198,6 +199,7 @@ export function AssignmentConfig({
         const response = await fetch(
           `/api/intune/groups?search=${encodeURIComponent(query)}`,
           {
+            signal,
             headers: {
               Authorization: `Bearer ${accessToken}`,
               ...(isMspUser && selectedTenantId ? { 'X-MSP-Tenant-Id': selectedTenantId } : {}),
@@ -211,13 +213,14 @@ export function AssignmentConfig({
         }
 
         const data = await response.json();
-        setSearchResults(data.groups || []);
+        if (!signal.aborted) setSearchResults(data.groups || []);
       } catch (err) {
+        if (signal.aborted) return;
         console.error('Group search error:', err);
         setSearchError(err instanceof Error ? err.message : 'Search failed');
         setSearchResults([]);
       } finally {
-        setIsSearching(false);
+        if (!signal.aborted) setIsSearching(false);
       }
     },
     [getAccessToken, isMspUser, selectedTenantId]
@@ -225,13 +228,14 @@ export function AssignmentConfig({
 
   // Debounce search input
   useEffect(() => {
-    const timer = setTimeout(() => {
-      if (searchQuery) {
-        searchGroups(searchQuery);
-      }
-    }, 300);
+    if (searchQuery.length < 2) return;
 
-    return () => clearTimeout(timer);
+    const controller = new AbortController();
+    const timer = setTimeout(() => void searchGroups(searchQuery, controller.signal), 300);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
   }, [searchQuery, searchGroups]);
 
   // Toggle all devices assignment
@@ -252,38 +256,49 @@ export function AssignmentConfig({
     }
   };
 
-  // Check if a group is already added in any mode
-  const getGroupAssignmentType = (groupId: string): 'group' | 'exclusionGroup' | null => {
-    const existing = assignments.find(
-      (a) => (a.type === 'group' || a.type === 'exclusionGroup') && a.groupId === groupId
-    );
-    if (!existing) return null;
-    return existing.type === 'group' || existing.type === 'exclusionGroup' ? existing.type : null;
-  };
+  const assignedGroupTypes = new Map<string, 'group' | 'exclusionGroup'>();
+  for (const assignment of assignments) {
+    if (assignment.type !== 'group' && assignment.type !== 'exclusionGroup') continue;
+    const id = getAssignmentGroupId(assignment);
+    if (id) assignedGroupTypes.set(id, assignment.type);
+  }
 
-  // Add a group assignment (include or exclude based on mode)
-  const addGroupAssignment = (group: EntraIDGroup) => {
-    const existingType = getGroupAssignmentType(group.id);
+  const selectedGroups = searchResults.filter((group) => {
+    const id = group.id.toLowerCase();
+    return selectedGroupIds.has(id) && !assignedGroupTypes.has(id);
+  });
 
-    // If already added as the same type, skip
-    if (
-      (assignmentMode === 'include' && existingType === 'group') ||
-      (assignmentMode === 'exclude' && existingType === 'exclusionGroup')
-    ) {
-      return;
+  function changeAssignmentMode(mode: typeof assignmentMode) {
+    if (mode === assignmentMode) return;
+    setAssignmentMode(mode);
+    setSelectedGroupIds(new Set());
+  }
+
+  function addGroupAssignments(groups: EntraIDGroup[]) {
+    const seenIds = new Set(assignedGroupTypes.keys());
+    const additions: PackageAssignment[] = [];
+    for (const group of groups) {
+      const id = group.id.toLowerCase();
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+
+      const preset = assignmentMode === 'include'
+        ? presetIntentForGroup(group.displayName, packageDefaults?.assignmentGroupPatterns)
+        : null;
+      const intent = preset !== null && ASSIGNMENT_INTENT_OPTIONS.some((option) => option.value === preset)
+        ? preset
+        : newGroupIntent;
+      additions.push(buildGroupAssignment(group, assignmentMode, intent));
     }
+    if (additions.length === 0) return;
 
-    // If added as the opposite type, block it
-    if (existingType !== null) {
-      return;
-    }
-
-    onChange([...assignments, buildGroupAssignment(group, assignmentMode, newGroupIntent)]);
-
+    onChange([...assignments, ...additions]);
+    setSelectedGroupIds(new Set());
     setSearchQuery('');
     setSearchResults([]);
+    setIsSearching(false);
     setShowDropdown(false);
-  };
+  }
 
   // Update assignment intent
   const updateIntent = (index: number, intent: AssignmentIntent) => {
@@ -462,7 +477,7 @@ export function AssignmentConfig({
             <div className="flex items-center gap-1 mb-2">
               <button
                 type="button"
-                onClick={() => setAssignmentMode('include')}
+                onClick={() => changeAssignmentMode('include')}
                 className={cn(
                   'px-3 py-1.5 rounded-l-lg border text-xs font-medium transition-colors',
                   assignmentMode === 'include'
@@ -474,7 +489,7 @@ export function AssignmentConfig({
               </button>
               <button
                 type="button"
-                onClick={() => setAssignmentMode('exclude')}
+                onClick={() => changeAssignmentMode('exclude')}
                 className={cn(
                   'px-3 py-1.5 rounded-r-lg border border-l-0 text-xs font-medium transition-colors',
                   assignmentMode === 'exclude'
@@ -538,6 +553,10 @@ export function AssignmentConfig({
                   value={searchQuery}
                   onChange={(e) => {
                     setSearchQuery(e.target.value);
+                    setSelectedGroupIds(new Set());
+                    setSearchResults([]);
+                    setSearchError(null);
+                    setIsSearching(e.target.value.length >= 2);
                     setShowDropdown(true);
                   }}
                   onFocus={() => setShowDropdown(true)}
@@ -565,44 +584,68 @@ export function AssignmentConfig({
                     </div>
                   ) : (
                     searchResults.map((group) => {
-                      const existingType = getGroupAssignmentType(group.id);
-                      const isAddedSameMode =
-                        (assignmentMode === 'include' && existingType === 'group') ||
-                        (assignmentMode === 'exclude' && existingType === 'exclusionGroup');
-                      const isAddedOppositeMode =
-                        (assignmentMode === 'include' && existingType === 'exclusionGroup') ||
-                        (assignmentMode === 'exclude' && existingType === 'group');
-                      const isDisabled = isAddedSameMode || isAddedOppositeMode;
+                      const id = group.id.toLowerCase();
+                      const existingType = assignedGroupTypes.get(id);
+                      const isDisabled = existingType !== undefined;
+                      const isAddedSameMode = existingType === (assignmentMode === 'include' ? 'group' : 'exclusionGroup');
+                      const isAddedOppositeMode = isDisabled && !isAddedSameMode;
 
                       return (
-                        <button
-                          key={group.id}
-                          type="button"
-                          onClick={() => !isDisabled && addGroupAssignment(group)}
-                          disabled={isDisabled}
-                          className={cn(
-                            'w-full px-4 py-2 text-left hover:bg-overlay/10 transition-colors flex items-center gap-3',
-                            isDisabled && 'opacity-50 cursor-not-allowed'
-                          )}
-                        >
-                          <UserCircle className="w-5 h-5 text-text-muted flex-shrink-0" />
-                          <div className="min-w-0 flex-1">
-                            <p className="text-text-primary text-sm whitespace-normal break-words" title={group.displayName}>{group.displayName}</p>
-                            {group.description && (
-                              <p className="text-text-muted text-xs truncate">{group.description}</p>
+                        <div key={id} className={cn(
+                          'flex items-center pl-4',
+                          isDisabled ? 'opacity-50 cursor-not-allowed' : 'hover:bg-overlay/10'
+                        )}>
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${group.displayName}`}
+                            checked={!isDisabled && selectedGroupIds.has(id)}
+                            disabled={isDisabled}
+                            onChange={(event) => {
+                              const checked = event.currentTarget.checked;
+                              setSelectedGroupIds((prev) => {
+                                const next = new Set(prev);
+                                if (checked) next.add(id);
+                                else next.delete(id);
+                                return next;
+                              });
+                            }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => addGroupAssignments([group])}
+                            disabled={isDisabled}
+                            className="min-w-0 flex-1 px-3 py-2 text-left flex items-center gap-3 disabled:cursor-not-allowed"
+                          >
+                            <UserCircle className="w-5 h-5 text-text-muted flex-shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-text-primary text-sm whitespace-normal break-words" title={group.displayName}>{group.displayName}</p>
+                              {group.description && (
+                                <p className="text-text-muted text-xs truncate">{group.description}</p>
+                              )}
+                            </div>
+                            {isAddedSameMode && (
+                              <span className="text-xs text-text-muted flex-shrink-0">Added</span>
                             )}
-                          </div>
-                          {isAddedSameMode && (
-                            <span className="text-xs text-text-muted flex-shrink-0">Added</span>
-                          )}
-                          {isAddedOppositeMode && (
-                            <span className="text-xs text-amber-400 flex-shrink-0">
-                              Already {existingType === 'group' ? 'included' : 'excluded'}
-                            </span>
-                          )}
-                        </button>
+                            {isAddedOppositeMode && (
+                              <span className="text-xs text-amber-400 flex-shrink-0">
+                                Already {existingType === 'group' ? 'included' : 'excluded'}
+                              </span>
+                            )}
+                          </button>
+                        </div>
                       );
                     })
+                  )}
+                  {selectedGroups.length > 0 && (
+                    <div className="sticky bottom-0 flex justify-end border-t border-overlay/15 bg-bg-elevated px-3 py-2">
+                      <button
+                        type="button"
+                        onClick={() => addGroupAssignments(selectedGroups)}
+                        className="rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-500"
+                      >
+                        Add {selectedGroups.length} {selectedGroups.length === 1 ? 'group' : 'groups'}
+                      </button>
+                    </div>
                   )}
                 </div>
               )}

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@/hooks/useMicrosoftAuth', () => ({
   useMicrosoftAuth: () => ({ getAccessToken: async () => 'token' }),
 }));
+vi.mock('@/components/providers/UserSettingsProvider', () => ({ useUserSettings: () => ({ packageDefaults: null }) }));
 vi.mock('@/hooks/useMspOptional', () => ({
   useMspOptional: () => ({ isMspUser: false, selectedTenantId: null }),
 }));

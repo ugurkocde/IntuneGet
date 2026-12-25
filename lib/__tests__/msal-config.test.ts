@@ -26,6 +26,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("MSAL sign-in", () => {
+  it("keeps the platform broker disabled", () => {
+    expect(msalConfig.system?.allowPlatformBroker).toBe(false);
+  });
+});
+
 describe("MSAL server storage diagnostics", () => {
   it("constructs the real client without logging its expected server storage fallback", () => {
     const networkClient = {

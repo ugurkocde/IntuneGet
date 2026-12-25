@@ -124,3 +124,20 @@ it('does not show a previous account save outcome after switching accounts', asy
   expect(document.body.textContent).not.toContain('Package defaults saved.');
   expect(document.body.textContent).not.toContain('Saving package defaults...');
 });
+
+it('keeps the defaults toggle off and its fieldset hidden with only saved patterns', async () => {
+  mock.defaults = { assignmentGroupPatterns: { required: '-Req' } };
+  await render();
+  expect(input('Use saved package defaults').checked).toBe(false);
+  expect(document.querySelector('fieldset select')).toBeNull();
+});
+
+it('preserves the patterns when disabling package defaults', async () => {
+  const assignmentGroupPatterns = { required: '-Req' };
+  mock.defaults = { assignmentGroupPatterns, allowDefer: false };
+  await render();
+  const toggle = input('Use saved package defaults');
+  expect(toggle.checked).toBe(true);
+  await act(async () => toggle.click());
+  expect(mock.save).toHaveBeenCalledExactlyOnceWith({ assignmentGroupPatterns });
+});

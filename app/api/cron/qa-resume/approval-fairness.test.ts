@@ -318,11 +318,11 @@ describe('approval holds and fair QA release', () => {
     expect(writes.every(w => !('status' in w.patch))).toBe(true);
     expect(mocks.guard).toHaveBeenCalledTimes(1);
   });
-  it('stops starting new checks after the deadline without moving unreached rows', async () => {
+  it('stops starting new checks after the deadline and rotates the deferred due row', async () => {
     const rows = [job(1), job(2, { tenant_id: 'other' })]; database(rows);
     mocks.guard.mockImplementation(async () => { vi.setSystemTime(epoch + 31_000); return blocked(); });
     expect(await cycle()).toMatchObject({ held: 1, deferred: 1, budgetExhausted: true });
-    expect(rows[1].qa_resume_due_at).toBe(new Date(epoch - 60_000 + 2).toISOString());
+    expect(rows[1].qa_resume_due_at).toBe(new Date(epoch + 60_000).toISOString());
   });
   it('preserves cancellation between selection and the hold update', async () => {
     const rows = [job(1)]; const writes = database(rows);
