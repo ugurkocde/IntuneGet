@@ -442,3 +442,102 @@ it('rejects a verified skip for the old hash after reopening', async () => {
   expect(await reopenCustomerUpstreamJobs(client())).toBe(1);
   expect(await loadVerifiedSecurityHoldSkip(client(), { ...input, installerSha256: job().installer_sha256 })).toBeNull();
 });
+
+const compactConfig = {
+  assignmentMigration: { carryOverAssignments: true }, assignments: [{ intent: 'required' }],
+  autoSupersede: true, autoUpdateHistoryId: 'history', categories: ['Tools'], forceCreate: true,
+  nestedInstallerPath: 'setup.exe', nestedInstallerType: 'exe', psadtConfig: { installCommand: 'setup.exe /S' },
+  sourceIntuneAppId: 'previous', supersedenceType: 'update',
+};
+const zipItem = { ...item, installerType: 'zip', displayName: 'Example', publisher: 'Publisher',
+  detectionRules: [{ type: 'file', path: 'C:/Apps', fileOrFolderName: 'example.exe' }] } as const;
+
+function compactJob() {
+  Object.assign(job(), {
+    is_auto_update: true, package_config: structuredClone(compactConfig), display_name: zipItem.displayName,
+    publisher: zipItem.publisher, installer_type: zipItem.installerType, install_scope: zipItem.installScope,
+    install_command: zipItem.installCommand, uninstall_command: zipItem.uninstallCommand, detection_rules: zipItem.detectionRules,
+  });
+  rows.installer_health = [{ ...replaced, cache_key: createInstallerHealthKey(zipItem) }];
+}
+
+it('matches compact automatic updates to the full zip installer health key', async () => {
+  compactJob();
+  rows.qa_source_backoff = [];
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(true);
+  expect(job()).toMatchObject({ status: 'blocked_upstream', error_code: 'UPSTREAM_INSTALLER_REPLACED' });
+});
+
+it('holds compact automatic updates on backoff until the fingerprint changes', async () => {
+  compactJob();
+  rows.installer_health = [];
+  await block();
+  expect(job()).toMatchObject({ status: 'blocked_upstream', error_code: 'UPSTREAM_SOURCE_BACKOFF' });
+  rows.qa_winget_poll_state[0].head_sha = 'b'.repeat(40);
+  reconcile.mockResolvedValue({ item: zipItem });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+  expect(reconcile).toHaveBeenCalledWith({ ...zipItem, ...compactConfig });
+  expect(job().status).toBe('blocked_upstream');
+});
+
+function blockedCompactJob() {
+  compactJob();
+  Object.assign(job(), { status: 'blocked_upstream', error_code: 'UPSTREAM_INSTALLER_REPLACED',
+    error_details: { upstreamManifestSha: 'b'.repeat(40) } });
+}
+
+it('ends a compact replacement with the newer validated version', async () => {
+  blockedCompactJob();
+  rows.qa_package_results = [newer];
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+  expect(job()).toMatchObject({ status: 'failed', error_code: 'QA_SUPERSEDED_BY_NEWER_VERSION', package_config: compactConfig });
+  expect(complete).toHaveBeenCalledExactlyOnceWith(job().id, 'failed', expect.stringContaining('Deploy 2.0 instead'));
+});
+
+it('keeps a compact replacement blocked after checking unchanged catalog data', async () => {
+  blockedCompactJob();
+  reconcile.mockResolvedValue({ item: zipItem });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+  expect(reconcile).toHaveBeenCalledWith({ ...zipItem, ...compactConfig });
+  expect(job().status).toBe('blocked_upstream');
+});
+
+it('preserves every compact setting when refreshing a replaced installer', async () => {
+  blockedCompactJob();
+  const url = 'https://example.test/new.zip', sha256 = 'B'.repeat(64);
+  live.mockResolvedValue([{ architecture: 'x64', scope: 'machine', type: 'zip', url, sha256,
+    nestedInstallerType: 'exe', nestedInstallerPath: 'setup.exe', silentArgs: '/S' }]);
+  const real = await vi.importActual<typeof import('@/lib/catalog-installer-reconciliation')>('@/lib/catalog-installer-reconciliation');
+  reconcile.mockImplementationOnce(real.reconcileCatalogInstaller);
+  vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '');
+  try {
+    expect(await reopenCustomerUpstreamJobs(client())).toBe(1);
+    expect(job()).toMatchObject({
+      status: 'awaiting_qa', qa_candidate_id: null, installer_url: url, installer_sha256: sha256,
+      install_command: compactConfig.psadtConfig.installCommand, installer_type: 'zip', install_scope: 'machine',
+      package_config: { ...zipItem, ...compactConfig, installerUrl: url, installerSha256: sha256,
+        installCommand: job().install_command, uninstallCommand: job().uninstall_command },
+    });
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it('keeps malicious compact automatic updates awaiting QA', async () => {
+  compactJob();
+  holds.mockResolvedValue(new Map([[digest.toLowerCase(), { malicious: 1 }]]));
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  expect(calls).toEqual([]);
+});
+
+it('does not fill missing identity for compact manual jobs', async () => {
+  compactJob();
+  job().is_auto_update = false;
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  expect(calls).toEqual([]);
+});
+
+it.each(['wingetId', 'version', 'architecture', 'installerUrl', 'installerSha256'])('preserves a conflicting compact field: %s', async field => {
+  compactJob();
+  job().package_config = { ...compactConfig, [field]: 'other' };
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  expect(calls).toEqual([]);
+});
