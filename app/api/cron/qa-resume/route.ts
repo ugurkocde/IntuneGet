@@ -186,6 +186,7 @@ export async function GET(request: Request) {
       let candidate: {
         id: string;
         status: string;
+        priority: number;
         phase: string | null;
         github_run_id: string | null;
         failure_summary: string | null;
@@ -195,7 +196,7 @@ export async function GET(request: Request) {
       if (job.qa_candidate_id && !skipCandidateQa) {
         const { data, error: candidateError } = await supabase
           .from('qa_candidates')
-          .select('id, status, phase, github_run_id, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
+          .select('id, status, priority, phase, github_run_id, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
           .eq('id', job.qa_candidate_id)
           .maybeSingle();
         if (candidateError) {
@@ -203,6 +204,19 @@ export async function GET(request: Request) {
           continue;
         }
         candidate = data;
+      }
+
+      const customerPriority = job.is_auto_update ? QA_PRIORITY_AUTO_UPDATE_CUSTOMER : QA_PRIORITY_CUSTOMER;
+      if (candidate?.status === 'queued' && candidate.priority < customerPriority) {
+        const { error: priorityError } = await supabase.from('qa_candidates')
+          .update({ priority: customerPriority })
+          .eq('id', candidate.id)
+          .eq('status', 'queued')
+          .lt('priority', customerPriority);
+        if (priorityError) {
+          waiting++;
+          continue;
+        }
       }
 
       let candidateStatus = candidate?.status;
@@ -314,7 +328,7 @@ export async function GET(request: Request) {
           installScope: item.installScope || job.install_scope || 'machine',
           psadtConfig: item.psadtConfig ? JSON.stringify(item.psadtConfig) : undefined,
           detectionRules: item.detectionRules ? JSON.stringify(item.detectionRules) : undefined,
-          priority: job.is_auto_update ? QA_PRIORITY_AUTO_UPDATE_CUSTOMER : QA_PRIORITY_CUSTOMER,
+          priority: customerPriority,
           demandSource: job.is_auto_update ? 'auto_update' : 'customer',
           // An unlinked customer job needs its own execution profile in the queue.
           requireExactProfile: !job.is_auto_update && !job.qa_candidate_id,
@@ -361,7 +375,7 @@ export async function GET(request: Request) {
           }
           const { data, error: candidateError } = await supabase
             .from('qa_candidates')
-            .select('id, status, phase, github_run_id, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
+            .select('id, status, priority, phase, github_run_id, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
             .eq('id', demand.candidateId)
             .maybeSingle();
           if (candidateError || !data) {
@@ -494,7 +508,7 @@ export async function GET(request: Request) {
             // the old payload-wide pass or alter its pending publication record.
             const demand = await ensureQaDemand(supabase, {
               ...inputs, installScope, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG),
-              priority: job.is_auto_update ? QA_PRIORITY_AUTO_UPDATE_CUSTOMER : QA_PRIORITY_CUSTOMER,
+              priority: customerPriority,
               demandSource: job.is_auto_update ? 'auto_update' : 'customer',
               requireExactProfile: true,
             });
