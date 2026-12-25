@@ -169,6 +169,8 @@ export interface PSADTConfig {
 
   // Remove any detected existing installation before installing
   removeExistingInstall?: boolean;
+  /** Skip install for one matching registration at or above the packaged version. */
+  skipInstallIfCurrentVersionPresent?: boolean;
 
   // Verify the application appears in Add/Remove Programs after install
   // and fail the deployment if it is not found (opt-in)

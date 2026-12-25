@@ -783,6 +783,7 @@ export function splitQaPsadtConfig(input: PSADTConfig): {
     })),
   };
 
+  if (execution.skipInstallIfCurrentVersionPresent !== true) delete execution.skipInstallIfCurrentVersionPresent;
   return { execution, presentation };
 }
 
@@ -1256,6 +1257,7 @@ export function normalizeQaPsadtConfig(
 ): PSADTConfig {
   // The editor-only tenant marker is not part of the package identity.
   const { postInstallPowerShell, postUninstallPowerShell, brandingCompanyNameFromTenant: _tenantMarker, ...config } = value || {};
+  if (config.skipInstallIfCurrentVersionPresent !== true) delete config.skipInstallIfCurrentVersionPresent;
   return {
     ...DEFAULT_PSADT_CONFIG,
     ...config,

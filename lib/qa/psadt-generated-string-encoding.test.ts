@@ -205,6 +205,101 @@ describe.runIf(canRunHostedPackager)('hosted PSADT pre-install removal', () => {
     return script.slice(start, end);
   };
 
+  it('keeps current-version skipping byte-identical to main unless explicitly enabled', () => {
+    for (const flag of [undefined, false, 'true']) {
+      const { script } = runHostedPackager({ ...scenario, psadtConfig: { skipInstallIfCurrentVersionPresent: flag } });
+      expect(hash(script)).toBe('655f515bc583689193885cec1d7f8a9f5b5c7dec1a733f236c94f57f4ee7ed62');
+    }
+  }, 120_000);
+
+  it('checks current-version before UI and keeps the packaged marker and uninstall identity', () => {
+    const install = (overrides: Partial<HostedScenario> = {}) => {
+      const { script } = runHostedPackager({
+        ...scenario, displayName: "O'Brien", publisher: "O'Corp", uninstallCommand: "REGISTRY_UNINSTALL:O'Brien",
+        psadtConfig: {
+          skipInstallIfCurrentVersionPresent: true, removeExistingInstall: true,
+          showClosePrompt: true, processesToClose: [{ name: 'fixture' }],
+        },
+        ...overrides,
+      });
+      const hive = overrides.installScope === 'user' ? 'HKEY_CURRENT_USER' : 'HKEY_LOCAL_MACHINE';
+      const captured = script.split('\n').find(line => line.includes('PSChildName -eq $capturedUninstallKey -and'));
+      expect(captured).toContain(hive);
+      return script.slice(script.indexOf('function Install-ADTDeployment'), script.indexOf('function Uninstall-ADTDeployment'));
+    };
+    const code = '{12345678-1234-1234-1234-123456789ABC}';
+    const input = String.raw`
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 1
+function Get-ADTApplication {
+    [CmdletBinding()] param($Name, $NameMatch, $ApplicationType, $ProductCode)
+    if ($fail) { Write-Error 'lookup failed' }
+    foreach ($entry in $entries) {
+        if ($ProductCode) {
+            if ($entry.PSChildName -eq $ProductCode) { $entry }
+        } elseif ($NameMatch -eq 'Exact' -and $Name -eq $entry.DisplayName -and $ApplicationType -eq $entry.Kind) { $entry }
+    }
+}
+function Write-ADTLogEntry { param($Message, $Source, $Severity) $logs.Add($Message) }
+function Invoke-ADTAllUsersRegistryAction { param($ScriptBlock) @{ SID = 'fixture' } | ForEach-Object $ScriptBlock }
+function Set-ADTRegistryKey {
+    param($LiteralPath, $Name, $Value, $Type, $SID)
+    $marker[$Name] = $Value
+    $marker.Path = $LiteralPath
+    $marker.SID = $SID
+}
+function Show-ADTInstallationWelcome { throw 'normal install' }
+function Join-Path { throw 'normal install' }
+function New-Entry($Version = '2.0', $Hive = 'LOCAL_MACHINE', $Name = "O'Brien", $Publisher = "O'Corp", $Key = 'vendor', $Kind = 'EXE') {
+    [pscustomobject]@{ PSChildName = $Key; DisplayName = $Name; DisplayVersion = $Version; Publisher = $Publisher
+        PSPath = "Microsoft.PowerShell.Core\Registry::HKEY_$Hive\SOFTWARE\Test"; Kind = $Kind }
+}
+function Test-Install($Entries, $Expected = $null, $Fail = $false, $User = $false, $Target = '2.0') {
+    $adtSession = @{ AppVersion = $Target; DirFiles = 'fixture'; AppVendor = "O'Corp" }
+    $marker = @{}
+    $logs = [System.Collections.Generic.List[string]]::new()
+    try { Install-ADTDeployment } catch {
+        if (!$Expected -and $_.Exception.Message -eq 'normal install' -and !$marker.Count) { return }
+        throw
+    }
+    $hive = if ($User) { 'HKCU' } else { 'HKLM' }
+    if (!$Expected -or $marker.Version -ne $Target -or $marker.Path -notlike "$hive\*" -or
+        ($User -and $marker.SID -ne 'fixture') -or $marker.UninstallRegistryKey -ne $Expected.PSChildName -or
+        $marker.UninstallDisplayName -ne $Expected.DisplayName -or $marker.UninstallPublisher -ne $Expected.Publisher -or
+        !($logs -match 'skipp')) { throw "Unexpected skip result: $($marker | ConvertTo-Json) $logs" }
+}
+${install()}
+$app = New-Entry
+$userApp = New-Entry -Hive CURRENT_USER
+Test-Install @($app, $userApp) $app
+Test-Install @((New-Entry '3.0')) $app
+Test-Install @((New-Entry '1.9'))
+Test-Install @()
+Test-Install @($app, $app)
+Test-Install @((New-Entry 'unknown'))
+Test-Install @((New-Entry 'unknown')) -Target 'unknown'
+Test-Install @($app) -Fail $true
+Test-Install @($userApp)
+Test-Install @((New-Entry -Publisher 'Other'), (New-Entry -Kind MSI), (New-Entry -Name "O'Brien Pro"))
+${install({ installScope: 'user' })}
+Test-Install @($app)
+Test-Install @($userApp) $userApp -User $true
+${install({ installerType: 'msi', uninstallCommand: 'REGISTRY_UNINSTALL_PRODUCT:' + code + ':Contoso' })}
+$product = New-Entry -Name Renamed -Key '${code}' -Kind MSI
+Test-Install @($product) $product
+Test-Install @((New-Entry -Name Contoso -Kind MSI))
+'VERSION_CHECK_OK'
+`;
+    for (const shell of powershell51Available ? ['pwsh', 'powershell.exe'] : ['pwsh']) {
+      const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command',
+        '& ([scriptblock]::Create([Console]::In.ReadToEnd()))'], {
+        encoding: 'utf8', timeout: 30_000, input, env: windowsPowerShellEnv,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain('VERSION_CHECK_OK');
+    }
+  }, 120_000);
+
   it('preserves the complete opt-out script and the opt-in uninstall section', () => {
     const disabled = runHostedPackager({ ...scenario, psadtConfig: { removeExistingInstall: false } }).script;
     const absent = runHostedPackager(scenario).script;

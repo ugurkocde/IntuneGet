@@ -58,6 +58,55 @@ function uninstallScript(job: PackagingJob): string {
   return generator.getUninstallCommand.call(generator, job, 'piicrawler.zip');
 }
 
+describe('self-hosted current-version check', () => {
+  it('only emits the scoped check for true and reuses the normal marker', () => {
+    const generate = (flag?: unknown, overrides: Partial<PackagingJob> = {}) =>
+      generator.generateDeployScript(packagingJob({
+        installer_type: 'exe', install_command: 'setup.exe /S', install_scope: 'user',
+        uninstall_command: "REGISTRY_UNINSTALL:O'Brien", publisher: "O'Corp",
+        package_config: { psadtConfig: { skipInstallIfCurrentVersionPresent: flag } },
+        ...overrides,
+      }), 'setup.exe');
+    expect(generate(false)).toBe(generate());
+    expect(generate('true')).toBe(generate());
+    const script = generate(true);
+    expect(script).toContain("Get-ADTApplication -Name 'O''Brien' -NameMatch 'Exact' -ApplicationType 'EXE'");
+    expect(script).toContain("Publisher -eq 'O''Corp'");
+    expect(script).toContain('HKEY_CURRENT_USER');
+    expect(script.indexOf('Get-ADTApplication')).toBeLessThan(script.indexOf('$preInstallApplications'));
+    expect(script).toContain('$capturedUninstallKey = [string]$currentApps[0].PSChildName');
+    expect(script.match(/-Name 'UninstallRegistryKey' -Value/g)).toHaveLength(1);
+    const code = '{12345678-1234-1234-1234-123456789ABC}';
+    const msi = generate(true, { installer_type: 'msi', uninstall_command: 'msiexec /x ' + code });
+    expect(msi).toContain("Get-ADTApplication -ProductCode '" + code + "'");
+
+    if (process.platform !== 'win32') return;
+    const input = String.raw`
+$ErrorActionPreference = 'Stop'
+$adtSession = @{ AppVersion = '26.0807.2256' }
+$marker = @{}
+function Write-ADTLogEntry { param($Message, $Source, $Severity) }
+function Set-ADTRegistryKey { param($LiteralPath, $Name, $Value, $Type) $marker[$Name] = $Value; $marker.Path = $LiteralPath }
+function Get-ADTApplication {
+    [CmdletBinding()] param($Name, $NameMatch, $ApplicationType)
+    foreach ($hive in 'HKEY_CURRENT_USER', 'HKEY_LOCAL_MACHINE') {
+        [pscustomobject]@{ PSChildName = $hive; DisplayName = $Name; Publisher = "O'Corp"
+            PSPath = "Registry::$hive\Software\Test"; DisplayVersion = '27.0' }
+    }
+}
+${script.slice(script.indexOf('function Install-ADTDeployment'), script.indexOf('function Uninstall-ADTDeployment'))}
+Install-ADTDeployment
+if ($marker.Path -notlike 'HKCU\*' -or $marker.Version -ne $adtSession.AppVersion -or
+    $marker.UninstallRegistryKey -ne 'HKEY_CURRENT_USER' -or $marker.UninstallDisplayName -ne "O'Brien") {
+    throw "Unexpected marker: $($marker | ConvertTo-Json)"
+}
+`;
+    const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command',
+      '& ([scriptblock]::Create([Console]::In.ReadToEnd()))'], { input, encoding: 'utf8', timeout: 30_000 });
+    expect(result.status, result.stderr).toBe(0);
+  });
+});
+
 describe('nested portable PSADT generation', () => {
   it.runIf(process.platform === 'win32')('keeps Eclipse JEE paths short and refuses legacy or unmanaged folders', () => {
     const job = packagingJob({
