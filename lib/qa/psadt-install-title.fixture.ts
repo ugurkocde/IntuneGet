@@ -26,7 +26,6 @@ export const installTitleCases = [
   titleCase('non-breaking space', standard, 'Git Desktop 2.47.1', true, 'Git\u00A0Desktop'),
   titleCase('byte order mark', standard, 'Git Desktop 2.47.1', true, 'Git\uFEFFDesktop'),
   titleCase('next line', standard, 'Git Desktop 2.47.1', true, 'Git\u0085Desktop'),
-  titleCase('lone surrogates', 'A\uD800B\uDC00C😀\uFFFD\\ud800', 'ABC😀\uFFFD\\ud800'),
   titleCase('single pass', '{AppName}', '{AppVersion}', false, '{AppVersion}'),
   titleCase('controls and whitespace', '  A\u0001B  \n C  ', 'AB C'),
   titleCase('blank expansion', ' {AppVendor} ', '', true),

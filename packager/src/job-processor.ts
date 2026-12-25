@@ -72,7 +72,7 @@ function getInstallTitle(job: PackagingJob, config: Record<string, unknown> | nu
     AppLang: 'EN',
   };
   const title = pattern.replace(/\{(AppVendor|AppName|AppVersion|AppArch|AppLang)\}/g, (_, key) => tokens[key])
-    .replace(/\u0085/g, ' ').replace(/[\p{Cc}\p{Cs}]/gu, '').replace(/\s+/g, ' ').trim();
+    .replace(/\u0085/g, ' ').replace(/\p{Cc}/gu, '').replace(/\s+/g, ' ').trim();
   return title.slice(0, 128).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
 }
 
