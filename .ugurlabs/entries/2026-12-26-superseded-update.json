@@ -1,0 +1,5 @@
+{
+  "title": "Automatic updates stay enabled when a newer version replaces a waiting update",
+  "summary": "When a newer version becomes available while an update waits for testing, the replaced update no longer counts toward the failure limit that pauses automatic updates.",
+  "type": "fixed"
+}
