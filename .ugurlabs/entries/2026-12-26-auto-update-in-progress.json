@@ -1,0 +1,5 @@
+{
+  "title": "Automatic updates skip versions already in progress",
+  "summary": "Daily checks no longer start another deployment while the same policy and version are waiting for validation or deployment. Manual updates tell you when the version is already in progress.",
+  "type": "fixed"
+}
