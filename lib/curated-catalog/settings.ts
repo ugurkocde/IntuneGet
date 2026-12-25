@@ -7,6 +7,8 @@ export function testedCuratedSettings(defaults: PSADTConfig, requested: PSADTCon
     'brandingLogoPath', 'brandingLogoDarkPath', 'brandingBannerPath', 'windowLocation'] as const) {
     if (key in requested) Object.assign(config, { [key]: requested[key] });
   }
+  if (requested.installTitlePattern !== undefined) config.installTitlePattern = requested.installTitlePattern;
+  if (requested.omitVendorWhenNamePrefixed !== undefined) config.omitVendorWhenNamePrefixed = requested.omitVendorWhenNamePrefixed;
   config.progressDialog = { ...config.progressDialog,
     statusMessage: requested.progressDialog?.statusMessage,
     windowLocation: requested.progressDialog?.windowLocation };

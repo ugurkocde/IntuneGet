@@ -39,18 +39,18 @@ function Get-InstallTitle {
 
     if ($Config.omitVendorWhenNamePrefixed -is [bool] -and $Config.omitVendorWhenNamePrefixed -and
         $Name.StartsWith($Vendor, [StringComparison]::OrdinalIgnoreCase) -and
-        ($Name.Length -eq $Vendor.Length -or [char]::IsWhiteSpace($Name[$Vendor.Length]))) {
+        ($Name.Length -eq $Vendor.Length -or $Name[$Vendor.Length] -match '[\s\uFEFF]')) {
         $Vendor = ''
     }
     $tokens = @{
         AppVendor = $Vendor
         AppName = $Name
         AppVersion = $AppVersion
-        AppArch = $Architecture
+        AppArch = if ($Architecture) { $Architecture } else { 'x64' }
         AppLang = 'EN'
     }
     $title = $pattern -creplace '\{(AppVendor|AppName|AppVersion|AppArch|AppLang)\}', { $tokens[$_.Groups[1].Value] }
-    $title = ($title -replace '\p{Cc}', '' -replace '\s+', ' ').Trim()
+    $title = ($title -replace '\u0085', ' ' -replace '\p{Cc}', '' -replace '[\s\uFEFF]+', ' ').Trim()
     if ($title.Length -gt 128) {
         $limit = if ([char]::IsHighSurrogate($title[127])) { 127 } else { 128 }
         $title = $title.Substring(0, $limit).TrimEnd()

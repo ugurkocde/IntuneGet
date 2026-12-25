@@ -1714,10 +1714,11 @@ describe('AutoUpdateTrigger curated licence attestation', () => {
       curatedState.acceptances.add(`tenant-1|${attestation.id}|${attestation.version}`);
       const config = policy.deployment_config as unknown as DeploymentConfig;
       config.curatedSettingsMode = 'tested-defaults';
-      config.psadtConfig = { ...DEFAULT_PSADT_CONFIG, processesToClose: [{ name: 'old-custom', description: '' }], brandingCompanyName: 'Example Company' };
+      const title = { installTitlePattern: '{AppVendor} {AppName}', omitVendorWhenNamePrefixed: true };
+      config.psadtConfig = { ...DEFAULT_PSADT_CONFIG, ...title, processesToClose: [{ name: 'old-custom', description: '' }], brandingCompanyName: 'Example Company' };
       expect(await run()).toMatchObject({ success: true });
       expect(insertSpy).toHaveBeenCalledWith(expect.objectContaining({ package_config: expect.objectContaining({
-        curatedSettingsMode: 'tested-defaults', psadtConfig: expect.objectContaining({ processesToClose: [], brandingCompanyName: 'Example Company' }),
+        curatedSettingsMode: 'tested-defaults', psadtConfig: expect.objectContaining({ ...title, processesToClose: [], brandingCompanyName: 'Example Company' }),
       }) }));
     } finally { restore(); }
   });

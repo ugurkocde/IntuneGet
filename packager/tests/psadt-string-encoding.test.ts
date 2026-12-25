@@ -59,7 +59,7 @@ describe('local install title', () => {
     const script = generator.generateDeployScript(job({
       display_name: displayName, publisher, version, architecture, package_config: { psadtConfig },
     }), 'setup.exe');
-    expect(script.split('\n').map(line => line.trim())).toContain("InstallTitle = '" + expected.replaceAll("'", "''") + "'");
+    expect(script.split('\n').map(line => line.trim())).toContain("InstallTitle = '" + expected.replace(/['\u2018-\u201B]/g, '$&$&') + "'");
     if (label === 'literal expression' && pwshAvailable) {
       const [ast] = summarizePowerShell([script]);
       expect(ast.errors).toEqual([]);

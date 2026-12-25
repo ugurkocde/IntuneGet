@@ -7,6 +7,7 @@ import { CuratedCatalogError } from '@/lib/curated-catalog/core.mjs';
 import { CuratedConfigVerificationError } from '@/lib/curated-catalog/custom-config';
 import { getApprovedCuratedRelease, reconcileCuratedCartItem } from '@/lib/curated-catalog/server';
 import { buildCuratedCartItem } from '@/lib/curated-catalog/package';
+import { testedCuratedSettings } from '@/lib/curated-catalog/settings';
 import { splitQaPsadtConfig } from '@/lib/qa/package-profile';
 import { isWin32CartItem, type Win32CartItem } from '@/types/upload';
 import type { CuratedSettingsStatus } from '@/types/curated-verification';
@@ -47,17 +48,8 @@ export async function POST(request: NextRequest) {
           const { app, release } = getApprovedCuratedRelease(item.wingetId, item.version, item.curatedReleaseId);
           const defaults = buildCuratedCartItem(app, release).psadtConfig;
           const presentation = splitQaPsadtConfig(item.psadtConfig).presentation;
-          // Restore tested execution behaviour without discarding branding.
-          const defaultConfig = { ...defaults };
-          for (const key of ['brandingCompanyName', 'brandingWelcomeTitle', 'brandingWelcomeMessage', 'brandingAccentColor',
-            'brandingLogoPath', 'brandingLogoDarkPath', 'brandingBannerPath', 'windowLocation'] as const) {
-            if (key in presentation) Object.assign(defaultConfig, { [key]: presentation[key] });
-          }
-          // The presentation split drops the editor-only tenant marker, so keep it with the name it describes.
-          if ('brandingCompanyName' in presentation && item.psadtConfig.brandingCompanyNameFromTenant !== undefined) {
-            defaultConfig.brandingCompanyNameFromTenant = item.psadtConfig.brandingCompanyNameFromTenant;
-          }
-          defaultConfig.progressDialog = { ...defaults.progressDialog, ...(presentation.progressDialog as object) };
+          // Preserve the tenant marker and explicitly clear omitted branding as before.
+          const defaultConfig = testedCuratedSettings(defaults, { ...item.psadtConfig, ...presentation });
           return {
             itemId: item.id, status: error.status === 'unsupported' ? 'unavailable' : error.status === 'passed' ? 'requested' : error.status,
             defaultConfig,

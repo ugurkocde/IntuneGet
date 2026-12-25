@@ -707,6 +707,16 @@ export interface QaPackageIdentity {
 
 const PRESENTATION_PLACEHOLDER = 'IntuneGet QA';
 
+function normalizeInstallTitleSettings(config: Partial<PSADTConfig>): void {
+  const pattern = config.installTitlePattern;
+  if (typeof pattern !== 'string' || pattern.length > 256 || !/[^\s\p{Cc}]/u.test(pattern)) {
+    delete config.installTitlePattern;
+  }
+  if (!config.installTitlePattern || config.omitVendorWhenNamePrefixed !== true) {
+    delete config.omitVendorWhenNamePrefixed;
+  }
+}
+
 /**
  * Split PSADT configuration into the fields that can change execution and the
  * fields that only change what a user sees. QA is deduplicated by execution;
@@ -717,8 +727,11 @@ export function splitQaPsadtConfig(input: PSADTConfig): {
   presentation: Record<string, unknown>;
 } {
   // The editor-only tenant marker is neither execution nor presentation.
-  const config = withoutTenantCompanyMarker(input);
+  const { installTitlePattern, omitVendorWhenNamePrefixed, ...config } = withoutTenantCompanyMarker(input);
+  const title = { installTitlePattern, omitVendorWhenNamePrefixed };
+  normalizeInstallTitleSettings(title);
   const presentation = {
+    ...title,
     brandingCompanyName: config.brandingCompanyName,
     brandingWelcomeTitle: config.brandingWelcomeTitle,
     brandingWelcomeMessage: config.brandingWelcomeMessage,
@@ -784,8 +797,6 @@ export function splitQaPsadtConfig(input: PSADTConfig): {
   };
 
   if (execution.skipInstallIfCurrentVersionPresent !== true) delete execution.skipInstallIfCurrentVersionPresent;
-  if (!execution.installTitlePattern) delete execution.installTitlePattern;
-  if (execution.omitVendorWhenNamePrefixed !== true) delete execution.omitVendorWhenNamePrefixed;
   return { execution, presentation };
 }
 
@@ -1260,8 +1271,7 @@ export function normalizeQaPsadtConfig(
   // The editor-only tenant marker is not part of the package identity.
   const { postInstallPowerShell, postUninstallPowerShell, brandingCompanyNameFromTenant: _tenantMarker, ...config } = value || {};
   if (config.skipInstallIfCurrentVersionPresent !== true) delete config.skipInstallIfCurrentVersionPresent;
-  if (!config.installTitlePattern) delete config.installTitlePattern;
-  if (config.omitVendorWhenNamePrefixed !== true) delete config.omitVendorWhenNamePrefixed;
+  normalizeInstallTitleSettings(config);
   return {
     ...DEFAULT_PSADT_CONFIG,
     ...config,
