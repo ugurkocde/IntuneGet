@@ -21,6 +21,24 @@ const fingerprint = (item: Win32CartItem) => createHash('sha256').update(JSON.st
   item.installScope, item.installCommand, item.uninstallCommand,
 ])).digest('hex');
 
+function upstreamJobItem(job: Job): Win32CartItem | null {
+  const config = job.package_config;
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return null;
+  if (!job.is_auto_update) return config as unknown as Win32CartItem;
+
+  // Compact automatic updates store installer details on the row. Explicit
+  // config values must still reach the identity checks, even when they differ.
+  return {
+    wingetId: job.winget_id, version: job.version, architecture: job.architecture,
+    displayName: job.display_name, publisher: job.publisher,
+    installerUrl: job.installer_url, installerSha256: job.installer_sha256,
+    installerType: job.installer_type, installScope: job.install_scope,
+    installCommand: job.install_command, uninstallCommand: job.uninstall_command,
+    detectionRules: job.detection_rules,
+    ...config,
+  } as unknown as Win32CartItem;
+}
+
 async function feedHead(client: SupabaseClient<Database>) {
   // QA owns and advances this cursor through winget-changes.ts. Never poll a
   // second feed or change its cursor from customer recovery.
@@ -33,7 +51,7 @@ async function feedHead(client: SupabaseClient<Database>) {
 /** Only writes the observed customer job. Candidate, source and security rows
  * remain read only; a read failure must keep the caller waiting. */
 export async function holdCustomerUpstreamJob(client: SupabaseClient<Database>, job: Job): Promise<boolean> {
-  const item = job.package_config as unknown as Win32CartItem | null;
+  const item = upstreamJobItem(job);
   if (job.status !== 'awaiting_qa' || !job.qa_candidate_id || job.github_run_id || job.intune_app_id ||
       job.cancelled_at || job.archived_at || !item || item.sourceType === 'custom' || item.sourceType === 'curated' ||
       !job.installer_sha256 || !hash.test(job.installer_sha256) || !job.installer_url) return false;
@@ -131,7 +149,7 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
     const defer = () => write({ qa_resume_due_at: new Date(Date.now() + 15 * minute).toISOString() });
     if (!isCustomerUpstreamReason(job.error_code)) { await defer(); continue; }
     const previous = details(job);
-    const item = job.package_config as unknown as Win32CartItem | null;
+    const item = upstreamJobItem(job);
     if (!item || item.version !== job.version || item.wingetId !== job.winget_id) { await defer(); continue; }
     const fallbackDue = Date.parse(String(previous.upstreamRetryAt || '')) <= now;
     const replaced = job.error_code === 'UPSTREAM_INSTALLER_REPLACED';
