@@ -87,11 +87,12 @@ export default function UpdatesPage() {
   const [pendingNewAppUpdate, setPendingNewAppUpdate] = useState<AvailableUpdate | null>(null);
   const [bulkProgress, setBulkProgress] = useState<{
     phase: 'confirm' | 'updating' | 'done';
+    alreadyRunning: string[];
     completed: number;
     failed: number;
     total: number;
     errors: { name: string; error: string }[];
-  }>({ phase: 'confirm', completed: 0, failed: 0, total: 0, errors: [] });
+  }>({ phase: 'confirm', completed: 0, failed: 0, alreadyRunning: [], total: 0, errors: [] });
   const shouldReduceMotion = useReducedMotion();
   const { settings: userSettings } = useUserSettings();
   const { isMspUser, selectedTenantId, managedTenants } = useMspOptional();
@@ -256,6 +257,8 @@ export default function UpdatesPage() {
         ?? response.results[0];
       if (result?.success) {
         router.push('/dashboard/uploads');
+      } else if (result?.code === 'UPDATE_IN_PROGRESS') {
+        toast.info(result.error);
       } else {
         toast.error(result?.error || 'The update could not be triggered.');
       }
@@ -322,9 +325,10 @@ export default function UpdatesPage() {
 
   const handleBulkUpdate = useCallback(async () => {
     const total = eligibleForBulkUpdate.length;
-    setBulkProgress({ phase: 'updating', completed: 0, failed: 0, total, errors: [] });
+    setBulkProgress({ phase: 'updating', completed: 0, failed: 0, alreadyRunning: [], total, errors: [] });
     setUpdatingIds(new Set(eligibleForBulkUpdate.map((u) => u.id)));
 
+    const alreadyRunning: string[] = [];
     let completed = 0;
     let failed = 0;
     const errors: { name: string; error: string }[] = [];
@@ -346,6 +350,10 @@ export default function UpdatesPage() {
           for (const result of response.results) {
             if (!result.success && result.error) {
               const app = batch.find((u) => u.winget_id === result.winget_id);
+              if (result.code === 'UPDATE_IN_PROGRESS') {
+                alreadyRunning.push(app?.display_name || result.winget_id);
+                continue;
+              }
               errors.push({ name: app?.display_name || result.winget_id, error: result.error });
             }
           }
@@ -357,11 +365,11 @@ export default function UpdatesPage() {
             error: err instanceof Error ? err.message : 'Request failed',
           });
         }
-        setBulkProgress({ phase: 'updating', completed, failed, total, errors });
+        setBulkProgress({ phase: 'updating', completed, failed, total, errors, alreadyRunning });
       }
     } finally {
       setUpdatingIds(new Set());
-      setBulkProgress({ phase: 'done', completed, failed, total, errors });
+      setBulkProgress({ phase: 'done', completed, failed, total, errors, alreadyRunning });
     }
   }, [eligibleForBulkUpdate, triggerUpdate]);
 
@@ -450,7 +458,7 @@ export default function UpdatesPage() {
               <>
                 <Button
                   onClick={() => {
-                    setBulkProgress({ phase: 'confirm', completed: 0, failed: 0, total: eligibleForBulkUpdate.length, errors: [] });
+                    setBulkProgress({ phase: 'confirm', completed: 0, failed: 0, alreadyRunning: [], total: eligibleForBulkUpdate.length, errors: [] });
                     setBulkDialogOpen(true);
                   }}
                   className="bg-accent-cyan hover:bg-accent-cyan-bright text-bg-deepest font-medium"
@@ -549,14 +557,14 @@ export default function UpdatesPage() {
                             <T>Updating apps...</T>
                           </DialogTitle>
                           <DialogDescription>
-                            <T>Processing <Var>{bulkProgress.completed + bulkProgress.failed}</Var> of <Var>{bulkProgress.total}</Var> apps</T>
+                            <T>Processing <Var>{bulkProgress.completed + bulkProgress.failed + bulkProgress.alreadyRunning.length}</Var> of <Var>{bulkProgress.total}</Var> apps</T>
                           </DialogDescription>
                         </DialogHeader>
                         <div className="px-6 pb-6 space-y-4">
                           <div className="w-full h-2 bg-overlay/10 rounded-full overflow-hidden">
                             <div
                               className="h-full bg-accent-cyan rounded-full transition-all duration-300"
-                              style={{ width: `${bulkProgress.total > 0 ? ((bulkProgress.completed + bulkProgress.failed) / bulkProgress.total) * 100 : 0}%` }}
+                              style={{ width: `${bulkProgress.total > 0 ? ((bulkProgress.completed + bulkProgress.failed + bulkProgress.alreadyRunning.length) / bulkProgress.total) * 100 : 0}%` }}
                             />
                           </div>
                           <div className="flex items-center justify-center gap-2 text-sm text-text-secondary">
@@ -576,7 +584,9 @@ export default function UpdatesPage() {
                       <>
                         <DialogHeader>
                           <DialogTitle>
-                            {bulkProgress.failed === 0 ? <T>All updates triggered</T> : <T>Updates completed with errors</T>}
+                            {bulkProgress.failed > 0 ? <T>Updates completed with errors</T>
+                              : bulkProgress.alreadyRunning.length ? <T>Some updates were already in progress</T>
+                              : <T>All updates triggered</T>}
                           </DialogTitle>
                           <DialogDescription>
                             <T><Var>{bulkProgress.completed}</Var> of <Var>{bulkProgress.total}</Var> app{bulkProgress.total !== 1 ? 's' : ''} triggered successfully</T>
@@ -597,6 +607,9 @@ export default function UpdatesPage() {
                               </span>
                             )}
                           </div>
+                          {bulkProgress.alreadyRunning.length > 0 && (
+                            <p className="text-sm"><T>Already in progress</T>: {bulkProgress.alreadyRunning.join(', ')}</p>
+                          )}
                           {bulkProgress.errors.length > 0 && (
                             <div className="max-h-32 overflow-y-auto space-y-1">
                               {bulkProgress.errors.map((err, i) => (

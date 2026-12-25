@@ -566,7 +566,7 @@ export async function POST(request: NextRequest) {
               ? { companion_packaging_job_id: triggerResult.companionPackagingJobId } : {}),
           });
         } else if (!triggerResult.success) {
-          response.failed++;
+          if (triggerResult.code !== 'UPDATE_IN_PROGRESS') response.failed++;
           response.results.push({
             winget_id: req.winget_id,
             tenant_id: req.tenant_id,

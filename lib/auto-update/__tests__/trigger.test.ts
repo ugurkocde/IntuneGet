@@ -76,6 +76,7 @@ vi.mock('@/lib/db/supabase-adapter', () => ({
 }));
 
 interface TableHandlers {
+  checkpointRead?: (filters: Record<string, string>, condition: string) => unknown;
   checkpointResult?: { data: unknown; error: unknown };
   maybeSingleResult?: { data: unknown; error: unknown };
   maybeSingleSpy?: ReturnType<typeof vi.fn>;
@@ -94,11 +95,13 @@ function createSupabaseMock(tables: Record<string, TableHandlers>) {
       for (const method of ['select', 'eq', 'is', 'or', 'not', 'contains', 'order', 'limit']) {
         builder[method] = vi.fn(chain);
       }
-      let checkpoint = false;
-      builder.or = vi.fn(() => { checkpoint = true; return builder; });
+      const filters: Record<string, string> = {};
+      builder.eq = vi.fn((key: string, value: string) => { filters[key] = value; return builder; });
+      let checkpoint = '';
+      builder.or = vi.fn((condition: string) => { checkpoint = condition; return builder; });
       builder.error = handlers.terminalError || null;
       builder.maybeSingle = vi.fn(async () => checkpoint
-        ? handlers.checkpointResult || { data: null, error: null }
+        ? handlers.checkpointRead?.(filters, checkpoint) || handlers.checkpointResult || { data: null, error: null }
         : handlers.maybeSingleSpy
         ? handlers.maybeSingleSpy()
         : handlers.maybeSingleResult || { data: null, error: null });
@@ -1869,5 +1872,79 @@ describe('unresolved hosted dispatch admission', () => {
     expect(lookup.eq).toHaveBeenCalledWith('auto_update_policy_id', policy.id);
     expect(lookup.eq).toHaveBeenCalledWith('user_id', policy.user_id);
     expect(lookup.eq).toHaveBeenCalledWith('tenant_id', policy.tenant_id);
+  });
+});
+
+describe('unfinished hosted auto-updates', () => {
+  function setup() {
+    vi.clearAllMocks();
+    const jobs: Record<string, unknown>[] = [];
+    const read = vi.fn((filters: Record<string, string>, condition: string) => {
+      const statuses = condition.match(/status\.in\.\(([^)]+)\)/)?.[1].split(',') ?? [];
+      const data = jobs.find(job =>
+        Object.entries(filters).every(([key, value]) => job[key] === value)
+        && statuses.includes(String(job.status))
+        && !(condition.includes('archived_at.is.null') && job.archived_at)
+        && !(condition.includes('cancelled_at.is.null') && job.cancelled_at));
+      return { data: data ?? null, error: null };
+    });
+    const supabase = createSupabaseMock({ packaging_jobs: {
+      checkpointRead: read, insertSpy: vi.fn(job => jobs.push(job)),
+      singleResult: { data: { id: 'new-job' }, error: null },
+    } });
+    const trigger = makeTrigger(supabase);
+    const policy = { ...makePolicy({ displayName: 'App', psadtConfig: DEFAULT_PSADT_CONFIG }),
+      original_upload_history_id: 'prior-upload', consecutive_failures: 0 };
+    ensureQaDemandMock.mockResolvedValue({ state: 'waiting', candidateId: 'candidate',
+      identity: { executionProfileSha256: 'A'.repeat(64), presentationProfileSha256: 'B'.repeat(64) } });
+    vi.spyOn(trigger as never, 'verifyTenantConsent' as never).mockResolvedValue(true as never);
+    vi.spyOn(trigger as never, 'checkRateLimits' as never).mockResolvedValue({ allowed: true } as never);
+    vi.spyOn(trigger as never, 'ensureCurrentPackageDefaults' as never).mockResolvedValue(undefined as never);
+    const history = vi.spyOn(trigger as never, 'createHistoryRecord' as never).mockResolvedValue({ id: 'history' } as never);
+    const failures = vi.spyOn(trigger as never, 'incrementFailureCount' as never).mockResolvedValue(undefined as never);
+    const run = (latestVersion = UPDATE_INFO.latestVersion, manual = false) =>
+      trigger.triggerAutoUpdate(policy, { ...UPDATE_INFO, latestVersion }, manual
+        ? { skipRateLimits: true, skipPriorDeploymentCheck: true, bypassUpdateScope: true }
+        : { admitViaQaResume: true });
+    return { jobs, run, history, failures, read };
+  }
+
+  it.each(['awaiting_qa', 'blocked_upstream', 'queued', 'packaging', 'uploading'])(
+    'creates one job across two daily runs and explains a manual retry while %s', async status => {
+      const { jobs, run, history, failures } = setup();
+      expect(await run()).toMatchObject({ success: true });
+      expect(jobs[0].status).toBe('awaiting_qa');
+      Object.assign(jobs[0], { status, github_run_id: '123' });
+      expect(await run()).toMatchObject({ skipped: true, code: 'UPDATE_IN_PROGRESS' });
+      expect(await run(undefined, true)).toMatchObject({ skipped: true, skipReason: expect.stringContaining('2.0.0') });
+      expect(jobs).toHaveLength(1);
+      expect(history).toHaveBeenCalledOnce();
+      expect(failures).not.toHaveBeenCalled();
+      expect(await run('3.0.0')).toMatchObject({ success: true });
+    });
+
+  it.each([
+    { status: 'completed' }, { status: 'deployed' }, { status: 'duplicate_skipped' },
+    { status: 'failed' }, { status: 'qa_failed' }, { status: 'cancelled' },
+    { archived_at: 'yesterday' }, { cancelled_at: 'yesterday' },
+    { auto_update_policy_id: 'other' }, { tenant_id: 'other' },
+  ])('allows another job after %j', async change => {
+    const { jobs, run } = setup();
+    expect(await run()).toMatchObject({ success: true });
+    Object.assign(jobs[0], change);
+    expect(await run()).toMatchObject({ success: true });
+    expect(jobs).toHaveLength(2);
+  });
+
+  it.each(['returned', 'thrown'])('fails closed on a %s read error without penalizing the policy', async kind => {
+    const { read, run, jobs, history, failures } = setup();
+    read.mockImplementationOnce(() => {
+      if (kind === 'thrown') throw new Error('unavailable');
+      return { data: null, error: { message: 'unavailable' } } as never;
+    });
+    expect(await run()).toMatchObject({ success: false, error: expect.stringContaining('Try again') });
+    expect(jobs).toHaveLength(0);
+    expect(history).not.toHaveBeenCalled();
+    expect(failures).not.toHaveBeenCalled();
   });
 });

@@ -372,6 +372,21 @@ describe('POST /api/updates/trigger', () => {
     expect(policyUpdatePayloads).toEqual([]);
   });
 
+  it('reports an update already in progress without counting a failure or dispatching', async () => {
+    const policy = { id: 'policy-1', user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Microsoft.Edge',
+      policy_type: 'auto_update', is_enabled: true, deployment_config: { architecture: 'x64' } } as AppUpdatePolicy;
+    createServerClientMock.mockReturnValue(createTriggerSupabaseMocks(policy).supabase);
+    getLatestInstallerInfoMock.mockResolvedValue({ ok: true, info: { wingetId: 'Microsoft.Edge', latestVersion: '2.0.0' } });
+    const skipReason = 'An update to version 2.0.0 is already in progress.';
+    triggerAutoUpdateMock.mockResolvedValue({ success: false, skipped: true, code: 'UPDATE_IN_PROGRESS', skipReason });
+    const response = await POST(new NextRequest('http://localhost:3000/api/updates/trigger', {
+      method: 'POST', headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ winget_id: 'Microsoft.Edge', tenant_id: 'tenant-1' }),
+    }));
+    expect(await response.json()).toMatchObject({ triggered: 0, failed: 0, results: [{ skipped: true, error: skipReason }] });
+    expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+  });
+
   it('preserves stored manual policy settings and never dispatches when fixed rules hold the update', async () => {
     const policy = {id:'policy-1',user_id:'user-1',tenant_id:'tenant-1',winget_id:'Microsoft.Edge',policy_type:'notify',is_enabled:false,consecutive_failures:0,deployment_config:{architecture:'x64',psadtConfig:{customDetection:true}},original_upload_history_id:null} as AppUpdatePolicy;
     const {supabase,policyUpdatePayloads}=createTriggerSupabaseMocks(policy);
