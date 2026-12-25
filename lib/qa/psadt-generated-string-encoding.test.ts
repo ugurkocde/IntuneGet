@@ -1,3 +1,4 @@
+import { installCases, productCode, verifyGuidLookup, verifyMissingPublisher, verifyUninstallScope } from './psadt-uninstall-scope.fixture';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -205,6 +206,69 @@ describe.runIf(canRunHostedPackager)('hosted PSADT pre-install removal', () => {
     return script.slice(start, end);
   };
 
+  it('keeps current-version skipping byte-identical to main unless explicitly enabled', () => {
+    for (const flag of [undefined, false, 'true', 1]) {
+      const { script } = runHostedPackager({ ...scenario, psadtConfig: { skipInstallIfCurrentVersionPresent: flag } });
+      expect(hash(script)).toBe('655f515bc583689193885cec1d7f8a9f5b5c7dec1a733f236c94f57f4ee7ed62');
+    }
+  }, 120_000);
+
+  it.runIf(process.platform === 'win32')('omits name lookup without a publisher', () => {
+    const psadtConfig = { skipInstallIfCurrentVersionPresent: true };
+    verifyMissingPublisher(uninstallCommand =>
+      runHostedPackager({ ...scenario, publisher: ' ', uninstallCommand, psadtConfig }).script);
+  }, 60_000);
+
+  it.runIf(process.platform === 'win32').each(['exe', 'msi'])('GUID lookup for %s', (installerType) => {
+    const uninstallCommand = `REGISTRY_UNINSTALL_PRODUCT:${productCode}:Contoso App`;
+    const psadtConfig = { skipInstallIfCurrentVersionPresent: true };
+    const { script } = runHostedPackager({ ...scenario, installerType, uninstallCommand, psadtConfig });
+    verifyGuidLookup(script, installerType);
+  }, 60_000);
+
+  it('scopes generated uninstall lookups and completion to the observed hive', () => {
+    const generate = (installerType: string, uninstallCommand = scenario.uninstallCommand, enabled = true) =>
+      runHostedPackager({ ...scenario, installerType, uninstallCommand, psadtConfig: {
+        skipInstallIfCurrentVersionPresent: enabled, reviewedRecoverCapturedUninstallByExactIdentity: true,
+      } }).script;
+    verifyUninstallScope(generate('exe'), generate('burn'),
+      generate('exe', `REGISTRY_UNINSTALL_PRODUCT:${productCode}:Contoso App`), generate('exe', undefined, false), true);
+  }, 120_000);
+
+  it('requires the full reviewed evidence even when skipping is enabled', () => {
+    for (const evidence of [
+      { reviewedMultiProductInstallDisplayNamePrefixes: ['Contoso'], reviewedMultiProductInstallMinimumCount: 2 },
+      { reviewedRegistryInstallEvidence: { keyPath: 'HKLM:\\SOFTWARE\\Contoso', valueName: 'Ready', minimumDword: 1 },
+        preserveVendorInstallationOnUninstall: true },
+    ]) {
+      const { script } = runHostedPackager({ ...scenario, psadtConfig: { skipInstallIfCurrentVersionPresent: true, ...evidence } });
+      expect(script).not.toMatch(/skipInstall|UninstallRegistryPath/);
+    }
+  }, 120_000);
+
+  it('checks current-version before UI and keeps the packaged marker and uninstall identity', () => {
+    const install = (overrides: Partial<HostedScenario> = {}) => {
+      const { script } = runHostedPackager({
+        ...scenario, displayName: "O'Brien", publisher: "O'Corp", uninstallCommand: "REGISTRY_UNINSTALL:O'Brien",
+        psadtConfig: {
+          skipInstallIfCurrentVersionPresent: true, removeExistingInstall: true,
+          showClosePrompt: true, processesToClose: [{ name: 'fixture' }],
+        },
+        ...overrides,
+      });
+      return script.slice(script.indexOf('function Install-ADTDeployment'), script.indexOf('function Uninstall-ADTDeployment'));
+    };
+    const input = installCases(install, true);
+    for (const shell of powershell51Available ? ['pwsh', 'powershell.exe'] : ['pwsh']) {
+      const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command',
+        '& ([scriptblock]::Create([Console]::In.ReadToEnd()))'], {
+        encoding: 'utf8', timeout: 30_000, input, env: windowsPowerShellEnv,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain('VERSION_CHECK_OK');
+    }
+  }, 120_000);
+
   it('preserves the complete opt-out script and the opt-in uninstall section', () => {
     const disabled = runHostedPackager({ ...scenario, psadtConfig: { removeExistingInstall: false } }).script;
     const absent = runHostedPackager(scenario).script;
@@ -253,10 +317,11 @@ function Uninstall-ADTApplication {
     if ($fail) { Write-Error 'fixture uninstall failure' }
 }
 function Write-ADTLogEntry { param($Message, $Severity, $Source) $logs.Add("$Severity|$Message") }
-function New-Entry($Key, $Name = 'Contoso App', $Version = '1.0', $Publisher = 'Contoso', $Is64Bit = $false, $Hidden = $false, $Msi = $false) {
+function New-Entry($Key, $Name = 'Contoso App', $Version = '1.0', $Publisher = 'Contoso', $View = 'Wow6432Node', $Hidden = $false, $Msi = $false) {
+    $path = "Microsoft.PowerShell.Core\Registry::HKEY_LOCAL_MACHINE\SOFTWARE\$View\$Key"
     [pscustomobject]@{
         PSChildName = $Key; DisplayName = $Name; DisplayVersion = $Version; Publisher = $Publisher
-        Is64BitApplication = $Is64Bit; SystemComponent = $Hidden; WindowsInstaller = $Msi
+        PSPath = $path; Is64BitApplication = $path -notlike '*Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Wow6432Node\*'; SystemComponent = $Hidden; WindowsInstaller = $Msi
     }
 }
 $nameMatcher = {
@@ -274,7 +339,7 @@ function Test-Removal($Matcher, $Entries, $ExpectedKey, $ExpectedLog, $MarkerKey
 }
 $exact = New-Entry 'exact'
 $otherVendor = New-Entry 'other-vendor' -Publisher 'Other Vendor'
-$otherArch = New-Entry 'other-arch' -Is64Bit $true
+$otherArch = New-Entry 'other-arch' -View 'Native'
 $versioned = New-Entry 'versioned' -Name 'Contoso App 2.0' -Version '2.0'
 $bundle = New-Entry 'bundle' -Name 'Contoso App Suite'
 $hidden = New-Entry 'hidden' -Name 'Contoso App Dependency' -Hidden $true

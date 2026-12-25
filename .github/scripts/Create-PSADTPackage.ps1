@@ -2568,6 +2568,41 @@ foreach ($dependency in @($PackageDependencies | Sort-Object order)) {
     )
 }
 
+# Only ARP-backed installers can establish a current installation this way.
+$checkCurrentVersion = $psadtConfig.skipInstallIfCurrentVersionPresent -is [bool] -and
+    $psadtConfig.skipInstallIfCurrentVersionPresent -and
+    $null -eq $psadtConfig.reviewedMultiProductInstallMinimumCount -and -not $reviewedRegistryInstallEvidenceConfigured -and
+    -not ($usePortableUninstall -or $useMsixUninstall -or $usesAppxLifecycle -or $useManagedDirectoryLifecycle -or $reviewedAppxInstallEvidenceConfigured)
+if ($checkCurrentVersion) {
+    $currentHive = if ($IsUserScope) { 'HKEY_CURRENT_USER' } else { 'HKEY_LOCAL_MACHINE' }
+    $currentScope = "[string]`$_.PSPath -match '^(?:Microsoft\.PowerShell\.Core\\Registry::|Registry::)?$currentHive\\'"
+    $currentType = if ($registeredInstallerTypeLower -in @('msi', 'wix')) { 'MSI' } else { 'EXE' }
+    $currentName = if ($useRegistryUninstall) { $registryUninstallDisplayNameEscaped } else { $displayNameEscaped }
+    $productGuid = [guid]::Empty
+    $hasCurrentGuid = [guid]::TryParseExact($registryUninstallProductCode, 'B', [ref]$productGuid) -and $productGuid -ne [guid]::Empty
+    $hasCurrentName = -not [string]::IsNullOrWhiteSpace($Publisher) -and -not [string]::IsNullOrWhiteSpace($currentName)
+    $checkCurrentVersion = $hasCurrentGuid -or $hasCurrentName
+    if ($hasCurrentName) {
+        $currentQuery = "Get-ADTApplication -Name '$currentName' -NameMatch 'Exact'"
+        if (-not $hasCurrentGuid) { $currentQuery += " -ApplicationType '$currentType'" }
+        $currentFilter = " -and [string]`$_.Publisher -eq '$publisherEscaped'"
+        if (-not $IsUserScope) {
+            switch (([string]$env:INPUT_ARCHITECTURE).Trim()) {
+                'x64' { $currentFilter += ' -and $_.Is64BitApplication -eq $true' }
+                'x86' { $currentFilter += ' -and $_.Is64BitApplication -eq $false' }
+            }
+        }
+    }
+}
+
+# Legacy markers have only a key. Resolve that key across hives once, then
+# constrain completion to the selected registration.
+$uninstallScopeFilter = ''
+if ($checkCurrentVersion) {
+    $hivePattern = '^(?:Microsoft\.PowerShell\.Core\\Registry::|Registry::)?(HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER)\\'
+    $uninstallScopeFilter = ' -and [string]$_.PSPath -match $uninstallScope'
+}
+
 # Build Invoke-AppDeployToolkit.ps1 script content using PSADT v4 native syntax
 $lines = @(
     '<#'
@@ -2668,6 +2703,36 @@ $lines = @(
     '{'
     '    [CmdletBinding()]'
     '    param ()'
+    if ($checkCurrentVersion) {
+        '    $skipInstall = $false'
+        '    try {'
+        if ($hasCurrentGuid) {
+            "        `$currentApps = @(Get-ADTApplication -FilterScript { `$_.PSChildName -eq '$registryUninstallProductCode' } -ErrorAction Stop | Where-Object { $currentScope })"
+        } else {
+            '        $currentApps = @()'
+        }
+        if ($hasCurrentName) {
+            '        if ($currentApps.Count -eq 0) {'
+            "            `$currentApps = @($currentQuery -ErrorAction Stop | Where-Object {"
+            "                $currentScope$currentFilter"
+            '            })'
+            '        }'
+        }
+        '        $installedVersion = $null'
+        '        $requestedVersion = $null'
+        '        $skipInstall = $currentApps.Count -eq 1 -and'
+        '            -not [string]::IsNullOrWhiteSpace($currentApps[0].PSChildName) -and'
+        '            [version]::TryParse([string]$currentApps[0].DisplayVersion, [ref]$installedVersion) -and'
+        '            [version]::TryParse([string]$adtSession.AppVersion, [ref]$requestedVersion) -and'
+        '            $installedVersion -ge $requestedVersion'
+        '    } catch { $skipInstall = $false }'
+        '    if ($skipInstall) {'
+        '        $capturedUninstallKey = [string]$currentApps[0].PSChildName'
+        '        $capturedUninstallName = [string]$currentApps[0].DisplayName'
+        '        $capturedUninstallPublisher = [string]$currentApps[0].Publisher'
+        '        Write-ADTLogEntry -Message "Skipping installation of [$capturedUninstallName]: installed version [$installedVersion] satisfies [$requestedVersion]." -Source ''Install-ADTDeployment'''
+        '    } else {'
+    }
     $startBalloonCalls
     $welcomeCall
     $preInstallPromptCalls
@@ -2752,7 +2817,14 @@ if ($reviewedAppxInstallEvidenceConfigured) {
 function Get-RegisteredApplicationMatcherLines {
     param([string]$registeredInstallerTypeLower, [switch]$PreInstall)
 
+    $capturedScopeFilter = if (-not $PreInstall -and $checkCurrentVersion) {
+        ' -and (-not $recordedHive -or [string]$_.PSPath -match $uninstallScope)'
+    } else { '' }
     $querySuffix = if ($PreInstall) { ' -ErrorAction Stop | Where-Object -FilterScript $matchesPreInstallIdentity' } else { '' }
+    $capturedQuerySuffix = $querySuffix
+    if (-not $PreInstall -and $checkCurrentVersion) {
+        $querySuffix = ' | Where-Object { [string]$_.PSPath -match $uninstallScope }'
+    }
     $arrayStart = if ($PreInstall) { '@(' } else { '' }
     $arrayEnd = if ($PreInstall) { ')' } else { '' }
     @(
@@ -2762,7 +2834,7 @@ function Get-RegisteredApplicationMatcherLines {
         } else {
             '        Write-ADTLogEntry -Message "Searching for captured vendor uninstall entry: $capturedUninstallKey" -Source ''Uninstall-ADTDeployment'''
         }
-        ('        @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $capturedUninstallKey }' + $querySuffix + ')')
+        ('        @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $capturedUninstallKey' + $capturedScopeFilter + ' }' + $capturedQuerySuffix + ')')
         '    } elseif ($configuredProductCode) {'
         if ($PreInstall) {
             '        $matcherTier = ''manifest registry key'''
@@ -3960,16 +4032,38 @@ if ($postInstallPowerShell) {
     $lines += @(Get-PostPowerShellHookLines -Text $postInstallPowerShell -Phase 'Install')
 }
 
+# Both paths write the packaged version and the same captured identity.
+if ($checkCurrentVersion) { $lines += '    }' }
+
 # Write registry marker - scope-aware
 $userUninstallMarkerLines = @()
 $machineUninstallMarkerLines = @()
 if ($useRegistryUninstall) {
+    if ($checkCurrentVersion) {
+        $lines += @(
+            '    $capturedUninstallPath = $null'
+            '    if ($capturedUninstallKey) {'
+            '        $capturedRegistration = if ($skipInstall) { $currentApps[0] } else { $selectedApplications[0] }'
+            ("        if ([string]`$capturedRegistration.PSPath -match '$hivePattern') {")
+            '            $capturedUninstallPath = $Matches[1] + ''\'' + $capturedUninstallKey'
+            '        } else {'
+            '            Write-ADTLogEntry -Message ''Unknown uninstall registration hive. Saving the key only.'' -Severity ''Warning'' -Source ''Install-ADTDeployment'''
+            '        }'
+            '    }'
+        )
+    }
     $userUninstallMarkerLines = @(
+        if ($checkCurrentVersion) {
+            '            if ($capturedUninstallPath) { Set-ADTRegistryKey -LiteralPath ''HKCU\' + $registryMarkerPathEscaped + '\' + $sanitizedWingetIdEscaped + ''' -Name ''UninstallRegistryPath'' -Value $capturedUninstallPath -Type String -SID $_.SID }'
+        }
         '            if ($capturedUninstallKey) { Set-ADTRegistryKey -LiteralPath ''HKCU\' + $registryMarkerPathEscaped + '\' + $sanitizedWingetIdEscaped + ''' -Name ''UninstallRegistryKey'' -Value $capturedUninstallKey -Type String -SID $_.SID }',
         '            if ($capturedUninstallName) { Set-ADTRegistryKey -LiteralPath ''HKCU\' + $registryMarkerPathEscaped + '\' + $sanitizedWingetIdEscaped + ''' -Name ''UninstallDisplayName'' -Value $capturedUninstallName -Type String -SID $_.SID }',
         '            if ($capturedUninstallPublisher) { Set-ADTRegistryKey -LiteralPath ''HKCU\' + $registryMarkerPathEscaped + '\' + $sanitizedWingetIdEscaped + ''' -Name ''UninstallPublisher'' -Value $capturedUninstallPublisher -Type String -SID $_.SID }'
     )
     $machineUninstallMarkerLines = @(
+        if ($checkCurrentVersion) {
+            '        if ($capturedUninstallPath) { Set-ADTRegistryKey -LiteralPath $regPath -Name ''UninstallRegistryPath'' -Value $capturedUninstallPath -Type String }'
+        }
         '        if ($capturedUninstallKey) { Set-ADTRegistryKey -LiteralPath $regPath -Name ''UninstallRegistryKey'' -Value $capturedUninstallKey -Type String }',
         '        if ($capturedUninstallName) { Set-ADTRegistryKey -LiteralPath $regPath -Name ''UninstallDisplayName'' -Value $capturedUninstallName -Type String }',
         '        if ($capturedUninstallPublisher) { Set-ADTRegistryKey -LiteralPath $regPath -Name ''UninstallPublisher'' -Value $capturedUninstallPublisher -Type String }'
@@ -4013,6 +4107,8 @@ if ($IsUserScope) {
         '    }'
     )
 }
+
+if ($checkCurrentVersion) { $lines += '    if ($skipInstall) { return }' }
 
 # Add post-install UI calls
 if ($postInstallPromptCalls) {
@@ -4236,6 +4332,17 @@ if ($useManagedDirectoryLifecycle) {
         '    $capturedUninstallPublisher = [string]$markerValues.UninstallPublisher'
         "    `$expectedUninstallPublisher = '$publisherSingleQuoteEscaped'"
     )
+    if ($checkCurrentVersion) {
+        $lines += @(
+            '    $recordedPath = [string]$markerValues.UninstallRegistryPath'
+            '    $recordedHive = if ($capturedUninstallKey) {'
+            '        if ($recordedPath -ieq "HKEY_LOCAL_MACHINE\$capturedUninstallKey") { ''HKEY_LOCAL_MACHINE'' }'
+            '        elseif ($recordedPath -ieq "HKEY_CURRENT_USER\$capturedUninstallKey") { ''HKEY_CURRENT_USER'' }'
+            '    }'
+            "    `$uninstallHive = if (`$recordedHive) { `$recordedHive } else { '$currentHive' }"
+            '    $uninstallScope = ''^(?:Microsoft\.PowerShell\.Core\\Registry::|Registry::)?'' + $uninstallHive + ''\\'''
+        )
+    }
     $lines += Get-RegisteredApplicationMatcherLines -registeredInstallerTypeLower $registeredInstallerTypeLower
     if ($reviewedRecoverCapturedUninstallByExactIdentity) {
         $lines += @(
@@ -4246,6 +4353,7 @@ if ($useManagedDirectoryLifecycle) {
             '        $capturedIdentityMatches = @(Get-ADTApplication -Name $capturedUninstallName -NameMatch ''Exact'' | Where-Object {'
             '            $systemComponentProperty = $_.PSObject.Properties[''SystemComponent'']'
             '            $isVisibleApplication = -not $systemComponentProperty -or -not [bool]$systemComponentProperty.Value'
+            if ($checkCurrentVersion) { '            [string]$_.PSPath -match $uninstallScope -and' }
             '            $isVisibleApplication -and'
             '                -not $_.WindowsInstaller -and'
             '                [string]::Equals([string]$_.DisplayName, $capturedUninstallName, [System.StringComparison]::OrdinalIgnoreCase) -and'
@@ -4301,6 +4409,14 @@ if ($useManagedDirectoryLifecycle) {
         '    }'
         '    Write-ADTLogEntry -Message "Found exact vendor registry entry [$($installedApps[0].DisplayName)], uninstalling..." -Source ''Uninstall-ADTDeployment'''
     )
+    if ($checkCurrentVersion) {
+        $lines += @(
+            '    if ($capturedUninstallKey -and -not $recordedHive) {'
+            "        if ([string]`$installedApps[0].PSPath -notmatch '$hivePattern') { throw 'Unknown uninstall registration hive.' }"
+            '        $uninstallScope = ''^(?:Microsoft\.PowerShell\.Core\\Registry::|Registry::)?'' + $Matches[1] + ''\\'''
+            '    }'
+        )
+    }
     if ($registeredInstallerTypeLower -eq 'burn') {
         $lines += @(
             '    # Prefer an exact registered vendor removal helper while it exists. Retain the hash-verified'
@@ -4376,7 +4492,7 @@ if ($useManagedDirectoryLifecycle) {
             '    $uninstallProcessExitLogged = $false'
             '    $nextUninstallProgressLog = [DateTime]::UtcNow'
             '    do {'
-            '        $remainingApplications = @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $registeredUninstallRegistryKey })'
+            ('        $remainingApplications = @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $registeredUninstallRegistryKey' + $uninstallScopeFilter + ' })')
             '        if ($remainingApplications.Count -eq 0) { break }'
             '        $uninstallProcessExited = $false'
             '        try { $uninstallProcessExited = $uninstallHandle.Task.IsCompleted } catch { }'
@@ -4408,7 +4524,7 @@ if ($useManagedDirectoryLifecycle) {
             '    }'
             '    $remainingApplications = @()'
             '    foreach ($verificationAttempt in 1..5) {'
-            '        $remainingApplications = @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $registeredUninstallRegistryKey })'
+            ('        $remainingApplications = @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $registeredUninstallRegistryKey' + $uninstallScopeFilter + ' })')
             '        if ($remainingApplications.Count -eq 0) { break }'
             '        if ($verificationAttempt -lt 5) { Start-Sleep -Seconds 2 }'
             '    }'
@@ -4690,7 +4806,7 @@ if ($useManagedDirectoryLifecycle) {
             '        $uninstallProcessExitLogged = $false'
             '        $nextUninstallProgressLog = [DateTime]::UtcNow'
             '        do {'
-            '            $remainingApplications = @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $registeredUninstallRegistryKey })'
+            ('            $remainingApplications = @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $registeredUninstallRegistryKey' + $uninstallScopeFilter + ' })')
             '            if ($remainingApplications.Count -eq 0) { break }'
             '            $uninstallProcessExited = $false'
             '            try { $uninstallProcessExited = $uninstallHandle.Task.IsCompleted } catch { }'
@@ -4722,7 +4838,7 @@ if ($useManagedDirectoryLifecycle) {
             '    }'
             '    $remainingApplications = @()'
             '    foreach ($verificationAttempt in 1..5) {'
-            '        $remainingApplications = @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $registeredUninstallRegistryKey })'
+            ('        $remainingApplications = @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $registeredUninstallRegistryKey' + $uninstallScopeFilter + ' })')
             '        if ($remainingApplications.Count -eq 0) { break }'
             '        if ($verificationAttempt -lt 5) { Start-Sleep -Seconds 2 }'
             '    }'

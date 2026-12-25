@@ -36,6 +36,22 @@ const input = {
 };
 
 describe('PSADT QA package identity', () => {
+  it('keeps current-version skipping out of profiles and dispatch unless explicitly enabled', () => {
+    const build = (flag?: boolean) => {
+      const psadtConfig = flag === undefined ? {} : { skipInstallIfCurrentVersionPresent: flag };
+      return normalizeQaWorkflowPackageInput({
+        ...input, installerType: 'inno', silentSwitches: '/VERYSILENT',
+        psadtConfig: JSON.stringify(psadtConfig), detectionRules: '[]',
+      });
+    };
+    expect(build(false)).toEqual(build());
+    expect(build(true).psadtConfig.skipInstallIfCurrentVersionPresent).toBe(true);
+    expect(build(true).identity.psadtConfigSha256).not.toBe(build().identity.psadtConfigSha256);
+    expect(buildQaPackageIdentity({ ...input, psadtConfig: {
+      ...input.psadtConfig, skipInstallIfCurrentVersionPresent: false,
+    } })).toEqual(buildQaPackageIdentity(input));
+  });
+
   it('rejects the failed GoToMeeting profile before hashing a deployment', () => {
     const msi = {
       wingetId: 'GoTo.GoToMeeting', displayName: 'GoToMeeting', publisher: 'GoTo',
