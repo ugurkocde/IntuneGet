@@ -67,6 +67,9 @@ function database(rows: Row[], candidateStatus = 'passed', candidates?: Record<s
         const [field, nested] = key.split('->>');
         return ((nested ? (r[field] as Record<string, unknown> | undefined)?.[nested] : r[field]) ?? null) === value;
       }); return builder; },
+      ilike: (key: string, value: string) => { filters.push(r => String(r[key]).toUpperCase() === value.toUpperCase()); return builder; },
+      neq: (key: string, value: string) => { filters.push(r => r[key] !== value); return builder; },
+      lt: (key: string, value: string) => { filters.push(r => String(r[key]) < value); return builder; },
       lte: (key: string, value: string) => { filters.push(r => String(r[key]) <= value); return builder; },
       in: (key: string, values: unknown[]) => { filters.push(r => values.includes(r[key])); return builder; },
       order: (key: string) => { orders.push(key); return builder; },
@@ -236,7 +239,9 @@ describe('approval holds and fair QA release', () => {
   it.each(['maintenance', 'deferred'])('checks the guard even when QA is bypassed by %s', async mode => {
     if (mode === 'maintenance') process.env.QA_MAINTENANCE_MODE = 'true';
     else process.env.QA_DEFERRED_CUSTOMER_UPLOADS_UNTIL = new Date(epoch + 3_600_000).toISOString();
-    database([job(1)], 'queued'); mocks.guard.mockResolvedValue(blocked());
+    const identity = { winget_id: 'Vendor.App', version: '1.0', architecture: 'x64', installer_sha256: 'A'.repeat(64) };
+    database([job(1, identity)], 'queued', [{ ...identity, id: 'candidate', status: 'queued', enqueued_at: new Date(epoch).toISOString() }]);
+    mocks.guard.mockResolvedValue(blocked());
     expect(await cycle()).toMatchObject({ held: 1, resumed: 0 });
   });
   it('rotates over 25 held jobs and releases another tenant on the next cycle', async () => {
