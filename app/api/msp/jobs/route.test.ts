@@ -13,7 +13,7 @@ function query(result: unknown) {
 }
 describe('MSP upstream reason projection', () => {
   beforeEach(() => { vi.clearAllMocks(); auth.mockResolvedValue({ userId: 'fake-user' }); });
-  it.each(['UPSTREAM_SOURCE_BACKOFF', 'UPSTREAM_METADATA_MISMATCH', 'UPSTREAM_VERSION_REMOVED', 'https://private.invalid/opaque'])('returns only an allowlisted reason within the managed tenant scope: %s', async code => {
+  it.each(['UPSTREAM_SOURCE_BACKOFF', 'UPSTREAM_METADATA_MISMATCH', 'UPSTREAM_VERSION_REMOVED', 'UPSTREAM_INSTALLER_REPLACED', 'https://private.invalid/opaque'])('returns only an allowlisted reason within the managed tenant scope: %s', async code => {
     const membership = query({ data: { msp_organization_id: 'fake-org', access_mode: 'customer_only',
       msp_organizations: { is_active: true, primary_tenant_id: 'fake-primary' } } });
     const tenants = query({ data: [{ tenant_id: 'fake-customer', display_name: 'Customer' }, { tenant_id: 'fake-primary', display_name: 'Primary' }] });
@@ -25,6 +25,8 @@ describe('MSP upstream reason projection', () => {
     expect(body.jobs[0].error_code).toBe(code.startsWith('UPSTREAM_') ? code : null);
     if (code === 'UPSTREAM_VERSION_REMOVED') {
       expect(body.jobs[0].status_message).toBe("The publisher's download for this version is not available. You can choose another version in the catalog. We will keep checking this one.");
+    } else if (code === 'UPSTREAM_INSTALLER_REPLACED') {
+      expect(body.jobs[0].status_message).toBe('The publisher replaced the installer for this version, so it can no longer be validated. You can choose another version in the catalog. We will keep checking for updated installer information.');
     } else if (!code.startsWith('UPSTREAM_')) {
       expect(body.jobs[0].status_message).toBe('Validation status is temporarily unavailable. Next event: updated validation information.');
     }
