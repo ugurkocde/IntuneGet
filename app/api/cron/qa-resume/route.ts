@@ -189,6 +189,7 @@ export async function GET(request: Request) {
         priority: number;
         phase: string | null;
         github_run_id: string | null;
+        finished_at: string | null;
         failure_summary: string | null;
         package_profile_sha256: string | null;
         winget_id: string | null; version: string | null; architecture: string | null; installer_sha256: string | null;
@@ -196,7 +197,7 @@ export async function GET(request: Request) {
       if (job.qa_candidate_id && !skipCandidateQa) {
         const { data, error: candidateError } = await supabase
           .from('qa_candidates')
-          .select('id, status, priority, phase, github_run_id, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
+          .select('id, status, priority, phase, github_run_id, finished_at, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
           .eq('id', job.qa_candidate_id)
           .maybeSingle();
         if (candidateError) {
@@ -375,7 +376,7 @@ export async function GET(request: Request) {
           }
           const { data, error: candidateError } = await supabase
             .from('qa_candidates')
-            .select('id, status, priority, phase, github_run_id, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
+            .select('id, status, priority, phase, github_run_id, finished_at, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
             .eq('id', demand.candidateId)
             .maybeSingle();
           if (candidateError || !data) {
@@ -648,6 +649,37 @@ export async function GET(request: Request) {
       }
 
       if (!skipCandidateQa && (!candidateStatus || ['failed', 'error'].includes(candidateStatus))) {
+        if (candidate && candidate.id === observed.qa_candidate_id && ['failed', 'error'].includes(candidate.status) &&
+            candidate.finished_at && Number.isFinite(Date.parse(candidate.finished_at)) &&
+            candidate.winget_id === job.winget_id && candidate.version === job.version &&
+            candidate.architecture && candidate.architecture === (observed.architecture || 'x64') &&
+            candidate.installer_sha256 && /^[a-f0-9]{64}$/i.test(candidate.installer_sha256) &&
+            candidate.installer_sha256.toUpperCase() === observed.installer_sha256?.toUpperCase()) {
+          try {
+            // A retest can use a new profile. Its own result must pass on a later tick.
+            const { data: retest, error } = await supabase.from('qa_candidates').select('id')
+              .eq('winget_id', job.winget_id).eq('version', job.version).eq('architecture', candidate.architecture)
+              .ilike('installer_sha256', candidate.installer_sha256).neq('id', candidate.id)
+              .in('status', ['queued', 'dispatched', 'running']).gt('enqueued_at', candidate.finished_at)
+              .order('enqueued_at', { ascending: false }).limit(1).maybeSingle();
+            if (error) { waiting++; continue; }
+            if (retest) {
+              // A lost claim or write error also leaves this tick without a verdict.
+              await guardObservedIdentity(supabase.from('packaging_jobs').update({
+                qa_candidate_id: retest.id,
+                qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),
+              }).eq('id', job.id).eq('status', 'awaiting_qa')
+                .eq('winget_id', job.winget_id).eq('version', job.version)
+                .is('cancelled_at', null).is('archived_at', null)
+                .is('github_run_id', null).is('intune_app_id', null), true);
+              waiting++;
+              continue;
+            }
+          } catch {
+            waiting++;
+            continue;
+          }
+        }
         const now = new Date().toISOString();
         const failureReason = candidateFailureSummary?.trim() || 'The required installation test could not complete.';
         const { data: updated, error: candidateFailureWriteError } = await supabase

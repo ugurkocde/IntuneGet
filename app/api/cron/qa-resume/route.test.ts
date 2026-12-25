@@ -192,6 +192,112 @@ describe('GET /api/cron/qa-resume', () => {
     }));
   });
 
+  describe('live installer retest', () => {
+    const identity = { winget_id: 'Vendor.App', version: '1', architecture: 'x64', installer_sha256: 'A'.repeat(64) };
+    const original = { ...identity, id: 'old', status: 'failed', finished_at: '2026-12-01T10:00:00Z',
+      package_profile_sha256: 'B'.repeat(64), failure_summary: 'Installation failed' };
+    const live = { ...identity, id: 'new', status: 'running', enqueued_at: '2026-12-01T11:00:00Z',
+      installer_sha256: identity.installer_sha256.toLowerCase(), package_profile_sha256: 'C'.repeat(64) };
+
+    function setup(auto = true) {
+      const store = jobStore({ ...identity, id: 'job', status: 'awaiting_qa', qa_candidate_id: original.id,
+        execution_profile_sha256: original.package_profile_sha256, is_auto_update: auto, qa_resume_due_at: null });
+      const receipt = chain({ data: { outcome: 'Failed' }, error: null });
+      async function tick(linked = original, retests = [live], fault = '') {
+        let reads = 0;
+        let lookups = 0;
+        createServerClientMock.mockReturnValue({ from: vi.fn((table: string) => {
+          if (table === 'packaging_jobs') {
+            if (!reads++) return chain({ data: [structuredClone(store.row)], error: null });
+            const write = store.updateQuery();
+            if (fault === 'write' && reads === 2) write.maybeSingle = vi.fn(async () => ({ error: { message: 'write failed' } }));
+            return write;
+          }
+          if (table === 'qa_package_results') return receipt;
+          if (table !== 'qa_candidates') throw new Error(`Unexpected table ${table}`);
+          if (!lookups++) return candidateQuery([linked]);
+          if (fault === 'race') store.row.qa_candidate_id = 'other';
+          const query = chain({ data: null, error: null });
+          let rows = [...retests];
+          query.eq = (key: keyof typeof live, value: string) => { rows = rows.filter(row => row[key] === value); return query; };
+          query.neq = (key: keyof typeof live, value: string) => { rows = rows.filter(row => row[key] !== value); return query; };
+          query.in = (key: keyof typeof live, values: string[]) => { rows = rows.filter(row => values.includes(row[key])); return query; };
+          query.ilike = (key: keyof typeof live, value: string) => {
+            rows = rows.filter(row => row[key].toLowerCase() === value.toLowerCase()); return query;
+          };
+          query.gt = (key: keyof typeof live, value: string) => { rows = rows.filter(row => row[key] > value); return query; };
+          query.order = (key: keyof typeof live, { ascending }: { ascending: boolean }) => {
+            rows.sort((a, b) => a[key].localeCompare(b[key]) * (ascending ? 1 : -1)); return query;
+          };
+          query.limit = (count: number) => { rows = rows.slice(0, count); return query; };
+          query.maybeSingle = async () => fault === 'lookup' || rows.length > 1
+            ? { data: null, error: { message: 'lookup failed' } } : { data: rows[0] ?? null, error: null };
+          return query;
+        }) });
+        const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
+        return { ...await response.json(), lookups };
+      }
+      return { row: store.row, tick, receipt };
+    }
+
+    it.each([[true, 'queued', 'failed'], [false, 'dispatched', 'failed'], [true, 'running', 'error']] as const)(
+      'relinks auto=%s to the newest %s retest after %s', async (auto, status, previous) => {
+        const { row, tick } = setup(auto);
+        expect(await tick({ ...original, status: previous }, [
+          { ...live, id: 'earlier', enqueued_at: '2026-12-01T10:30:00Z' }, { ...live, status },
+        ])).toMatchObject({ waiting: 1, failed: 0, resumed: 0 });
+        expect(row).toMatchObject({ status: 'awaiting_qa', qa_candidate_id: live.id, qa_resume_due_at: expect.any(String),
+          execution_profile_sha256: original.package_profile_sha256 });
+        expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+      });
+
+    it.each([[], [{ installer_sha256: 'D'.repeat(64) }], [{ version: '2' }], [{ architecture: 'arm64' }],
+      [{ winget_id: 'Other.App' }], [{ enqueued_at: original.finished_at }], [{ enqueued_at: '2026-12-01T09:00:00Z' }],
+      [{ status: 'passed' }], [{ id: original.id }]].map(overrides => ({ overrides })))(
+      'fails without a matching live retest: %j', async ({ overrides }) => {
+        const { row, tick } = setup();
+        expect(await tick(original, overrides.map(fields => ({ ...live, ...fields })))).toMatchObject({ failed: 1, waiting: 0 });
+        expect(row).toMatchObject({ status: 'qa_failed', error_code: 'QA_FAILED_EXECUTION_PROFILE' });
+        expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledTimes(1);
+      });
+
+    it.each(['lookup', 'write', 'race'])('keeps waiting after a %s problem', async fault => {
+      const { row, tick } = setup();
+      expect(await tick(original, [live], fault)).toMatchObject({ waiting: 1, failed: 0 });
+      expect(row).toMatchObject({ status: 'awaiting_qa', qa_candidate_id: fault === 'race' ? 'other' : original.id });
+      expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+    });
+
+    it('checks the new profile receipt before releasing a passed retest', async () => {
+      const { row, tick, receipt } = setup();
+      await tick();
+      expect(row.qa_candidate_id).toBe(live.id);
+      expect(await tick({ ...original, ...live, status: 'passed' })).toMatchObject({ waiting: 1, failed: 0, lookups: 1 });
+      expect(receipt.eq).toHaveBeenCalledWith('package_profile_sha256', live.package_profile_sha256);
+      expect(enforceQaGateMock).not.toHaveBeenCalled();
+    });
+
+    it('fails when the retest itself fails without a newer retest', async () => {
+      const { row, tick } = setup();
+      await tick();
+      expect(row.qa_candidate_id).toBe(live.id);
+      expect(await tick({ ...original, ...live, status: 'failed', finished_at: '2026-12-01T12:00:00Z' }, [])).toMatchObject({ failed: 1 });
+      expect(row.status).toBe('qa_failed');
+      expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves security refusal without looking up a retest', async () => {
+      const { row, tick } = setup();
+      expect(await tick({ ...original, status: 'error', failure_summary: 'VirusTotal refused execution for this installer hash.' }))
+        .toMatchObject({ failed: 1, lookups: 1 });
+      expect(row.error_code).toBe('QA_SECURITY_FLAGGED_CURRENT_VERSION');
+    });
+
+    it('requires a usable completion time', async () => {
+      expect(await setup().tick({ ...original, finished_at: 'invalid' })).toMatchObject({ failed: 1, lookups: 1 });
+    });
+  });
+
   describe('linked candidate priority', () => {
     async function resume(status: string, priority: number, autoUpdates: boolean[], failFirst = false) {
       const candidate = { id: 'shared', status, priority };
