@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import runpy
 import uuid
@@ -32,9 +33,28 @@ def contracts(sql):
         assert before.returncode and 'Demand lookup refused at 300' in before.stderr, before.stderr
         print('Before migration: Demand lookup refused at 300')
         run(migration(MIGRATION))
+        stale = TEST.with_name('qa_vt_stale_clean_reanalysis.sql')
+        before = run('begin;'+stale.read_text(), check=False)
+        assert before.returncode and 'request binding rejected' in before.stderr, before.stderr
+        print('Before migration: stale clean reanalysis rejected')
+        run(migration('20261225230000_qa_vt_stale_clean_reanalysis'))
         for test in (TEST, TEST.with_name('qa_vt_background_budget.sql'),
                      TEST.with_name('qa_vt_recheck_headroom.sql')):
             run(test.read_text())
             print('PASS', test.name)
+        run(stale.read_text())
+        query = """
+            select public.reserve_qa_vt_candidate_request('local-fixture-only',null,
+              repeat('b',64),'reanalyse',recheck_lease)->>'reservationId'
+            from public.qa_vt_requests where sha256=repeat('b',64) and operation='hash_lookup'
+        """
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            replies = list(pool.map(run, [query, query]))
+        assert sum(bool(reply.stdout.strip()) for reply in replies) == 1
+        assert run("select count(*) from public.qa_vt_requests where operation='reanalyse'").stdout.strip() == '1'
+        run("select public.fixture_stale_lookup(repeat('b',64),'1 hour',2)")
+        assert run("select count(*) from public.qa_installer_security_holds where sha256=repeat('b',64) "
+                   "and released_at is null and malicious_verdicts=2").stdout.strip() == '1'
+        print('PASS', stale.name, 'including concurrent reservations and fresh detections')
     finally:
         sql('drop database ' + database + ' with (force)', database='postgres', role=None)
