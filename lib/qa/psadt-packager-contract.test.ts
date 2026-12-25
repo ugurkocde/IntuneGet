@@ -334,10 +334,9 @@ $script:messages = @(); $script:probes = @()
 function Write-ADTLogEntry { param($Message, $Source) $script:messages += $Message }
 function Test-Path { param($LiteralPath, $PathType, $ErrorAction) $script:probes += $LiteralPath; return $LiteralPath.EndsWith('present.exe') }
 function Get-Item { param($LiteralPath, [switch]$Force, $ErrorAction) return [pscustomobject]@{ Attributes = [System.IO.FileAttributes]::Normal } }
-$path = 'Microsoft.PowerShell.Core\\Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PRIVATE_SENTINEL'
 $entry = [pscustomobject]@{
- PSPath = $path
- Is64BitApplication = $path -notlike '*Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Wow6432Node\\*'
+ PSPath = 'Microsoft.PowerShell.Core\\Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PRIVATE_SENTINEL'
+ Is64BitApplication = $false
  UninstallStringFilePath = 'C:\\Windows\\system32\\config\\systemprofile\\AppData\\Local\\PRIVATE_SENTINEL\\missing.exe'
  QuietUninstallStringFilePath = 'C:\\PRIVATE_SENTINEL\\present.exe'
  InstallLocation = '\\\\PRIVATE_SENTINEL\\share'
