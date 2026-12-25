@@ -1306,11 +1306,23 @@ export async function GET(request: Request) {
                 existing.failure_summary,
                 packagingContract.valid,
               )) {
+                let priority = priorities.get(app.winget_id) || 0;
+                if (existing.priority > priority) {
+                  const { data: waitingJobs, error: waitingError } = await supabase!
+                    .from('packaging_jobs')
+                    .select('id')
+                    .eq('qa_candidate_id', existing.id)
+                    .eq('status', 'awaiting_qa')
+                    .is('archived_at', null)
+                    .limit(1);
+                  if (waitingError) throw new Error(`Could not check waiting QA jobs: ${waitingError.message}`);
+                  if (waitingJobs?.length) priority = existing.priority;
+                }
                 const { error: reactivateError } = await supabase!
                   .from('qa_candidates')
                   .update({
                     status: 'queued',
-                    priority: priorities.get(app.winget_id) || 0,
+                    priority,
                     attempts: 0,
                     finished_at: null,
                     failure_summary: null,
