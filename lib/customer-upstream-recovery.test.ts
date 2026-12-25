@@ -95,8 +95,63 @@ it('keeps publication recovery ahead of an old source block', async () => {
   expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
 });
 const lifecycleBlock = () => ({ winget_id: item.wingetId, version: item.version, architecture: item.architecture, installer_sha256: digest, block_code: 'failed_managed_lifecycle' });
-it.each(['source backoff', 'metadata mismatch'])('keeps an exact lifecycle-blocked customer awaiting QA during %s', async kind => {
+const replaced = { cache_key: createInstallerHealthKey(item), status: 'quarantined', reason_code: 'HASH_MISMATCH', actual_sha256: 'b'.repeat(64), expires_at: null };
+it.each([
+  { status: 'queued', coverage: false },
+  { status: 'queued', coverage: true },
+  { status: 'error', coverage: true },
+])('explains a replaced installer for $status with coverage hold: $coverage', async ({ status, coverage }) => {
+  Object.assign(rows.qa_candidates[0], { status, phase: status === 'error' ? 'scanning_installer' : null });
+  rows.installer_health = [replaced];
+  rows.qa_source_backoff = [];
+  if (coverage) holds.mockResolvedValue(new Map([[digest.toLowerCase(), { malicious: 0 }]]));
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(true);
+  expect(job()).toMatchObject({ status: 'blocked_upstream', error_code: 'UPSTREAM_INSTALLER_REPLACED', qa_candidate_id: candidateId });
+  expect(calls.map(call => call.table)).toEqual(['packaging_jobs']);
+});
+it.each([1, 2])('keeps a replaced installer with %i malicious verdicts awaiting QA', async malicious => {
+  rows.installer_health = [replaced];
+  holds.mockResolvedValue(new Map([[digest.toLowerCase(), { malicious }]]));
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  expect(calls).toEqual([]);
+});
+it.each(['virustotal_suspicious', 'virustotal_malicious'])('preserves %s results for replaced installers', async field => {
+  rows.installer_health = [replaced];
+  rows.qa_package_results = [{ winget_id: item.wingetId, tested_version: item.version, architecture: item.architecture, installer_sha256: digest, [field]: 1 }];
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  expect(calls).toEqual([]);
+});
+it.each([{ reason_code: 'OTHER' }, { actual_sha256: null }, { actual_sha256: 'x'.repeat(64) }, { actual_sha256: digest.toLowerCase() }])('ignores a quarantine without replacement evidence: %o', async override => {
+  rows.installer_health = [{ ...replaced, ...override }];
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  expect(calls).toEqual([]);
+});
+it('ignores replacement evidence for a different installer key', async () => {
+  rows.qa_source_backoff = [];
+  rows.installer_health = [{ ...replaced, cache_key: 'other' }];
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  expect(calls).toEqual([]);
+});
+it.each(['backoff', 'manifest change'])('keeps a coverage hold ahead of %s', async kind => {
+  if (kind === 'manifest change') rows.installer_health = [{ ...missingInstaller, reason_code: 'MANIFEST_CHANGED' }];
+  holds.mockResolvedValue(new Map([[digest.toLowerCase(), { malicious: 0 }]]));
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  expect(calls).toEqual([]);
+});
+it('stops processing a replaced installer after losing the job update', async () => {
+  rows.installer_health = [replaced];
+  beforeWrite = () => Object.assign(job(), { status: 'cancelled' });
+  expect(await holdCustomerUpstreamJob(client(), structuredClone(job()))).toBe(true);
+  expect(calls).toEqual([]);
+});
+it('fails closed on an installer health read error', async () => {
+  errors.add('installer_health');
+  await expect(holdCustomerUpstreamJob(client(), job())).rejects.toThrow();
+  expect(calls).toEqual([]);
+});
+it.each(['source backoff', 'metadata mismatch', 'replacement'])('keeps an exact lifecycle-blocked customer awaiting QA during %s', async kind => {
   rows.qa_package_blocks = [lifecycleBlock()];
+  if (kind === 'replacement') rows.installer_health = [replaced];
   if (kind === 'metadata mismatch') {
     rows.qa_source_backoff = [];
     rows.installer_health = [{ cache_key: createInstallerHealthKey(item), status: 'error', reason_code: 'MANIFEST_CHANGED', expires_at: '2030-01-01T00:00:00Z' }];
@@ -160,6 +215,40 @@ async function block() {
   await holdCustomerUpstreamJob(client(), structuredClone(job()));
   rows.packaging_jobs[0].qa_resume_due_at = '2000-01-01T00:00:00Z'; calls = [];
 }
+it.each(['unchanged', 'changed', 'unavailable', 'different version'])('requires a new same-version fingerprint after the replacement fallback: %s', async kind => {
+  await block();
+  job().error_code = 'UPSTREAM_INSTALLER_REPLACED';
+  (job().error_details as Record<string, unknown>).upstreamRetryAt = '2000-01-01T00:00:00Z';
+  if (kind === 'changed') reconcile.mockResolvedValue({ item: { ...item, installerSha256: 'B'.repeat(64) } });
+  if (kind === 'unavailable') reconcile.mockRejectedValue(new Error('MANIFEST_UNAVAILABLE'));
+  if (kind === 'different version') reconcile.mockResolvedValue({ item: { ...item, version: '2.0' } });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(kind === 'changed' ? 1 : 0);
+  expect(reconcile).toHaveBeenCalledWith(item);
+  if (kind === 'changed') {
+    expect(job()).toMatchObject({
+      status: 'awaiting_qa', qa_candidate_id: null, error_code: null, github_run_id: null,
+      installer_sha256: 'B'.repeat(64), package_config: { ...item, installerSha256: 'B'.repeat(64) },
+    });
+  } else {
+    if (kind === 'unchanged') {
+      expect(Date.parse(String((job().error_details as Row).upstreamRetryAt))).toBeGreaterThan(Date.now());
+    }
+    expect(job()).toMatchObject({ status: 'blocked_upstream', qa_candidate_id: candidateId });
+    expect(Date.parse(job().qa_resume_due_at)).toBeGreaterThan(Date.now());
+  }
+});
+it('reopens a replacement on a changed feed before the daily check', async () => {
+  rows.installer_health = [replaced];
+  await block();
+  rows.qa_winget_poll_state[0].head_sha = 'b'.repeat(40);
+  const updated = { ...item, installerUrl: 'https://example.test/new.exe', installerSha256: 'C'.repeat(64), installCommand: '/quiet' };
+  reconcile.mockResolvedValue({ item: updated });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(1);
+  expect(job()).toMatchObject({
+    status: 'awaiting_qa', qa_candidate_id: null, package_config: updated,
+    installer_url: updated.installerUrl, installer_sha256: updated.installerSha256, install_command: updated.installCommand,
+  });
+});
 it('does not re-read a manifest while the existing feed head is unchanged', async () => {
   await block(); expect(await reopenCustomerUpstreamJobs(client())).toBe(0); expect(reconcile).not.toHaveBeenCalled();
 });

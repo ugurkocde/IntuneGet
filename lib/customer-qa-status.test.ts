@@ -227,6 +227,7 @@ it.each(['UPSTREAM_SOURCE_BACKOFF', 'UPSTREAM_METADATA_MISMATCH'])('shows a pers
 
 it.each([
   ['UPSTREAM_VERSION_REMOVED', "The publisher's download for this version is not available. You can choose another version in the catalog. We will keep checking this one."],
+  ['UPSTREAM_INSTALLER_REPLACED', 'The publisher replaced the installer for this version, so it can no longer be validated. You can choose another version in the catalog. We will keep checking for updated installer information.'],
   ['UPSTREAM_UNKNOWN', 'Validation status is temporarily unavailable. Next event: updated validation information.'],
 ])('uses fixed upstream text for %s', async (error_code, message) => {
   const [actual] = await enrichCustomerQaStatus([job({ status: 'blocked_upstream', error_code, status_message: 'private' })]);

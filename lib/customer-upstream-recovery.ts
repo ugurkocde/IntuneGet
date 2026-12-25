@@ -48,7 +48,7 @@ export async function holdCustomerUpstreamJob(client: SupabaseClient<Database>, 
       !['queued', 'error'].includes(candidate.status)) return false;
   const [backoff, health, holds, security, lifecycle] = await Promise.all([
     client.from('qa_source_backoff').select('failure_count,next_retry_at').eq('source_key', qaSourceKey(candidate)).maybeSingle(),
-    client.from('installer_health').select('status,reason_code,expires_at')
+    client.from('installer_health').select('status,reason_code,actual_sha256,expires_at')
       .eq('cache_key', createInstallerHealthKey({ wingetId: job.winget_id, version: job.version,
         architecture: job.architecture || 'x64', installerUrl: job.installer_url,
         installerSha256: job.installer_sha256, installerType: item.installerType, installScope: item.installScope })).maybeSingle(),
@@ -67,12 +67,17 @@ export async function holdCustomerUpstreamJob(client: SupabaseClient<Database>, 
   if (backoff.error || health.error || security.error || lifecycle.error) throw new Error('Upstream validation evidence is unavailable');
   // Retain awaiting_qa while a lifecycle block needs QA's diagnostic ownership
   // guards. An upstream hold must not make that tuple appear customer-free.
-  if (lifecycle.data) return false;
-  if (holds.size || security.data?.length || health.data?.status === 'quarantined') return false;
+  if (lifecycle.data || security.data?.length) return false;
+  const quarantined = health.data?.status === 'quarantined' ? health.data : null;
+  if (holds.size && (!quarantined || holds.get(job.installer_sha256.toLowerCase())?.malicious !== 0)) return false;
   const now = Date.now();
   let reason: CustomerUpstreamReason | null = null;
   let retryAt = now + 24 * 60 * minute;
-  if (health.data?.status === 'error' && health.data.reason_code === 'MANIFEST_CHANGED' &&
+  if (quarantined) {
+    const actual = quarantined.actual_sha256;
+    if (quarantined.reason_code !== 'HASH_MISMATCH' || !actual || !hash.test(actual) || same(actual, job.installer_sha256)) return false;
+    reason = 'UPSTREAM_INSTALLER_REPLACED';
+  } else if (health.data?.status === 'error' && health.data.reason_code === 'MANIFEST_CHANGED' &&
       Date.parse(health.data.expires_at || '') > now) {
     reason = 'UPSTREAM_METADATA_MISMATCH'; retryAt = Date.parse(health.data.expires_at!);
   } else if (backoff.data && backoff.data.failure_count >= 7 && Date.parse(backoff.data.next_retry_at) > now) {
@@ -127,6 +132,9 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
     const item = job.package_config as unknown as Win32CartItem | null;
     if (!item || item.version !== job.version || item.wingetId !== job.winget_id) { await defer(); continue; }
     const fallbackDue = Date.parse(String(previous.upstreamRetryAt || '')) <= now;
+    const replaced = job.error_code === 'UPSTREAM_INSTALLER_REPLACED';
+    const wakeOnTimeout = fallbackDue && !replaced;
+    let refreshed: Win32CartItem | undefined;
     let wake = false;
     let retryAt = new Date(now + 5 * minute).toISOString();
     if ((head && head !== previous.upstreamManifestSha) || fallbackDue) {
@@ -134,20 +142,36 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
         const reconciled = await reconcileCatalogInstaller(item);
         // Even a malformed provider response cannot switch a customer's version.
         if (reconciled.item.version !== job.version || reconciled.item.wingetId !== job.winget_id) throw new Error('Selected version changed');
-        wake = fallbackDue || fingerprint(reconciled.item) !== previous.upstreamFingerprint;
+        const baseline = replaced ? fingerprint(item) : previous.upstreamFingerprint;
+        wake = wakeOnTimeout || fingerprint(reconciled.item) !== baseline;
+        if (replaced && wake) refreshed = reconciled.item;
       } catch {
         // Once the recorded cooldown ends, normal validation owns any removed
         // manifest or persistent failure. This never admits packaging here.
-        if (fallbackDue) wake = true;
+        if (wakeOnTimeout) wake = true;
         else { await defer(); continue; }
       }
     }
     if (wake) retryAt = new Date(now).toISOString();
     const patch: Database['public']['Tables']['packaging_jobs']['Update'] = wake ? {
       status: 'awaiting_qa', status_message: 'Waiting for installation validation. Next event: an available validation slot.',
+      // A verified skip can precede normal reconciliation. Bind the job to the
+      // refreshed hash now so an old installer skip cannot apply to new bytes.
+      ...(refreshed && {
+        package_config: refreshed as unknown as Json, installer_url: refreshed.installerUrl,
+        installer_sha256: refreshed.installerSha256, installer_type: refreshed.installerType,
+        install_command: refreshed.installCommand, uninstall_command: refreshed.uninstallCommand,
+        install_scope: refreshed.installScope,
+      }),
       qa_candidate_id: null, error_code: null, error_message: null, error_stage: null, error_category: null,
       error_details: null, qa_resume_due_at: retryAt,
-    } : { error_details: { ...previous, upstreamManifestSha: head } as Json, qa_resume_due_at: retryAt };
+    } : {
+      error_details: {
+        ...previous, upstreamManifestSha: head,
+        ...(replaced && fallbackDue && { upstreamRetryAt: new Date(now + 24 * 60 * minute).toISOString() }),
+      } as Json,
+      qa_resume_due_at: retryAt,
+    };
     if (await write(patch) && wake) reopened++;
   }
   return reopened;
