@@ -1,0 +1,5 @@
+{
+  "title": "Shorter QA waits for uploads and automatic updates",
+  "summary": "When an upload or automatic update is waiting for a test already queued in the background, the test now gets customer priority. Security holds and retry schedules still apply.",
+  "type": "fixed"
+}
