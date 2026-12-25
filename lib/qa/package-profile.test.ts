@@ -36,6 +36,21 @@ const input = {
 };
 
 describe('PSADT QA package identity', () => {
+  it('preserves default install title hashes and dispatch and hashes custom titles', () => {
+    const build = (psadtConfig: Record<string, unknown>) => normalizeQaWorkflowPackageInput({
+      ...input, installerType: 'inno', silentSwitches: '/VERYSILENT',
+      psadtConfig: JSON.stringify(psadtConfig), detectionRules: '[]',
+    });
+    const defaults = { installTitlePattern: '', omitVendorWhenNamePrefixed: false };
+    expect(build(defaults)).toEqual(build({}));
+    expect(buildQaPackageIdentity({ ...input, psadtConfig: { ...input.psadtConfig, ...defaults } }))
+      .toEqual(buildQaPackageIdentity(input));
+    const custom = { installTitlePattern: '{AppVendor} {AppName}' };
+    expect(build(custom).identity.psadtConfigSha256).not.toBe(build({}).identity.psadtConfigSha256);
+    expect(build({ ...custom, omitVendorWhenNamePrefixed: true }).identity.psadtConfigSha256)
+      .not.toBe(build(custom).identity.psadtConfigSha256);
+  });
+
   it('keeps current-version skipping out of profiles and dispatch unless explicitly enabled', () => {
     const build = (flag?: boolean) => {
       const psadtConfig = flag === undefined ? {} : { skipInstallIfCurrentVersionPresent: flag };
