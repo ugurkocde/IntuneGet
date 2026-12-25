@@ -189,6 +189,7 @@ export async function GET(request: Request) {
         priority: number;
         phase: string | null;
         github_run_id: string | null;
+        enqueued_at: string | null;
         finished_at: string | null;
         failure_summary: string | null;
         package_profile_sha256: string | null;
@@ -197,7 +198,7 @@ export async function GET(request: Request) {
       if (job.qa_candidate_id && !skipCandidateQa) {
         const { data, error: candidateError } = await supabase
           .from('qa_candidates')
-          .select('id, status, priority, phase, github_run_id, finished_at, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
+          .select('id, status, priority, phase, github_run_id, enqueued_at, finished_at, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
           .eq('id', job.qa_candidate_id)
           .maybeSingle();
         if (candidateError) {
@@ -376,7 +377,7 @@ export async function GET(request: Request) {
           }
           const { data, error: candidateError } = await supabase
             .from('qa_candidates')
-            .select('id, status, priority, phase, github_run_id, finished_at, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
+            .select('id, status, priority, phase, github_run_id, enqueued_at, finished_at, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
             .eq('id', demand.candidateId)
             .maybeSingle();
           if (candidateError || !data) {
@@ -671,7 +672,7 @@ export async function GET(request: Request) {
               }).eq('id', job.id).eq('status', 'awaiting_qa')
                 .eq('winget_id', job.winget_id).eq('version', job.version)
                 .is('cancelled_at', null).is('archived_at', null)
-                .is('github_run_id', null).is('intune_app_id', null), true);
+                .is('github_run_id', null).is('callback_run_id', null).is('intune_app_id', null), true);
               waiting++;
               continue;
             }
@@ -682,7 +683,7 @@ export async function GET(request: Request) {
         }
         const now = new Date().toISOString();
         const failureReason = candidateFailureSummary?.trim() || 'The required installation test could not complete.';
-        const { data: updated, error: candidateFailureWriteError } = await supabase
+        const { data: updated, error: candidateFailureWriteError } = await guardObservedIdentity(supabase
           .from('packaging_jobs')
           .update({
             status: 'qa_failed',
@@ -695,7 +696,7 @@ export async function GET(request: Request) {
             completed_at: now,
           })
           .eq('id', job.id)
-          .eq('status', 'awaiting_qa')
+          .eq('status', 'awaiting_qa'), true)
           .select('id')
           .maybeSingle();
         if (candidateFailureWriteError) throw candidateFailureWriteError;
@@ -709,10 +710,32 @@ export async function GET(request: Request) {
         }
         continue;
       }
-      const qaDeferred = customRetry || skipCustomerQa || securityHoldSkipped || (
-        !job.is_auto_update && isDeferredCustomerQaEnabled() &&
-        Boolean(candidateStatus && ['queued', 'dispatched', 'running'].includes(candidateStatus))
-      );
+      let qaDeferred = customRetry || skipCustomerQa || securityHoldSkipped;
+      if (!qaDeferred && !job.is_auto_update && isDeferredCustomerQaEnabled() &&
+          candidateStatus && ['queued', 'dispatched', 'running'].includes(candidateStatus)) {
+        // A live retest must earn its own pass even if the window opened after relinking.
+        if (!candidate?.id || candidate.id !== observed.qa_candidate_id ||
+            !candidate.winget_id || candidate.winget_id !== job.winget_id ||
+            !candidate.version || candidate.version !== job.version ||
+            !candidate.architecture || candidate.architecture !== (observed.architecture || 'x64') ||
+            !candidate.installer_sha256 || !/^[a-f0-9]{64}$/i.test(candidate.installer_sha256) ||
+            candidate.installer_sha256.toUpperCase() !== observed.installer_sha256?.toUpperCase() ||
+            !candidate.enqueued_at || !Number.isFinite(Date.parse(candidate.enqueued_at))) {
+          waiting++;
+          continue;
+        }
+        try {
+          const { data: priorFailure, error } = await supabase.from('qa_candidates').select('id')
+            .eq('winget_id', job.winget_id).eq('version', job.version).eq('architecture', candidate.architecture)
+            .ilike('installer_sha256', candidate.installer_sha256).neq('id', candidate.id)
+            .in('status', ['failed', 'error']).lt('enqueued_at', candidate.enqueued_at)
+            .limit(1).maybeSingle();
+          qaDeferred = !error && !priorFailure;
+        } catch {
+          waiting++;
+          continue;
+        }
+      }
       if (candidateStatus !== 'passed' && !qaDeferred) {
         waiting++;
         continue;
