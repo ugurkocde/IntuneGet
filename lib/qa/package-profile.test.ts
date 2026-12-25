@@ -44,10 +44,15 @@ describe('PSADT QA package identity', () => {
   it('preserves the pre-split workflow hashes when no title is configured', () => {
     // Captured from the unchanged no-pattern workflow before splitting title settings.
     const execution = 'EF0AE1E12C4E1493E0BFF4A2D1EAE6A333C6FAE6EB63A0B2ACBED80591B7F5B6';
-    expect(buildTitleProfile({}).identity).toMatchObject({
+    const { identity } = buildTitleProfile({});
+    const historical = JSON.parse(identity.canonicalJson);
+    historical.toolchain.packagerCommit = '998c50573650ded11d36c93ed76c80d122816e55';
+    expect(qaSha256(canonicalQaJson(historical))).toBe(execution);
+    const current = qaSha256(identity.canonicalJson);
+    expect(identity).toMatchObject({
       psadtConfigSha256: '8847BF837DDC5DD2CB8D39832D7CFFAB843605DA46484748DC1B599462F645F2',
-      packageProfileSha256: execution,
-      executionProfileSha256: execution,
+      packageProfileSha256: current,
+      executionProfileSha256: current,
       presentationProfileSha256: 'A0F497E468398AEE94C8806EFF2F8F6968B56D43290EB8BD787847AAF56F98DB',
       detectionRulesSha256: '61B95E0523A9CDC623662702688E9372C436152281864484E479A78D95EE77D4',
     });
@@ -800,7 +805,7 @@ describe('PSADT QA package identity', () => {
     expect(normalized.uninstallCommand).toBe(exact);
     const profile = normalized.identity.profile as { installer: { uninstallCommand: string }; toolchain: { packagerCommit: string } };
     expect(profile.installer.uninstallCommand).toBe(exact);
-    expect(profile.toolchain.packagerCommit).toBe('998c50573650ded11d36c93ed76c80d122816e55');
+    expect(profile.toolchain.packagerCommit).toBe('2cbdcd839ab99ae5c6cf91d5c57e9455bdb912ca');
     const oldProfile = structuredClone(normalized.identity.profile) as typeof profile;
     oldProfile.installer.uninstallCommand = workflow.uninstallCommand;
     expect(qaSha256(canonicalQaJson(oldProfile))).not.toBe(normalized.identity.packageProfileSha256);
