@@ -20,6 +20,8 @@ export const msalConfig: Configuration = {
     cacheLocation: "localStorage",
   },
   system: {
+    // Preserve the pre-5.32 sign-in path. Enabling the broker needs its own tested change.
+    allowPlatformBroker: false,
     loggerOptions: {
       logLevel: LogLevel.Warning,
       loggerCallback: (level, message, containsPii) => {
