@@ -16,7 +16,7 @@ export interface CustomerSecurityHoldSkip {
   totalEngines: number | null;
 }
 
-export type CustomerUpstreamReason = 'UPSTREAM_SOURCE_BACKOFF' | 'UPSTREAM_METADATA_MISMATCH' | 'UPSTREAM_VERSION_REMOVED';
+export type CustomerUpstreamReason = 'UPSTREAM_SOURCE_BACKOFF' | 'UPSTREAM_METADATA_MISMATCH' | 'UPSTREAM_VERSION_REMOVED' | 'UPSTREAM_INSTALLER_REPLACED';
 
 export interface CustomerQaStatus {
   category: 'blocked_upstream' | 'installer_security_hold' | 'source_retry' | 'reputation_unknown' | 'publication' | 'queued' | 'testing' | 'unavailable';
