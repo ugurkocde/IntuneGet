@@ -1,4 +1,4 @@
-import { installCases, productCode, verifyUninstallScope } from './psadt-uninstall-scope.fixture';
+import { installCases, productCode, verifyGuidLookup, verifyMissingPublisher, verifyUninstallScope } from './psadt-uninstall-scope.fixture';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -212,6 +212,19 @@ describe.runIf(canRunHostedPackager)('hosted PSADT pre-install removal', () => {
       expect(hash(script)).toBe('655f515bc583689193885cec1d7f8a9f5b5c7dec1a733f236c94f57f4ee7ed62');
     }
   }, 120_000);
+
+  it.runIf(process.platform === 'win32')('omits name lookup without a publisher', () => {
+    const psadtConfig = { skipInstallIfCurrentVersionPresent: true };
+    verifyMissingPublisher(uninstallCommand =>
+      runHostedPackager({ ...scenario, publisher: ' ', uninstallCommand, psadtConfig }).script);
+  }, 60_000);
+
+  it.runIf(process.platform === 'win32').each(['exe', 'msi'])('GUID lookup for %s', (installerType) => {
+    const uninstallCommand = `REGISTRY_UNINSTALL_PRODUCT:${productCode}:Contoso App`;
+    const psadtConfig = { skipInstallIfCurrentVersionPresent: true };
+    const { script } = runHostedPackager({ ...scenario, installerType, uninstallCommand, psadtConfig });
+    verifyGuidLookup(script, installerType);
+  }, 60_000);
 
   it('scopes generated uninstall lookups and completion to the observed hive', () => {
     const generate = (installerType: string, uninstallCommand = scenario.uninstallCommand, enabled = true) =>

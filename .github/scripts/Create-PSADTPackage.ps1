@@ -2579,11 +2579,12 @@ if ($checkCurrentVersion) {
     $currentType = if ($registeredInstallerTypeLower -in @('msi', 'wix')) { 'MSI' } else { 'EXE' }
     $currentName = if ($useRegistryUninstall) { $registryUninstallDisplayNameEscaped } else { $displayNameEscaped }
     $productGuid = [guid]::Empty
-    if ([guid]::TryParseExact($registryUninstallProductCode, 'B', [ref]$productGuid) -and $productGuid -ne [guid]::Empty) {
-        $currentQuery = "Get-ADTApplication -ProductCode '$registryUninstallProductCode'"
-        $currentFilter = ''
-    } elseif (-not [string]::IsNullOrWhiteSpace($Publisher) -and -not [string]::IsNullOrWhiteSpace($currentName)) {
-        $currentQuery = "Get-ADTApplication -Name '$currentName' -NameMatch 'Exact' -ApplicationType '$currentType'"
+    $hasCurrentGuid = [guid]::TryParseExact($registryUninstallProductCode, 'B', [ref]$productGuid) -and $productGuid -ne [guid]::Empty
+    $hasCurrentName = -not [string]::IsNullOrWhiteSpace($Publisher) -and -not [string]::IsNullOrWhiteSpace($currentName)
+    $checkCurrentVersion = $hasCurrentGuid -or $hasCurrentName
+    if ($hasCurrentName) {
+        $currentQuery = "Get-ADTApplication -Name '$currentName' -NameMatch 'Exact'"
+        if (-not $hasCurrentGuid) { $currentQuery += " -ApplicationType '$currentType'" }
         $currentFilter = " -and [string]`$_.Publisher -eq '$publisherEscaped'"
         if (-not $IsUserScope) {
             switch (([string]$env:INPUT_ARCHITECTURE).Trim()) {
@@ -2591,8 +2592,6 @@ if ($checkCurrentVersion) {
                 'x86' { $currentFilter += ' -and $_.Is64BitApplication -eq $false' }
             }
         }
-    } else {
-        $checkCurrentVersion = $false
     }
 }
 
@@ -2707,9 +2706,18 @@ $lines = @(
     if ($checkCurrentVersion) {
         '    $skipInstall = $false'
         '    try {'
-        "        `$currentApps = @($currentQuery -ErrorAction Stop | Where-Object {"
-        "            $currentScope$currentFilter"
-        '        })'
+        if ($hasCurrentGuid) {
+            "        `$currentApps = @(Get-ADTApplication -FilterScript { `$_.PSChildName -eq '$registryUninstallProductCode' } -ErrorAction Stop | Where-Object { $currentScope })"
+        } else {
+            '        $currentApps = @()'
+        }
+        if ($hasCurrentName) {
+            '        if ($currentApps.Count -eq 0) {'
+            "            `$currentApps = @($currentQuery -ErrorAction Stop | Where-Object {"
+            "                $currentScope$currentFilter"
+            '            })'
+            '        }'
+        }
         '        $installedVersion = $null'
         '        $requestedVersion = $null'
         '        $skipInstall = $currentApps.Count -eq 1 -and'

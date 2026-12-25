@@ -1312,20 +1312,26 @@ ${steps}
     const applicationType = ['msi', 'wix'].includes(type) ? 'MSI' : 'EXE';
     const byProduct = code && /^\{[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\}$/i.test(code)
       && code !== '{00000000-0000-0000-0000-000000000000}';
-    if (!byProduct && (!name.trim() || !job.publisher?.trim())) return '';
-    const query = byProduct
-      ? `Get-ADTApplication -ProductCode '${code}'`
-      : `Get-ADTApplication -Name '${name}' -NameMatch 'Exact' -ApplicationType '${applicationType}'`;
+    const byName = name.trim() && job.publisher?.trim();
+    if (!byProduct && !byName) return '';
+    const scope = this.getApplicationScopeFilter(job);
+    const keyQuery = byProduct
+      ? `Get-ADTApplication -FilterScript { $_.PSChildName -eq '${code}' } -ErrorAction Stop | Where-Object { ${scope} }`
+      : '';
+    const typeFilter = byProduct ? '' : ` -ApplicationType '${applicationType}'`;
     const architecture = job.architecture?.trim().toLowerCase();
     const view = job.install_scope !== 'user' && (architecture === 'x64' || architecture === 'x86')
       ? ` -and $_.Is64BitApplication -eq $${architecture === 'x64'}` : '';
-    const filter = byProduct ? '' : ` -and [string]$_.Publisher -eq '${psSingleQuotedContent(job.publisher)}'` + view;
+    const nameLookup = byName ? `
+        if ($currentApps.Count -eq 0) {
+            $currentApps = @(Get-ADTApplication -Name '${name}' -NameMatch 'Exact'${typeFilter} -ErrorAction Stop | Where-Object {
+                ${scope} -and [string]$_.Publisher -eq '${psSingleQuotedContent(job.publisher)}'${view}
+            })
+        }` : '';
 
     return String.raw`    $skipInstall = $false
     try {
-        $currentApps = @(${query} -ErrorAction Stop | Where-Object {
-            ${this.getApplicationScopeFilter(job)}${filter}
-        })
+        $currentApps = @(${keyQuery})${nameLookup}
         $installedVersion = $null
         $requestedVersion = $null
         $skipInstall = $currentApps.Count -eq 1 -and

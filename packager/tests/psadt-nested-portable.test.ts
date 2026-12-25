@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { installCases, productCode, verifyUninstallScope } from '../../lib/qa/psadt-uninstall-scope.fixture';
+import { installCases, productCode, verifyGuidLookup, verifyMissingPublisher, verifyUninstallScope } from '../../lib/qa/psadt-uninstall-scope.fixture';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -61,6 +61,24 @@ function uninstallScript(job: PackagingJob): string {
 }
 
 describe('self-hosted current-version check', () => {
+  it.runIf(process.platform === 'win32')('omits name lookup without a publisher', () => {
+    const psadtConfig = { skipInstallIfCurrentVersionPresent: true };
+    verifyMissingPublisher(uninstall_command => generator.generateDeployScript(packagingJob({
+      installer_type: 'exe', uninstall_command, publisher: ' ', package_config: { psadtConfig },
+    }), 'setup.exe'));
+  }, 60_000);
+
+  it.runIf(process.platform === 'win32').each(['exe', 'msi'])('GUID lookup for %s', (installerType) => {
+    const uninstallCommand = `REGISTRY_UNINSTALL_PRODUCT:${productCode}:Contoso App`;
+    const psadtConfig = { skipInstallIfCurrentVersionPresent: true };
+    const script = generator.generateDeployScript(packagingJob({
+      installer_type: installerType, uninstall_command: uninstallCommand, display_name: 'Contoso App',
+      publisher: 'Contoso', architecture: 'x86', version: '2.0', install_command: 'setup.exe /S',
+      package_config: { psadtConfig },
+    }), 'setup.exe');
+    verifyGuidLookup(script, installerType);
+  }, 60_000);
+
   it.runIf(process.platform === 'win32')('scopes generated uninstall lookups and completion to the observed hive', () => {
     const generate = (installer_type: string, uninstall_command = 'REGISTRY_UNINSTALL:Contoso App', enabled = true) =>
       generator.generateDeployScript(packagingJob({
@@ -102,7 +120,7 @@ describe('self-hosted current-version check', () => {
     const code = '{12345678-1234-1234-1234-123456789ABC}';
     const msi = generate(true, { installer_type: 'msi', uninstall_command: 'msiexec /x ' + code });
     expect(msi).not.toContain('Is64BitApplication');
-    expect(msi).toContain("Get-ADTApplication -ProductCode '" + code + "'");
+    expect(msi).toContain("Get-ADTApplication -FilterScript { $_.PSChildName -eq '" + code + "' }");
   });
 
   it.runIf(process.platform === 'win32')('checks current-version before UI and keeps the packaged marker and uninstall identity', () => {
