@@ -55,6 +55,27 @@ interface PackagingResult {
   };
 }
 
+function getInstallTitle(job: PackagingJob, config: Record<string, unknown> | null): string {
+  const pattern = config?.installTitlePattern;
+  if (typeof pattern !== 'string' || !pattern || pattern.length > 256) return '';
+
+  const vendor = job.publisher ?? '';
+  const name = job.display_name ?? '';
+  const omitVendor = config?.omitVendorWhenNamePrefixed === true
+    && name.slice(0, vendor.length).toLowerCase() === vendor.toLowerCase()
+    && (name.length === vendor.length || /\s/.test(name[vendor.length]));
+  const tokens: Record<string, string> = {
+    AppVendor: omitVendor ? '' : vendor,
+    AppName: name,
+    AppVersion: job.version,
+    AppArch: job.architecture ?? '',
+    AppLang: 'EN',
+  };
+  const title = pattern.replace(/\{(AppVendor|AppName|AppVersion|AppArch|AppLang)\}/g, (_, key) => tokens[key])
+    .replace(/\p{Cc}/gu, '').replace(/\s+/g, ' ').trim();
+  return title.slice(0, 128).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+}
+
 export class JobProcessor {
   private config: PackagerConfig;
   private poller: JobPoller | null;
@@ -573,7 +594,7 @@ $adtSession = @{
     AppScriptAuthor = 'IntuneGet'
     RequireAdmin = $${job.install_scope === 'user' ? 'false' : 'true'}
     InstallName = ''
-    InstallTitle = ''
+    InstallTitle = '${psSingleQuotedContent(getInstallTitle(job, this.getPsadtConfig(job)))}'
     DeployAppScriptFriendlyName = $MyInvocation.MyCommand.Name
     DeployAppScriptParameters = $PSBoundParameters
     DeployAppScriptVersion = '${psadtVersion}'
