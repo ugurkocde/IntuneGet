@@ -4,7 +4,9 @@ import type { Database, Json } from '@/types/database';
 import type { Win32CartItem } from '@/types/upload';
 import { qaSourceKey } from '@/lib/qa/source-backoff';
 import { loadInstallerSecurityHolds } from '@/lib/qa/installer-security-holds';
-import { createInstallerHealthKey } from '@/lib/installer-preflight';
+import { findNewerPassedVersion } from '@/lib/qa/newer-passed-version';
+import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
+import { createInstallerHealthKey, InstallerPreflightError } from '@/lib/installer-preflight';
 import { reconcileCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
 import { customerUpstreamStatus, isCustomerUpstreamReason, type CustomerUpstreamReason } from './customer-upstream-status';
 
@@ -133,22 +135,45 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
     if (!item || item.version !== job.version || item.wingetId !== job.winget_id) { await defer(); continue; }
     const fallbackDue = Date.parse(String(previous.upstreamRetryAt || '')) <= now;
     const replaced = job.error_code === 'UPSTREAM_INSTALLER_REPLACED';
+    if (replaced) {
+      const newer = await findNewerPassedVersion(client, job.winget_id, job.architecture || 'x64', job.version, job.created_at, deadline);
+      if (Date.now() >= deadline) break;
+      if (newer === undefined) { await defer(); continue; }
+      if (newer) {
+        const message = `The publisher replaced the installer for this version. Version ${newer} has since passed validation. Deploy ${newer} instead.`;
+        const ended = await write({
+          status: 'failed', status_message: message, error_message: message,
+          error_code: 'QA_SUPERSEDED_BY_NEWER_VERSION', error_stage: 'validation', error_category: 'installer',
+          qa_completed_at: null, completed_at: new Date().toISOString(),
+        });
+        if (ended) {
+          try { await handleAutoUpdateJobCompletion(job.id, 'failed', message); }
+          catch { console.error('[QA Resume] Could not finish auto update tracking after superseding a replaced installer.'); }
+        }
+        continue;
+      }
+    }
     const wakeOnTimeout = fallbackDue && !replaced;
     let refreshed: Win32CartItem | undefined;
     let wake = false;
     let retryAt = new Date(now + 5 * minute).toISOString();
-    if ((head && head !== previous.upstreamManifestSha) || fallbackDue) {
+    const manifestPaused = replaced && previous.upstreamManifestUnavailable === true && !fallbackDue;
+    let unavailable = false;
+    if (!manifestPaused && ((head && head !== previous.upstreamManifestSha) || fallbackDue)) {
       try {
         const reconciled = await reconcileCatalogInstaller(item);
         // Even a malformed provider response cannot switch a customer's version.
         if (reconciled.item.version !== job.version || reconciled.item.wingetId !== job.winget_id) throw new Error('Selected version changed');
-        const baseline = replaced ? fingerprint(item) : previous.upstreamFingerprint;
-        wake = wakeOnTimeout || fingerprint(reconciled.item) !== baseline;
-        if (replaced && wake) refreshed = reconciled.item;
-      } catch {
-        // Once the recorded cooldown ends, normal validation owns any removed
-        // manifest or persistent failure. This never admits packaging here.
-        if (wakeOnTimeout) wake = true;
+        if (replaced) {
+          wake = reconciled.item.installerUrl !== item.installerUrl || !same(reconciled.item.installerSha256, item.installerSha256);
+          if (wake) refreshed = reconciled.item;
+        } else {
+          wake = wakeOnTimeout || fingerprint(reconciled.item) !== previous.upstreamFingerprint;
+        }
+      } catch (error) {
+        // Pause only manifest reads. Newer validated versions still get checked every five minutes.
+        if (replaced && error instanceof InstallerPreflightError && !error.retryable) unavailable = true;
+        else if (wakeOnTimeout) wake = true;
         else { await defer(); continue; }
       }
     }
@@ -158,6 +183,7 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
       // A verified skip can precede normal reconciliation. Bind the job to the
       // refreshed hash now so an old installer skip cannot apply to new bytes.
       ...(refreshed && {
+        execution_profile_sha256: null, presentation_profile_sha256: null,
         package_config: refreshed as unknown as Json, installer_url: refreshed.installerUrl,
         installer_sha256: refreshed.installerSha256, installer_type: refreshed.installerType,
         install_command: refreshed.installCommand, uninstall_command: refreshed.uninstallCommand,
@@ -168,7 +194,9 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
     } : {
       error_details: {
         ...previous, upstreamManifestSha: head,
-        ...(replaced && fallbackDue && { upstreamRetryAt: new Date(now + 24 * 60 * minute).toISOString() }),
+        ...(replaced && (fallbackDue || unavailable) && {
+          upstreamManifestUnavailable: unavailable, upstreamRetryAt: new Date(now + 24 * 60 * minute).toISOString(),
+        }),
       } as Json,
       qa_resume_due_at: retryAt,
     };

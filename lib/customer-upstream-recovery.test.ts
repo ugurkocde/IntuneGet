@@ -2,9 +2,14 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/types/database';
 import { qaSourceKey } from '@/lib/qa/source-backoff';
-import { createInstallerHealthKey } from '@/lib/installer-preflight';
+import { loadVerifiedSecurityHoldSkip } from '@/lib/qa/security-hold-skip';
+import { createInstallerHealthKey, InstallerPreflightError } from '@/lib/installer-preflight';
 import { holdCustomerUpstreamJob, reopenCustomerUpstreamJobs } from './customer-upstream-recovery';
 
+const { complete, live, blocks } = vi.hoisted(() => ({ complete: vi.fn(), live: vi.fn(), blocks: vi.fn() }));
+vi.mock('@/lib/auto-update/cleanup', () => ({ handleAutoUpdateJobCompletion: complete }));
+vi.mock('@/lib/manifest-api', async original => ({ ...await original<typeof import('@/lib/manifest-api')>(), getLiveInstallers: live }));
+vi.mock('@/lib/package-eligibility', async original => ({ ...await original<typeof import('@/lib/package-eligibility')>(), getPackageCompatibilityBlocks: blocks }));
 const { holds, reconcile } = vi.hoisted(() => ({ holds: vi.fn(), reconcile: vi.fn() }));
 vi.mock('@/lib/qa/installer-security-holds', () => ({ loadInstallerSecurityHolds: holds }));
 vi.mock('@/lib/catalog-installer-reconciliation', () => ({ reconcileCatalogInstaller: reconcile }));
@@ -22,6 +27,8 @@ function client(): SupabaseClient<Database> {
     const order: string[] = [];
     const q = {
       select: () => q, order: (key: string) => { order.push(key); return q; },
+      gt: (key: string, value: string) => { filters.push(row => Date.parse(String(row[key])) > Date.parse(value)); return q; },
+      range: (start: number, end: number) => { limit = end - start + 1; return q; },
       ilike: (key: string, value: string) => { const literal = value.replace(/\\([\\%_])/g, '$1'); filters.push(row => String(row[key]).toLowerCase() === literal.toLowerCase()); return q; },
       eq: (key: string, value: unknown) => { filters.push(row => row[key] === value); return q; },
       is: (key: string, value: unknown) => { filters.push(row => (row[key] ?? null) === value); return q; },
@@ -46,9 +53,10 @@ function client(): SupabaseClient<Database> {
 const job = () => rows.packaging_jobs[0] as unknown as Database['public']['Tables']['packaging_jobs']['Row'];
 beforeEach(() => {
   vi.clearAllMocks(); calls = []; errors = new Set(); beforeWrite = undefined;
+  blocks.mockResolvedValue(new Set());
   holds.mockResolvedValue(new Map()); reconcile.mockResolvedValue({ item: { ...item }, trustedInstallers: [] });
   rows = {
-    packaging_jobs: [{ id: 'job', status: 'awaiting_qa', updated_at: '2026-01-01T00:00:00Z', qa_resume_due_at: '2026-01-01T00:00:00Z', qa_candidate_id: candidateId, winget_id: item.wingetId, version: item.version, architecture: item.architecture, installer_url: item.installerUrl, installer_sha256: digest, package_config: { ...item }, github_run_id: null, intune_app_id: null, archived_at: null, cancelled_at: null }],
+    packaging_jobs: [{ id: 'job', created_at: '2026-01-01T00:00:00Z', status: 'awaiting_qa', updated_at: '2026-01-01T00:00:00Z', qa_resume_due_at: '2026-01-01T00:00:00Z', qa_candidate_id: candidateId, winget_id: item.wingetId, version: item.version, architecture: item.architecture, installer_url: item.installerUrl, installer_sha256: digest, package_config: { ...item }, github_run_id: null, intune_app_id: null, archived_at: null, cancelled_at: null }],
     qa_candidates: [{ id: candidateId, winget_id: item.wingetId, version: item.version, architecture: item.architecture, installer_url: item.installerUrl, installer_sha256: digest, status: 'queued', phase: null }],
     qa_source_backoff: [{ source_key: qaSourceKey({ winget_id: item.wingetId, version: item.version, architecture: item.architecture, installer_url: item.installerUrl, installer_sha256: digest }), failure_count: 7, next_retry_at: '2030-01-01T00:00:00Z' }],
     installer_health: [], qa_package_results: [], qa_package_blocks: [], qa_winget_poll_state: [{ id: 'microsoft/winget-pkgs', head_sha: 'a'.repeat(40) }],
@@ -331,4 +339,106 @@ it('honors the route work deadline before starting another manifest read', async
   await block(); rows.qa_winget_poll_state[0].head_sha = 'b'.repeat(40);
   expect(await reopenCustomerUpstreamJobs(client(), Date.now() - 1)).toBe(0);
   expect(reconcile).not.toHaveBeenCalled(); expect(calls).toEqual([]);
+});
+
+async function blockReplacement() {
+  rows.installer_health = [replaced];
+  await block();
+}
+const newer = { winget_id: item.wingetId, architecture: item.architecture, outcome: 'Passed', tested_version: '2.0',
+  installer_sha256: 'C'.repeat(64), tested_at_utc: '2026-02-01T00:00:00Z' };
+it.each([false, true])('ends a replaced job only after winning the newer pass update, concurrent cancellation: %s', async cancel => {
+  await blockReplacement();
+  rows.qa_package_results = [newer];
+  if (cancel) beforeWrite = () => Object.assign(job(), { status: 'cancelled' });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+  expect(reconcile).not.toHaveBeenCalled();
+  if (cancel) {
+    expect(job().status).toBe('cancelled');
+    expect(complete).not.toHaveBeenCalled();
+  } else {
+    const message = 'The publisher replaced the installer for this version. Version 2.0 has since passed validation. Deploy 2.0 instead.';
+    expect(job()).toMatchObject({ status: 'failed', error_code: 'QA_SUPERSEDED_BY_NEWER_VERSION', error_stage: 'validation',
+      error_category: 'installer', status_message: message, error_message: message, qa_completed_at: null, completed_at: expect.any(String) });
+    expect(complete).toHaveBeenCalledExactlyOnceWith(job().id, 'failed', message);
+  }
+});
+it('defers a newer pass read failure even when a changed installer is available', async () => {
+  await blockReplacement();
+  errors.add('qa_package_results');
+  rows.qa_winget_poll_state[0].head_sha = 'b'.repeat(40);
+  reconcile.mockResolvedValue({ item: { ...item, installerSha256: 'B'.repeat(64) } });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+  expect(reconcile).not.toHaveBeenCalled();
+  expect(Date.parse(job().qa_resume_due_at)).toBeGreaterThan(Date.now());
+});
+it.each([true, false])('schedules manifest errors separately from newer pass checks, retryable: %s', async retryable => {
+  await blockReplacement();
+  const head = 'b'.repeat(40);
+  rows.qa_winget_poll_state[0].head_sha = head;
+  reconcile.mockRejectedValue(new InstallerPreflightError('MANIFEST_UNAVAILABLE', 'private', retryable));
+  const now = Date.now();
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+  expect(job().status).toBe('blocked_upstream');
+  const delay = Date.parse(job().qa_resume_due_at) - now;
+  expect(delay).toBeGreaterThanOrEqual((retryable ? 15 : 5) * 60_000);
+  expect(delay).toBeLessThan((retryable ? 16 : 6) * 60_000);
+  if (!retryable) {
+    expect(job().error_details).toMatchObject({ upstreamManifestSha: head });
+    expect(Date.parse(String((job().error_details as Row).upstreamRetryAt))).toBeGreaterThanOrEqual(now + 86_400_000);
+    rows.qa_winget_poll_state[0].head_sha = 'c'.repeat(40);
+    job().qa_resume_due_at = '2000-01-01T00:00:00Z';
+    await reopenCustomerUpstreamJobs(client());
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    rows.qa_package_results = [newer];
+    job().qa_resume_due_at = '2000-01-01T00:00:00Z';
+    await reopenCustomerUpstreamJobs(client());
+    expect(job().status).toBe('failed');
+  }
+});
+it('rotates ten waiting replacements ahead of an eleventh due job', async () => {
+  await blockReplacement();
+  const template = rows.packaging_jobs[0];
+  rows.packaging_jobs = Array.from({ length: 11 }, (_, i) => ({ ...structuredClone(template), id: String(i).padStart(2, '0') }));
+  await reopenCustomerUpstreamJobs(client());
+  expect(calls).toHaveLength(10);
+  rows.qa_package_results = [newer];
+  await reopenCustomerUpstreamJobs(client());
+  expect(rows.packaging_jobs[10].status).toBe('failed');
+});
+it('keeps a generated command change with the same URL and hash blocked', async () => {
+  await blockReplacement();
+  rows.qa_winget_poll_state[0].head_sha = 'b'.repeat(40);
+  reconcile.mockResolvedValue({ item: { ...item, installCommand: '/quiet', installerSha256: digest.toLowerCase() } });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+  expect(job().status).toBe('blocked_upstream');
+});
+it('preserves customer settings through real catalog reconciliation and clears stale profiles', async () => {
+  const psadtConfig = { installCommand: 'custom.exe /quiet', showProgress: true };
+  const detectionRules = [{ type: 'file', path: 'C:/Apps', fileOrFolderName: 'example.exe' }];
+  Object.assign(job(), { package_config: { ...item, psadtConfig, detectionRules }, execution_profile_sha256: digest, presentation_profile_sha256: digest });
+  await blockReplacement();
+  rows.qa_winget_poll_state[0].head_sha = 'b'.repeat(40);
+  live.mockResolvedValue([{ architecture: 'x64', scope: 'machine', type: 'exe', silentArgs: '/S', url: 'https://example.test/new.exe', sha256: 'B'.repeat(64) }]);
+  const real = await vi.importActual<typeof import('@/lib/catalog-installer-reconciliation')>('@/lib/catalog-installer-reconciliation');
+  reconcile.mockImplementationOnce(real.reconcileCatalogInstaller);
+  vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '');
+  try {
+    expect(await reopenCustomerUpstreamJobs(client())).toBe(1);
+    expect(live).toHaveBeenCalledWith(item.wingetId, item.version);
+    expect(job()).toMatchObject({ package_config: { psadtConfig, detectionRules, installerSha256: 'B'.repeat(64) },
+      execution_profile_sha256: null, presentation_profile_sha256: null, qa_candidate_id: null });
+  } finally { vi.unstubAllEnvs(); }
+});
+it('rejects a verified skip for the old hash after reopening', async () => {
+  job().id = candidateId;
+  await blockReplacement();
+  const input = { jobId: job().id, tenantId: 'tenant', wingetId: item.wingetId, version: item.version };
+  rows.qa_security_hold_skips = [{ job_id: job().id, tenant_id: input.tenantId, winget_id: item.wingetId, version: item.version,
+    installer_sha256: digest, skipped_at: '2026-01-01T00:00:00Z' }];
+  expect(await loadVerifiedSecurityHoldSkip(client(), { ...input, installerSha256: job().installer_sha256 })).not.toBeNull();
+  rows.qa_winget_poll_state[0].head_sha = 'b'.repeat(40);
+  reconcile.mockResolvedValue({ item: { ...item, installerSha256: 'B'.repeat(64) } });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(1);
+  expect(await loadVerifiedSecurityHoldSkip(client(), { ...input, installerSha256: job().installer_sha256 })).toBeNull();
 });
