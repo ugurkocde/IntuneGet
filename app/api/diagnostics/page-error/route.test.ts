@@ -17,6 +17,21 @@ describe('minimal page diagnostic', () => {
     expect(response.status).toBe(204);
     expect(console.error).toHaveBeenCalledWith('[page-error] area=root digest=none kind=chunk_load');
   });
+  it.each(['first', 'pending', 'repeat', 'unavailable'])('logs chunk reload state %s', async reload => {
+    const response = await POST(request({ ...body, kind: 'chunk_load', reload }));
+    expect(response.status).toBe(204);
+    expect(console.error).toHaveBeenCalledWith(`[page-error] area=dashboard digest=12345 kind=chunk_load reload=${reload}`);
+  });
+  it.each([
+    { kind: 'chunk_load', reload: 'private message' },
+    { kind: 'chunk_load', reload: null },
+    { kind: 'chunk_load', reload: ['first'] },
+    { kind: 'network', reload: 'first' },
+    { reload: 'first' },
+  ])('rejects invalid reload data %j', async fields => {
+    expect((await POST(request({ ...body, ...fields }))).status).toBe(400);
+    expect(console.error).not.toHaveBeenCalled();
+  });
   it.each([{ event: 'page_error', area: 'root' }, body])('accepts with or without a digest', async value => { expect((await POST(request(value))).status).toBe(204); });
   it.each([{ ...body, path: '/private' }, { ...body, digest: 'secret' }, { ...body, area: 'tenant' }, { event: 'other', area: 'root' }, null, []])('rejects invalid data %s', async value => {
     expect((await POST(request(value))).status).toBe(400); expect(console.error).not.toHaveBeenCalled();
