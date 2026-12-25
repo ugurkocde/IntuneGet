@@ -5,6 +5,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@/lib/supabase';
+import { customerUpstreamStatus, isCustomerUpstreamReason } from '@/lib/customer-upstream-status';
 import { parseAccessToken } from '@/lib/auth-utils';
 import type { MspJob, GetMspJobsResponse } from '@/types/msp';
 import type { Database } from '@/types/database';
@@ -153,9 +154,8 @@ export async function GET(request: NextRequest) {
         publisher: job.publisher,
         version: job.version,
         status: job.status,
-        status_message: job.status_message,
-        error_code: job.error_code === 'UPSTREAM_SOURCE_BACKOFF' || job.error_code === 'UPSTREAM_METADATA_MISMATCH'
-          ? job.error_code : null,
+        status_message: job.status === 'blocked_upstream' ? customerUpstreamStatus(job.error_code).message : job.status_message,
+        error_code: isCustomerUpstreamReason(job.error_code) ? job.error_code : null,
         progress_percent: job.progress_percent,
         error_message: job.error_message,
         intune_app_id: job.intune_app_id,
