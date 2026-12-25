@@ -1,0 +1,5 @@
+{
+  "title": "Deployments explain when a publisher replaces an installer",
+  "summary": "When a publisher replaces a download and its file no longer matches the catalog, the deployment now explains why validation stopped. You can choose another version or wait for updated installer information for the same version.",
+  "type": "fixed"
+}
