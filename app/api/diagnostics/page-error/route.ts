@@ -45,6 +45,7 @@ export async function POST(request: Request): Promise<Response> {
   }
   if (accepted >= 5) { suppressed++; return reply(429); }
   accepted++;
-  console.error(`[page-error] area=${report.area} digest=${report.digest ?? 'none'} kind=${report.kind ?? 'none'}`);
+  const reload = report.reload ? ` reload=${report.reload}` : '';
+  console.error(`[page-error] area=${report.area} digest=${report.digest ?? 'none'} kind=${report.kind ?? 'none'}${reload}`);
   return reply(204);
 }
