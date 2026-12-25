@@ -3,6 +3,8 @@
  * Types for managing multiple customer Intune tenants
  */
 
+import type { CustomerUpstreamReason } from './customer-qa';
+
 // ============================================
 // Database Entity Types
 // ============================================
@@ -209,7 +211,7 @@ export interface MspJob {
   version: string;
   status: string;
   status_message: string | null;
-  error_code?: 'UPSTREAM_SOURCE_BACKOFF' | 'UPSTREAM_METADATA_MISMATCH' | null;
+  error_code?: CustomerUpstreamReason | null;
   progress_percent: number;
   error_message: string | null;
   intune_app_id: string | null;
