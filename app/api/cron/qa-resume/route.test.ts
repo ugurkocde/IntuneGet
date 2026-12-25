@@ -192,6 +192,76 @@ describe('GET /api/cron/qa-resume', () => {
     }));
   });
 
+  describe('linked candidate priority', () => {
+    async function resume(status: string, priority: number, autoUpdates: boolean[], failFirst = false) {
+      const candidate = { id: 'shared', status, priority };
+      const jobs = autoUpdates.map((is_auto_update, index) => ({
+        id: String(index), winget_id: 'Vendor.App', version: '1.0', status: 'awaiting_qa',
+        qa_candidate_id: candidate.id, architecture: 'x64', qa_resume_due_at: null, is_auto_update,
+        package_config: { sourceType: 'winget', installerSha256: 'B'.repeat(64), architecture: 'x64' },
+      }));
+      const store = jobStore(jobs[0]);
+      const writes: ReturnType<typeof chain>[] = [];
+      let readJobs = false;
+      let candidateCalls = 0;
+      createServerClientMock.mockReturnValue({ from: (table: string) => {
+        if (table === 'packaging_jobs') {
+          if (readJobs) return store.updateQuery();
+          readJobs = true;
+          return chain({ data: jobs, error: null });
+        }
+        if (table !== 'qa_candidates') throw new Error('Unexpected table');
+        candidateCalls++;
+        const query = candidateQuery([candidate]);
+        query.update = vi.fn(({ priority: target }) => {
+          writes.push(query);
+          query.lt = vi.fn(() => query);
+          query.then = (resolve: (result: unknown) => unknown) => {
+            if (failFirst && writes.length === 1) return resolve({ error: { message: 'write failed' } });
+            candidate.priority = target;
+            return resolve({ error: null });
+          };
+          return query;
+        });
+        return query;
+      } });
+      const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
+      expect(await response.json()).toMatchObject({ waiting: jobs.length, resumed: 0, failed: 0 });
+      expect(store.row.status).toBe('awaiting_qa');
+      expect(store.row.qa_resume_due_at).toBeTruthy();
+      expect(candidateCalls).toBe(jobs.length + writes.length);
+      return { candidate, writes };
+    }
+
+    it.each([[false, 2100], [true, 2050]] as const)('raises queued priority for auto-update=%s', async (auto, target) => {
+      const { candidate, writes } = await resume('queued', 1, [auto]);
+      expect(candidate.priority).toBe(target);
+      expect(writes).toHaveLength(1);
+      expect(writes[0].update).toHaveBeenCalledWith({ priority: target });
+      expect(writes[0].eq).toHaveBeenCalledWith('id', candidate.id);
+      expect(writes[0].eq).toHaveBeenCalledWith('status', 'queued');
+      expect(writes[0].lt).toHaveBeenCalledWith('priority', target);
+    });
+
+    it.each([['queued', 2100], ['queued', 2200], ['running', 0], ['passed', 0]] as const)(
+      'skips writes for %s at %i', async (status, priority) => {
+        expect((await resume(status, priority, [false])).writes).toHaveLength(0);
+      });
+
+    it.each([true, false])('keeps the highest shared priority with auto-update first=%s', async first => {
+      const { candidate, writes } = await resume('queued', 0, [first, !first]);
+      expect(candidate.priority).toBe(2100);
+      expect(writes).toHaveLength(first ? 2 : 1);
+    });
+
+    it('leaves a failed promotion waiting and continues to the next job', async () => {
+      const { candidate, writes } = await resume('queued', 0, [false, true], true);
+      expect(writes).toHaveLength(2);
+      expect(candidate.priority).toBe(2050);
+      expect(getPackageCompatibilityBlockMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('defers failed demand rebuilding and continues the remaining batch', async () => {
     const job = {
       id: 'demand-job', winget_id: 'Vendor.App', version: '1.0', status: 'awaiting_qa',
