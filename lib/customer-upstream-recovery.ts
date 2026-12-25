@@ -68,11 +68,16 @@ export async function holdCustomerUpstreamJob(client: SupabaseClient<Database>, 
   // Retain awaiting_qa while a lifecycle block needs QA's diagnostic ownership
   // guards. An upstream hold must not make that tuple appear customer-free.
   if (lifecycle.data) return false;
-  if (holds.size || security.data?.length || health.data?.status === 'quarantined') return false;
+  if (holds.size || security.data?.length) return false;
+  // Only a publisher byte change is upstream-owned. Other quarantines stay with QA.
+  const replaced = health.data?.status === 'quarantined' && health.data.reason_code === 'HASH_MISMATCH';
+  if (health.data?.status === 'quarantined' && !replaced) return false;
   const now = Date.now();
   let reason: CustomerUpstreamReason | null = null;
   let retryAt = now + 24 * 60 * minute;
-  if (health.data?.status === 'error' && health.data.reason_code === 'MANIFEST_CHANGED' &&
+  if (replaced) {
+    reason = 'UPSTREAM_INSTALLER_REPLACED';
+  } else if (health.data?.status === 'error' && health.data.reason_code === 'MANIFEST_CHANGED' &&
       Date.parse(health.data.expires_at || '') > now) {
     reason = 'UPSTREAM_METADATA_MISMATCH'; retryAt = Date.parse(health.data.expires_at!);
   } else if (backoff.data && backoff.data.failure_count >= 7 && Date.parse(backoff.data.next_retry_at) > now) {
@@ -126,7 +131,9 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
     const previous = details(job);
     const item = job.package_config as unknown as Win32CartItem | null;
     if (!item || item.version !== job.version || item.wingetId !== job.winget_id) { await defer(); continue; }
-    const fallbackDue = Date.parse(String(previous.upstreamRetryAt || '')) <= now;
+    // A replaced installer has no timer wake: only changed installer data for this version resumes it.
+    const replaced = job.error_code === 'UPSTREAM_INSTALLER_REPLACED';
+    const fallbackDue = !replaced && Date.parse(String(previous.upstreamRetryAt || '')) <= now;
     let wake = false;
     let retryAt = new Date(now + 5 * minute).toISOString();
     if ((head && head !== previous.upstreamManifestSha) || fallbackDue) {

@@ -3,7 +3,8 @@ import type { CustomerQaStatus, CustomerUpstreamReason } from '@/types/customer-
 export type { CustomerUpstreamReason };
 
 export function isCustomerUpstreamReason(code: string | null): code is CustomerUpstreamReason {
-  return code === 'UPSTREAM_SOURCE_BACKOFF' || code === 'UPSTREAM_METADATA_MISMATCH' || code === 'UPSTREAM_VERSION_REMOVED';
+  return code === 'UPSTREAM_SOURCE_BACKOFF' || code === 'UPSTREAM_METADATA_MISMATCH' || code === 'UPSTREAM_VERSION_REMOVED' ||
+    code === 'UPSTREAM_INSTALLER_REPLACED';
 }
 
 /** Public copy is fixed. Producer messages and installer identities stay private. */
@@ -16,7 +17,9 @@ export function customerUpstreamStatus(code: string | null): CustomerQaStatus {
       ? 'Installer source checks are deferred. Next event: a scheduled source check.'
       : reasonCode === 'UPSTREAM_VERSION_REMOVED'
         ? "The publisher's download for this version is not available. You can choose another version in the catalog. We will keep checking this one."
-        : 'Validation status is temporarily unavailable. Next event: updated validation information.',
+        : reasonCode === 'UPSTREAM_INSTALLER_REPLACED'
+          ? 'The publisher replaced the installer for this version, so it can no longer be validated. You can choose another version in the catalog. Next event: new installer data for this version.'
+          : 'Validation status is temporarily unavailable. Next event: updated validation information.',
     nextEventAt: null,
   };
 }

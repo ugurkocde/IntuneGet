@@ -143,11 +143,31 @@ it.each([true, false])('prioritizes an exact metadata mismatch with active backo
   expect(await holdCustomerUpstreamJob(client(), job())).toBe(true);
   expect(job().error_code).toBe('UPSTREAM_METADATA_MISMATCH'); expect(job().status_message).not.toContain('private');
 });
-it.each(['quarantine', 'security hold', 'positive result'])('preserves priority of %s', async kind => {
-  if (kind === 'quarantine') rows.installer_health = [{ cache_key: createInstallerHealthKey(item), status: 'quarantined', reason_code: 'HASH_MISMATCH' }];
+it.each(['other quarantine', 'security hold', 'positive result'])('preserves priority of %s', async kind => {
+  if (kind === 'other quarantine') rows.installer_health = [{ cache_key: createInstallerHealthKey(item), status: 'quarantined', reason_code: 'OTHER_QUARANTINE' }];
   if (kind === 'security hold') holds.mockResolvedValue(new Map([[digest.toLowerCase(), {}]]));
   if (kind === 'positive result') rows.qa_package_results = [{ winget_id: item.wingetId, tested_version: item.version, architecture: item.architecture, installer_sha256: digest, virustotal_malicious: 1 }];
   expect(await holdCustomerUpstreamJob(client(), job())).toBe(false); expect(calls).toEqual([]);
+});
+it('reports a publisher-replaced installer and waits for new installer data', async () => {
+  rows.installer_health = [{ cache_key: createInstallerHealthKey(item), status: 'quarantined', reason_code: 'HASH_MISMATCH', expires_at: null }];
+  await block();
+  expect(job()).toMatchObject({ status: 'blocked_upstream', error_code: 'UPSTREAM_INSTALLER_REPLACED', version: '1.0', qa_candidate_id: candidateId });
+  expect(job().status_message).toBe('The publisher replaced the installer for this version, so it can no longer be validated. You can choose another version in the catalog. Next event: new installer data for this version.');
+  expect(job().status_message).not.toContain('private');
+  // An expired retry timestamp and a failing manifest read must not wake it.
+  (job().error_details as Record<string, unknown>).upstreamRetryAt = '2000-01-01T00:00:00Z';
+  rows.qa_winget_poll_state[0].head_sha = 'b'.repeat(40);
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0); expect(job().status).toBe('blocked_upstream');
+  rows.qa_winget_poll_state[0].head_sha = 'c'.repeat(40); reconcile.mockRejectedValue(new Error('MANIFEST_UNAVAILABLE'));
+  rows.packaging_jobs[0].qa_resume_due_at = '2000-01-01T00:00:00Z';
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0); expect(job().status).toBe('blocked_upstream');
+  expect(Date.parse(job().qa_resume_due_at)).toBeGreaterThan(Date.now());
+  // Changed installer data for the same version returns it to normal validation only.
+  rows.qa_winget_poll_state[0].head_sha = 'd'.repeat(40); reconcile.mockResolvedValue({ item: { ...item, installerUrl: 'https://example.test/fixed.exe', installerSha256: 'B'.repeat(64) } });
+  rows.packaging_jobs[0].qa_resume_due_at = '2000-01-01T00:00:00Z';
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(1);
+  expect(job()).toMatchObject({ status: 'awaiting_qa', version: '1.0', qa_candidate_id: null, github_run_id: null, intune_app_id: null });
 });
 it('never overwrites a concurrent cancellation or configuration change', async () => {
   const snapshot = structuredClone(job()); beforeWrite = () => Object.assign(job(), { status: 'cancelled', updated_at: '2030-01-01T00:00:00Z' });
