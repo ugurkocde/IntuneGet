@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
+import { installTitleCases } from './psadt-install-title.fixture';
 import { describe, expect, it } from 'vitest';
 import { char, summarizePowerShell, type PowerShellAstSummary } from '@/lib/__tests__/powershell-ast-helper';
 
@@ -190,6 +191,22 @@ function expectExactEmbedding(
 const value = (variant: Variant, field: string, adversarial: string) =>
   variant === 'benign' ? `${field} plain` : `${field} ${adversarial}`;
 const collapse = (text: string) => text.replace(/[\r\n]+/g, ' ').trim();
+
+describe.runIf(canRunHostedPackager)('hosted install title', () => {
+  it.each(installTitleCases)('$label', ({ label, expected, displayName, publisher, version, architecture, psadtConfig }) => {
+    const { script } = runHostedPackager({
+      installerType: 'exe', installerFileName: 'setup.exe', wingetId: 'Git.Git',
+      silentSwitches: '/S', uninstallCommand: 'REGISTRY_UNINSTALL:Git',
+      displayName, publisher, version, architecture, psadtConfig,
+    });
+    expect(script.split('\n').map(line => line.trim())).toContain("InstallTitle = '" + expected.replaceAll("'", "''") + "'");
+    if (label === 'literal expression') {
+      const [ast] = summarizePowerShell([script]);
+      expect(ast.errors).toEqual([]);
+      expect(ast.strings).toContain(expected);
+    }
+  });
+});
 
 describe.runIf(canRunHostedPackager)('hosted PSADT pre-install removal', () => {
   const scenario: HostedScenario = {

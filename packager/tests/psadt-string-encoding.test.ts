@@ -1,3 +1,4 @@
+import { installTitleCases } from '../../lib/qa/psadt-install-title.fixture';
 import { describe, expect, it } from 'vitest';
 import { JobProcessor } from '../src/job-processor';
 import type { PackagingJob } from '../src/job-poller';
@@ -52,6 +53,20 @@ function expectExactEmbedding(
   for (const text of expected(valueFor(false))) expect(benign.strings, JSON.stringify(text)).toContain(text);
   for (const text of expected(valueFor(true))) expect(adversarial.strings, JSON.stringify(text)).toContain(text);
 }
+
+describe('local install title', () => {
+  it.each(installTitleCases)('$label', ({ label, expected, displayName, publisher, version, architecture, psadtConfig }) => {
+    const script = generator.generateDeployScript(job({
+      display_name: displayName, publisher, version, architecture, package_config: { psadtConfig },
+    }), 'setup.exe');
+    expect(script.split('\n').map(line => line.trim())).toContain("InstallTitle = '" + expected.replaceAll("'", "''") + "'");
+    if (label === 'literal expression' && pwshAvailable) {
+      const [ast] = summarizePowerShell([script]);
+      expect(ast.errors).toEqual([]);
+      expect(ast.strings).toContain(expected);
+    }
+  });
+});
 
 describe.runIf(pwshAvailable)('local PSADT generator string encoding', () => {
   it('embeds identity, switches, the uninstall command and customer settings exactly', () => {

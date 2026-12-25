@@ -32,6 +32,32 @@ function ConvertTo-PSSingleQuotedContent {
     return [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Value)
 }
 
+function Get-InstallTitle {
+    param($Config, [string]$Vendor, [string]$Name, [string]$AppVersion, [string]$Architecture)
+    $pattern = $Config.installTitlePattern
+    if ($pattern -isnot [string] -or !$pattern -or $pattern.Length -gt 256) { return '' }
+
+    if ($Config.omitVendorWhenNamePrefixed -is [bool] -and $Config.omitVendorWhenNamePrefixed -and
+        $Name.StartsWith($Vendor, [StringComparison]::OrdinalIgnoreCase) -and
+        ($Name.Length -eq $Vendor.Length -or [char]::IsWhiteSpace($Name[$Vendor.Length]))) {
+        $Vendor = ''
+    }
+    $tokens = @{
+        AppVendor = $Vendor
+        AppName = $Name
+        AppVersion = $AppVersion
+        AppArch = $Architecture
+        AppLang = 'EN'
+    }
+    $title = $pattern -creplace '\{(AppVendor|AppName|AppVersion|AppArch|AppLang)\}', { $tokens[$_.Groups[1].Value] }
+    $title = ($title -replace '\p{Cc}', '' -replace '\s+', ' ').Trim()
+    if ($title.Length -gt 128) {
+        $limit = if ([char]::IsHighSurrogate($title[127])) { 127 } else { 128 }
+        $title = $title.Substring(0, $limit).TrimEnd()
+    }
+    return $title
+}
+
 # Author hooks run only in the generated deployment, never on the generator host.
 # These syntax/control-flow checks prevent mistakes; they are NOT a sandbox.
 function Get-PostPowerShellHook {
@@ -1455,6 +1481,8 @@ $reviewedAppxInstallEvidencePublisherIdEscaped = ConvertTo-PSSingleQuotedContent
 $reviewedInstallShieldMsiExpectedFileNameEscaped = ConvertTo-PSSingleQuotedContent $reviewedInstallShieldMsiExpectedFileName
 $displayNameEscaped = ConvertTo-PSSingleQuotedContent $DisplayName
 $publisherEscaped = ConvertTo-PSSingleQuotedContent $Publisher
+$installTitle = Get-InstallTitle $psadtConfig $Publisher $DisplayName $Version $env:INPUT_ARCHITECTURE
+$installTitleEscaped = ConvertTo-PSSingleQuotedContent $installTitle
 $publisherSingleQuoteEscaped = ConvertTo-PSSingleQuotedContent $Publisher
 $wingetIdSingleQuoteEscaped = ConvertTo-PSSingleQuotedContent $WingetId
 $sanitizedWingetId = $WingetId -replace '[\.\-]', '_'
@@ -2652,7 +2680,7 @@ $lines = @(
     '    AppScriptAuthor = ''IntuneGet'''
     "    RequireAdmin = `$$(-not $IsUserScope)"
     '    InstallName = '''''
-    '    InstallTitle = '''''
+    "    InstallTitle = '$installTitleEscaped'"
     '    DeployAppScriptFriendlyName = $MyInvocation.MyCommand.Name'
     '    DeployAppScriptParameters = $PSBoundParameters'
     "    DeployAppScriptVersion = '$psadtVersion'"

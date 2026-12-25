@@ -176,6 +176,10 @@ export interface PSADTConfig {
    */
   skipInstallIfCurrentVersionPresent?: boolean;
 
+  // Optional build-time title. An empty pattern leaves the PSADT default in place.
+  installTitlePattern?: string;
+  omitVendorWhenNamePrefixed?: boolean;
+
   // Verify the application appears in Add/Remove Programs after install
   // and fail the deployment if it is not found (opt-in)
   verifyInstall?: boolean;
