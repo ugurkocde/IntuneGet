@@ -47,6 +47,7 @@ vi.mock('@/lib/winget-dependencies', async (importOriginal) => {
 });
 
 import { GET, POST } from './route';
+import { QA_PRIORITY_CUSTOMER } from '@/lib/qa/constants';
 import { shouldReactivateSupersededCandidate } from '@/lib/qa/candidate-reactivation';
 import { prioritizeToolchainBackfill } from '@/lib/qa/toolchain-backfill';
 import {
@@ -99,6 +100,7 @@ function query(result: QueryResult) {
     'select',
     'eq',
     'neq',
+    'is',
     'not',
     'in',
     'order',
@@ -142,6 +144,7 @@ function createSupabaseStub(options: {
   catalogBackfillApps?: string[];
   deployedApps?: string[];
   customerQaJobs?: string[];
+  waitingJobQuery?: ReturnType<typeof query>;
   pollState?: Record<string, unknown>;
   packageResults?: Array<Record<string, unknown>>;
   installerHealth?: Array<Record<string, unknown>>;
@@ -278,10 +281,12 @@ function createSupabaseStub(options: {
         });
       }
       if (table === 'packaging_jobs') {
-        return query({
+        const jobs = query({
           data: (options.customerQaJobs || []).map((winget_id) => ({ winget_id })),
           error: null,
         });
+        jobs.select = vi.fn((columns: string) => columns === 'id' ? options.waitingJobQuery ?? jobs : jobs);
+        return jobs;
       }
       if (table === 'app_update_policies') {
         return query({ data: [], error: null });
@@ -793,6 +798,43 @@ describe('GET /api/cron/qa-enqueue', () => {
     expect(await response.json()).toMatchObject({ queued: 0, alreadyKnown: 1, errorCount: 0 });
     expect(candidateInserts).toHaveLength(1);
     expect(candidateUpdates).toEqual([]);
+  });
+
+  it.each([
+    { scenario: 'preserves priority for a waiting job', data: [{ id: 'job' }], error: null, priority: QA_PRIORITY_CUSTOMER },
+    { scenario: 'drops stale priority without a waiting job', data: [], error: null, priority: 1 },
+    { scenario: 'skips reactivation on lookup failure', data: null, error: { message: 'lookup failed' }, priority: null },
+  ])('reactivation $scenario', async ({ data, error, priority }) => {
+    const waitingJobQuery = query({ data, error });
+    const { client, candidateUpdates } = createSupabaseStub({
+      demandBackfillApps: ['Missing.App'],
+      supportedApps: [{ winget_id: 'Missing.App', name: 'Missing', publisher: 'Contoso', latest_version: '1.0.0' }],
+      candidateInsertResult: {
+        data: {
+          outcome: 'exact_conflict',
+          candidate: { id: 'existing-run', status: 'superseded', priority: QA_PRIORITY_CUSTOMER, demand_source: 'customer' },
+        },
+        error: null,
+      },
+      waitingJobQuery,
+    });
+    createServerClientMock.mockReturnValue(client);
+    resolveManifestMock.mockResolvedValue(resolvedManifest());
+
+    const response = await GET(cronRequest());
+    if (error) {
+      expect(response.status).toBe(207);
+      expect(await response.json()).toMatchObject({
+        queued: 0, errorCount: 1, errors: ['Missing.App: Could not check waiting QA jobs: lookup failed'],
+      });
+      expect(candidateUpdates).toEqual([]);
+    } else {
+      expect(await response.json()).toMatchObject({ queued: 1, errorCount: 0 });
+      expect(candidateUpdates[0]).toMatchObject({ status: 'queued', priority });
+    }
+    expect(waitingJobQuery.eq).toHaveBeenCalledWith('qa_candidate_id', 'existing-run');
+    expect(waitingJobQuery.eq).toHaveBeenCalledWith('status', 'awaiting_qa');
+    expect(waitingJobQuery.is).toHaveBeenCalledWith('archived_at', null);
   });
 
   it('reports an unavailable enqueue RPC and keeps the pipeline running', async () => {
