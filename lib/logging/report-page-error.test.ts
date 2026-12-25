@@ -6,10 +6,10 @@ it('sends an allowlisted kind and omits invalid kinds', async () => {
   vi.stubGlobal('fetch', send);
   const { reportPageError } = await import('./report-page-error');
 
-  reportPageError('root', undefined, 'chunk_load');
+  reportPageError('root', undefined, 'network');
   Reflect.apply(reportPageError, undefined, ['root', '123', 'private message']);
 
-  expect(JSON.parse(send.mock.calls[0][1].body)).toEqual({ event: 'page_error', area: 'root', kind: 'chunk_load' });
+  expect(JSON.parse(send.mock.calls[0][1].body)).toEqual({ event: 'page_error', area: 'root', kind: 'network' });
   expect(JSON.parse(send.mock.calls[1][1].body)).toEqual({ event: 'page_error', area: 'root', digest: '123' });
 });
 it('sends only fixed area and numeric digest and caps reset loops', async () => {

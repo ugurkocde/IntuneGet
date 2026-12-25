@@ -6,6 +6,10 @@ const PAGE_ERROR_KINDS = [
 ] as const;
 export type PageErrorKind = typeof PAGE_ERROR_KINDS[number];
 
+const CHUNK_RELOAD_STATES = ['first', 'pending', 'repeat', 'unavailable'] as const;
+export type ChunkReloadState = typeof CHUNK_RELOAD_STATES[number];
+const chunkReloadStates = new Set<string>(CHUNK_RELOAD_STATES);
+
 const pageErrorKinds = new Set<string>(PAGE_ERROR_KINDS);
 const chunkLoadMessage = /Loading (CSS )?chunk [\w-]+ failed|Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i;
 const hydrationMessage = /Hydration failed|hydrat(ing|ion)|did not match|Minified React error #(418|419|423|425)/i;
@@ -16,10 +20,15 @@ export interface PageErrorReport {
   area: PageErrorArea;
   digest?: string;
   kind?: PageErrorKind;
+  reload?: ChunkReloadState;
 }
 
 export function isPageErrorKind(value: unknown): value is PageErrorKind {
   return typeof value === 'string' && pageErrorKinds.has(value);
+}
+
+function isChunkReloadState(value: unknown): value is ChunkReloadState {
+  return typeof value === 'string' && chunkReloadStates.has(value);
 }
 
 export function classifyPageError(error: unknown): PageErrorKind {
@@ -45,12 +54,19 @@ export function safeDigest(value: unknown): string | undefined {
 export function validatePageErrorReport(value: unknown): PageErrorReport | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
-  const { event, area, kind } = row;
+  const { event, area, kind, reload } = row;
   const digest = safeDigest(row.digest);
   const validKind = isPageErrorKind(kind) ? kind : undefined;
-  if (Object.keys(row).some(key => !['event', 'area', 'digest', 'kind'].includes(key))
+  const validReload = kind === 'chunk_load' && isChunkReloadState(reload) ? reload : undefined;
+  if (Object.keys(row).some(key => !['event', 'area', 'digest', 'kind', 'reload'].includes(key))
     || event !== 'page_error' || (area !== 'root' && area !== 'dashboard')
-    || ('digest' in row && !digest) || ('kind' in row && !validKind)) return null;
+    || ('digest' in row && !digest) || ('kind' in row && !validKind)
+    || ('reload' in row && !validReload)) return null;
 
-  return { event, area, ...(digest ? { digest } : {}), ...(validKind ? { kind: validKind } : {}) };
+  return {
+    event, area,
+    ...(digest ? { digest } : {}),
+    ...(validKind ? { kind: validKind } : {}),
+    ...(validReload ? { reload: validReload } : {}),
+  };
 }

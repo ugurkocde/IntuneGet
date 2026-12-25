@@ -1,10 +1,6 @@
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DashboardRouteError } from '@/components/dashboard/DashboardRouteError';
-import { reportPageError } from '@/lib/logging/report-page-error';
-import ErrorBoundary from './error';
-import GlobalError from './global-error';
 
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
@@ -15,14 +11,13 @@ vi.mock('@/components/landing/sections/Footer', () => ({ Footer: () => null }));
 vi.mock('@/components/dashboard/PageHeader', () => ({ PageHeader: () => null }));
 vi.mock('gt-next', () => ({ T: ({ children }: { children: ReactNode }) => children }));
 vi.mock('next/link', () => ({ default: ({ children }: { children: ReactNode }) => children }));
-vi.mock('@/lib/logging/report-page-error', async original => ({
-  ...await original<typeof import('@/lib/logging/report-page-error')>(),
-  reportPageError: vi.fn(),
-}));
 
 const reload = vi.fn();
+const send = vi.fn().mockResolvedValue(undefined);
 
 beforeEach(() => {
+  vi.resetModules();
+  vi.stubGlobal('fetch', send);
   vi.clearAllMocks();
   vi.stubGlobal('window', {
     sessionStorage: { getItem: () => null, setItem: vi.fn() },
@@ -37,11 +32,12 @@ afterEach(() => {
 });
 
 describe.each([
-  { name: 'root', area: 'root', Boundary: ErrorBoundary },
-  { name: 'global', area: 'root', Boundary: GlobalError },
-  { name: 'dashboard', area: 'dashboard', Boundary: DashboardRouteError },
-])('$name error boundary', ({ area, Boundary }) => {
-  function render(error: Error) {
+  { name: 'root', area: 'root', load: async () => (await import('./error')).default },
+  { name: 'global', area: 'root', load: async () => (await import('./global-error')).default },
+  { name: 'dashboard', area: 'dashboard', load: async () => (await import('@/components/dashboard/DashboardRouteError')).DashboardRouteError },
+])('$name error boundary', ({ area, load }) => {
+  async function render(error: Error) {
+    const Boundary = await load();
     renderToStaticMarkup(createElement(Boundary, {
       error: Object.assign(error, { digest: '123' }),
       reset: vi.fn(),
@@ -50,18 +46,22 @@ describe.each([
     }));
   }
 
-  it('reports a ChunkLoadError before reloading', () => {
-    render(Object.assign(new Error('Chunk unavailable'), { name: 'ChunkLoadError' }));
+  it('reports a ChunkLoadError before reloading', async () => {
+    await render(Object.assign(new Error('Chunk unavailable'), { name: 'ChunkLoadError' }));
 
-    expect(reportPageError).toHaveBeenCalledWith(area, '123', 'chunk_load');
+    expect(JSON.parse(send.mock.calls[0][1].body)).toEqual({
+      event: 'page_error', area, digest: '123', kind: 'chunk_load', reload: 'first',
+    });
     expect(reload).toHaveBeenCalledTimes(1);
-    expect(reportPageError).toHaveBeenCalledBefore(reload);
+    expect(send).toHaveBeenCalledBefore(reload);
   });
 
-  it('reports a TypeError without reloading', () => {
-    render(new TypeError('Invalid value'));
+  it('reports a TypeError without reloading', async () => {
+    await render(new TypeError('Invalid value'));
 
-    expect(reportPageError).toHaveBeenCalledWith(area, '123', 'type_error');
+    expect(JSON.parse(send.mock.calls[0][1].body)).toEqual({
+      event: 'page_error', area, digest: '123', kind: 'type_error',
+    });
     expect(reload).not.toHaveBeenCalled();
   });
 });
