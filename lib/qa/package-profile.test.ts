@@ -36,19 +36,31 @@ const input = {
 };
 
 describe('PSADT QA package identity', () => {
+  const buildTitleProfile = (psadtConfig: Record<string, unknown>) => normalizeQaWorkflowPackageInput({
+    ...input, installerType: 'inno', silentSwitches: '/VERYSILENT',
+    psadtConfig: JSON.stringify(psadtConfig), detectionRules: '[]',
+  });
+
   it('preserves default install title hashes and dispatch and hashes custom titles', () => {
-    const build = (psadtConfig: Record<string, unknown>) => normalizeQaWorkflowPackageInput({
-      ...input, installerType: 'inno', silentSwitches: '/VERYSILENT',
-      psadtConfig: JSON.stringify(psadtConfig), detectionRules: '[]',
-    });
     const defaults = { installTitlePattern: '', omitVendorWhenNamePrefixed: false };
-    expect(build(defaults)).toEqual(build({}));
+    expect(buildTitleProfile(defaults)).toEqual(buildTitleProfile({}));
     expect(buildQaPackageIdentity({ ...input, psadtConfig: { ...input.psadtConfig, ...defaults } }))
       .toEqual(buildQaPackageIdentity(input));
     const custom = { installTitlePattern: '{AppVendor} {AppName}' };
-    expect(build(custom).identity.psadtConfigSha256).not.toBe(build({}).identity.psadtConfigSha256);
-    expect(build({ ...custom, omitVendorWhenNamePrefixed: true }).identity.psadtConfigSha256)
-      .not.toBe(build(custom).identity.psadtConfigSha256);
+    expect(buildTitleProfile(custom).identity.psadtConfigSha256).not.toBe(buildTitleProfile({}).identity.psadtConfigSha256);
+    expect(buildTitleProfile({ ...custom, omitVendorWhenNamePrefixed: true }).identity.psadtConfigSha256)
+      .not.toBe(buildTitleProfile(custom).identity.psadtConfigSha256);
+  });
+
+  it.each([
+    { installTitlePattern: ' \t\uFEFF ' },
+    { installTitlePattern: '\u0001\u0085' },
+    { installTitlePattern: 42 },
+    { installTitlePattern: ['{AppName}'] },
+    { installTitlePattern: 'a'.repeat(300) },
+    { omitVendorWhenNamePrefixed: true },
+  ])('ignores ineffective title settings %j', (settings) => {
+    expect(buildTitleProfile(settings)).toEqual(buildTitleProfile({}));
   });
 
   it('keeps current-version skipping out of profiles and dispatch unless explicitly enabled', () => {

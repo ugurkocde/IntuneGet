@@ -199,7 +199,7 @@ describe.runIf(canRunHostedPackager)('hosted install title', () => {
       silentSwitches: '/S', uninstallCommand: 'REGISTRY_UNINSTALL:Git',
       displayName, publisher, version, architecture, psadtConfig,
     });
-    expect(script.split('\n').map(line => line.trim())).toContain("InstallTitle = '" + expected.replaceAll("'", "''") + "'");
+    expect(script.split('\n').map(line => line.trim())).toContain("InstallTitle = '" + expected.replace(/['\u2018-\u201B]/g, '$&$&') + "'");
     if (label === 'literal expression') {
       const [ast] = summarizePowerShell([script]);
       expect(ast.errors).toEqual([]);

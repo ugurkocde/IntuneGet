@@ -63,16 +63,16 @@ function getInstallTitle(job: PackagingJob, config: Record<string, unknown> | nu
   const name = job.display_name ?? '';
   const omitVendor = config?.omitVendorWhenNamePrefixed === true
     && name.slice(0, vendor.length).toLowerCase() === vendor.toLowerCase()
-    && (name.length === vendor.length || /\s/.test(name[vendor.length]));
+    && (name.length === vendor.length || /[\s\u0085]/.test(name[vendor.length]));
   const tokens: Record<string, string> = {
     AppVendor: omitVendor ? '' : vendor,
     AppName: name,
     AppVersion: job.version,
-    AppArch: job.architecture ?? '',
+    AppArch: job.architecture || 'x64',
     AppLang: 'EN',
   };
   const title = pattern.replace(/\{(AppVendor|AppName|AppVersion|AppArch|AppLang)\}/g, (_, key) => tokens[key])
-    .replace(/\p{Cc}/gu, '').replace(/\s+/g, ' ').trim();
+    .replace(/\u0085/g, ' ').replace(/[\p{Cc}\p{Cs}]/gu, '').replace(/\s+/g, ' ').trim();
   return title.slice(0, 128).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
 }
 
