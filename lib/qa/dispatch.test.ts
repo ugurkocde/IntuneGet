@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 describe('dispatchQaCandidate', () => {
-  it('dispatches only exact public candidate metadata', async () => {
+  it.each([1, 2])('dispatches exact public metadata with claimed attempt %i', async (attempts) => {
     enforceInstallerPreflightMock.mockResolvedValue({
       cacheKey: 'healthy',
       status: 'healthy',
@@ -34,6 +34,7 @@ describe('dispatchQaCandidate', () => {
     vi.stubGlobal('fetch', fetchMock);
     await dispatchQaCandidate({
       id: '11111111-1111-4111-8111-111111111111',
+      attempts,
       dispatched_at: '2026-11-13T05:11:12.345678+00:00',
       winget_id: 'Example.App',
       definition_path: 'qa/apps/example.app.json',
@@ -63,6 +64,7 @@ describe('dispatchQaCandidate', () => {
     expect(JSON.parse(body.inputs.candidate_payload)).toMatchObject({
       version: '2.0.0',
       wingetId: 'Example.App',
+      attempts,
       dispatchedAt: '2026-11-13T05:11:12.345678+00:00',
       architecture: 'x64',
       installerSha256: 'A'.repeat(64),
@@ -99,6 +101,7 @@ describe('dispatchQaCandidate', () => {
     // preflight rejects the trusted installer as MANIFEST_CHANGED.
     await dispatchQaCandidate({
       id: '55555555-5555-4555-8555-555555555555',
+      attempts: 1,
       dispatched_at: null,
       winget_id: 'Anthropic.Claude',
       definition_path: null,
@@ -138,6 +141,7 @@ describe('dispatchQaCandidate', () => {
 
     await dispatchQaCandidate({
       id: '66666666-6666-4666-8666-666666666666',
+      attempts: 1,
       dispatched_at: null,
       winget_id: 'Example.App',
       definition_path: null,
@@ -172,6 +176,7 @@ describe('dispatchQaCandidate', () => {
 
     await dispatchQaCandidate({
       id: '22222222-2222-4222-8222-222222222222',
+      attempts: 1,
       dispatched_at: null,
       winget_id: 'BlenderFoundation.Blender.LTS.4.2',
       definition_path: null,
@@ -206,6 +211,7 @@ describe('dispatchQaCandidate', () => {
 
     await dispatchQaCandidate({
       id: '44444444-4444-4444-8444-444444444444',
+      attempts: 1,
       dispatched_at: null,
       winget_id: 'Webroot.SecureAnywhere',
       definition_path: null,
@@ -245,6 +251,7 @@ describe('dispatchQaCandidate', () => {
 
     await dispatchQaCandidate({
       id: '33333333-3333-4333-8333-333333333333',
+      attempts: 1,
       dispatched_at: null,
       winget_id: 'DuongDieuPhap.ImageGlass',
       definition_path: null,
@@ -278,7 +285,8 @@ describe('dispatchQaCandidate', () => {
     await expect(
       dispatchQaCandidate({
         id: '11111111-1111-4111-8111-111111111111',
-      dispatched_at: null,
+        attempts: 1,
+        dispatched_at: null,
         winget_id: 'Example.App',
         definition_path: 'qa/apps/example.app.json',
         version: '2.0.0',
