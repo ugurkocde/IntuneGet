@@ -1,8 +1,8 @@
 {
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": "2026-12-24T10:41:51.725Z",
-    "expiresAt": "2026-12-31T10:41:51.725Z",
+    "generatedAt": "2026-12-25T21:13:49.180Z",
+    "expiresAt": "2027-01-01T21:13:49.180Z",
     "definitionsSha256": "077a12a8a8e02d3632ed6d63e5842387c704b0c1e7fcbcf443daae41bd1dacec",
     "releases": [
       {
@@ -19236,6 +19236,94 @@
             "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/chrome/842bbafff29c50d4ddeab3d6.json"
           }
         }
+      },
+      {
+        "id": "zoom:a733c8f4fae312bc6930a99b",
+        "candidate": {
+          "appId": "zoom",
+          "version": "7.3.55624",
+          "installerUrl": "https://cdn.zoom.us/prod/7.3.0.55624/x64/ZoomInstallerFull.msi",
+          "vendorSha256": null,
+          "releaseNotesUrl": "https://www.zoom.com/",
+          "discoveredAt": "2026-12-23T08:40:03.91Z",
+          "id": "a733c8f4fae312bc6930a99b"
+        },
+        "installerSha256": "04b389e4f8bff57d3894878d12d380f41cdb31021e1c57e29403f2d0c5d2093b",
+        "executionProfileSha256": "D2B0912EDBE03D0492BD1F54D735B9012506C1A77F255676865DBBC2CCEA55D3",
+        "preparedBy": "github-actions:ugurkocde/IntuneGet-Workflows/.github/workflows/curated-catalog-verification.yml",
+        "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+        "approvedAt": "2026-12-25T21:13:49.180Z",
+        "evidence": {
+          "verifiedAt": "2026-12-25T20:56:48.3637022Z",
+          "installerSha256": "04b389e4f8bff57d3894878d12d380f41cdb31021e1c57e29403f2d0c5d2093b",
+          "installerVersion": "7.3.55624",
+          "architecture": "x64",
+          "sourceReviewedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+          "sourceReportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/zoom/a733c8f4fae312bc6930a99b.json",
+          "signature": {
+            "publisher": "Zoom Communications, Inc.",
+            "status": "valid"
+          },
+          "provenance": {
+            "repository": "ugurkocde/IntuneGet-Workflows",
+            "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+            "workflowCommit": "8264db58a9958d259767b161f7f6e8d8d44cfd40",
+            "websiteCommit": "d6589923d5993d56f6a50797cc8af63910223059",
+            "runId": "51838546285",
+            "runAttempt": 1,
+            "artifactId": "17872288073",
+            "artifactSha256": "3364655d3238dbf07da5ed5d4cd069a724dba68841cd0a549abbc469bd8a5c2e"
+          },
+          "security": {
+            "status": "clean",
+            "signatureVersion": "1.467.173.0",
+            "suspicious": 0,
+            "malicious": 0,
+            "installerSha256": "04b389e4f8bff57d3894878d12d380f41cdb31021e1c57e29403f2d0c5d2093b",
+            "scannedAt": "2026-12-25T20:39:46.0000477Z",
+            "scanner": "defender",
+            "engineVersion": "1.1.26110.10",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/zoom/a733c8f4fae312bc6930a99b.json"
+          },
+          "qa": {
+            "installerVersion": "7.3.55624",
+            "executionContext": "LocalSystem",
+            "candidateId": "a733c8f4fae312bc6930a99b",
+            "phases": {
+              "upgrade": {
+                "passed": true,
+                "exitCode": 0
+              },
+              "detectionAfterUpgrade": {
+                "passed": true
+              },
+              "install": {
+                "passed": true,
+                "exitCode": 0
+              },
+              "detectionAfterInstall": {
+                "passed": true
+              },
+              "uninstall": {
+                "cleanUninstallExitCode": 0,
+                "passed": true,
+                "finalUninstallExitCode": 0
+              },
+              "detectionAfterUninstall": {
+                "passed": true
+              }
+            },
+            "testLevel": "psadt-package",
+            "testedAt": "2026-12-25T20:56:19.2601518Z",
+            "executionProfileSha256": "D2B0912EDBE03D0492BD1F54D735B9012506C1A77F255676865DBBC2CCEA55D3",
+            "architecture": "x64",
+            "packagerCommit": "2cbdcd839ab99ae5c6cf91d5c57e9455bdb912ca",
+            "upgradeFromVersion": "7.2.51704",
+            "installerSha256": "04b389e4f8bff57d3894878d12d380f41cdb31021e1c57e29403f2d0c5d2093b",
+            "previousInstallerSha256": "8e81e0d7dc401880c4cdfd14db8bed51308608b7aa67fa1e2ca31ccaa71cad93",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/zoom/a733c8f4fae312bc6930a99b.json"
+          }
+        }
       }
     ],
     "withdrawnReleaseIds": [
@@ -19245,5 +19333,5 @@
     ]
   },
   "keyId": "curated-2026-10-03-1791049821613",
-  "signature": "4Ox43ZaHmFlAB1X0qQdOUzrTbA1EFTvHUK47pY2zlgUEJWjWpMmCo7+E8jP/MZKiCZ08axt/qwj+swIo8vIVAQ=="
+  "signature": "oY3AO03YNzp4I0jc3W2wtL3hoKhBwDBbnZ/c5P5l1gnyBEnyDR6TMZ5DgKjhzOOM7eoBnbOZX3/apxd7lUeoCw=="
 }
