@@ -6,7 +6,7 @@ import { qaSourceKey } from '@/lib/qa/source-backoff';
 import { loadInstallerSecurityHolds } from '@/lib/qa/installer-security-holds';
 import { createInstallerHealthKey } from '@/lib/installer-preflight';
 import { reconcileCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
-import { customerUpstreamStatus, type CustomerUpstreamReason } from './customer-upstream-status';
+import { customerUpstreamStatus, isCustomerUpstreamReason, type CustomerUpstreamReason } from './customer-upstream-status';
 
 type Job = Database['public']['Tables']['packaging_jobs']['Row'];
 const sha = /^[a-f0-9]{40}$/i;
@@ -76,7 +76,10 @@ export async function holdCustomerUpstreamJob(client: SupabaseClient<Database>, 
       Date.parse(health.data.expires_at || '') > now) {
     reason = 'UPSTREAM_METADATA_MISMATCH'; retryAt = Date.parse(health.data.expires_at!);
   } else if (backoff.data && backoff.data.failure_count >= 7 && Date.parse(backoff.data.next_retry_at) > now) {
-    reason = 'UPSTREAM_SOURCE_BACKOFF'; retryAt = Date.parse(backoff.data.next_retry_at);
+    // The health cache can expire before the source cooldown ends.
+    reason = health.data?.status === 'error' && health.data.reason_code === 'INSTALLER_NOT_FOUND'
+      ? 'UPSTREAM_VERSION_REMOVED' : 'UPSTREAM_SOURCE_BACKOFF';
+    retryAt = Date.parse(backoff.data.next_retry_at);
   }
   if (!reason) return false;
   const head = await feedHead(client);
@@ -119,7 +122,7 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
       return result.data;
     };
     const defer = () => write({ qa_resume_due_at: new Date(Date.now() + 15 * minute).toISOString() });
-    if (!['UPSTREAM_SOURCE_BACKOFF', 'UPSTREAM_METADATA_MISMATCH'].includes(job.error_code || '')) { await defer(); continue; }
+    if (!isCustomerUpstreamReason(job.error_code)) { await defer(); continue; }
     const previous = details(job);
     const item = job.package_config as unknown as Win32CartItem | null;
     if (!item || item.version !== job.version || item.wingetId !== job.winget_id) { await defer(); continue; }

@@ -225,6 +225,15 @@ it.each(['UPSTREAM_SOURCE_BACKOFF', 'UPSTREAM_METADATA_MISMATCH'])('shows a pers
   expect(actual.status).toBe('blocked_upstream');
 });
 
+it.each([
+  ['UPSTREAM_VERSION_REMOVED', "The publisher's download for this version is not available. You can choose another version in the catalog. We will keep checking this one."],
+  ['UPSTREAM_UNKNOWN', 'Validation status is temporarily unavailable. Next event: updated validation information.'],
+])('uses fixed upstream text for %s', async (error_code, message) => {
+  const [actual] = await enrichCustomerQaStatus([job({ status: 'blocked_upstream', error_code, status_message: 'private' })]);
+  expect(actual.qa_status?.message).toBe(message);
+  expect(actual.qa_status?.reasonCode).toBe(error_code === 'UPSTREAM_UNKNOWN' ? undefined : error_code);
+});
+
 const pretestMessage = 'A security check stopped this deployment before the installation test ran.';
 const holdReason = (n: number) => n === 0 ? 'VirusTotal: awaiting engine coverage, rechecking daily' : n === 1 ? 'VirusTotal: 1 engine flagged, rechecking daily' : 'VirusTotal refused execution for this installer hash.';
 const legacyHoldJob = (n = 0, patch = {}) => job({ status: 'qa_failed', execution_profile_sha256: profile, error_code: 'QA_FAILED_EXECUTION_PROFILE', error_message: holdReason(n), qa_completed_at: '2026-01-01T00:00:00Z', ...patch });

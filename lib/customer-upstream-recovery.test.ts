@@ -54,13 +54,29 @@ beforeEach(() => {
     installer_health: [], qa_package_results: [], qa_package_blocks: [], qa_winget_poll_state: [{ id: 'microsoft/winget-pkgs', head_sha: 'a'.repeat(40) }],
   };
 });
-it('persists a source block with an allowlisted code and no QA mutations', async () => {
+const missingInstaller = { cache_key: createInstallerHealthKey(item), status: 'error', reason_code: 'INSTALLER_NOT_FOUND', expires_at: '2030-01-01T00:00:00Z' };
+it.each(['2030-01-01T00:00:00Z', '2000-01-01T00:00:00Z'])('explains a missing download with health expiry %s', async expires_at => {
+  rows.installer_health = [{ ...missingInstaller, expires_at }];
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(true);
+  expect(job()).toMatchObject({
+    status: 'blocked_upstream', error_code: 'UPSTREAM_VERSION_REMOVED', version: '1.0',
+    status_message: "The publisher's download for this version is not available. You can choose another version in the catalog. We will keep checking this one.",
+    error_details: { upstreamRetryAt: '2030-01-01T00:00:00.000Z' },
+  });
+});
+it.each([
+  { health: [] },
+  { health: [{ ...missingInstaller, reason_code: 'INSTALLER_ACCESS_DENIED' }] },
+  { health: [{ ...missingInstaller, status: 'healthy' }] },
+])('persists a source block with an allowlisted code and no QA mutations for $health', async ({ health }) => {
+  rows.installer_health = health;
   expect(await holdCustomerUpstreamJob(client(), structuredClone(job()))).toBe(true);
   expect(job()).toMatchObject({ status: 'blocked_upstream', error_code: 'UPSTREAM_SOURCE_BACKOFF', version: '1.0', qa_candidate_id: candidateId });
-  expect(job().status_message).not.toMatch(/404|24|https?:|[a-f0-9]{64}/i);
+  expect(job().status_message).toBe('Installer source checks are deferred. Next event: a scheduled source check.');
   expect(calls.every(call => call.table === 'packaging_jobs')).toBe(true);
 });
 it.each([0, 1, 6])('does not turn ordinary backoff count %i into an upstream block', async failure_count => {
+  rows.installer_health = [missingInstaller];
   rows.qa_source_backoff[0].failure_count = failure_count;
   expect(await holdCustomerUpstreamJob(client(), job())).toBe(false); expect(calls).toEqual([]);
 });
@@ -121,8 +137,8 @@ it('keeps other compatibility block codes outside the lifecycle guard', async ()
   rows.qa_package_blocks = [{ ...lifecycleBlock(), block_code: 'unsupported_nested_installer' }];
   expect(await holdCustomerUpstreamJob(client(), job())).toBe(true);
 });
-it('consumes a recorded exact metadata mismatch, never its arbitrary text', async () => {
-  rows.qa_source_backoff = [];
+it.each([true, false])('prioritizes an exact metadata mismatch with active backoff: %s', async active => {
+  if (!active) rows.qa_source_backoff = [];
   rows.installer_health = [{ cache_key: createInstallerHealthKey(item), status: 'error', reason_code: 'MANIFEST_CHANGED', reason_message: 'private secret', expires_at: '2030-01-01T00:00:00Z' }];
   expect(await holdCustomerUpstreamJob(client(), job())).toBe(true);
   expect(job().error_code).toBe('UPSTREAM_METADATA_MISMATCH'); expect(job().status_message).not.toContain('private');
@@ -171,8 +187,10 @@ it('retains the old baseline and job when a manifest lookup fails', async () => 
   expect(job().error_details).toMatchObject({ upstreamManifestSha: 'a'.repeat(40) });
   expect(Date.parse(job().qa_resume_due_at)).toBeGreaterThan(Date.now());
 });
-it('can recheck through normal gates after the recorded cooldown even if the feed stalls', async () => {
-  await block(); (job().error_details as Record<string, unknown>).upstreamRetryAt = '2000-01-01T00:00:00Z';
+it.each(['UPSTREAM_SOURCE_BACKOFF', 'UPSTREAM_VERSION_REMOVED'])('rechecks %s after cooldown even if the feed stalls', async code => {
+  await block();
+  job().error_code = code;
+  (job().error_details as Record<string, unknown>).upstreamRetryAt = '2000-01-01T00:00:00Z';
   expect(await reopenCustomerUpstreamJobs(client())).toBe(1); expect(job().status).toBe('awaiting_qa');
 });
 it('returns an expired upstream block to normal QA even if its selected manifest remains unavailable', async () => {
