@@ -5,6 +5,7 @@ import type { Win32CartItem } from '@/types/upload';
 import { qaSourceKey } from '@/lib/qa/source-backoff';
 import { loadInstallerSecurityHolds } from '@/lib/qa/installer-security-holds';
 import { findNewerPassedVersion } from '@/lib/qa/newer-passed-version';
+import { automaticUpdateGuard } from '@/lib/auto-update/resume-guard';
 import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
 import { createInstallerHealthKey, InstallerPreflightError } from '@/lib/installer-preflight';
 import { reconcileCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
@@ -134,9 +135,11 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
   if (error) throw new Error('Could not read upstream blocked jobs');
   if (!jobs?.length) return 0;
   const head = await feedHead(client);
+  const repeats = automaticUpdateGuard(client, jobs);
   let reopened = 0;
   for (const job of jobs) {
     if (Date.now() >= deadline) break;
+    if (repeats.retired.has(job.id)) continue;
     const write = async (patch: Database['public']['Tables']['packaging_jobs']['Update']) => {
       let query = client.from('packaging_jobs').update(patch).eq('id', job.id)
         .eq('status', 'blocked_upstream').eq('updated_at', job.updated_at).eq('version', job.version)
@@ -158,6 +161,7 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
       if (Date.now() >= deadline) break;
       if (newer === undefined) { await defer(); continue; }
       if (newer) {
+        if (!await repeats.allowOutcome(job)) continue;
         const message = `The publisher replaced the installer for this version. Version ${newer} has since passed validation. Deploy ${newer} instead.`;
         const ended = await write({
           status: 'failed', status_message: message, error_message: message,

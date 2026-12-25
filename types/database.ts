@@ -1036,6 +1036,7 @@ export interface Database {
           package_config: Json | null;
           app_source: string | null;
           github_run_id: string | null;
+          callback_run_id?: string | null;
           github_run_url: string | null;
           intunewin_url: string | null;
           intunewin_size_bytes: number | null;

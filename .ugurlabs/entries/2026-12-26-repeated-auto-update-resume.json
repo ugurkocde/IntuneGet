@@ -1,0 +1,5 @@
+{
+  "title": "Repeated automatic updates deploy once",
+  "summary": "When several automatic updates for the same policy and version are waiting for validation, only the newest proceeds. Older copies are skipped to prevent duplicate apps in Intune.",
+  "type": "fixed"
+}
