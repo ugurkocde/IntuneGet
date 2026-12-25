@@ -1,5 +1,6 @@
 'use client';
 
+import { InstallTitleFields } from '@/components/InstallOptions';
 import { useState } from 'react';
 import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
 import { useUserSettings } from '@/components/providers/UserSettingsProvider';
@@ -99,6 +100,7 @@ function DefaultsCard({ signedIn }: { signedIn: boolean }) {
               {label}
             </label>
           ))}
+          <InstallTitleFields config={values} saveOnBlur onChange={next => void save(next)} />
           {NUMBER_FIELDS.map(([key, label, min, max]) => (
             <label key={key} className="flex flex-col gap-1 text-sm text-text-secondary">
               {label}
