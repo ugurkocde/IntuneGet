@@ -2585,9 +2585,11 @@ if ($checkCurrentVersion) {
     } elseif (-not [string]::IsNullOrWhiteSpace($Publisher) -and -not [string]::IsNullOrWhiteSpace($currentName)) {
         $currentQuery = "Get-ADTApplication -Name '$currentName' -NameMatch 'Exact' -ApplicationType '$currentType'"
         $currentFilter = " -and [string]`$_.Publisher -eq '$publisherEscaped'"
-        switch (([string]$env:INPUT_ARCHITECTURE).Trim()) {
-            'x64' { $currentFilter += ' -and $_.Is64BitApplication -eq $true' }
-            'x86' { $currentFilter += ' -and $_.Is64BitApplication -eq $false' }
+        if (-not $IsUserScope) {
+            switch (([string]$env:INPUT_ARCHITECTURE).Trim()) {
+                'x64' { $currentFilter += ' -and $_.Is64BitApplication -eq $true' }
+                'x86' { $currentFilter += ' -and $_.Is64BitApplication -eq $false' }
+            }
         }
     } else {
         $checkCurrentVersion = $false
@@ -4031,16 +4033,20 @@ $machineUninstallMarkerLines = @()
 if ($useRegistryUninstall) {
     if ($checkCurrentVersion) {
         $lines += @(
+            '    $capturedUninstallPath = $null'
             '    if ($capturedUninstallKey) {'
             '        $capturedRegistration = if ($skipInstall) { $currentApps[0] } else { $selectedApplications[0] }'
-            ("        if ([string]`$capturedRegistration.PSPath -notmatch '$hivePattern') { throw 'Unknown uninstall registration hive.' }")
-            '        $capturedUninstallHive = $Matches[1]'
+            ("        if ([string]`$capturedRegistration.PSPath -match '$hivePattern') {")
+            '            $capturedUninstallPath = $Matches[1] + ''\'' + $capturedUninstallKey'
+            '        } else {'
+            '            Write-ADTLogEntry -Message ''Unknown uninstall registration hive. Saving the key only.'' -Severity ''Warning'' -Source ''Install-ADTDeployment'''
+            '        }'
             '    }'
         )
     }
     $userUninstallMarkerLines = @(
         if ($checkCurrentVersion) {
-            '            if ($capturedUninstallKey) { Set-ADTRegistryKey -LiteralPath ''HKCU\' + $registryMarkerPathEscaped + '\' + $sanitizedWingetIdEscaped + ''' -Name ''UninstallRegistryHive'' -Value $capturedUninstallHive -Type String -SID $_.SID }'
+            '            if ($capturedUninstallPath) { Set-ADTRegistryKey -LiteralPath ''HKCU\' + $registryMarkerPathEscaped + '\' + $sanitizedWingetIdEscaped + ''' -Name ''UninstallRegistryPath'' -Value $capturedUninstallPath -Type String -SID $_.SID }'
         }
         '            if ($capturedUninstallKey) { Set-ADTRegistryKey -LiteralPath ''HKCU\' + $registryMarkerPathEscaped + '\' + $sanitizedWingetIdEscaped + ''' -Name ''UninstallRegistryKey'' -Value $capturedUninstallKey -Type String -SID $_.SID }',
         '            if ($capturedUninstallName) { Set-ADTRegistryKey -LiteralPath ''HKCU\' + $registryMarkerPathEscaped + '\' + $sanitizedWingetIdEscaped + ''' -Name ''UninstallDisplayName'' -Value $capturedUninstallName -Type String -SID $_.SID }',
@@ -4048,7 +4054,7 @@ if ($useRegistryUninstall) {
     )
     $machineUninstallMarkerLines = @(
         if ($checkCurrentVersion) {
-            '        if ($capturedUninstallKey) { Set-ADTRegistryKey -LiteralPath $regPath -Name ''UninstallRegistryHive'' -Value $capturedUninstallHive -Type String }'
+            '        if ($capturedUninstallPath) { Set-ADTRegistryKey -LiteralPath $regPath -Name ''UninstallRegistryPath'' -Value $capturedUninstallPath -Type String }'
         }
         '        if ($capturedUninstallKey) { Set-ADTRegistryKey -LiteralPath $regPath -Name ''UninstallRegistryKey'' -Value $capturedUninstallKey -Type String }',
         '        if ($capturedUninstallName) { Set-ADTRegistryKey -LiteralPath $regPath -Name ''UninstallDisplayName'' -Value $capturedUninstallName -Type String }',
@@ -4320,9 +4326,11 @@ if ($useManagedDirectoryLifecycle) {
     )
     if ($checkCurrentVersion) {
         $lines += @(
-            '    $recordedHive = [string]$markerValues.UninstallRegistryHive'
-            '    if (-not $capturedUninstallKey) { $recordedHive = $null }'
-            '    if ($recordedHive -and $recordedHive -notin @(''HKEY_LOCAL_MACHINE'', ''HKEY_CURRENT_USER'')) { throw ''Invalid uninstall registry hive.'' }'
+            '    $recordedPath = [string]$markerValues.UninstallRegistryPath'
+            '    $recordedHive = if ($capturedUninstallKey) {'
+            '        if ($recordedPath -ieq "HKEY_LOCAL_MACHINE\$capturedUninstallKey") { ''HKEY_LOCAL_MACHINE'' }'
+            '        elseif ($recordedPath -ieq "HKEY_CURRENT_USER\$capturedUninstallKey") { ''HKEY_CURRENT_USER'' }'
+            '    }'
             "    `$uninstallHive = if (`$recordedHive) { `$recordedHive } else { '$currentHive' }"
             '    $uninstallScope = ''^(?:Microsoft\.PowerShell\.Core\\Registry::|Registry::)?'' + $uninstallHive + ''\\'''
         )

@@ -171,6 +171,7 @@ export interface PSADTConfig {
   removeExistingInstall?: boolean;
   /**
    * Skip install for one matching registration at or above the packaged version.
+   * Per-user registrations carry no architecture, so either architecture counts as present.
    * Also skips dependencies, pre- and post-install commands, and prompts.
    */
   skipInstallIfCurrentVersionPresent?: boolean;

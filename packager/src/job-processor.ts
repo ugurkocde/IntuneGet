@@ -1317,7 +1317,7 @@ ${steps}
       ? `Get-ADTApplication -ProductCode '${code}'`
       : `Get-ADTApplication -Name '${name}' -NameMatch 'Exact' -ApplicationType '${applicationType}'`;
     const architecture = job.architecture?.trim().toLowerCase();
-    const view = architecture === 'x64' || architecture === 'x86'
+    const view = job.install_scope !== 'user' && (architecture === 'x64' || architecture === 'x86')
       ? ` -and $_.Is64BitApplication -eq $${architecture === 'x64'}` : '';
     const filter = byProduct ? '' : ` -and [string]$_.Publisher -eq '${psSingleQuotedContent(job.publisher)}'` + view;
 
@@ -2051,9 +2051,11 @@ ${this.usesShortEclipseRoot(job) ? `        if (-not (Test-Path -LiteralPath (Jo
         ? ' -and (-not $recordedHive -or [string]$_.PSPath -match $uninstallScope)' : '';
       const markerLookup = checkCurrentVersion ? String.raw`$markerValues = Get-ItemProperty -LiteralPath $markerProviderPath -ErrorAction SilentlyContinue
     $capturedUninstallKey = [string]$markerValues.UninstallRegistryKey
-    $recordedHive = [string]$markerValues.UninstallRegistryHive
-    if (-not $capturedUninstallKey) { $recordedHive = $null }
-    if ($recordedHive -and $recordedHive -notin @('HKEY_LOCAL_MACHINE', 'HKEY_CURRENT_USER')) { throw 'Invalid uninstall registry hive.' }
+    $recordedPath = [string]$markerValues.UninstallRegistryPath
+    $recordedHive = if ($capturedUninstallKey) {
+        if ($recordedPath -ieq "HKEY_LOCAL_MACHINE\$capturedUninstallKey") { 'HKEY_LOCAL_MACHINE' }
+        elseif ($recordedPath -ieq "HKEY_CURRENT_USER\$capturedUninstallKey") { 'HKEY_CURRENT_USER' }
+    }
     $uninstallHive = if ($recordedHive) { $recordedHive } else { '${hiveLongName}' }
     $uninstallScope = '^(?:Microsoft\.PowerShell\.Core\\Registry::|Registry::)?' + $uninstallHive + '\\'`
         : '$capturedUninstallKey = (Get-ItemProperty -LiteralPath $markerProviderPath -ErrorAction SilentlyContinue).UninstallRegistryKey';
@@ -2585,8 +2587,11 @@ ${this.usesShortEclipseRoot(job) ? `        if (-not (Test-Path -LiteralPath (Jo
     const regPath = `${hive}\\${markerPath}\\${sanitizedId}`;
     const hiveValue = checkCurrentVersion ? String.raw`
             $capturedRegistration = if ($skipInstall) { $currentApps[0] } else { $selectedApplications[0] }
-            if ([string]$capturedRegistration.PSPath -notmatch '^(?:Microsoft\.PowerShell\.Core\\Registry::|Registry::)?(HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER)\\') { throw 'Unknown uninstall registration hive.' }
-            Set-ADTRegistryKey -LiteralPath $regPath -Name 'UninstallRegistryHive' -Value $Matches[1] -Type String` : '';
+            if ([string]$capturedRegistration.PSPath -match '^(?:Microsoft\.PowerShell\.Core\\Registry::|Registry::)?(HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER)\\') {
+                Set-ADTRegistryKey -LiteralPath $regPath -Name 'UninstallRegistryPath' -Value ($Matches[1] + '\' + $capturedUninstallKey) -Type String
+            } else {
+                Write-ADTLogEntry -Message 'Unknown uninstall registration hive. Saving the key only.' -Severity 'Warning' -Source 'Install-ADTDeployment'
+            }` : '';
     const capturedIdentityValues = this.getRegistryUninstallIdentity(job)
       ? `
         if (-not [string]::IsNullOrWhiteSpace($capturedUninstallKey)) {${hiveValue}

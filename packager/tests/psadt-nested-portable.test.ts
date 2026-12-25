@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { productCode, verifyUninstallScope } from '../../lib/qa/psadt-uninstall-scope.fixture';
+import { installCases, productCode, verifyUninstallScope } from '../../lib/qa/psadt-uninstall-scope.fixture';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -62,14 +62,14 @@ function uninstallScript(job: PackagingJob): string {
 
 describe('self-hosted current-version check', () => {
   it.runIf(process.platform === 'win32')('scopes generated uninstall lookups and completion to the observed hive', () => {
-    const generate = (installer_type: string, uninstall_command = 'REGISTRY_UNINSTALL:Contoso App') =>
+    const generate = (installer_type: string, uninstall_command = 'REGISTRY_UNINSTALL:Contoso App', enabled = true) =>
       generator.generateDeployScript(packagingJob({
         installer_type, uninstall_command, display_name: 'Contoso App', publisher: 'Contoso',
         architecture: 'x86', version: '2.0', install_command: 'setup.exe /S',
-        package_config: { psadtConfig: { skipInstallIfCurrentVersionPresent: true } },
+        package_config: { psadtConfig: { skipInstallIfCurrentVersionPresent: enabled } },
       }), 'setup.exe');
     verifyUninstallScope(generate('exe'), generate('burn'),
-      generate('exe', `REGISTRY_UNINSTALL_PRODUCT:${productCode}:Contoso App`), false);
+      generate('exe', `REGISTRY_UNINSTALL_PRODUCT:${productCode}:Contoso App`), generate('exe', undefined, false), false);
   }, 60_000);
 
   it('only emits the scoped check for true and reuses the normal marker', () => {
@@ -86,12 +86,12 @@ describe('self-hosted current-version check', () => {
     expect(generate('true')).toBe(generate());
     expect(generate(1)).toBe(generate());
     const script = generate(true);
-    expect(script).toContain('Is64BitApplication -eq $true');
-    expect(generate(true, { architecture: 'x86' })).toContain('Is64BitApplication -eq $false');
-    expect(generate(true, { architecture: 'neutral' })).not.toContain('Is64BitApplication');
+    expect(script).not.toContain('Is64BitApplication');
+    expect(generate(true, { architecture: 'x86', install_scope: 'machine' })).toContain('Is64BitApplication -eq $false');
+    expect(generate(true, { architecture: 'neutral', install_scope: 'machine' })).not.toContain('Is64BitApplication');
     for (const evidence of [{ reviewedMultiProductInstallMinimumCount: 2 }, { reviewedRegistryInstallEvidence: {} }]) {
       expect(generate(true, { package_config: { psadtConfig: { skipInstallIfCurrentVersionPresent: true, ...evidence } } }))
-        .not.toMatch(/skipInstall|UninstallRegistryHive/);
+        .not.toMatch(/skipInstall|UninstallRegistryPath/);
     }
     expect(script).toContain("Get-ADTApplication -Name 'O''Brien' -NameMatch 'Exact' -ApplicationType 'EXE'");
     expect(script).toContain("Publisher -eq 'O''Corp'");
@@ -103,32 +103,22 @@ describe('self-hosted current-version check', () => {
     const msi = generate(true, { installer_type: 'msi', uninstall_command: 'msiexec /x ' + code });
     expect(msi).not.toContain('Is64BitApplication');
     expect(msi).toContain("Get-ADTApplication -ProductCode '" + code + "'");
+  });
 
-    if (process.platform !== 'win32') return;
-    const input = String.raw`
-$ErrorActionPreference = 'Stop'
-$adtSession = @{ AppVersion = '26.0807.2256' }
-$marker = @{}
-function Write-ADTLogEntry { param($Message, $Source, $Severity) }
-function Set-ADTRegistryKey { param($LiteralPath, $Name, $Value, $Type) $marker[$Name] = $Value; $marker.Path = $LiteralPath }
-function Get-ADTApplication {
-    [CmdletBinding()] param($Name, $NameMatch, $ApplicationType)
-    foreach ($hive in 'HKEY_CURRENT_USER', 'HKEY_LOCAL_MACHINE') {
-        [pscustomobject]@{ PSChildName = $hive; Is64BitApplication = $true; DisplayName = $Name; Publisher = "O'Corp"
-            PSPath = "Registry::$hive\Software\Test"; DisplayVersion = '27.0' }
-    }
-}
-${script.slice(script.indexOf('function Install-ADTDeployment'), script.indexOf('function Uninstall-ADTDeployment'))}
-Install-ADTDeployment
-if ($marker.Path -notlike 'HKCU\*' -or $marker.Version -ne $adtSession.AppVersion -or
-    $marker.UninstallRegistryHive -ne 'HKEY_CURRENT_USER' -or
-    $marker.UninstallRegistryKey -ne 'HKEY_CURRENT_USER' -or $marker.UninstallDisplayName -ne "O'Brien") {
-    throw "Unexpected marker: $($marker | ConvertTo-Json)"
-}
-`;
+  it.runIf(process.platform === 'win32')('checks current-version before UI and keeps the packaged marker and uninstall identity', () => {
+    const input = installCases(({ architecture = 'x86', installScope = 'machine', installerType = 'exe',
+      uninstallCommand = "REGISTRY_UNINSTALL:O'Brien" } = {}) => {
+      const script = generator.generateDeployScript(packagingJob({
+        installer_type: installerType, install_command: 'setup.exe /S', install_scope: installScope,
+        uninstall_command: uninstallCommand, publisher: "O'Corp", display_name: "O'Brien", version: '2.0', architecture,
+        package_config: { psadtConfig: { skipInstallIfCurrentVersionPresent: true } },
+      }), 'setup.exe');
+      return script.slice(script.indexOf('function Install-ADTDeployment'), script.indexOf('function Uninstall-ADTDeployment'));
+    }, false);
     const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command',
       '& ([scriptblock]::Create([Console]::In.ReadToEnd()))'], { input, encoding: 'utf8', timeout: 30_000 });
     expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('VERSION_CHECK_OK');
   });
 });
 

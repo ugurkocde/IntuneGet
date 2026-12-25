@@ -1,4 +1,4 @@
-import { productCode, verifyUninstallScope } from './psadt-uninstall-scope.fixture';
+import { installCases, productCode, verifyUninstallScope } from './psadt-uninstall-scope.fixture';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -214,12 +214,12 @@ describe.runIf(canRunHostedPackager)('hosted PSADT pre-install removal', () => {
   }, 120_000);
 
   it('scopes generated uninstall lookups and completion to the observed hive', () => {
-    const generate = (installerType: string, uninstallCommand = scenario.uninstallCommand) =>
+    const generate = (installerType: string, uninstallCommand = scenario.uninstallCommand, enabled = true) =>
       runHostedPackager({ ...scenario, installerType, uninstallCommand, psadtConfig: {
-        skipInstallIfCurrentVersionPresent: true, reviewedRecoverCapturedUninstallByExactIdentity: true,
+        skipInstallIfCurrentVersionPresent: enabled, reviewedRecoverCapturedUninstallByExactIdentity: true,
       } }).script;
     verifyUninstallScope(generate('exe'), generate('burn'),
-      generate('exe', `REGISTRY_UNINSTALL_PRODUCT:${productCode}:Contoso App`), true);
+      generate('exe', `REGISTRY_UNINSTALL_PRODUCT:${productCode}:Contoso App`), generate('exe', undefined, false), true);
   }, 120_000);
 
   it('requires the full reviewed evidence even when skipping is enabled', () => {
@@ -229,7 +229,7 @@ describe.runIf(canRunHostedPackager)('hosted PSADT pre-install removal', () => {
         preserveVendorInstallationOnUninstall: true },
     ]) {
       const { script } = runHostedPackager({ ...scenario, psadtConfig: { skipInstallIfCurrentVersionPresent: true, ...evidence } });
-      expect(script).not.toMatch(/skipInstall|UninstallRegistryHive/);
+      expect(script).not.toMatch(/skipInstall|UninstallRegistryPath/);
     }
   }, 120_000);
 
@@ -245,81 +245,7 @@ describe.runIf(canRunHostedPackager)('hosted PSADT pre-install removal', () => {
       });
       return script.slice(script.indexOf('function Install-ADTDeployment'), script.indexOf('function Uninstall-ADTDeployment'));
     };
-    const code = '{12345678-1234-1234-1234-123456789ABC}';
-    const input = String.raw`
-$ErrorActionPreference = 'Stop'
-Set-StrictMode -Version 1
-function Get-ADTApplication {
-    [CmdletBinding()] param($Name, $NameMatch, $ApplicationType, $ProductCode)
-    if ($fail) { Write-Error 'lookup failed' }
-    foreach ($entry in $entries) {
-        if ($ProductCode) {
-            if ($entry.PSChildName -eq $ProductCode) { $entry }
-        } elseif ($NameMatch -eq 'Exact' -and $Name -eq $entry.DisplayName -and $ApplicationType -eq $entry.Kind) { $entry }
-    }
-}
-function Write-ADTLogEntry { param($Message, $Source, $Severity) $logs.Add($Message) }
-function Invoke-ADTAllUsersRegistryAction { param($ScriptBlock) @{ SID = 'fixture' } | ForEach-Object $ScriptBlock }
-function Set-ADTRegistryKey {
-    param($LiteralPath, $Name, $Value, $Type, $SID)
-    $marker[$Name] = $Value
-    $marker.Path = $LiteralPath
-    $marker.SID = $SID
-}
-function Show-ADTInstallationWelcome { throw 'normal install' }
-function Join-Path { throw 'normal install' }
-function New-Entry($Version = '2.0', $Hive = 'LOCAL_MACHINE', $Name = "O'Brien", $Publisher = "O'Corp", $Key = 'vendor', $Kind = 'EXE') {
-    [pscustomobject]@{ PSChildName = $Key; DisplayName = $Name; DisplayVersion = $Version; Publisher = $Publisher
-        PSPath = "Microsoft.PowerShell.Core\Registry::HKEY_$Hive\SOFTWARE\Test"; Kind = $Kind; Is64BitApplication = $false }
-}
-function Test-Install($Entries, $Expected = $null, $Fail = $false, $User = $false, $Target = '2.0') {
-    $adtSession = @{ AppVersion = $Target; DirFiles = 'fixture'; AppVendor = "O'Corp" }
-    $marker = @{}
-    $logs = [System.Collections.Generic.List[string]]::new()
-    try { Install-ADTDeployment } catch {
-        if (!$Expected -and $_.Exception.Message -eq 'normal install' -and !$marker.Count) { return }
-        throw
-    }
-    $hive = if ($User) { 'HKCU' } else { 'HKLM' }
-    if (!$Expected -or $marker.Version -ne $Target -or $marker.Path -notlike "$hive\*" -or
-        $marker.UninstallRegistryHive -ne $(if ($User) { 'HKEY_CURRENT_USER' } else { 'HKEY_LOCAL_MACHINE' }) -or
-        ($User -and $marker.SID -ne 'fixture') -or $marker.UninstallRegistryKey -ne $Expected.PSChildName -or
-        $marker.UninstallDisplayName -ne $Expected.DisplayName -or $marker.UninstallPublisher -ne $Expected.Publisher -or
-        !($logs -match 'skipp')) { throw "Unexpected skip result: $($marker | ConvertTo-Json) $logs" }
-}
-${install()}
-$app = New-Entry
-$userApp = New-Entry -Hive CURRENT_USER
-Test-Install @($app, $userApp) $app
-$x64 = New-Entry
-$x64.Is64BitApplication = $true
-Test-Install @($x64)
-
-Test-Install @((New-Entry '3.0')) $app
-Test-Install @((New-Entry '1.9'))
-Test-Install @()
-Test-Install @($app, $app)
-Test-Install @((New-Entry 'unknown'))
-Test-Install @((New-Entry 'unknown')) -Target 'unknown'
-Test-Install @($app) -Fail $true
-Test-Install @($userApp)
-Test-Install @((New-Entry -Publisher 'Other'), (New-Entry -Kind MSI), (New-Entry -Name "O'Brien Pro"))
-${install({ architecture: 'x64' })}
-Test-Install @($app)
-Test-Install @($x64) $x64
-${install({ architecture: 'neutral' })}
-Test-Install @($x64) $x64
-Test-Install @($app) $app
-${install({ installScope: 'user' })}
-Test-Install @($app)
-Test-Install @($userApp) $userApp -User $true
-${install({ installerType: 'msi', uninstallCommand: 'REGISTRY_UNINSTALL_PRODUCT:' + code + ':Contoso' })}
-$product = New-Entry -Name Renamed -Key '${code}' -Kind MSI
-$product.Is64BitApplication = $true
-Test-Install @($product) $product
-Test-Install @((New-Entry -Name Contoso -Kind MSI))
-'VERSION_CHECK_OK'
-`;
+    const input = installCases(install, true);
     for (const shell of powershell51Available ? ['pwsh', 'powershell.exe'] : ['pwsh']) {
       const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command',
         '& ([scriptblock]::Create([Console]::In.ReadToEnd()))'], {
@@ -378,10 +304,11 @@ function Uninstall-ADTApplication {
     if ($fail) { Write-Error 'fixture uninstall failure' }
 }
 function Write-ADTLogEntry { param($Message, $Severity, $Source) $logs.Add("$Severity|$Message") }
-function New-Entry($Key, $Name = 'Contoso App', $Version = '1.0', $Publisher = 'Contoso', $Is64Bit = $false, $Hidden = $false, $Msi = $false) {
+function New-Entry($Key, $Name = 'Contoso App', $Version = '1.0', $Publisher = 'Contoso', $View = 'Wow6432Node', $Hidden = $false, $Msi = $false) {
+    $path = "Microsoft.PowerShell.Core\Registry::HKEY_LOCAL_MACHINE\SOFTWARE\$View\$Key"
     [pscustomobject]@{
         PSChildName = $Key; DisplayName = $Name; DisplayVersion = $Version; Publisher = $Publisher
-        Is64BitApplication = $Is64Bit; SystemComponent = $Hidden; WindowsInstaller = $Msi
+        PSPath = $path; Is64BitApplication = $path -notlike '*Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Wow6432Node\*'; SystemComponent = $Hidden; WindowsInstaller = $Msi
     }
 }
 $nameMatcher = {
@@ -399,7 +326,7 @@ function Test-Removal($Matcher, $Entries, $ExpectedKey, $ExpectedLog, $MarkerKey
 }
 $exact = New-Entry 'exact'
 $otherVendor = New-Entry 'other-vendor' -Publisher 'Other Vendor'
-$otherArch = New-Entry 'other-arch' -Is64Bit $true
+$otherArch = New-Entry 'other-arch' -View 'Native'
 $versioned = New-Entry 'versioned' -Name 'Contoso App 2.0' -Version '2.0'
 $bundle = New-Entry 'bundle' -Name 'Contoso App Suite'
 $hidden = New-Entry 'hidden' -Name 'Contoso App Dependency' -Hidden $true
