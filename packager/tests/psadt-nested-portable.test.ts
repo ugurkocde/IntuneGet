@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { productCode, verifyUninstallScope } from '../../lib/qa/psadt-uninstall-scope.fixture';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -59,6 +61,17 @@ function uninstallScript(job: PackagingJob): string {
 }
 
 describe('self-hosted current-version check', () => {
+  it.runIf(process.platform === 'win32')('scopes generated uninstall lookups and completion to the observed hive', () => {
+    const generate = (installer_type: string, uninstall_command = 'REGISTRY_UNINSTALL:Contoso App') =>
+      generator.generateDeployScript(packagingJob({
+        installer_type, uninstall_command, display_name: 'Contoso App', publisher: 'Contoso',
+        architecture: 'x86', version: '2.0', install_command: 'setup.exe /S',
+        package_config: { psadtConfig: { skipInstallIfCurrentVersionPresent: true } },
+      }), 'setup.exe');
+    verifyUninstallScope(generate('exe'), generate('burn'),
+      generate('exe', `REGISTRY_UNINSTALL_PRODUCT:${productCode}:Contoso App`), false);
+  }, 60_000);
+
   it('only emits the scoped check for true and reuses the normal marker', () => {
     const generate = (flag?: unknown, overrides: Partial<PackagingJob> = {}) =>
       generator.generateDeployScript(packagingJob({
@@ -67,9 +80,19 @@ describe('self-hosted current-version check', () => {
         package_config: { psadtConfig: { skipInstallIfCurrentVersionPresent: flag } },
         ...overrides,
       }), 'setup.exe');
+    expect(createHash('sha256').update(generate()).digest('hex'))
+      .toBe('1a05900d688d3baea4124b840e6c80001c8ea0eae3ee88994d8c39d6b464bbc5');
     expect(generate(false)).toBe(generate());
     expect(generate('true')).toBe(generate());
+    expect(generate(1)).toBe(generate());
     const script = generate(true);
+    expect(script).toContain('Is64BitApplication -eq $true');
+    expect(generate(true, { architecture: 'x86' })).toContain('Is64BitApplication -eq $false');
+    expect(generate(true, { architecture: 'neutral' })).not.toContain('Is64BitApplication');
+    for (const evidence of [{ reviewedMultiProductInstallMinimumCount: 2 }, { reviewedRegistryInstallEvidence: {} }]) {
+      expect(generate(true, { package_config: { psadtConfig: { skipInstallIfCurrentVersionPresent: true, ...evidence } } }))
+        .not.toMatch(/skipInstall|UninstallRegistryHive/);
+    }
     expect(script).toContain("Get-ADTApplication -Name 'O''Brien' -NameMatch 'Exact' -ApplicationType 'EXE'");
     expect(script).toContain("Publisher -eq 'O''Corp'");
     expect(script).toContain('HKEY_CURRENT_USER');
@@ -78,6 +101,7 @@ describe('self-hosted current-version check', () => {
     expect(script.match(/-Name 'UninstallRegistryKey' -Value/g)).toHaveLength(1);
     const code = '{12345678-1234-1234-1234-123456789ABC}';
     const msi = generate(true, { installer_type: 'msi', uninstall_command: 'msiexec /x ' + code });
+    expect(msi).not.toContain('Is64BitApplication');
     expect(msi).toContain("Get-ADTApplication -ProductCode '" + code + "'");
 
     if (process.platform !== 'win32') return;
@@ -90,13 +114,14 @@ function Set-ADTRegistryKey { param($LiteralPath, $Name, $Value, $Type) $marker[
 function Get-ADTApplication {
     [CmdletBinding()] param($Name, $NameMatch, $ApplicationType)
     foreach ($hive in 'HKEY_CURRENT_USER', 'HKEY_LOCAL_MACHINE') {
-        [pscustomobject]@{ PSChildName = $hive; DisplayName = $Name; Publisher = "O'Corp"
+        [pscustomobject]@{ PSChildName = $hive; Is64BitApplication = $true; DisplayName = $Name; Publisher = "O'Corp"
             PSPath = "Registry::$hive\Software\Test"; DisplayVersion = '27.0' }
     }
 }
 ${script.slice(script.indexOf('function Install-ADTDeployment'), script.indexOf('function Uninstall-ADTDeployment'))}
 Install-ADTDeployment
 if ($marker.Path -notlike 'HKCU\*' -or $marker.Version -ne $adtSession.AppVersion -or
+    $marker.UninstallRegistryHive -ne 'HKEY_CURRENT_USER' -or
     $marker.UninstallRegistryKey -ne 'HKEY_CURRENT_USER' -or $marker.UninstallDisplayName -ne "O'Brien") {
     throw "Unexpected marker: $($marker | ConvertTo-Json)"
 }

@@ -1,3 +1,4 @@
+import { productCode, verifyUninstallScope } from './psadt-uninstall-scope.fixture';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -206,9 +207,29 @@ describe.runIf(canRunHostedPackager)('hosted PSADT pre-install removal', () => {
   };
 
   it('keeps current-version skipping byte-identical to main unless explicitly enabled', () => {
-    for (const flag of [undefined, false, 'true']) {
+    for (const flag of [undefined, false, 'true', 1]) {
       const { script } = runHostedPackager({ ...scenario, psadtConfig: { skipInstallIfCurrentVersionPresent: flag } });
       expect(hash(script)).toBe('655f515bc583689193885cec1d7f8a9f5b5c7dec1a733f236c94f57f4ee7ed62');
+    }
+  }, 120_000);
+
+  it('scopes generated uninstall lookups and completion to the observed hive', () => {
+    const generate = (installerType: string, uninstallCommand = scenario.uninstallCommand) =>
+      runHostedPackager({ ...scenario, installerType, uninstallCommand, psadtConfig: {
+        skipInstallIfCurrentVersionPresent: true, reviewedRecoverCapturedUninstallByExactIdentity: true,
+      } }).script;
+    verifyUninstallScope(generate('exe'), generate('burn'),
+      generate('exe', `REGISTRY_UNINSTALL_PRODUCT:${productCode}:Contoso App`), true);
+  }, 120_000);
+
+  it('requires the full reviewed evidence even when skipping is enabled', () => {
+    for (const evidence of [
+      { reviewedMultiProductInstallDisplayNamePrefixes: ['Contoso'], reviewedMultiProductInstallMinimumCount: 2 },
+      { reviewedRegistryInstallEvidence: { keyPath: 'HKLM:\\SOFTWARE\\Contoso', valueName: 'Ready', minimumDword: 1 },
+        preserveVendorInstallationOnUninstall: true },
+    ]) {
+      const { script } = runHostedPackager({ ...scenario, psadtConfig: { skipInstallIfCurrentVersionPresent: true, ...evidence } });
+      expect(script).not.toMatch(/skipInstall|UninstallRegistryHive/);
     }
   }, 120_000);
 
@@ -222,9 +243,6 @@ describe.runIf(canRunHostedPackager)('hosted PSADT pre-install removal', () => {
         },
         ...overrides,
       });
-      const hive = overrides.installScope === 'user' ? 'HKEY_CURRENT_USER' : 'HKEY_LOCAL_MACHINE';
-      const captured = script.split('\n').find(line => line.includes('PSChildName -eq $capturedUninstallKey -and'));
-      expect(captured).toContain(hive);
       return script.slice(script.indexOf('function Install-ADTDeployment'), script.indexOf('function Uninstall-ADTDeployment'));
     };
     const code = '{12345678-1234-1234-1234-123456789ABC}';
@@ -252,7 +270,7 @@ function Show-ADTInstallationWelcome { throw 'normal install' }
 function Join-Path { throw 'normal install' }
 function New-Entry($Version = '2.0', $Hive = 'LOCAL_MACHINE', $Name = "O'Brien", $Publisher = "O'Corp", $Key = 'vendor', $Kind = 'EXE') {
     [pscustomobject]@{ PSChildName = $Key; DisplayName = $Name; DisplayVersion = $Version; Publisher = $Publisher
-        PSPath = "Microsoft.PowerShell.Core\Registry::HKEY_$Hive\SOFTWARE\Test"; Kind = $Kind }
+        PSPath = "Microsoft.PowerShell.Core\Registry::HKEY_$Hive\SOFTWARE\Test"; Kind = $Kind; Is64BitApplication = $false }
 }
 function Test-Install($Entries, $Expected = $null, $Fail = $false, $User = $false, $Target = '2.0') {
     $adtSession = @{ AppVersion = $Target; DirFiles = 'fixture'; AppVendor = "O'Corp" }
@@ -264,6 +282,7 @@ function Test-Install($Entries, $Expected = $null, $Fail = $false, $User = $fals
     }
     $hive = if ($User) { 'HKCU' } else { 'HKLM' }
     if (!$Expected -or $marker.Version -ne $Target -or $marker.Path -notlike "$hive\*" -or
+        $marker.UninstallRegistryHive -ne $(if ($User) { 'HKEY_CURRENT_USER' } else { 'HKEY_LOCAL_MACHINE' }) -or
         ($User -and $marker.SID -ne 'fixture') -or $marker.UninstallRegistryKey -ne $Expected.PSChildName -or
         $marker.UninstallDisplayName -ne $Expected.DisplayName -or $marker.UninstallPublisher -ne $Expected.Publisher -or
         !($logs -match 'skipp')) { throw "Unexpected skip result: $($marker | ConvertTo-Json) $logs" }
@@ -272,6 +291,10 @@ ${install()}
 $app = New-Entry
 $userApp = New-Entry -Hive CURRENT_USER
 Test-Install @($app, $userApp) $app
+$x64 = New-Entry
+$x64.Is64BitApplication = $true
+Test-Install @($x64)
+
 Test-Install @((New-Entry '3.0')) $app
 Test-Install @((New-Entry '1.9'))
 Test-Install @()
@@ -281,11 +304,18 @@ Test-Install @((New-Entry 'unknown')) -Target 'unknown'
 Test-Install @($app) -Fail $true
 Test-Install @($userApp)
 Test-Install @((New-Entry -Publisher 'Other'), (New-Entry -Kind MSI), (New-Entry -Name "O'Brien Pro"))
+${install({ architecture: 'x64' })}
+Test-Install @($app)
+Test-Install @($x64) $x64
+${install({ architecture: 'neutral' })}
+Test-Install @($x64) $x64
+Test-Install @($app) $app
 ${install({ installScope: 'user' })}
 Test-Install @($app)
 Test-Install @($userApp) $userApp -User $true
 ${install({ installerType: 'msi', uninstallCommand: 'REGISTRY_UNINSTALL_PRODUCT:' + code + ':Contoso' })}
 $product = New-Entry -Name Renamed -Key '${code}' -Kind MSI
+$product.Is64BitApplication = $true
 Test-Install @($product) $product
 Test-Install @((New-Entry -Name Contoso -Kind MSI))
 'VERSION_CHECK_OK'

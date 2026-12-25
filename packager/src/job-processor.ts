@@ -591,7 +591,7 @@ ${this.getPreInstallRemovalBlock(job, appName)}
 ${this.getPostInstallVerificationBlock(job, appName, installerFileName)}
 ${this.getPostCommandsBlock(job, 'postInstallCommands', 'Install-ADTDeployment')}${currentVersionCheck ? '\n    }' : ''}
     ## Create IntuneGet detection marker for Intune detection rules
-    ${this.getRegistryMarkerCreation(job)}
+    ${this.getRegistryMarkerCreation(job, !!currentVersionCheck)}
 }
 
 function Uninstall-ADTDeployment
@@ -602,7 +602,7 @@ ${processLifecycle.uninstallBlock}
 ${this.getReviewedUninstallServiceStopBlock(job)}
 
     ## Uninstall the application
-    ${this.getUninstallCommand(job, installerFileName)}
+    ${this.getUninstallCommand(job, installerFileName, !!currentVersionCheck)}
 ${this.getPostCommandsBlock(job, 'postUninstallCommands', 'Uninstall-ADTDeployment')}
     ## Remove IntuneGet detection marker
     ${this.getRegistryMarkerRemoval(job)}
@@ -1298,7 +1298,9 @@ ${steps}
   }
 
   private getCurrentVersionCheck(job: PackagingJob, nestedType?: string | null): string {
-    if (this.getPsadtConfig(job)?.skipInstallIfCurrentVersionPresent !== true || this.isPortableInstaller(job)) {
+    const config = this.getPsadtConfig(job);
+    if (config?.skipInstallIfCurrentVersionPresent !== true || this.isPortableInstaller(job)
+      || config.reviewedMultiProductInstallMinimumCount != null || config.reviewedRegistryInstallEvidence != null) {
       return '';
     }
     const type = (job.installer_type.toLowerCase() === 'zip' ? nestedType : job.installer_type)?.toLowerCase();
@@ -1314,7 +1316,10 @@ ${steps}
     const query = byProduct
       ? `Get-ADTApplication -ProductCode '${code}'`
       : `Get-ADTApplication -Name '${name}' -NameMatch 'Exact' -ApplicationType '${applicationType}'`;
-    const filter = byProduct ? '' : ` -and [string]$_.Publisher -eq '${psSingleQuotedContent(job.publisher)}'`;
+    const architecture = job.architecture?.trim().toLowerCase();
+    const view = architecture === 'x64' || architecture === 'x86'
+      ? ` -and $_.Is64BitApplication -eq $${architecture === 'x64'}` : '';
+    const filter = byProduct ? '' : ` -and [string]$_.Publisher -eq '${psSingleQuotedContent(job.publisher)}'` + view;
 
     return String.raw`    $skipInstall = $false
     try {
@@ -1979,7 +1984,7 @@ ${this.usesShortEclipseRoot(job) ? `        if (-not (Test-Path -LiteralPath (Jo
    * Get uninstall command (PSADT v4 cmdlets)
    * A custom uninstall command override from psadtConfig takes precedence
    */
-  private getUninstallCommand(job: PackagingJob, installerFileName: string): string {
+  private getUninstallCommand(job: PackagingJob, installerFileName: string, checkCurrentVersion = false): string {
     const uninstallOverride = this.getCommandOverride(job, 'uninstallCommand');
     if (uninstallOverride) {
       const overrideEscaped = psSingleQuotedContent(uninstallOverride);
@@ -2040,8 +2045,23 @@ ${this.usesShortEclipseRoot(job) ? `        if (-not (Test-Path -LiteralPath (Jo
         nestedInstaller.type ?? undefined
       ));
       const hiveLongName = job.install_scope === 'user' ? 'HKEY_CURRENT_USER' : 'HKEY_LOCAL_MACHINE';
-      const scopeFilter = this.getPsadtConfig(job)?.skipInstallIfCurrentVersionPresent === true
-        ? ` -and ${this.getApplicationScopeFilter(job)}` : '';
+      const scopeFilter = checkCurrentVersion ? ' -and [string]$_.PSPath -match $uninstallScope' : '';
+      const fallbackFilter = checkCurrentVersion ? ' | Where-Object { [string]$_.PSPath -match $uninstallScope }' : '';
+      const capturedFilter = checkCurrentVersion
+        ? ' -and (-not $recordedHive -or [string]$_.PSPath -match $uninstallScope)' : '';
+      const markerLookup = checkCurrentVersion ? String.raw`$markerValues = Get-ItemProperty -LiteralPath $markerProviderPath -ErrorAction SilentlyContinue
+    $capturedUninstallKey = [string]$markerValues.UninstallRegistryKey
+    $recordedHive = [string]$markerValues.UninstallRegistryHive
+    if (-not $capturedUninstallKey) { $recordedHive = $null }
+    if ($recordedHive -and $recordedHive -notin @('HKEY_LOCAL_MACHINE', 'HKEY_CURRENT_USER')) { throw 'Invalid uninstall registry hive.' }
+    $uninstallHive = if ($recordedHive) { $recordedHive } else { '${hiveLongName}' }
+    $uninstallScope = '^(?:Microsoft\.PowerShell\.Core\\Registry::|Registry::)?' + $uninstallHive + '\\'`
+        : '$capturedUninstallKey = (Get-ItemProperty -LiteralPath $markerProviderPath -ErrorAction SilentlyContinue).UninstallRegistryKey';
+      const legacyScope = checkCurrentVersion ? String.raw`
+    if ($capturedUninstallKey -and -not $recordedHive) {
+        if ([string]$registeredApplication.PSPath -notmatch '^(?:Microsoft\.PowerShell\.Core\\Registry::|Registry::)?(HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER)\\') { throw 'Unknown uninstall registration hive.' }
+        $uninstallScope = '^(?:Microsoft\.PowerShell\.Core\\Registry::|Registry::)?' + $Matches[1] + '\\'
+    }` : '';
       const markerProviderPath = `Registry::${hiveLongName}\\${this.getRegistryMarkerPath(job)}\\${this.sanitizeWingetId(job.winget_id)}`;
       const reviewedUninstallArguments = this.getReviewedUninstallArguments(job)
         .map((argument) => `'${psSingleQuotedContent(argument)}'`)
@@ -2107,20 +2127,20 @@ ${this.usesShortEclipseRoot(job) ? `        if (-not (Test-Path -LiteralPath (Jo
     $markerProviderPath = '${psSingleQuotedContent(markerProviderPath)}'
     $configuredVersion = [string]$adtSession.AppVersion
     $configuredVersionedDisplayName = if (-not [string]::IsNullOrWhiteSpace($configuredVersion)) { "$configuredDisplayName $configuredVersion" } else { $null }
-    $capturedUninstallKey = (Get-ItemProperty -LiteralPath $markerProviderPath -ErrorAction SilentlyContinue).UninstallRegistryKey
+    ${markerLookup}
     $installedApps = if ($capturedUninstallKey) {
-        @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $capturedUninstallKey${scopeFilter} })
+        @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $capturedUninstallKey${capturedFilter} })
     } elseif ($configuredProductCode) {
-        @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $configuredProductCode })
+        @(Get-ADTApplication -FilterScript { $_.PSChildName -eq $configuredProductCode }${fallbackFilter})
     } else {
-        @(Get-ADTApplication -Name $configuredDisplayName -NameMatch 'Exact')
+        @(Get-ADTApplication -Name $configuredDisplayName -NameMatch 'Exact'${fallbackFilter})
     }
 
     if ($installedApps.Count -eq 0 -and -not $capturedUninstallKey -and -not $configuredProductCode) {
-        $installedApps = @(Get-ADTApplication -Name $configuredDisplayName -NameMatch 'Exact')
+        $installedApps = @(Get-ADTApplication -Name $configuredDisplayName -NameMatch 'Exact'${fallbackFilter})
     }
     if ($installedApps.Count -eq 0 -and -not $capturedUninstallKey -and -not $configuredProductCode -and $configuredVersionedDisplayName) {
-        $versionedMatches = @(Get-ADTApplication -Name $configuredVersionedDisplayName -NameMatch 'Exact' | Where-Object {
+        $versionedMatches = @(Get-ADTApplication -Name $configuredVersionedDisplayName -NameMatch 'Exact'${fallbackFilter} | Where-Object {
             [string]$_.DisplayVersion -eq $configuredVersion
         })
         if ($versionedMatches.Count -eq 1) { $installedApps = $versionedMatches }
@@ -2139,7 +2159,7 @@ ${this.usesShortEclipseRoot(job) ? `        if (-not (Test-Path -LiteralPath (Jo
         throw "Could not find one exact vendor uninstall entry. Found $($installedApps.Count); refusing broad removal."
     }
     $registeredApplication = $installedApps[0]
-    $registeredUninstallRegistryKey = [string]$registeredApplication.PSChildName`;
+    $registeredUninstallRegistryKey = [string]$registeredApplication.PSChildName${legacyScope}`;
 
       if (registeredInstallerType === 'burn') {
         return `${selectionBlock}
@@ -2558,14 +2578,18 @@ ${this.usesShortEclipseRoot(job) ? `        if (-not (Test-Path -LiteralPath (Jo
    * Generate PowerShell code to create IntuneGet registry marker
    * This marker is used by Intune detection rules to verify installation
    */
-  private getRegistryMarkerCreation(job: PackagingJob): string {
+  private getRegistryMarkerCreation(job: PackagingJob, checkCurrentVersion: boolean): string {
     const sanitizedId = this.sanitizeWingetId(job.winget_id);
     const hive = this.getRegistryHive(job.install_scope);
     const markerPath = this.getRegistryMarkerPath(job);
     const regPath = `${hive}\\${markerPath}\\${sanitizedId}`;
+    const hiveValue = checkCurrentVersion ? String.raw`
+            $capturedRegistration = if ($skipInstall) { $currentApps[0] } else { $selectedApplications[0] }
+            if ([string]$capturedRegistration.PSPath -notmatch '^(?:Microsoft\.PowerShell\.Core\\Registry::|Registry::)?(HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER)\\') { throw 'Unknown uninstall registration hive.' }
+            Set-ADTRegistryKey -LiteralPath $regPath -Name 'UninstallRegistryHive' -Value $Matches[1] -Type String` : '';
     const capturedIdentityValues = this.getRegistryUninstallIdentity(job)
       ? `
-        if (-not [string]::IsNullOrWhiteSpace($capturedUninstallKey)) {
+        if (-not [string]::IsNullOrWhiteSpace($capturedUninstallKey)) {${hiveValue}
             Set-ADTRegistryKey -LiteralPath $regPath -Name 'UninstallRegistryKey' -Value $capturedUninstallKey -Type String
             Set-ADTRegistryKey -LiteralPath $regPath -Name 'UninstallDisplayName' -Value $capturedUninstallName -Type String
         }`
