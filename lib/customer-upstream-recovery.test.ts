@@ -451,6 +451,24 @@ it('keeps a generated command change with the same URL and hash blocked', async 
   expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
   expect(job().status).toBe('blocked_upstream');
 });
+it('ends a replaced job when the new installer no longer supports uninstall detection', async () => {
+  job().package_config = { ...item, displayName: 'Example', psadtConfig: { uninstallRegistryDetection: true } };
+  await blockReplacement();
+  rows.qa_winget_poll_state[0].head_sha = 'b'.repeat(40);
+  live.mockResolvedValue([{ architecture: 'x64', scope: 'machine', type: 'exe', msixBootstrapperPackageFamilyName: 'Example_123',
+    url: 'https://example.test/new.exe', sha256: 'B'.repeat(64) }]);
+  const real = await vi.importActual<typeof import('@/lib/catalog-installer-reconciliation')>('@/lib/catalog-installer-reconciliation');
+  reconcile.mockImplementationOnce(real.reconcileCatalogInstaller);
+  vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '');
+  try {
+    expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+    const message = 'Uninstall registry detection requires a supported Win32 installer and cannot be combined with custom detection.';
+    expect(job()).toMatchObject({ status: 'failed', error_code: 'UNINSTALL_DETECTION_INVALID', error_stage: 'validation',
+      error_category: 'validation', status_message: message, error_message: message, completed_at: expect.any(String) });
+    expect(complete).toHaveBeenCalledExactlyOnceWith(job().id, 'failed', message);
+  } finally { vi.unstubAllEnvs(); }
+});
+
 it('preserves customer settings through real catalog reconciliation and clears stale profiles', async () => {
   const psadtConfig = { installCommand: 'custom.exe /quiet', showProgress: true };
   const detectionRules = [{ type: 'file', path: 'C:/Apps', fileOrFolderName: 'example.exe' }];

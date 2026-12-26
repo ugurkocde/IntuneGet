@@ -1279,6 +1279,7 @@ export function normalizeQaPsadtConfig(
 ): PSADTConfig {
   // The editor-only tenant marker is not part of the package identity.
   const { postInstallPowerShell, postUninstallPowerShell, brandingCompanyNameFromTenant: _tenantMarker, ...config } = value || {};
+  if (config.uninstallRegistryDetection !== true) delete config.uninstallRegistryDetection;
   if (config.skipInstallIfCurrentVersionPresent !== true) delete config.skipInstallIfCurrentVersionPresent;
   normalizeInstallTitleSettings(config);
   return {

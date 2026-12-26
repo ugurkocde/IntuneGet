@@ -23,7 +23,9 @@ import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import type { Json } from '@/types/database';
 import type { DetectionRule } from '@/types/intune';
 import { reconcileManagedMarkerDetectionRules } from '@/lib/registry-marker';
+import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
+import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { retryPendingDependencyRewires } from './parent-dependency-rewire';
@@ -61,6 +63,7 @@ export interface SqliteUpdateInfo {
   installerSha256: string;
   installerType: string;
   productCode?: string;
+  appsAndFeaturesEntries?: import('@/types/winget').AppsAndFeaturesEntry[];
   installCommand: string;
   uninstallCommand: string;
   detectionRules?: DetectionRule[];
@@ -74,7 +77,7 @@ export interface SqliteTriggerResult {
   success: boolean;
   skipped?: boolean;
   skipReason?: string;
-  code?: 'CURATED_LICENCE_NOT_ACCEPTED' | 'INTUNE_APPROVAL_PENDING' | 'UPDATE_SCOPE_HELD';
+  code?: 'UNINSTALL_DETECTION_INVALID' | 'CURATED_LICENCE_NOT_ACCEPTED' | 'INTUNE_APPROVAL_PENDING' | 'UPDATE_SCOPE_HELD';
   error?: string;
   packagingJobId?: string;
   companionPackagingJobId?: string;
@@ -175,7 +178,17 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
     // Refresh generated rules only when the saved settings establish that
     // detection is not custom. Older policies without settings keep their
     // original rules rather than silently replacing an administrator's rules.
-    if (config.psadtConfig && updateInfo.detectionRules) {
+    if (config.psadtConfig?.uninstallRegistryDetection === true) {
+      resolvedScope = resolveApplicationInstallScope(updateInfo.wingetId, resolvedScope);
+      const detection = resolveUninstallDetection({
+        ...updateInfo, architecture: config.architecture || 'x64', displayName: config.displayName || updateInfo.displayName,
+        installScope: resolvedScope, sourceType: updateInfo.sourceType || config.sourceType,
+        uninstallCommand: updateInfo.uninstallCommand || config.uninstallCommand,
+      }, config.psadtConfig, updateInfo.latestVersion, updateInfo);
+      if (detection.error) return { success: false, skipped: true, code: 'UNINSTALL_DETECTION_INVALID', skipReason: detection.error };
+      const detectionRules = detection.rules;
+      config = { ...config, detectionRules, psadtConfig: { ...config.psadtConfig, detectionRules } };
+    } else if (config.psadtConfig && updateInfo.detectionRules) {
       // Change scope casing only together with the rules. Retained legacy
       // rules must keep the packager's original hive selection behavior.
       resolvedScope = resolvedScope?.toLowerCase();
@@ -551,6 +564,7 @@ export async function runSqliteUpdateCheck(
       installerSha256: resolution.info.installerSha256,
       installerType: resolution.info.installerType,
       productCode: resolution.info.productCode,
+      appsAndFeaturesEntries: resolution.info.appsAndFeaturesEntries,
       installCommand: resolution.info.installCommand ?? '',
       uninstallCommand: resolution.info.uninstallCommand ?? '',
       detectionRules: resolution.info.detectionRules,
@@ -563,7 +577,9 @@ export async function runSqliteUpdateCheck(
     if (result.success) triggered += 1;
     else if (result.skipped) {
       skipped += 1;
-      if (result.code) console.warn(`[auto-update] ${policy.winget_id} skipped for tenant ${policy.tenant_id}: ${result.skipReason}`);
+      if (result.code === 'UNINSTALL_DETECTION_INVALID') {
+        console.warn(`[auto-update] ${policy.winget_id} skipped (${result.code})`);
+      } else if (result.code) console.warn(`[auto-update] ${policy.winget_id} skipped for tenant ${policy.tenant_id}: ${result.skipReason}`);
     } else errors += 1;
   }
 

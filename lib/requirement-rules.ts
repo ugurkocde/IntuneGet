@@ -8,6 +8,7 @@ import type {
   RequirementRule,
   RegistryRequirementRule,
   ScriptRequirementRule,
+  ScriptDetectionRule,
 } from '@/types/intune';
 import type { PackageAssignment } from '@/types/upload';
 import { psAsciiStringExpression, psCommentContent } from '@/lib/powershell-encoding';
@@ -197,5 +198,78 @@ function generateUninstallRegistryScriptRule(
     operationType: 'boolean',
     operator: 'equal',
     comparisonValue: 'True',
+  };
+}
+
+export function validUninstallVersion(version: string): boolean {
+  if (typeof version !== 'string') return false;
+  const parts = version.split('.');
+  return parts.length >= 2 && parts.length <= 4 &&
+    parts.every(part => /^\d+$/.test(part) && Number(part) <= 2_147_483_647);
+}
+
+export function uninstallDetectionRule(
+  displayName: string, _installerType: string, productCode: string | undefined,
+  version: string, scope?: string | null, aliases: string[] = [], codes: string[] = []
+): ScriptDetectionRule {
+  if (!displayName.trim() || !validUninstallVersion(version)) throw new Error('Invalid uninstall registry target');
+  const target = [...version.split('.'), '0', '0'].slice(0, 4).map(Number).join('.');
+  const keys = productCode?.trim() ? [...codes, productCode.trim()] : codes;
+  const literals = (values: string[]) => [...new Set(values)].map(value => psAsciiStringExpression(value)).join(', ');
+  // Under SYSTEM an installation for any loaded user counts.
+  const userPaths = scope?.toLowerCase() === 'user' ? String.raw`
+if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) {
+    $hives = Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue
+    foreach ($hive in $hives) {
+        if ($hive.PSChildName -match '^S-1-(5-21|12-1)(-\d+){4}$') {
+            $uninstallPaths += "Registry::HKEY_USERS\$($hive.PSChildName)\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+        }
+    }
+} else {
+    $uninstallPaths += "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+}` : '';
+  const script = String.raw`# IntuneGet uninstall detection
+$ErrorActionPreference = 'Stop'
+$targetVersion = [version]'${target}'
+$name = ${psAsciiStringExpression(displayName.trim())}
+$aliases = [Collections.Generic.HashSet[string]]::new([string[]]@(${literals(aliases)}), [StringComparer]::OrdinalIgnoreCase)
+$codes = [Collections.Generic.HashSet[string]]::new([string[]]@(${literals(keys)}), [StringComparer]::OrdinalIgnoreCase)
+$languages = [Globalization.CultureInfo]::GetCultures('SpecificCultures').Name -match '^[a-z]{2}-[a-z]{2}$'
+$token = '(?:(?:-\s+)?v?[0-9]+(?:\.[0-9]+){1,3}|(?:x86|x64|arm64|32-bit|64-bit)(?:\s+edition)?|' + ($languages -join '|') + ')'
+$suffix = '^(?:\s+(?:' + $token + '|\(' + $token + '(?:\s+' + $token + ')*\)))+$'
+$uninstallPaths = @(
+    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+    "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+)${userPaths}
+foreach ($path in $uninstallPaths) {
+    $root = $null
+    try {
+        $root = Get-Item -LiteralPath $path
+        foreach ($key in $root.GetSubKeyNames()) {
+            $app = $null
+            try {
+                $app = $root.OpenSubKey($key)
+                $display = ([string]$app.GetValue('DisplayName')).Trim()
+                $comparison = [StringComparison]::OrdinalIgnoreCase
+                if (!$display.Equals($name, $comparison) -and
+                    !$aliases.Contains($display) -and
+                    !$codes.Contains($key) -and
+                    !($display.StartsWith($name, $comparison) -and $display.Substring($name.Length) -match $suffix)) { continue }
+                $value = $app.GetValue('DisplayVersion')
+                if ($value -isnot [string] -or $value -notmatch '^[0-9]+(?:\.[0-9]+){1,3}$') { continue }
+                $v = [version]$value
+                $installed = [version]::new($v.Major, $v.Minor, [math]::Max($v.Build, 0), [math]::Max($v.Revision, 0))
+                if ($installed -ge $targetVersion) {
+                    Write-Output "True"
+                    exit 0
+                }
+            } catch { continue } finally { if ($app) { $app.Close() } }
+        }
+    } catch { continue } finally { if ($root) { $root.Close() } }
+}
+exit 1`;
+  return {
+    type: 'script', enforceSignatureCheck: false, runAs32Bit: false,
+    scriptContent: script.replace(/\r?\n/g, '\r\n'),
   };
 }

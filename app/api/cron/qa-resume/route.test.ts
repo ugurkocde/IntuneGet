@@ -1,3 +1,4 @@
+import { UninstallDetectionError } from '@/lib/uninstall-detection';
 import { SLOW_INSTALLER_MESSAGE } from '@/lib/qa/installer-messages';
 import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config';
 import { createHash } from 'node:crypto';
@@ -498,7 +499,7 @@ describe('GET /api/cron/qa-resume', () => {
     expect(JSON.stringify(body)).not.toContain('private upstream');
   });
 
-  it.each(['removed', 'metadata mismatch', 'unrecognized preflight', 'retryable', 'unknown', 'concurrent cancel', 'concurrent config', 'concurrent version', 'concurrent candidate', 'write error'])('isolates manifest reconciliation failure from the remaining batch: %s', async kind => {
+  it.each(['uninstall', 'removed', 'metadata mismatch', 'unrecognized preflight', 'retryable', 'unknown', 'concurrent cancel', 'concurrent config', 'concurrent version', 'concurrent candidate', 'write error'])('isolates manifest reconciliation failure from the remaining batch: %s', async kind => {
     const job = {
       id: 'recovered-job', winget_id: 'Vendor.App', version: '1.0', status: 'awaiting_qa',
       updated_at: '2026-10-18T00:00:00Z', qa_candidate_id: null, architecture: 'x64',
@@ -524,20 +525,25 @@ describe('GET /api/cron/qa-resume', () => {
       if (kind === 'concurrent config') store.row.updated_at = '2026-10-18T00:01:00Z';
       if (kind === 'concurrent version') store.row.version = '2.0';
       if (kind === 'concurrent candidate') store.row.qa_candidate_id = 'new-candidate';
+      if (kind === 'uninstall') throw new UninstallDetectionError('Invalid registered version.');
       if (kind === 'unknown') throw new Error('https://private.invalid/secret tenant-private');
       throw new InstallerPreflightError(kind === 'metadata mismatch' ? 'MANIFEST_CHANGED' : kind === 'unrecognized preflight' ? 'NEW_UNKNOWN_CODE' : kind === 'retryable' ? 'UPSTREAM_UNAVAILABLE' : 'MANIFEST_UNAVAILABLE', 'https://private.invalid/secret tenant-private', kind === 'retryable');
     });
     const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
     expect(response.status).toBe(200);
     const body = await response.json();
-    expect(body).toMatchObject({ resumed: 0, failed: kind === 'removed' ? 1 : 0 });
+    expect(body).toMatchObject({ resumed: 0, failed: kind === 'removed' || kind === 'uninstall' ? 1 : 0 });
     expect(getPackageCompatibilityBlockMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ wingetId: later.winget_id }));
     expect(ensureQaDemandMock).not.toHaveBeenCalled();
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
     expect(findPendingApprovalBlocksMock).not.toHaveBeenCalled();
     expect(JSON.stringify(store.row)).not.toContain('private.invalid');
     expect(JSON.stringify(body)).not.toContain('tenant-private');
-    if (kind === 'removed') {
+    if (kind === 'uninstall') {
+      expect(store.row).toMatchObject({ status: 'failed', error_code: 'UNINSTALL_DETECTION_INVALID',
+        status_message: 'Invalid registered version.', error_message: 'Invalid registered version.' });
+      expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledWith(store.row.id, 'failed', 'Invalid registered version.');
+    } else if (kind === 'removed') {
       expect(store.row.status).toBe('failed');
       expect(store.row.error_code).toBe('MANIFEST_UNAVAILABLE');
       expect(store.row.error_category).toBe('validation');

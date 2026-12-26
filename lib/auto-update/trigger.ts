@@ -41,6 +41,7 @@ import {
   generateUninstallCommand,
 } from '@/lib/detection-rules';
 import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
+import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { normalizeInstaller } from '@/lib/manifest-api';
@@ -78,6 +79,7 @@ interface TriggerResult {
   skipped?: boolean;
   skipReason?: string;
   code?:
+    | 'UNINSTALL_DETECTION_INVALID'
     | 'ARCHITECTURE_UNAVAILABLE'
     | 'VERSION_UNAVAILABLE'
     | 'PACKAGE_UNAVAILABLE'
@@ -110,6 +112,7 @@ export interface UpdateInfo {
   installerSha256: string;
   installerType: string;
   productCode?: string;
+  appsAndFeaturesEntries?: import('@/types/winget').AppsAndFeaturesEntry[];
   installCommand?: string;
   uninstallCommand?: string;
   detectionRules?: DetectionRule[];
@@ -385,6 +388,18 @@ export class AutoUpdateTrigger {
         storedDeploymentConfig.installScope || updateInfo.installScope
       );
       updateInfo = { ...updateInfo, installScope: effectiveInstallScope };
+      let psadtConfig = storedDeploymentConfig.psadtConfig || DEFAULT_PSADT_CONFIG;
+      if (psadtConfig.uninstallRegistryDetection === true) {
+        const detection = resolveUninstallDetection({
+          ...updateInfo, architecture: storedDeploymentConfig.architecture || 'x64', displayName: storedDeploymentConfig.displayName || updateInfo.displayName,
+          installScope: effectiveInstallScope, sourceType: updateInfo.sourceType || storedDeploymentConfig.sourceType,
+          uninstallCommand: updateInfo.uninstallCommand || storedDeploymentConfig.uninstallCommand,
+        }, psadtConfig, updateInfo.latestVersion, updateInfo);
+        if (detection.error) return { success: false, skipped: true, code: 'UNINSTALL_DETECTION_INVALID', skipReason: detection.error };
+        const detectionRules = detection.rules;
+        updateInfo.detectionRules = detectionRules;
+        psadtConfig = { ...psadtConfig, detectionRules };
+      }
       let deploymentConfig: DeploymentConfig = {
         ...storedDeploymentConfig,
         installScope: effectiveInstallScope,
@@ -392,10 +407,7 @@ export class AutoUpdateTrigger {
           updateInfo.uninstallCommand || storedDeploymentConfig.uninstallCommand,
         detectionRules:
           updateInfo.detectionRules || storedDeploymentConfig.detectionRules,
-        psadtConfig: applyApplicationPackagingAdapter(
-          updateInfo.wingetId,
-          storedDeploymentConfig.psadtConfig || DEFAULT_PSADT_CONFIG
-        ),
+        psadtConfig: applyApplicationPackagingAdapter(updateInfo.wingetId, psadtConfig),
       };
       if (isCuratedPackageId(updateInfo.wingetId)) {
         const approved = assertCuratedInstaller({
@@ -1553,6 +1565,7 @@ export async function getLatestInstallerInfo(
       installerSha256: normalizedSha256,
       installerType: installerType || 'exe',
       productCode: normalizedInstaller.productCode,
+      appsAndFeaturesEntries: normalizedInstaller.appsAndFeaturesEntries,
       installCommand: buildCurrentVersionInstallCommand(normalizedInstaller),
       uninstallCommand: generateUninstallCommand(
         normalizedInstaller,

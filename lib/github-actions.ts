@@ -274,6 +274,10 @@ export async function triggerPackagingWorkflow(
       ? resolvedUninstallCommand
       : undefined;
     try {
+      let settings: Partial<Win32CartItem['psadtConfig']> | undefined;
+      try { settings = inputs.psadtConfig ? JSON.parse(inputs.psadtConfig) : undefined; }
+      catch { /* Leave malformed legacy settings to the existing QA normalizer. */ }
+      const uninstallDetection = settings?.uninstallRegistryDetection === true;
       const reconciled = await reconcileCatalogInstaller({
         id: inputs.jobId,
         addedAt: new Date().toISOString(),
@@ -295,12 +299,17 @@ export async function triggerPackagingWorkflow(
         detectionRules: [],
         requirementRules: [],
         psadtConfig: {
+          ...(uninstallDetection ? { uninstallRegistryDetection: true } : {}),
           installCommand: inputs.silentSwitches,
           uninstallCommand: customerUninstallOverride,
         } as Win32CartItem['psadtConfig'],
       });
       effectiveInputs = {
         ...inputs,
+        ...(uninstallDetection ? {
+          detectionRules: JSON.stringify(reconciled.item.detectionRules),
+          psadtConfig: JSON.stringify({ ...settings, detectionRules: reconciled.item.detectionRules }),
+        } : {}),
         installerUrl: reconciled.item.installerUrl,
         installerSha256: reconciled.item.installerSha256,
         installerType: reconciled.item.installerType,

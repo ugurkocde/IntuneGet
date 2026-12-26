@@ -77,6 +77,7 @@ import { normalizeCatalogDetectionRules } from '@/lib/catalog-detection';
 import { inferSavedCustomMarkerPath } from '@/lib/registry-marker';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { withoutTenantCompanyMarker } from '@/lib/package-defaults';
+import { supportsUninstallDetection, unsupportedUninstallDetection, UninstallDetectionError } from '@/lib/uninstall-detection';
 import { reconcileCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
 import { evaluatePackagingContract } from '@/lib/packaging-contract';
 import type { NormalizedInstaller } from '@/types/winget';
@@ -386,6 +387,13 @@ export async function POST(request: NextRequest) {
         if (value !== undefined && (typeof value !== 'string' || value.length > 8192)) {
           return NextResponse.json({ error: 'PowerShell hooks must be strings of at most 8192 characters' }, { status: 400 });
         }
+      }
+      const uninstallFlag = (psadtConfig as { uninstallRegistryDetection?: unknown } | undefined)?.uninstallRegistryDetection;
+      if (uninstallFlag !== undefined && typeof uninstallFlag !== 'boolean') {
+        return NextResponse.json({ error: `${item.displayName || item.wingetId}: Invalid uninstall registry detection setting` }, { status: 400 });
+      }
+      if (uninstallFlag === true && (isStoreCartItem(item) || !supportsUninstallDetection(item, item.psadtConfig))) {
+        return NextResponse.json({ error: `${item.displayName || item.wingetId}: ${unsupportedUninstallDetection}` }, { status: 400 });
       }
       const flag = (item as unknown as { psadtConfig?: { customDetection?: unknown } }).psadtConfig?.customDetection;
       if (flag !== undefined && typeof flag !== 'boolean') {
@@ -703,6 +711,9 @@ export async function POST(request: NextRequest) {
         const failed = reconciliationResults[failedIndex] as PromiseRejectedResult;
         const failedItem = batch[failedIndex];
         const error = failed.reason;
+        if (error instanceof UninstallDetectionError) {
+          return NextResponse.json({ error: `${failedItem.displayName || failedItem.wingetId}: ${error.message}` }, { status: 400 });
+        }
         if (error instanceof InstallerPreflightError) {
           console.warn('Installer selection blocked before dispatch', {
             requestId: request.headers.get('x-vercel-id'),
@@ -994,7 +1005,7 @@ export async function POST(request: NextRequest) {
           try {
             if (item.sourceType !== 'custom') {
               const requestedPsadtConfig = item.psadtConfig || DEFAULT_PSADT_CONFIG;
-              let detectionRules = requestedPsadtConfig.customDetection ? item.detectionRules : normalizeCatalogDetectionRules({
+              let detectionRules = requestedPsadtConfig.customDetection || requestedPsadtConfig.uninstallRegistryDetection === true ? item.detectionRules : normalizeCatalogDetectionRules({
                 detectionRules: item.detectionRules,
                 fallbackDetectionRules: requestedPsadtConfig.detectionRules,
                 wingetId: item.wingetId,
@@ -1003,7 +1014,7 @@ export async function POST(request: NextRequest) {
                 markerPath: requestedPsadtConfig.registryMarkerPath,
                 installerType: item.nestedInstallerType || item.installerType,
               });
-              const inferredMarkerPath = requestedPsadtConfig.customDetection || requestedPsadtConfig.registryMarkerPath
+              const inferredMarkerPath = requestedPsadtConfig.customDetection || requestedPsadtConfig.uninstallRegistryDetection === true || requestedPsadtConfig.registryMarkerPath
                 ? null
                 : inferSavedCustomMarkerPath({
                     detectionRules,

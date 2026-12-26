@@ -203,6 +203,8 @@ export interface PSADTConfig {
   // rules that replace the generated version marker rules. They stay fixed
   // until the customer edits them. Absent means generated rules (default).
   customDetection?: boolean;
+  /** Regenerate uninstall registry detection for each deployment version. */
+  uninstallRegistryDetection?: boolean;
 
   // Registry marker root: subpath under the hive (HKLM/HKCU) where the
   // IntuneGet detection marker key is written, without a hive prefix.

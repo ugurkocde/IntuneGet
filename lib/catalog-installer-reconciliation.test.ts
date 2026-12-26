@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const upsert = vi.hoisted(() => vi.fn().mockResolvedValue({ error: null }));
+vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ from: () => ({ upsert }) }) }));
+
 const { getLiveInstallersMock } = vi.hoisted(() => ({
   getLiveInstallersMock: vi.fn(),
 }));
@@ -61,6 +64,20 @@ function operaItem(overrides: Partial<Win32CartItem> = {}): Win32CartItem {
 }
 
 describe('catalog installer reconciliation', () => {
+  it('retains the registered version when refreshing a stale catalog installer', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.test');
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'stub');
+    try {
+      const entries = [{ DisplayVersion: '3.12.10150.0' }];
+      getLiveInstallersMock.mockResolvedValueOnce([{ ...operaInstallers[1], appsAndFeaturesEntries: entries }]);
+      await reconcileCatalogInstaller(operaItem({ wingetId: 'Python.Python.3.12', displayName: 'Python 3.12',
+        version: '3.12.10', installerUrl: 'https://example.test/old.exe' }));
+      expect(upsert.mock.calls[0][0].installers[0].AppsAndFeaturesEntries).toEqual(entries);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('requires a new version selection when the trusted manifest was removed', async () => {
     getLiveInstallersMock.mockResolvedValue([]);
     await expect(reconcileCatalogInstaller(operaItem())).rejects.toMatchObject({
