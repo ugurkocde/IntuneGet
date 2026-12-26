@@ -13,8 +13,9 @@ const precedingPin = 'f48b417972d5b37d6d9f7271e5ddaec17f22ad8b';
 const secondFollowupPin = '49277e83f5cf0b1576213835a9b8ff22f8d26588';
 const thirdFollowupPin = 'a37af42a3fd84a46e9d2bf755d9e4a950fd207ed';
 const fourthFollowupPin = 'deb0be6f065a9df2609ff29d50c2d45cbc3923ff';
-const previousPin = '998c50573650ded11d36c93ed76c80d122816e55';
-const currentPin = '2cbdcd839ab99ae5c6cf91d5c57e9455bdb912ca';
+const fifthFollowupPin = '998c50573650ded11d36c93ed76c80d122816e55';
+const previousPin = '2cbdcd839ab99ae5c6cf91d5c57e9455bdb912ca';
+const currentPin = 'a92931fe1316f00b3e5a4bacfb09e64310fd2b3f';
 function check(config = {}, sourceType = 'exe', nestedType = '', priorPin = oldPin) {
   const current = buildQaPackageIdentity({
     profileKind: 'deployment-config', wingetId: 'Synthetic.Hook', displayName: 'Fixture',
@@ -37,18 +38,21 @@ function check(config = {}, sourceType = 'exe', nestedType = '', priorPin = oldP
 describe('coupled hook activation compatibility', () => {
   it('keeps the hook activation history and the current release ordered once', () => {
     expect(QA_PSADT_TOOLCHAIN.packagerCommit).toBe(currentPin);
-    expect(QA_PACKAGER_RELEASE_HISTORY.slice(-8)).toEqual([oldPin, hookPin, precedingPin, secondFollowupPin, thirdFollowupPin, fourthFollowupPin, previousPin, currentPin]);
+    expect(QA_PACKAGER_RELEASE_HISTORY.slice(-9)).toEqual([oldPin, hookPin, precedingPin, secondFollowupPin, thirdFollowupPin, fourthFollowupPin, fifthFollowupPin, previousPin, currentPin]);
     expect(new Set(QA_PACKAGER_RELEASE_HISTORY).size).toBe(QA_PACKAGER_RELEASE_HISTORY.length);
   });
-  it.each([previousPin, oldPin])('requires fresh coverage only for the enabled version check on %s', pin => {
+  it.each([fifthFollowupPin, oldPin])('requires fresh coverage only for the enabled version check on %s', pin => {
     expect(check({ skipInstallIfCurrentVersionPresent: true }, 'exe', '', pin)).toEqual({
       valid: false, reason: 'compatible-skip-current-version-changed',
     });
     expect(check({}, 'exe', '', pin)).toMatchObject({ valid: true });
     expect(check({ skipInstallIfCurrentVersionPresent: false }, 'exe', '', pin)).toMatchObject({ valid: true });
   });
-  it('retains version check coverage from the release that implements it', () => {
-    expect(check({ skipInstallIfCurrentVersionPresent: true }, 'exe', '', currentPin)).toMatchObject({ valid: true });
+  it.each([previousPin, currentPin])('retains version check coverage from %s', pin => {
+    expect(check({ skipInstallIfCurrentVersionPresent: true }, 'exe', '', pin)).toMatchObject({ valid: true });
+  });
+  it.each(['exe', 'msi', 'msix', 'portable'])('retains passing %s profiles across the Chromium failure retry', type => {
+    expect(check({}, type, '', previousPin)).toMatchObject({ valid: true });
   });
   it.each(['postInstallPowerShell', 'postUninstallPowerShell'])('rejects old passes with identical nonempty %s', field => {
     expect(check({ [field]: "Write-Output 'fixture'" })).toEqual({ valid: false, reason: 'compatible-powershell-hook-changed' });
