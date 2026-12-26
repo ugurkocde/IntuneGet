@@ -43,6 +43,45 @@ describe('curated deployment settings choice', () => {
     await act(async () => save());
     expect(useCartStore.getState().items[0]).toMatchObject({ curatedSettingsMode: 'custom' });
   });
+  it('keeps title choices in both modes and skip only in custom mode', async () => {
+    const cart = item();
+    const options = { installTitlePattern: '{AppName}', omitVendorWhenNamePrefixed: true, skipInstallIfCurrentVersionPresent: true };
+    cart.curatedSettingsMode = 'custom';
+    Object.assign(cart.psadtConfig, options);
+    await render(cart);
+    await act(async () => [...document.querySelectorAll('button')].find(button => button.textContent?.includes('Installation Behavior'))!.click());
+    expect(document.querySelector<HTMLInputElement>('input[name="installTitlePattern"]')?.value).toBe('{AppName}');
+    await act(async () => save());
+    expect(useCartStore.getState().items[0].psadtConfig).toMatchObject(options);
+    await act(async () => radios()[0].click());
+    await act(async () => save());
+    const saved = useCartStore.getState().items[0].psadtConfig;
+    expect(saved).toMatchObject({ installTitlePattern: '{AppName}', omitVendorWhenNamePrefixed: true });
+    expect(saved).not.toHaveProperty('skipInstallIfCurrentVersionPresent');
+  });
+  it('edits and clears a seeded title in Dialog appearance with tested defaults', async () => {
+    const cart = item();
+    Object.assign(cart.psadtConfig, { installTitlePattern: '{AppName}', omitVendorWhenNamePrefixed: true });
+    await render(cart);
+    await act(async () => [...document.querySelectorAll('button')].find(button => button.textContent?.includes('Dialog appearance'))!.click());
+    const title = document.querySelector<HTMLInputElement>('input[name="installTitlePattern"]')!;
+    expect(title?.value).toBe('{AppName}');
+    const editTitle = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title, value);
+      title.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await editTitle('{AppName} {AppVersion}');
+    await act(async () => save());
+    expect(useCartStore.getState().items[0]).toMatchObject({
+      curatedSettingsMode: 'tested-defaults',
+      psadtConfig: { installTitlePattern: '{AppName} {AppVersion}', omitVendorWhenNamePrefixed: true },
+    });
+    await editTitle('');
+    await act(async () => save());
+    const saved = useCartStore.getState().items[0].psadtConfig;
+    expect(saved).not.toHaveProperty('installTitlePattern');
+    expect(saved).not.toHaveProperty('omitVendorWhenNamePrefixed');
+  });
   it('restores verified execution defaults while preserving branding and assignments', async () => {
     const cart = item(); cart.curatedSettingsMode = 'custom';
     cart.psadtConfig = { ...cart.psadtConfig, deployMode: 'Auto', brandingCompanyName: 'Example Company', processesToClose: [{ name: 'firefox', description: '' }] };

@@ -24,6 +24,7 @@ const BOOLEAN_KEYS = [
   'allowDefer',
   'checkDiskSpace',
   'removeExistingInstall',
+  'omitVendorWhenNamePrefixed',
 ] as const;
 
 // Limits match the current PackageConfig inputs.
@@ -47,12 +48,21 @@ function boundedInteger(value: unknown, [min, max]: readonly [number, number]): 
     : undefined;
 }
 
-/** Company text is data, never an asset reference or executable expression. */
-export function isValidDefaultCompanyName(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 128
+function isValidDialogText(value: unknown, limit: number): value is string {
+  return typeof value === 'string' && value.length <= limit
     && !/\p{Bidi_Control}/u.test(value)
     && !/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/u.test(value)
     && !/[\ud800-\udfff]/u.test(value);
+}
+
+export function isValidDefaultCompanyName(value: unknown): value is string {
+  return isValidDialogText(value, 128);
+}
+
+export const INSTALL_TITLE_MAX_LENGTH = 256;
+
+export function isValidInstallTitlePattern(value: unknown): value is string {
+  return isValidDialogText(value, INSTALL_TITLE_MAX_LENGTH);
 }
 
 /**
@@ -131,6 +141,9 @@ export function sanitizePackageDefaults(value: unknown): PackageDefaults | null 
   const result: PackageDefaults = {};
   const patterns = sanitizeAssignmentGroupPatterns(value.assignmentGroupPatterns);
   if (patterns && Object.keys(patterns).length > 0) result.assignmentGroupPatterns = patterns;
+  if (isValidInstallTitlePattern(value.installTitlePattern) && value.installTitlePattern.trim()) {
+    result.installTitlePattern = value.installTitlePattern.trim();
+  }
   if (isValidDefaultCompanyName(value.brandingCompanyName)) {
     result.brandingCompanyName = value.brandingCompanyName;
   }
@@ -168,6 +181,9 @@ export function sanitizePackageDefaults(value: unknown): PackageDefaults | null 
 
 /** Picks the saveable defaults out of a package's current PSADT config. */
 export function pickPackageDefaults(config: PSADTConfig): PackageDefaults | null {
+  if (config.installTitlePattern !== undefined && !isValidInstallTitlePattern(config.installTitlePattern)) {
+    throw new Error('Package defaults contain an invalid value for installTitlePattern.');
+  }
   const clean = sanitizePackageDefaults(config);
   const keys = ['deployMode', 'restartBehavior', 'windowLocation', ...BOOLEAN_KEYS, ...Object.keys(INTEGER_LIMITS), 'restartPrompt', 'progressDialog', 'brandingCompanyName'] as const;
   for (const key of keys) {
@@ -186,6 +202,8 @@ export function applyPackageDefaults(config: PSADTConfig, defaults: PackageDefau
   return {
     ...config,
     ...clean,
+    ...(config.installTitlePattern !== undefined ? { installTitlePattern: config.installTitlePattern } : {}),
+    ...(config.omitVendorWhenNamePrefixed !== undefined ? { omitVendorWhenNamePrefixed: config.omitVendorWhenNamePrefixed } : {}),
     ...(config.brandingCompanyName !== undefined ? { brandingCompanyName: config.brandingCompanyName } : {}),
     ...(clean.progressDialog ? { progressDialog: { ...config.progressDialog, ...clean.progressDialog } } : {}),
     ...(clean.restartPrompt ? { restartPrompt: { ...clean.restartPrompt } } : {}),

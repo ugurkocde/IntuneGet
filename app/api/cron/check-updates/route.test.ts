@@ -14,6 +14,8 @@ const state = vi.hoisted(() => ({
   maxRows: 1000,
   // Called after every read, to simulate concurrent writes between pages.
   afterSelect: null as null | ((table: string) => void),
+  isRateLimited: vi.fn(),
+  uploadLookup: vi.fn(),
   triggerAutoUpdate: vi.fn(),
   getLatestInstallerInfo: vi.fn(),
   getAppDescription: vi.fn(),
@@ -45,6 +47,7 @@ function query(table: string) {
     if (table === 'update_check_results' && mode === 'select' && state.failPriorFetch) {
       return { data: null, error: { message: 'temporary failure' } };
     }
+    if (table === 'upload_history' && single) state.uploadLookup(eqPairs);
     const matched = rows().filter((row) => filters.every((filter) => filter(row)));
     if (mode === 'delete') {
       state.tables[table] = rows().filter((row) => !matched.includes(row));
@@ -157,6 +160,7 @@ vi.mock('@/lib/db', () => ({
 vi.mock('@/lib/auto-update/sqlite', () => ({ runSqliteUpdateCheck: vi.fn() }));
 vi.mock('@/lib/auto-update/trigger', () => ({
   AutoUpdateTrigger: class {
+    isRateLimited = state.isRateLimited;
     triggerAutoUpdate = state.triggerAutoUpdate;
   },
   getLatestInstallerInfo: state.getLatestInstallerInfo,
@@ -237,6 +241,8 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     state.failUpsert = false;
     state.failEq = null;
     state.afterSelect = null;
+    state.isRateLimited.mockReset().mockReturnValue(false);
+    state.uploadLookup.mockReset();
     state.triggerAutoUpdate.mockReset();
     state.getAppDescription.mockReset();
     state.getAppDescription.mockResolvedValue(undefined);
@@ -710,6 +716,113 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     expect(state.triggerAutoUpdate.mock.calls[0][1]).toMatchObject({
       currentVersion: '1.0.0',
       currentIntuneAppId: 'intune-599',
+    });
+  });
+
+  describe('automatic update scheduling', () => {
+    function seedAccounts(accounts: [number, number][]) {
+      state.catalog = accounts.map((_, i) => ({ winget_id: 'App.' + i, latest_version: '2.0.0' }));
+      state.tables.upload_history = accounts.map(([user, tenant], i) => ({
+        ...deployment('h-' + i, 'App.' + i, 'intune-' + i, '1.0.0'),
+        user_id: 'user-' + user,
+        intune_tenant_id: 'tenant-' + tenant,
+      }));
+      state.tables.app_update_policies = accounts.map(([user, tenant], i) => ({
+        id: 'policy-' + i,
+        user_id: 'user-' + user,
+        tenant_id: 'tenant-' + tenant,
+        winget_id: 'App.' + i,
+        policy_type: 'auto_update',
+        is_enabled: true,
+        deployment_config: {},
+        last_auto_update_at: new Date(2026, 0, i + 1).toISOString(),
+      }));
+      state.getLatestInstallerInfo.mockImplementation(async () => ({ ok: true, info: { version: '2.0.0' } }));
+      state.triggerAutoUpdate.mockResolvedValue({ success: true });
+    }
+
+    function holdStarts() {
+      vi.useFakeTimers();
+      const releases = new Map<string, () => void>();
+      state.triggerAutoUpdate.mockImplementation(async (policy) => {
+        await new Promise<void>(resolve => releases.set(policy.id, resolve));
+        return { success: true };
+      });
+      return {
+        started: () => [...releases.keys()],
+        release: (index: number) => releases.get('policy-' + index)?.(),
+        flush: () => vi.advanceTimersByTimeAsync(0),
+      };
+    }
+
+    it('starts four unrelated policies in priority order and fills each free slot', async () => {
+      seedAccounts([[1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [6, 6]]);
+      state.tables.app_update_policies[5].last_auto_update_at = null;
+      const gates = holdStarts();
+      const run = runCron();
+      await gates.flush();
+      expect(gates.started()).toEqual(['policy-5', 'policy-0', 'policy-1', 'policy-2']);
+      gates.release(1);
+      await gates.flush();
+      expect(gates.started().slice(4)).toEqual(['policy-3']);
+      gates.release(0);
+      await gates.flush();
+      expect(gates.started().slice(5)).toEqual(['policy-4']);
+      [2, 3, 4, 5].forEach(gates.release);
+      expect((await run).autoUpdates.triggered).toBe(6);
+    });
+
+    it('serializes each user and tenant without overtaking waiting policies', async () => {
+      seedAccounts([[1, 1], [1, 2], [2, 1], [3, 2], [4, 4]]);
+      const gates = holdStarts();
+      const run = runCron();
+      await gates.flush();
+      expect(gates.started()).toEqual(['policy-0', 'policy-4']);
+      expect(state.uploadLookup).toHaveBeenCalledTimes(2);
+      gates.release(0);
+      await gates.flush();
+      expect(gates.started().slice(2)).toEqual(['policy-1', 'policy-2']);
+      gates.release(1);
+      await gates.flush();
+      expect(gates.started().slice(4)).toEqual(['policy-3']);
+      [2, 3, 4].forEach(gates.release);
+      expect((await run).autoUpdates.triggered).toBe(5);
+    });
+
+    it('skips known limits before either upload or installer lookup', async () => {
+      seedAccounts([[1, 1], [1, 2], [2, 1]]);
+      state.triggerAutoUpdate.mockImplementationOnce(async () => {
+        state.isRateLimited.mockImplementation((user, tenant) => user === 'user-1' || tenant === 'tenant-1');
+        return { success: false, skipped: true };
+      });
+      expect((await runCron()).autoUpdates.skipped).toBe(3);
+      expect(state.uploadLookup).toHaveBeenCalledOnce();
+      expect(state.getLatestInstallerInfo).toHaveBeenCalledOnce();
+    });
+
+    it('waits for all started work and defers the remaining policies once at the deadline', async () => {
+      seedAccounts([[1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [1, 2]]);
+      const gates = holdStarts();
+      const finished = vi.fn();
+      const run = runCron().then(finished);
+      await gates.flush();
+      expect(gates.started()).toHaveLength(4);
+      vi.setSystemTime(Date.now() + 240_000);
+      [0, 1, 2].forEach(gates.release);
+      await gates.flush();
+      expect(finished).not.toHaveBeenCalled();
+      gates.release(3);
+      await run;
+      expect(finished.mock.calls[0][0].autoUpdates).toMatchObject({ triggered: 4, deferred: 2 });
+      expect(state.uploadLookup).toHaveBeenCalledTimes(4);
+    });
+
+    it('continues with waiting policies after a trigger throws', async () => {
+      seedAccounts([[1, 1], [1, 2], [2, 1]]);
+      state.triggerAutoUpdate.mockRejectedValueOnce(new Error('trigger failed'));
+      const body = await runCron();
+      expect(body.autoUpdates).toMatchObject({ failed: 1, triggered: 2 });
+      expect(body.errors).toEqual(['Error processing auto-update for App.0: trigger failed']);
     });
   });
 

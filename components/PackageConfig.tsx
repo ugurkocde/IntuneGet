@@ -1,5 +1,6 @@
 'use client';
 
+import { InstallTitleFields, installOptionsForSave, SkipCurrentInstall, supportsSkipCurrentInstall } from '@/components/InstallOptions';
 import { useState, useEffect, useRef, useMemo, useId } from 'react';
 import {
   ArrowUpCircle,
@@ -273,7 +274,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       const configToSave = isTenantCopiedCompanyName(config)
         ? { ...config, brandingCompanyName: savedPackageDefaults?.brandingCompanyName }
         : config;
-      const defaults = clear ? null : pickPackageDefaults(configToSave);
+      const defaults = clear ? null : pickPackageDefaults(installOptionsForSave(configToSave, false));
       await savePackageDefaults(assignmentGroupPatterns ? { ...defaults, assignmentGroupPatterns } : defaults);
       setDefaultsStatus(clear
         ? { kind: 'cleared', message: 'Saved defaults cleared. New packages use the standard settings.' }
@@ -454,6 +455,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     architectureInstallers.find((installer) => !installer.scope) ||
     architectureInstallers[0] ||
     effectiveInstallers.find((installer) => installer.architecture === firstSelectableArchitecture(effectiveInstallers, hostedQaArchGate));
+  const uninstallCommand = config.uninstallCommand || (selectedInstaller && generateUninstallCommand(selectedInstaller, pkg.name));
+  const skipSupported = supportsSkipCurrentInstall(config, selectedInstaller?.type, selectedInstaller?.nestedInstallerType, uninstallCommand);
   const scopeIsAvailable = (scope: WingetScope) =>
     architectureInstallers.some(
       (installer) => !installer.scope || installer.scope === scope
@@ -691,11 +694,11 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
           nestedInstallerPath: selectedInstaller!.nestedInstallerPath,
           manifestDependencies: selectedInstaller!.packageDependencies,
           installCommand: config.installCommand || generateInstallCommand(selectedInstaller!, selectedScope),
-          uninstallCommand: config.uninstallCommand || generateUninstallCommand(selectedInstaller!, pkg.name),
+          uninstallCommand,
           detectionRules: config.detectionRules,
-          psadtConfig: sanitizedProcesses
+          psadtConfig: installOptionsForSave(sanitizedProcesses
             ? { ...config, processesToClose: sanitizedProcesses.processes }
-            : config,
+            : config, skipSupported),
           ...(!sameApp ? { assignments: assignments.length > 0 ? assignments : undefined } : {}),
           requirementRules: buildCartItemRequirementRules(
             displayName,
@@ -1236,7 +1239,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
               {!isStoreApp && configMode === 'advanced' && typeof savePackageDefaults === 'function' && (
                 <div className="rounded-lg border border-overlay/10 bg-bg-elevated px-3 py-2 text-xs text-text-secondary">
                   <p>
-                    Save install behavior, deferral, restart, disk space and company name for new packages. These personal defaults apply across the tenants you select. Commands, detection, processes and images are never saved. Packages already in your cart keep their settings.
+                    Save install behavior, deferral, restart, disk space, install title and company name for new packages. These personal defaults apply across the tenants you select. Commands, detection, processes and images are never saved. Packages already in your cart keep their settings.
                   </p>
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <button type="button" disabled={isDefaultsSaving || packageDefaultsStatus !== 'loaded'} onClick={() => void saveCurrentAsDefaults(false)} className="rounded-md border border-overlay/15 px-2 py-1 text-text-primary hover:bg-overlay/5 disabled:opacity-50">
@@ -1290,6 +1293,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                     checked={config.removeExistingInstall || false}
                     onChange={(checked) => updateConfig({ removeExistingInstall: checked })}
                   />
+
+                  {skipSupported && <SkipCurrentInstall config={config} onChange={updateConfig} />}
 
                   {/* Verify Install Toggle */}
                   <ToggleOption
@@ -2196,6 +2201,10 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                 onToggle={() => toggleSection('branding')}
               >
                 <div className="space-y-4">
+                  <InstallTitleFields config={config} onChange={next => {
+                    configEditedRef.current = true;
+                    setConfig(next);
+                  }} />
                   <div>
                     <label htmlFor={companyNameId} className="block text-sm font-medium text-text-secondary mb-2">
                       Company name

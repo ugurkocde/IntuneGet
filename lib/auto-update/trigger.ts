@@ -655,6 +655,11 @@ export class AutoUpdateTrigger {
     return { count: total };
   }
 
+  // Only confirmed hourly limits are cached, never failed reads or cooldowns.
+  isRateLimited(userId: string, tenantId: string): boolean {
+    return this.rateLimitedScopes.has(`user_id:${userId}`) || this.rateLimitedScopes.has(`tenant_id:${tenantId}`);
+  }
+
   /**
    * Check rate limits for auto-updates. A count that cannot be read counts as
    * a reached limit, so a failed or oversized query never lets updates through.
