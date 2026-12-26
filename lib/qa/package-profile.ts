@@ -946,6 +946,20 @@ function passingProfileCompatibilityReason(
   return null;
 }
 
+// A publication delay never grants compatibility or authorizes a prior pass.
+export function differsOnlyByPackagerCommit(input: QaPackageProfileValidationInput, current: QaPackageIdentity): boolean {
+  const config = record(input.testConfig);
+  const canonical = config?.packageProfileCanonicalJson;
+  if (typeof canonical !== 'string') return false;
+  let prior: Record<string, unknown> | null;
+  try { prior = record(JSON.parse(canonical)); } catch { return false; }
+  const pin = record(prior?.toolchain)?.packagerCommit;
+  if (!prior || typeof pin !== 'string' || !/^[a-f0-9]{40}$/i.test(pin) ||
+      pin === QA_PSADT_TOOLCHAIN.packagerCommit || !validateQaPackageProfile(input, [pin]).valid) return false;
+  return canonicalQaJson(profileWithoutPackagerCommit(prior)) ===
+    canonicalQaJson(profileWithoutPackagerCommit(current.profile));
+}
+
 function profileWithoutPackagerCommit(profile: Record<string, unknown>): Record<string, unknown> {
   const toolchain = record(profile.toolchain);
   return {

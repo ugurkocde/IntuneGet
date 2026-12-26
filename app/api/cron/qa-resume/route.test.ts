@@ -2,7 +2,7 @@ import { UninstallDetectionError } from '@/lib/uninstall-detection';
 import { SLOW_INSTALLER_MESSAGE } from '@/lib/qa/installer-messages';
 import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config';
 import { createHash } from 'node:crypto';
-import { buildQaPackageIdentityFromWorkflowInput } from '@/lib/qa/package-profile';
+import { buildQaPackageIdentityFromWorkflowInput, canonicalQaJson, qaSha256 } from '@/lib/qa/package-profile';
 import { buildStoredJobWorkflowInputs } from '@/lib/auto-update/stored-job-workflow-inputs';
 import type { PackagedWingetDependency } from '@/lib/winget-dependencies';
 const dependencyResolverMock = vi.hoisted(() => vi.fn().mockResolvedValue([]));
@@ -1781,12 +1781,7 @@ describe('GET /api/cron/qa-resume', () => {
     }
   );
 
-  it.each(['passed', 'rate limit', 'unconfirmed', 'dispatch failure', 'retryable preflight', 'missing', 'lookup error', 'profile changed', 'auto-update profile changed', 'payload mismatch', 'security', 'dependency error', 'concurrent claim', 'result failed', 'result app', 'result version', 'result architecture', 'candidate payload', 'stored payload', 'null profile', 'curated source', 'stale timestamp', 'stale candidate', 'stale profile', 'stale cancel', 'stale archive', 'stale dispatch', 'stale callback', 'stale app', 'stale due', 'stale dependency change', 'stale failed'])('reconciles a customer pass independently of publication: %s', async kind => {
-    getFeatureFlagsMock.mockReturnValue({ localPackager: false });
-    dependencyResolverMock.mockReset();
-    dependencyResolverMock.mockResolvedValue([]);
-    const isAutoUpdate = kind === 'auto-update profile changed';
-    const profileChanged = kind === 'profile changed' || isAutoUpdate;
+  function publicationJob(isAutoUpdate = false) {
     const job = {
       id: 'customer-pass-job', tenant_id: 'tenant-fake', winget_id: 'Vendor.App', version: '1.0',
       is_auto_update: isAutoUpdate,
@@ -1800,6 +1795,91 @@ describe('GET /api/cron/qa-resume', () => {
     const inputs = buildStoredJobWorkflowInputs(job as never, job.package_config as never, {
       callbackUrl: 'https://example.test/api/package/callback', qaOverride: false, sanitizeAssignments: false,
     });
+    return { job, inputs };
+  }
+
+  it.each([
+    ['held only in qa_package_results', false], ['held current result', true], ['released', false], ['other app', false],
+    ['missing hash', false], ['changed dependency', false], ['changed detection rule', false],
+    ['changed runtime version', false], ['changed command', false], ['read error', true], ['hold error', true],
+    ['invalid JSON', false], ['wrong hash', false], ['missing pin', false],
+  ] as const)('handles publication after a pin change: %s', async (kind, wait) => {
+    getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+    dependencyResolverMock.mockResolvedValue([]);
+    const { job, inputs } = publicationJob();
+    const previous = buildQaPackageIdentityFromWorkflowInput({
+      ...inputs, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG),
+      packageDependencies: kind === 'changed dependency' ? [{
+        packageIdentifier: 'Vendor.Prerequisite', version: '1.0', architecture: 'x64',
+        installerUrl: 'https://example.test/dependency.exe', installerSha256: 'D'.repeat(64),
+        installerType: 'exe', silentArgs: '/quiet', successCodes: [0],
+        rebootCodes: [3010], fileName: 'dependency.exe', order: 1, depth: 1,
+      }] : [],
+    });
+    const prior = JSON.parse(previous.canonicalJson);
+    if (kind === 'changed runtime version') prior.toolchain.psadtVersion = '4.1.7';
+    if (kind === 'changed detection rule') {
+      prior.detectionRules = [{ type: 'registry', keyPath: 'HKEY_LOCAL_MACHINE\\Software\\Vendor', valueName: 'Version', detectionValue: '1.0' }];
+      prior.detectionRulesSha256 = qaSha256(canonicalQaJson(prior.detectionRules));
+    }
+    prior.toolchain.packagerCommit = kind === 'missing pin' ? undefined : 'a'.repeat(40);
+    const canonical = kind === 'invalid JSON' ? '{' : canonicalQaJson(prior);
+    job.execution_profile_sha256 = qaSha256(canonical);
+    if (kind === 'changed command') job.package_config.installCommand = '/different';
+    const candidate = {
+      id: job.qa_candidate_id, status: 'error', phase: 'publishing', github_run_id: '123456789',
+      winget_id: job.winget_id, version: job.version, architecture: job.architecture, installer_sha256: job.installer_sha256,
+      package_profile_sha256: kind === 'wrong hash' ? 'D'.repeat(64) : job.execution_profile_sha256,
+      test_config: { profileKind: prior.profileKind, packageProfileCanonicalJson: canonical, packageProfileSha256: job.execution_profile_sha256 },
+    };
+    const store = jobStore(job, true);
+    let reads = 0;
+    let active = kind !== 'released';
+    const heldHash = 'c'.repeat(64);
+    securityHoldsMock.mockImplementation(async (_, hashes: string[]) => {
+      if (kind === 'hold error') throw new Error('Hold lookup failed');
+      return active && hashes.includes(heldHash) ? new Map([[heldHash, {}]]) : new Map();
+    });
+    ensureQaDemandMock.mockImplementation(async (_, input) => ({
+      identity: buildQaPackageIdentityFromWorkflowInput(input), candidateId: 'new-profile', state: 'waiting',
+    }));
+    createServerClientMock.mockReturnValue({ from(table: string) {
+      if (table === 'packaging_jobs') return ++reads === 1 ? chain({ data: [structuredClone(store.row)], error: null }) : store.updateQuery();
+      if (table === 'qa_candidates') return candidateQuery([candidate]);
+      const result = {
+        winget_id: kind === 'other app' ? 'Other.App' : job.winget_id,
+        installer_sha256: kind === 'missing hash' ? null : heldHash.toUpperCase(),
+      };
+      const historical = kind === 'held only in qa_package_results';
+      if (table === 'qa_package_results') return candidateQuery(historical ? [result] : []);
+      if (table !== 'qa_results') throw new Error('Unexpected table');
+      if (kind === 'read error') return chain({ data: null, error: { message: 'Read failed' } });
+      return candidateQuery(historical ? [] : [result]);
+    } });
+    async function visit(shouldWait: boolean) {
+      reads = 0;
+      const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
+      expect(ensureQaDemandMock).toHaveBeenCalledTimes(shouldWait ? 0 : 1);
+      expect(await response.json()).toMatchObject({ waiting: 1, resumed: 0 });
+      expect(store.row).toMatchObject({ status: 'awaiting_qa', qa_candidate_id: shouldWait ? job.qa_candidate_id : 'new-profile' });
+      if (shouldWait) expect(Date.parse(store.row.qa_resume_due_at as string)).toBeGreaterThan(Date.now());
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    }
+    await visit(wait);
+    if (kind === 'held current result') {
+      active = false;
+      store.row.qa_resume_due_at = new Date(Date.now() - 1).toISOString();
+      await visit(false);
+    }
+  });
+
+  it.each(['passed', 'rate limit', 'unconfirmed', 'dispatch failure', 'retryable preflight', 'missing', 'lookup error', 'profile changed', 'auto-update profile changed', 'payload mismatch', 'security', 'dependency error', 'concurrent claim', 'result failed', 'result app', 'result version', 'result architecture', 'candidate payload', 'stored payload', 'null profile', 'curated source', 'stale timestamp', 'stale candidate', 'stale profile', 'stale cancel', 'stale archive', 'stale dispatch', 'stale callback', 'stale app', 'stale due', 'stale dependency change', 'stale failed'])('reconciles a customer pass independently of publication: %s', async kind => {
+    getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+    dependencyResolverMock.mockReset();
+    dependencyResolverMock.mockResolvedValue([]);
+    const isAutoUpdate = kind === 'auto-update profile changed';
+    const profileChanged = kind === 'profile changed' || isAutoUpdate;
+    const { job, inputs } = publicationJob(isAutoUpdate);
     job.execution_profile_sha256 = buildQaPackageIdentityFromWorkflowInput({ ...inputs, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies: [] }).executionProfileSha256;
     const result = { package_profile_sha256: job.execution_profile_sha256, winget_id: job.winget_id,
       tested_version: job.version, architecture: 'x64', installer_sha256: job.installer_sha256, outcome: 'Passed' };
