@@ -430,3 +430,70 @@ describe('use tenant name button', () => {
     expect(settingsState.save).not.toHaveBeenCalled();
   });
 });
+
+it('overrides a seeded title and saves skip only on the package', async () => {
+  settingsState.packageDefaults = { installTitlePattern: '{AppName}' };
+  await render();
+  await act(async () => button('Advanced').click());
+  await act(async () => button('Installation Behavior').click());
+  const skip = document.querySelector<HTMLInputElement>('input[name="skipInstallIfCurrentVersionPresent"]')!;
+  expect(skip.checked).toBe(false);
+  await act(async () => skip.click());
+  await act(async () => button('Branding').click());
+  const field = document.querySelector<HTMLInputElement>('input[name="installTitlePattern"]')!;
+  expect(field.value).toBe('{AppName}');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, ' {AppVendor} {AppName} ');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => document.querySelector<HTMLInputElement>('input[name="omitVendorWhenNamePrefixed"]')!.click());
+  const title = { installTitlePattern: '{AppVendor} {AppName}', omitVendorWhenNamePrefixed: true };
+  await act(async () => button('Save as my defaults').click());
+  expect(settingsState.save.mock.calls[0][0]).toMatchObject(title);
+  expect(settingsState.save.mock.calls[0][0]).not.toHaveProperty('skipInstallIfCurrentVersionPresent');
+  await act(async () => button('Add to Selection').click());
+  expect(useCartStore.getState().items[0].psadtConfig).toMatchObject({ ...title, skipInstallIfCurrentVersionPresent: true });
+});
+
+it.each([
+  { type: 'portable' }, { type: 'msix' }, { type: 'appx' }, { type: 'zip' },
+  { type: 'zip', nestedInstallerType: 'portable' }, { type: 'zip', nestedInstallerType: 'msix' },
+  { type: 'exe', msixBootstrapperPackageFamilyName: 'Example_123' },
+])('hides skip for %j', async (overrides) => {
+  await render({ installers: [{ ...installer, ...overrides }] });
+  await act(async () => button('Advanced').click());
+  await act(async () => button('Installation Behavior').click());
+  expect(document.body.textContent).toContain('Remove existing installation first');
+  expect(document.querySelector('input[name="skipInstallIfCurrentVersionPresent"]')).toBeNull();
+});
+
+it('omits the vendor setting from defaults and the cart after clearing without blur', async () => {
+  settingsState.packageDefaults = { installTitlePattern: 'Original', omitVendorWhenNamePrefixed: true };
+  await render();
+  await act(async () => button('Advanced').click());
+  await act(async () => button('Branding').click());
+  const field = document.querySelector<HTMLInputElement>('input[name="installTitlePattern"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, '');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => button('Save as my defaults').click());
+  expect(settingsState.save.mock.calls[0][0]).not.toHaveProperty('omitVendorWhenNamePrefixed');
+  await act(async () => button('Add to Selection').click());
+  expect(useCartStore.getState().items[0].psadtConfig).not.toHaveProperty('omitVendorWhenNamePrefixed');
+});
+
+it('retains skip when returning to EXE but omits it when submitting MSIX', async () => {
+  await render({ installers: [{ ...installer, type: 'exe' }, { ...installer, architecture: 'x86', type: 'msix' }] });
+  await act(async () => button('Advanced').click());
+  await act(async () => button('Installation Behavior').click());
+  const skip = () => document.querySelector<HTMLInputElement>('input[name="skipInstallIfCurrentVersionPresent"]');
+  await act(async () => skip()!.click());
+  await act(async () => button('x86').click());
+  expect(skip()).toBeNull();
+  await act(async () => button('x64').click());
+  expect(skip()?.checked).toBe(true);
+  await act(async () => button('x86').click());
+  await act(async () => button('Add to Selection').click());
+  expect(useCartStore.getState().items[0].psadtConfig).not.toHaveProperty('skipInstallIfCurrentVersionPresent');
+});

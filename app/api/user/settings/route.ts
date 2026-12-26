@@ -3,7 +3,7 @@ import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { DEFAULT_USER_SETTINGS } from '@/types/user-settings';
 import type { UserSettings, StoredUserSettingsUpdate as UserSettingsUpdate } from '@/types/user-settings';
-import { isValidDefaultCompanyName, sanitizeAssignmentGroupPatterns, sanitizePackageDefaults } from '@/lib/package-defaults';
+import { isValidDefaultCompanyName, isValidInstallTitlePattern, sanitizeAssignmentGroupPatterns, sanitizePackageDefaults } from '@/lib/package-defaults';
 
 function isBoolean(value: unknown): value is boolean {
   return typeof value === 'boolean';
@@ -170,6 +170,13 @@ export async function PATCH(request: NextRequest) {
       );
     }
     const defaults = payload.packageDefaults;
+    if (isStoredSettings(defaults) && defaults.installTitlePattern !== undefined &&
+      !isValidInstallTitlePattern(defaults.installTitlePattern)) {
+      return NextResponse.json(
+        { error: 'Install title pattern must be text of at most 256 characters without control or invisible formatting characters.' },
+        { status: 400 }
+      );
+    }
     const hasPatterns = isStoredSettings(defaults) && 'assignmentGroupPatterns' in defaults;
     if (hasPatterns && sanitizeAssignmentGroupPatterns(defaults.assignmentGroupPatterns) === null) {
       return NextResponse.json(
@@ -179,7 +186,9 @@ export async function PATCH(request: NextRequest) {
     }
 
     const settingsUpdate = sanitizeSettings(payload);
-    const clearingPatternsOnly = hasPatterns && Object.keys(defaults).length === 1;
+    const clearingPatternsOnly = isStoredSettings(defaults) && Object.keys(defaults).length > 0 &&
+      Object.keys(defaults).every(key => key === 'assignmentGroupPatterns' ||
+        (key === 'installTitlePattern' && typeof defaults.installTitlePattern === 'string' && !defaults.installTitlePattern.trim()));
     if (isStoredSettings(defaults) && settingsUpdate.packageDefaults === null && !clearingPatternsOnly) {
       return NextResponse.json(
         { error: 'No valid package defaults provided. Send null to clear saved defaults.' },
