@@ -105,6 +105,7 @@ function query(result: QueryResult) {
     'in',
     'order',
     'limit',
+    'range',
     'or',
     'contains',
     'abortSignal',
@@ -121,6 +122,10 @@ function query(result: QueryResult) {
 }
 
 function createSupabaseStub(options: {
+  blockRead?: ReturnType<typeof query>;
+  blockDelete?: ReturnType<typeof query>;
+  blockOffset?: number;
+  blockCheckpoint?: ReturnType<typeof query>;
   paused?: boolean;
   requiredPackagerCommit?: string | null;
   coverage?: number;
@@ -200,9 +205,17 @@ function createSupabaseStub(options: {
     from: vi.fn((table: string) => {
       if (table === 'qa_automation_state') {
         const builder = query({ data: { value: options.optionalSkip ? {skipNext: true} : options.backfillCheckpoint || {} }, error: null });
-        if (options.slowSkipRead) builder.maybeSingle = vi.fn(() => new Promise<QueryResult>(() => {}));
+        builder.eq = vi.fn((_key, id) => {
+          if (id === 'qa-dependency-block-offset') {
+            builder.maybeSingle = vi.fn(async () => ({ data: { value: options.blockOffset }, error: null }));
+          } else if (options.slowSkipRead) {
+            builder.maybeSingle = vi.fn(() => new Promise<QueryResult>(() => {}));
+          }
+          return builder;
+        });
         builder.upsert = vi.fn((value: Record<string, unknown>) => {
           checkpoints.push(value);
+          if (value.id === 'qa-dependency-block-offset' && options.blockCheckpoint) return options.blockCheckpoint;
           if (options.slowSkipWrite && value.id === 'qa-optional-backfill-skip') { const pending = query({data: null, error: null}); pending.then = () => new Promise(() => {}); return pending; }
           return query({ data: null, error: null });
         });
@@ -299,6 +312,8 @@ function createSupabaseStub(options: {
       }
       if (table === 'qa_package_blocks') {
         return {
+          select: () => options.blockRead ?? query({ data: [], error: null }),
+          delete: () => options.blockDelete,
           upsert: vi.fn((row: Record<string, unknown>) => {
             compatibilityBlocks.push(row);
             return query({ data: null, error: null });
@@ -506,6 +521,7 @@ describe('GET /api/cron/qa-enqueue', () => {
     const { client,pollRunInserts,candidateInserts }=createSupabaseStub({requiredPackagerCommit:QA_PSADT_TOOLCHAIN.packagerCommit});
     createServerClientMock.mockReturnValue(client);
     const response=await GET(cronRequest('?repair=22222222-2222-4222-8222-222222222222'));
+    expect(client.from).not.toHaveBeenCalledWith('qa_package_blocks');
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({outcome:'adopted',candidateId:'prepared'});
     expect(adoptRepairMock).toHaveBeenCalledWith(client,expect.anything(),'22222222-2222-4222-8222-222222222222');
@@ -580,21 +596,25 @@ describe('GET /api/cron/qa-enqueue', () => {
     expect(shouldReactivateSupersededCandidate('queued', null, true)).toBe(false);
   });
 
-  it('does not poll or mutate the queue while maintenance is paused', async () => {
+  it('clears reviewed dependency blocks while paused without polling or mutating the queue', async () => {
+    const blockRead = query({ data: [staleBlock], error: null });
+    const match = vi.fn(() => query({ data: null, count: 1, error: null }));
     const { client, pollRunInserts, candidateInserts, pipelineControlUpdates } =
-      createSupabaseStub({ paused: true });
+      createSupabaseStub({ paused: true, blockRead, blockDelete: { match } });
     createServerClientMock.mockReturnValue(client);
 
     const response = await GET(cronRequest());
     const body = await response.json();
 
     expect(response.status).toBe(200);
-    expect(body).toMatchObject({
+    expect(body).toEqual({
       success: true,
       paused: true,
       reason: 'maintenance_paused',
       maintenanceReason: 'Golden VM maintenance',
+      pausedAt: '2026-08-11T12:00:00.000Z',
     });
+    expect(match.mock.calls).toEqual([[staleBlock]]);
     expect(pollRunInserts).toHaveLength(0);
     expect(candidateInserts).toHaveLength(0);
     expect(detectWingetChangesMock).not.toHaveBeenCalled();
@@ -620,6 +640,7 @@ describe('GET /api/cron/qa-enqueue', () => {
     createServerClientMock.mockReturnValue(client);
     resolveManifestMock.mockResolvedValue(resolvedManifest());
     const response = await GET(cronRequest('?id=Opera.Opera'));
+    expect(client.from).not.toHaveBeenCalledWith('qa_package_blocks');
     expect(response.status).toBe(200);
     expect(candidateInserts).toHaveLength(1);
     expect(candidateInserts[0]).toMatchObject({ winget_id: 'Opera.Opera', status: 'queued' });
@@ -638,6 +659,7 @@ describe('GET /api/cron/qa-enqueue', () => {
     const response = await GET(cronRequest(search));
     const body = await response.json();
 
+    expect(client.from).not.toHaveBeenCalledWith('qa_package_blocks');
     expect(response.status).toBe(200);
     expect(body).toMatchObject({
       success: true,
@@ -670,6 +692,7 @@ describe('GET /api/cron/qa-enqueue', () => {
       paused: true,
       reason: 'packager_release_pending',
     });
+    expect(client.from.mock.calls.filter(([table]) => table === 'qa_package_blocks')).toHaveLength(search ? 0 : 1);
     expect(pollRunInserts).toHaveLength(0);
     expect(candidateInserts).toHaveLength(0);
     expect(detectWingetChangesMock).not.toHaveBeenCalled();
@@ -1033,6 +1056,7 @@ describe('GET /api/cron/qa-enqueue', () => {
     const response = await GET(cronRequest('?ids=Opera.Opera'));
     const body = await response.json();
 
+    expect(client.from).not.toHaveBeenCalledWith('qa_package_blocks');
     expect(response.status).toBe(200);
     expect(body).toMatchObject({
       checked: 1,
@@ -1313,6 +1337,97 @@ describe('GET /api/cron/qa-enqueue', () => {
         reason_code: 'installer_hash_quarantined',
       }),
     ]);
+  });
+
+  const staleBlock = {
+    winget_id: 'Blocked.App', version: '1.0.0', architecture: 'x64', installer_sha256: 'A'.repeat(64),
+    block_code: 'unreviewed_dependency',
+    detail: 'WinGet dependency Microsoft.EdgeWebView2Runtime is not in the reviewed redistribution allowlist.',
+  };
+
+  it('removes only reviewed dependency blocks with exact guards before selection and lookup', async () => {
+    const blockRead = query({ error: null, data: [
+      staleBlock,
+      { ...staleBlock, detail: staleBlock.detail.replace('Microsoft.EdgeWebView2Runtime', 'Other.Runtime') },
+      { ...staleBlock, block_code: 'unsupported_dependency_shape' },
+      { ...staleBlock, detail: staleBlock.detail + ' extra' },
+    ] });
+    const match = vi.fn(() => query({ data: null, count: 1, error: null }));
+    const { client } = createSupabaseStub({
+      blockRead, blockDelete: { match }, demandBackfillApps: ['Blocked.App'],
+      supportedApps: [{ winget_id: 'Blocked.App', name: 'Blocked', publisher: 'Contoso', latest_version: '1.0.0' }],
+    });
+    createServerClientMock.mockReturnValue(client);
+    resolveManifestMock.mockResolvedValue(resolvedManifest());
+
+    expect((await GET(cronRequest())).status).toBe(200);
+    expect(blockRead.eq).toHaveBeenCalledWith('block_code', 'unreviewed_dependency');
+    expect(match.mock.calls).toEqual([[staleBlock]]);
+    expect(match).toHaveBeenCalledBefore(client.rpc);
+    expect(match).toHaveBeenCalledBefore(getPackageCompatibilityBlockMock);
+    expect(resolveDependenciesMock).toHaveBeenCalledOnce();
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('"removed":1'));
+  });
+
+  it.each(['read', 'delete'])('continues polling after a dependency block %s failure', async stage => {
+    const error = { message: 'SECRET_ERROR' };
+    const blockRead = query({ data: [staleBlock], error: stage === 'read' ? error : null });
+    const match = vi.fn(() => query({ data: null, count: null, error }));
+    const { client } = createSupabaseStub({ blockRead, blockDelete: { match } });
+    createServerClientMock.mockReturnValue(client);
+
+    expect(await (await GET(cronRequest())).json()).toMatchObject({ success: true, errorCount: 0 });
+    expect(match).toHaveBeenCalledTimes(stage === 'read' ? 0 : 1);
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('qa_dependency_block_cleanup'));
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('SECRET_ERROR');
+  });
+
+  it('caps deletes and counts only rows still matching the original block', async () => {
+    const data = Array.from({ length: 51 }, (_, i) => ({ ...staleBlock, version: String(i) }));
+    const blockRead = query({ data, error: null });
+    const match = vi.fn(() => query({ data: null, count: 1, error: null }))
+      .mockReturnValueOnce(query({ data: null, count: 0, error: null }));
+    const { client, checkpoints } = createSupabaseStub({ blockRead, blockDelete: { match } });
+    createServerClientMock.mockReturnValue(client);
+
+    await GET(cronRequest());
+    expect(match).toHaveBeenCalledTimes(50);
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('"removed":49'));
+    expect(checkpoints).toContainEqual(expect.objectContaining({ id: 'qa-dependency-block-offset', value: 1 }));
+  });
+
+  it('advances past a full page of unreviewed dependencies', async () => {
+    const blockRead = query({ data: Array(500).fill({ ...staleBlock, detail: 'unknown' }), error: null });
+    const { client, checkpoints } = createSupabaseStub({ blockRead, blockOffset: 500 });
+    createServerClientMock.mockReturnValue(client);
+    await GET(cronRequest());
+    expect(blockRead.range).toHaveBeenCalledWith(500, 999);
+    expect(checkpoints).toContainEqual(expect.objectContaining({ id: 'qa-dependency-block-offset', value: 1000 }));
+  });
+
+  it('wraps the dependency block offset to zero after an empty page', async () => {
+    const blockRead = query({ data: [], error: null });
+    const { client, checkpoints } = createSupabaseStub({ blockRead, blockOffset: 500 });
+    createServerClientMock.mockReturnValue(client);
+
+    await GET(cronRequest());
+    expect(blockRead.range).toHaveBeenCalledWith(500, 999);
+    expect(checkpoints).toContainEqual(expect.objectContaining({ id: 'qa-dependency-block-offset', value: 0 }));
+  });
+
+  it('uses a fresh signal for the dependency checkpoint and continues polling if it fails', async () => {
+    const blockRead = query({ data: [], error: null });
+    const readSignal = vi.fn((_signal: AbortSignal) => blockRead);
+    blockRead.abortSignal = readSignal;
+    const blockCheckpoint = query({ data: null, error: { message: 'checkpoint failed' } });
+    const { client } = createSupabaseStub({ blockRead, blockOffset: 500, blockCheckpoint });
+    createServerClientMock.mockReturnValue(client);
+
+    expect(await (await GET(cronRequest())).json()).toMatchObject({ success: true, errorCount: 0 });
+    expect(blockCheckpoint.abortSignal).toHaveBeenCalledWith(expect.any(AbortSignal));
+    expect(readSignal).toHaveBeenCalledOnce();
+    expect(blockCheckpoint.abortSignal).not.toHaveBeenCalledWith(readSignal.mock.calls[0][0]);
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('"stage":"checkpoint"'));
   });
 
   it('persists a user-scope dependency compatibility block without degrading polling', async () => {

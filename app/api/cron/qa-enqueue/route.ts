@@ -1,6 +1,7 @@
 import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
 import { adoptRepairCurrentCandidate, repairIdFromRequest } from '@/lib/qa/repair-adoption';
 import { adoptRepairCorrectedCandidate, parseRepairCorrectionRequest } from '@/lib/qa/repair-correction';
+import { clearReviewedDependencyBlocks } from '@/lib/qa/dependency-blocks';
 import { insertQaCandidate } from '@/lib/qa/candidate-insert';
 import { getPackageCompatibilityBlock } from '@/lib/package-eligibility';
 import { NextResponse } from 'next/server';
@@ -627,10 +628,15 @@ export async function GET(request: Request) {
       startedAt
     );
     const control = await getQaPipelineControl(supabase);
+    const maintenanceMode = isQaMaintenanceMode();
+    if (!maintenanceMode && requestedPackageIds.length === 0 && !requestedRepairId) {
+      await clearReviewedDependencyBlocks(supabase, requestId);
+    }
+
     // Authenticated, explicitly targeted recovery may prepare a queue row while
     // dispatch remains paused. Never advance background scans in this mode.
     const targetedRecovery = control.paused && requestedPackageIds.length > 0;
-    if ((control.paused && !targetedRecovery) || isQaMaintenanceMode()) {
+    if ((control.paused && !targetedRecovery) || maintenanceMode) {
       return NextResponse.json({
         success: true,
         paused: true,
