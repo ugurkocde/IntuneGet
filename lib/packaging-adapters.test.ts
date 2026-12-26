@@ -2004,6 +2004,15 @@ describe('application packaging adapters', () => {
     ).toBe(true);
   });
 
+  it('preserves Windows App Runtime 2 while relying on manifest AppX evidence', () => {
+    const config = applyApplicationPackagingAdapter(
+      'microsoft.windowsappruntime.2',
+      DEFAULT_PSADT_CONFIG
+    );
+    expect(config.preserveVendorInstallationOnUninstall).toBe(true);
+    expect(config.reviewedAppxInstallEvidence).toBeUndefined();
+  });
+
   it('uses exact Microsoft Appx evidence for Windows App Runtime 1.8', () => {
     expect(
       applyApplicationPackagingAdapter(

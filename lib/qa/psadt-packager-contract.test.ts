@@ -768,6 +768,50 @@ describe('EXE bootstrapper AppX lifecycle', () => {
     } as PackagingJob, 'setup.exe'),
   };
 
+  it.each(canRunWindowsPowerShellPackager ? ['hosted', 'self-hosted'] : ['self-hosted'])(
+    '%s verifies Windows App Runtime 2 and removes only its management marker',
+    (packager) => {
+      const app = {
+        wingetId: 'Microsoft.WindowsAppRuntime.2', name: 'Windows App Runtime 2',
+        publisher: 'Microsoft Corporation', version: '2.7.0',
+      };
+      const config = buildQaCatalogTestConfig({
+        app,
+        manifest: {
+          InstallerType: 'exe',
+          InstallerSwitches: { Silent: '--quiet' },
+          ElevationRequirement: 'elevationRequired',
+          PackageFamilyName: 'Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe',
+          AppsAndFeaturesEntries: [
+            { DisplayName: 'WindowsAppRuntime.2', DisplayVersion: '2.7.0.0', InstallerType: 'msix' },
+          ],
+        },
+        installer: { Architecture: 'x64', InstallerUrl: 'https://example.com/setup.exe' },
+      });
+      expect(config.uninstallCommand).toBe('MSIX_UNINSTALL:Microsoft.WindowsAppRuntime.2');
+      expect(config.silentArgs).toBe('--quiet');
+      const script = packager === 'hosted'
+        ? generateRegistryUninstallPackage('exe', app.name, [], config.psadtConfig, [],
+          app.wingetId, app.name, app.version, config.uninstallCommand, config.silentArgs)
+        : processor.generateDeployScript({
+          winget_id: app.wingetId, display_name: app.name, publisher: app.publisher,
+          version: app.version, installer_type: config.sourceInstallerType, install_scope: config.scope,
+          install_command: `setup.exe ${config.silentArgs}`, uninstall_command: config.uninstallCommand,
+          package_config: { psadtConfig: config.psadtConfig },
+        } as PackagingJob, 'setup.exe');
+      const check = script.indexOf("$expectedAppxPackageName = 'Microsoft.WindowsAppRuntime.2'");
+      expect(script.slice(0, check)).toMatch(/Start-ADTProcess[^\n]*setup\.exe/);
+      expect(check).toBeGreaterThan(0);
+      const verified = script.indexOf('AppX bootstrapper verification failed', check);
+      expect(verified).toBeGreaterThan(check);
+      expect(script.slice(check, verified)).toContain('Get-AppxPackage -Name $expectedAppxPackageName -AllUsers');
+      expect(script.indexOf("-Name 'Version'", verified)).toBeGreaterThan(verified);
+      const uninstall = script.slice(script.indexOf('function Uninstall-ADTDeployment'));
+      expect(uninstall).toContain('Remove-ADTRegistryKey -LiteralPath $regPath');
+      expect(uninstall).not.toMatch(/Remove-Appx(?:Provisioned)?Package/);
+    }
+  );
+
   it.runIf(canRunWindowsPowerShellPackager).each(['hosted', 'self-hosted'] as const)(
     '%s runs the EXE, waits for exact AppX evidence, then writes the version marker',
     (packager) => {
