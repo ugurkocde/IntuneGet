@@ -20,7 +20,7 @@ import {
 import type { IntuneAppCategorySelection, PackageAssignment } from '@/types/upload';
 import { getCatalogSource } from '@/lib/catalog';
 import { resolveDescription } from '@/lib/catalog-description';
-import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
+import { CuratedCatalogError, isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { findCuratedApp } from '@/lib/curated-catalog/definitions';
 import { assertCuratedInstaller, authorizeCuratedWorkflow, getApprovedCuratedRelease } from '@/lib/curated-catalog/server';
 import { CuratedConfigVerificationError } from '@/lib/curated-catalog/custom-config';
@@ -87,6 +87,8 @@ interface TriggerResult {
     | 'QA_NOT_PASSED_CURRENT_VERSION'
     | 'QA_SECURITY_FLAGGED_CURRENT_VERSION'
     | 'QA_PACKAGE_COMPATIBILITY_BLOCKED'
+    | 'CURATED_RELEASE_UNAVAILABLE'
+    | 'CURATED_CATALOG_EXPIRED'
     | 'CURATED_LICENCE_NOT_ACCEPTED'
     | 'CURATED_CONFIG_VERIFICATION_REQUIRED'
     | 'INTUNE_APPROVAL_PENDING'
@@ -454,7 +456,11 @@ export class AutoUpdateTrigger {
       policy.deployment_config = deploymentConfig;
       const sourceInstallerType =
         updateInfo.installerType || deploymentConfig.installerType || 'exe';
-      const customInstallCommand = deploymentConfig.psadtConfig?.installCommand?.trim();
+      // Curated overrides are VM-verified inside PSADT. The vendor switches
+      // must still match the signed release during QA authorization.
+      const customInstallCommand = isCuratedPackageId(updateInfo.wingetId)
+        ? undefined
+        : deploymentConfig.psadtConfig?.installCommand?.trim();
       const effectiveInstallCommand =
         customInstallCommand || updateInfo.installCommand || deploymentConfig.installCommand || '';
       const qaDemand = await ensureQaDemand(this.supabase, {
@@ -468,7 +474,7 @@ export class AutoUpdateTrigger {
         installerType: sourceInstallerType,
         nestedInstallerType: updateInfo.nestedInstallerType,
         nestedInstallerPath: updateInfo.nestedInstallerPath,
-        // An explicit PSADT override remains authoritative. Otherwise QA must
+        // For non-curated apps an explicit PSADT override remains authoritative. Otherwise QA must
         // exercise the current version's manifest-derived command, not the
         // generated command saved with the previous deployment.
         silentSwitches: updateInfo.silentSwitches && !customInstallCommand
@@ -585,6 +591,9 @@ export class AutoUpdateTrigger {
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
 
+      if (!historyId && error instanceof CuratedCatalogError) {
+        return { success: false, skipped: true, skipReason: error.message, code: error.code };
+      }
       if (historyId) {
         try { await this.markUpdateFailed(historyId, errorMessage); } catch {
           // Preserve the original failure even when its history cannot be saved.
@@ -1400,7 +1409,9 @@ export async function getLatestInstallerInfo(
         displayName: item.displayName, installerUrl: item.installerUrl,
         installerSha256: item.installerSha256, installerType: item.installerType,
         installCommand: item.installCommand, uninstallCommand: item.uninstallCommand,
-        detectionRules: item.detectionRules, silentSwitches: app.silentArgs,
+        detectionRules: item.detectionRules,
+        // Use the signed workflow's arguments, including generated MSI scope properties.
+        silentSwitches: curatedWorkflowInput(item).silentSwitches,
         installScope: app.scope, sourceType: 'curated', curatedReleaseId: release.id,
       } };
     } catch {

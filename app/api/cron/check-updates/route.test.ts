@@ -451,7 +451,11 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     }
   });
 
-  it('reports a rate limit that could not be verified as an error', async () => {
+  it.each([
+    ['RATE_LIMIT_UNVERIFIED', 'Rate limit could not be verified (update count failed: timeout)', 'Rate limit could not be verified'],
+    ['CURATED_RELEASE_UNAVAILABLE', 'Package configuration differs from the approved release.', 'CURATED_RELEASE_UNAVAILABLE'],
+    ['CURATED_CATALOG_EXPIRED', 'Catalog expired.', 'CURATED_CATALOG_EXPIRED'],
+  ])('reports a %s skip as an error', async (code, skipReason, prefix) => {
     state.tables.app_update_policies = [
       {
         id: 'policy-auto',
@@ -467,8 +471,8 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     state.triggerAutoUpdate.mockResolvedValue({
       success: false,
       skipped: true,
-      code: 'RATE_LIMIT_UNVERIFIED',
-      skipReason: 'Rate limit could not be verified (update count failed: timeout), the update will be retried later',
+      code,
+      skipReason,
     });
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
 
@@ -477,7 +481,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
 
       expect(body.autoUpdates).toMatchObject({ skipped: 1, failed: 0 });
       expect(body.errors).toEqual([
-        expect.stringMatching(/^Rate limit could not be verified for Own\.Outdated: .*update count failed: timeout/),
+        `${prefix} for Own.Outdated: ${skipReason}`,
       ]);
     } finally {
       consoleError.mockRestore();
