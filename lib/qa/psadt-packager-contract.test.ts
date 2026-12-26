@@ -1,3 +1,4 @@
+import { verifyChromiumRetry } from './psadt-chromium.fixture';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -1026,6 +1027,13 @@ $path = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Tablet\\Wacom\
     });
     expect(generated).toContain('The vendor uninstall command did not remove registration');
   });
+
+  it.runIf(canRunWindowsPowerShellPackager)('retries Chromium setup contention within the original deadline', () => {
+    verifyChromiumRetry(generateRegistryUninstallPackage(
+      'exe', 'Brave', [], {}, [], 'Brave.Brave', 'Brave', '159.1.101.66',
+      'REGISTRY_UNINSTALL:Brave', '/silent'
+    ));
+  }, 30_000);
 
   it.runIf(canRunWindowsPowerShellPackager)('generates Product Portal unattended removal with exact registration verification', () => {
     const generated = generateRegistryUninstallPackage(
