@@ -267,21 +267,24 @@ export async function ensureQaDemand(
 
   // If the same payload is already queued or running, attach this upload to
   // that test instead of multiplying VM runs for different PSADT settings.
-  let activeQuery = supabase
-    .from('qa_candidates')
-    .select('id, status, priority')
-    .eq('winget_id', input.wingetId)
-    .eq('version', input.version)
-    .eq('architecture', architecture)
-    .eq('installer_sha256', installerSha256)
-    .eq('test_level', 'psadt-package')
-    .in('status', ['queued', 'dispatched', 'running']);
-  if (input.requireExactProfile) activeQuery = activeQuery.eq('package_profile_sha256', profileSha256);
-  const { data: activeCandidate, error: activeError } = await activeQuery
-    .order('priority', { ascending: false })
-    .order('enqueued_at', { ascending: true })
-    .limit(1)
-    .maybeSingle();
+  const findActiveCandidate = () => {
+    let activeQuery = supabase
+      .from('qa_candidates')
+      .select('id, status, priority')
+      .eq('winget_id', input.wingetId)
+      .eq('version', input.version)
+      .eq('architecture', architecture)
+      .eq('installer_sha256', installerSha256)
+      .eq('test_level', 'psadt-package')
+      .in('status', ['queued', 'dispatched', 'running']);
+    if (input.requireExactProfile) activeQuery = activeQuery.eq('package_profile_sha256', profileSha256);
+    return activeQuery
+      .order('priority', { ascending: false })
+      .order('enqueued_at', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+  };
+  const { data: activeCandidate, error: activeError } = await findActiveCandidate();
   if (activeError) throw new Error(`Could not read active app-version QA: ${activeError.message}`);
   if (activeCandidate) {
     if (activeCandidate.status === 'queued' && activeCandidate.priority < input.priority) {
@@ -425,6 +428,11 @@ export async function ensureQaDemand(
       })
       .eq('id', existing.id)
       .in('status', ['error', 'superseded']);
+    if (reactivateError?.code === '23505') {
+      // Another profile can win the active payload while we reactivate this row.
+      const { data: winner, error } = await findActiveCandidate();
+      return { identity, candidateId: error ? null : winner?.id ?? null, state: 'waiting' };
+    }
     if (reactivateError) throw new Error(`Could not reactivate exact QA: ${reactivateError.message}`);
   } else if (existing.status === 'queued') {
     await supabase
