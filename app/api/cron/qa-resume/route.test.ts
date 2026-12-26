@@ -1799,17 +1799,29 @@ describe('GET /api/cron/qa-resume', () => {
   }
 
   it.each([
-    ['held package', true], ['held legacy', true], ['released', false], ['other app', false],
-    ['changed command', false], ['read error', true], ['hold error', true],
+    ['held only in qa_package_results', false], ['held current result', true], ['released', false], ['other app', false],
+    ['missing hash', false], ['changed dependency', false], ['changed detection rule', false],
+    ['changed runtime version', false], ['changed command', false], ['read error', true], ['hold error', true],
     ['invalid JSON', false], ['wrong hash', false], ['missing pin', false],
   ] as const)('handles publication after a pin change: %s', async (kind, wait) => {
     getFeatureFlagsMock.mockReturnValue({ localPackager: false });
     dependencyResolverMock.mockResolvedValue([]);
     const { job, inputs } = publicationJob();
-    const current = buildQaPackageIdentityFromWorkflowInput({
-      ...inputs, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies: [],
+    const previous = buildQaPackageIdentityFromWorkflowInput({
+      ...inputs, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG),
+      packageDependencies: kind === 'changed dependency' ? [{
+        packageIdentifier: 'Vendor.Prerequisite', version: '1.0', architecture: 'x64',
+        installerUrl: 'https://example.test/dependency.exe', installerSha256: 'D'.repeat(64),
+        installerType: 'exe', silentArgs: '/quiet', successCodes: [0],
+        rebootCodes: [3010], fileName: 'dependency.exe', order: 1, depth: 1,
+      }] : [],
     });
-    const prior = JSON.parse(current.canonicalJson);
+    const prior = JSON.parse(previous.canonicalJson);
+    if (kind === 'changed runtime version') prior.toolchain.psadtVersion = '4.1.7';
+    if (kind === 'changed detection rule') {
+      prior.detectionRules = [{ type: 'registry', keyPath: 'HKEY_LOCAL_MACHINE\\Software\\Vendor', valueName: 'Version', detectionValue: '1.0' }];
+      prior.detectionRulesSha256 = qaSha256(canonicalQaJson(prior.detectionRules));
+    }
     prior.toolchain.packagerCommit = kind === 'missing pin' ? undefined : 'a'.repeat(40);
     const canonical = kind === 'invalid JSON' ? '{' : canonicalQaJson(prior);
     job.execution_profile_sha256 = qaSha256(canonical);
@@ -1822,36 +1834,43 @@ describe('GET /api/cron/qa-resume', () => {
     };
     const store = jobStore(job, true);
     let reads = 0;
+    let active = kind !== 'released';
     const heldHash = 'c'.repeat(64);
     securityHoldsMock.mockImplementation(async (_, hashes: string[]) => {
       if (kind === 'hold error') throw new Error('Hold lookup failed');
-      return kind !== 'released' && hashes.includes(heldHash) ? new Map([[heldHash, {}]]) : new Map();
+      return active && hashes.includes(heldHash) ? new Map([[heldHash, {}]]) : new Map();
     });
     ensureQaDemandMock.mockImplementation(async (_, input) => ({
       identity: buildQaPackageIdentityFromWorkflowInput(input), candidateId: 'new-profile', state: 'waiting',
     }));
     createServerClientMock.mockReturnValue({ from(table: string) {
-      if (table === 'packaging_jobs') return ++reads === 1 ? chain({ data: [structuredClone(job)], error: null }) : store.updateQuery();
+      if (table === 'packaging_jobs') return ++reads === 1 ? chain({ data: [structuredClone(store.row)], error: null }) : store.updateQuery();
       if (table === 'qa_candidates') return candidateQuery([candidate]);
-      if (table !== 'qa_package_results' && table !== 'qa_results') throw new Error('Unexpected table');
-      const rows = table === (kind === 'held legacy' ? 'qa_results' : 'qa_package_results')
-        ? [{ installer_sha256: 'A'.repeat(64) }, { installer_sha256: heldHash.toUpperCase() }] : [];
-      const query = chain({ data: null, error: null });
-      query.eq = (column: string, value: string) => {
-        if (column === 'winget_id' && value !== (kind === 'other app' ? 'Other.App' : job.winget_id)) rows.length = 0;
-        return query;
+      const result = {
+        winget_id: kind === 'other app' ? 'Other.App' : job.winget_id,
+        installer_sha256: kind === 'missing hash' ? null : heldHash.toUpperCase(),
       };
-      // Simulate a server page cap smaller than the requested range.
-      query.range = (start: number) => chain({ data: rows.slice(start, start + 1), count: rows.length,
-        error: kind === 'read error' ? { message: 'Read failed' } : null });
-      return query;
+      const historical = kind === 'held only in qa_package_results';
+      if (table === 'qa_package_results') return candidateQuery(historical ? [result] : []);
+      if (table !== 'qa_results') throw new Error('Unexpected table');
+      if (kind === 'read error') return chain({ data: null, error: { message: 'Read failed' } });
+      return candidateQuery(historical ? [] : [result]);
     } });
-    const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
-    expect(ensureQaDemandMock).toHaveBeenCalledTimes(wait ? 0 : 1);
-    expect(await response.json()).toMatchObject({ waiting: 1, resumed: 0 });
-    expect(store.row).toMatchObject({ status: 'awaiting_qa', qa_candidate_id: wait ? job.qa_candidate_id : 'new-profile' });
-    if (wait) expect(Date.parse(store.row.qa_resume_due_at as string)).toBeGreaterThan(Date.now());
-    expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    async function visit(shouldWait: boolean) {
+      reads = 0;
+      const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
+      expect(ensureQaDemandMock).toHaveBeenCalledTimes(shouldWait ? 0 : 1);
+      expect(await response.json()).toMatchObject({ waiting: 1, resumed: 0 });
+      expect(store.row).toMatchObject({ status: 'awaiting_qa', qa_candidate_id: shouldWait ? job.qa_candidate_id : 'new-profile' });
+      if (shouldWait) expect(Date.parse(store.row.qa_resume_due_at as string)).toBeGreaterThan(Date.now());
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    }
+    await visit(wait);
+    if (kind === 'held current result') {
+      active = false;
+      store.row.qa_resume_due_at = new Date(Date.now() - 1).toISOString();
+      await visit(false);
+    }
   });
 
   it.each(['passed', 'rate limit', 'unconfirmed', 'dispatch failure', 'retryable preflight', 'missing', 'lookup error', 'profile changed', 'auto-update profile changed', 'payload mismatch', 'security', 'dependency error', 'concurrent claim', 'result failed', 'result app', 'result version', 'result architecture', 'candidate payload', 'stored payload', 'null profile', 'curated source', 'stale timestamp', 'stale candidate', 'stale profile', 'stale cancel', 'stale archive', 'stale dispatch', 'stale callback', 'stale app', 'stale due', 'stale dependency change', 'stale failed'])('reconciles a customer pass independently of publication: %s', async kind => {

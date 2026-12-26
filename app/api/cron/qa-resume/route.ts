@@ -50,25 +50,14 @@ const MANIFEST_FAILURE_MESSAGE = 'The selected package could not be validated. R
 const TERMINAL_MANIFEST_CODES = new Set(['MANIFEST_UNAVAILABLE', 'INSTALLER_TYPE_UNAVAILABLE', 'INSTALL_SCOPE_UNAVAILABLE', 'SILENT_INSTALL_UNAVAILABLE']);
 export const maxDuration = 300;
 
-async function hasHeldPublicationRow(client: ReturnType<typeof createServerClient>, wingetId: string) {
-  for (const table of ['qa_package_results', 'qa_results'] as const) {
-    let offset = 0;
-    for (;;) {
-      const { data, error, count } = await client.from(table)
-        .select('installer_sha256', { count: 'exact' }).eq('winget_id', wingetId)
-        .order(table === 'qa_package_results' ? 'package_profile_sha256' : 'winget_id')
-        .range(offset, offset + 99);
-      if (error || !data || count == null || (!data.length && offset < count)) {
-        throw new Error('Publication results unavailable');
-      }
-      const hashes = data.flatMap(row => row.installer_sha256 ? [row.installer_sha256.toLowerCase()] : []);
-      if ((await loadInstallerSecurityHolds(client, hashes)).size) return true;
-      // The server can cap the response below the requested page size.
-      offset += data.length;
-      if (offset >= count) break;
-    }
-  }
-  return false;
+// Only qa_results mirrors the current qaResult. Package history can retain discarded rows.
+async function hasHeldCurrentResult(client: ReturnType<typeof createServerClient>, wingetId: string) {
+  const { data, error } = await client.from('qa_results')
+    .select('installer_sha256').eq('winget_id', wingetId).maybeSingle();
+  if (error) throw new Error('Publication result unavailable');
+  const hash = data?.installer_sha256?.toLowerCase();
+  if (!hash) return false;
+  return (await loadInstallerSecurityHolds(client, [hash])).has(hash);
 }
 
 export async function GET(request: Request) {
@@ -507,12 +496,12 @@ export async function GET(request: Request) {
           });
           const identity = buildQaPackageIdentityFromWorkflowInput({ ...inputs, installScope, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies });
           if (identity.executionProfileSha256 !== job.execution_profile_sha256?.toUpperCase()) {
-            // A fresh run cannot clear a hold on a carried publication row.
+            // A fresh run cannot clear a hold on the current QA result.
             if (differsOnlyByPackagerCommit({
               testConfig: candidate.test_config, candidatePackageProfileSha256: candidate.package_profile_sha256,
               candidateWingetId: candidate.winget_id, candidateVersion: candidate.version,
               candidateArchitecture: candidate.architecture, candidateInstallerSha256: candidate.installer_sha256,
-            }, identity) && await hasHeldPublicationRow(supabase, job.winget_id)) {
+            }, identity) && await hasHeldCurrentResult(supabase, job.winget_id)) {
               waiting++;
               continue;
             }
