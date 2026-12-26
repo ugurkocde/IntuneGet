@@ -2016,6 +2016,12 @@ ${this.usesShortEclipseRoot(job) ? `        if (-not (Test-Path -LiteralPath (Jo
    * A custom uninstall command override from psadtConfig takes precedence
    */
   private getUninstallCommand(job: PackagingJob, installerFileName: string, checkCurrentVersion = false): string {
+    // Keep the shared framework even though its bootstrapper uses the MSIX
+    // marker for install verification. The caller removes our registry marker.
+    if (job.winget_id.trim().toLowerCase() === 'microsoft.windowsappruntime.2') {
+      return '';
+    }
+
     const uninstallOverride = this.getCommandOverride(job, 'uninstallCommand');
     if (uninstallOverride) {
       const overrideEscaped = psSingleQuotedContent(uninstallOverride);
