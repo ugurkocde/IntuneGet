@@ -88,3 +88,21 @@ it('bounds cancelled polling from the recorded cancellation time', async () => {
     }
   } finally { await t.close(); }
 });
+
+it('shows the full skipped item message beside the completion time', async () => {
+  const message = 'Installer reputation is not verified clean for Fixture.App 1 (x64). This deployment was skipped and will not start automatically. Create a new batch deployment once the check passes, or choose another version.';
+  const t = await setup('completed');
+  try {
+    await act(async () => {
+      t.client.setQueryData(['batch-deployment', 'fixture-batch'], { batch: {
+        ...batch('fixture-batch', 'completed'),
+        items: [{ id: 'fixture-item', tenant_display_name: 'Fixture tenant', status: 'skipped',
+          error_message: message, completed_at: new Date().toISOString() }],
+      } });
+      await new Promise(resolve => setTimeout(resolve, 30));
+    });
+    const detail = [...document.querySelectorAll('p')].find(p => p.textContent === message);
+    expect(detail).toBeDefined();
+    expect(detail!.classList.contains('truncate')).toBe(false);
+  } finally { await t.close(); }
+});

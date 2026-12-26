@@ -251,7 +251,7 @@ function BatchProgress({ batchId }: BatchProgressTrackerProps) {
                     {item.tenant_display_name}
                   </p>
                   {item.error_message && (
-                    <p className="text-xs text-red-400 truncate">{item.error_message}</p>
+                    <p className="text-xs text-red-400 break-words">{item.error_message}</p>
                   )}
                 </div>
               </div>

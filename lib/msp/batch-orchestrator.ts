@@ -32,6 +32,7 @@ import {
   describeQaGateError,
   enforceQaGate,
   isQaGateError,
+  QaGateNotPassedError,
   type AnyQaGateError,
 } from '@/lib/qa/gate';
 import { normalizeInstaller } from '@/lib/manifest-api';
@@ -227,6 +228,12 @@ export async function advanceInProgressBatches(deferredBatchIds: ReadonlySet<str
 // Core Logic
 // ============================================
 
+function describeBatchQaSkip(error: AnyQaGateError): string {
+  return error instanceof QaGateNotPassedError
+    ? `${error.message}. This deployment was skipped and will not start automatically. Create a new batch deployment once the check passes, or choose another version.`
+    : describeQaGateError(error);
+}
+
 /**
  * Start pending items for a batch up to its concurrency limit.
  * Returns the number of items started.
@@ -380,7 +387,7 @@ async function startBatchItems(batchId: string, deferredBatchIds?: Set<string>):
           .from('msp_batch_deployment_items')
           .update({
             status: 'skipped',
-            error_message: describeQaGateError(qaGateError),
+            error_message: describeBatchQaSkip(qaGateError),
             completed_at: new Date().toISOString(),
           })
           .eq('id', item.id);
@@ -539,12 +546,12 @@ async function startBatchItems(batchId: string, deferredBatchIds?: Set<string>):
       }
       const isQaSkip = isQaGateError(err);
       let msg = isQaSkip
-        ? describeQaGateError(err)
+        ? describeBatchQaSkip(err)
         : err instanceof Error ? err.message : 'Failed to trigger packaging workflow';
       if (isQaSkip && jobId) {
         await db.jobs.update(jobId, {
           status: 'cancelled',
-          status_message: 'Skipped because the installation test failed',
+          status_message: 'Skipped because a required check has not passed',
           error_message: msg,
           cancelled_at: new Date().toISOString(),
           completed_at: new Date().toISOString(),
