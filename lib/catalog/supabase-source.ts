@@ -828,18 +828,34 @@ export class SupabaseCatalogSource implements CatalogSource {
   async getAllLatestVersions(): Promise<WingetIdLatestVersion[]> {
     const supabase = createServerClient();
 
-    const { data, error } = await supabase
-      .from('curated_apps')
-      .select('winget_id, latest_version')
-      .not('latest_version', 'is', null);
+    const rows: WingetIdLatestVersion[] = [];
+    let afterId: string | null = null;
 
-    // Preserve the original cron behavior: propagate the error so the route's
-    // outer try/catch returns a 500 (it did `throw curatedError`).
-    if (error) {
-      throw error;
+    for (;;) {
+      let query = supabase
+        .from('curated_apps')
+        .select('winget_id, latest_version')
+        .not('latest_version', 'is', null)
+        .order('winget_id', { ascending: true })
+        .limit(1000);
+      if (afterId !== null) {
+        query = query.gt('winget_id', afterId);
+      }
+
+      const { data, error } = await query;
+      if (error) throw error;
+
+      // PostgREST can cap responses below our limit, so only an empty page ends the read.
+      const page = (data ?? []) as WingetIdLatestVersion[];
+      if (page.length === 0) return rows;
+
+      const lastId = page[page.length - 1].winget_id;
+      if (typeof lastId !== 'string' || lastId === afterId) {
+        throw new Error('Paged read did not return an advancing winget_id');
+      }
+      rows.push(...page);
+      afterId = lastId;
     }
-
-    return (data || []) as WingetIdLatestVersion[];
   }
 
   // ---------------------------------------------------------------------------
