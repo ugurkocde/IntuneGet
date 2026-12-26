@@ -28,7 +28,12 @@ const DOTNET_ASPNETCORE_RUNTIME_PACKAGE_PATTERN =
   /^Microsoft\.DotNet\.AspNetCore\.\d+$/i;
 const EDGE_WEBVIEW2_RUNTIME_PACKAGE_PATTERN =
   /^Microsoft\.EdgeWebView2Runtime$/i;
-const VCLIBS_DESKTOP_PACKAGE_PATTERN = /^Microsoft\.VCLibs\.Desktop\.14$/i;
+const VCLIBS_PACKAGE_PATTERN = /^Microsoft\.VCLibs\.(?:Desktop\.)?14$/i;
+const REVIEWED_VCLIBS_14 = {
+  version: '14.0.33519.0',
+  url: 'https://github.com/microsoft/winget-cli/releases/download/v1.12.350/DesktopAppInstaller_Dependencies.zip',
+  sha256: '906CAD3B2BE067D816B20EA4EB1DF541F8A23AC4A4AA9FED70CE675CD918E6A6',
+} as const;
 
 interface PackageDependencyReference {
   packageIdentifier: string;
@@ -75,7 +80,7 @@ const REVIEWED_DEPENDENCY_POLICIES: readonly ReviewedDependencyPolicy[] = [
     installerTypes: new Set<WingetInstallerType>(['msi', 'wix']),
   },
   {
-    packagePattern: VCLIBS_DESKTOP_PACKAGE_PATTERN,
+    packagePattern: VCLIBS_PACKAGE_PATTERN,
     installerTypes: new Set<WingetInstallerType>(['zip']),
   },
 ];
@@ -376,6 +381,7 @@ export async function resolveWingetPackageDependencies(
     activePath.push(key);
     try {
       const versions = (await io.getVersions(packageIdentifier))
+        .filter((version) => key !== 'microsoft.vclibs.14' || version === REVIEWED_VCLIBS_14.version)
         .filter((version) => !effectiveMinimum || compareVersions(version, effectiveMinimum) >= 0)
         .sort((left, right) => compareVersions(right, left));
 
@@ -384,7 +390,12 @@ export async function resolveWingetPackageDependencies(
       for (const version of versions) {
         const installers = await io.getInstallers(packageIdentifier, version);
         const candidate = chooseInstaller(
-          installers,
+          VCLIBS_PACKAGE_PATTERN.test(packageIdentifier)
+            ? installers.map(installer => ({
+                ...installer,
+                architecture: installer.architecture.toLowerCase() as WingetArchitecture,
+              }))
+            : installers,
           targetArchitecture,
           dependencyPolicy.installerTypes
         );
@@ -417,6 +428,30 @@ export async function resolveWingetPackageDependencies(
         throw new Error(
           `WinGet dependency ${packageIdentifier} is missing a trusted HTTPS URL or SHA-256.`
         );
+      }
+      if (VCLIBS_PACKAGE_PATTERN.test(packageIdentifier)) {
+        const desktop = packageIdentifier.toLowerCase() === 'microsoft.vclibs.desktop.14';
+        const name = desktop ? 'Microsoft.VCLibs.140.00.UWPDesktop' : 'Microsoft.VCLibs.140.00';
+        const arch = selectedInstaller.architecture;
+        const path = selectedInstaller.nestedInstallerPath?.replaceAll('\\', '/');
+        const expectedPath = arch + '/' + name + '_' + selectedVersion + '_' + arch + '.appx';
+        // Normalize only architecture tokens. Keep the reviewed file name and extension exact.
+        const canonicalPath = path?.replace(/^[A-Za-z0-9]+(?=\/)|[A-Za-z0-9]+(?=\.appx$)/g, token => token.toLowerCase());
+        const reviewedRelease = desktop
+          ? /^https:\/\/github\.com\/microsoft\/winget-cli\/releases\/download\/v\d+\.\d+\.\d+\/DesktopAppInstaller_Dependencies\.zip$/.test(selectedInstaller.url)
+          : selectedVersion === REVIEWED_VCLIBS_14.version &&
+            selectedInstaller.url === REVIEWED_VCLIBS_14.url &&
+            installerSha256 === REVIEWED_VCLIBS_14.sha256;
+        if (!reviewedRelease || !['x64', 'x86', 'arm64'].includes(arch) ||
+            !/^\d+\.\d+\.\d+\.\d+$/.test(selectedVersion) ||
+            selectedInstaller.packageFamilyName !== name + '_8wekyb3d8bbwe' ||
+            canonicalPath !== expectedPath ||
+            (selectedInstaller.nestedInstallerType !== 'appx' &&
+              (desktop || selectedInstaller.nestedInstallerType !== 'msix'))) {
+          throw new Error('Unreviewed VCLibs APPX metadata for ' + packageIdentifier);
+        }
+        // WinGet labels the verified non-Desktop APPX as MSIX and uses Windows separators.
+        selectedInstaller = { ...selectedInstaller, nestedInstallerType: 'appx', nestedInstallerPath: expectedPath };
       }
       assertPackagingContract({
         wingetId: packageIdentifier,

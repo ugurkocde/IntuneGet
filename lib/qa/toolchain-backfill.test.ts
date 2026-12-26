@@ -15,23 +15,36 @@ describe('QA toolchain targeted retries', () => {
     expect(shouldRetryTerminalToolchainCandidate('25849ac512c211e616c135149ef1e059db367ebc', { wingetId: 'Wacom.WacomTabletDriver', status: 'failed' })).toBe(true);
     expect(shouldRetryTerminalToolchainCandidate('25849ac512c211e616c135149ef1e059db367ebc', { wingetId: 'Wacom.OtherDriver', status: 'failed' })).toBe(false);
   });
-  it('adds only Okta Verify and Windows App Runtime 2 to the unconsumed retry targets', () => {
-    const priorPin = 'a92931fe1316f00b3e5a4bacfb09e64310fd2b3f';
-    const previous = terminalToolchainRetryTargets(priorPin);
-    expect(previous).toEqual(terminalToolchainRetryTargets('665d6f4ec65d457edbd455605a54b4b223392457'));
-    const additions = ['Okta.OktaVerify', 'Microsoft.WindowsAppRuntime.2'];
-    const expected = [...additions, ...new Set(previous)];
+  it('retries only the four new targets plus the outstanding 804a9d58 list', () => {
+    const priorPin = '804a9d58c3b7baad6282c01a524a837d979a6250';
+    const additions = ['EPSON.EpsonScan2', 'EPSON.EpsonNetPrint', 'Microsoft.Azure.DataStudio', 'HP.SupportAssistant'];
     const current = terminalToolchainRetryTargets(QA_PSADT_TOOLCHAIN.packagerCommit);
-    expect(current).toEqual(expected);
+    expect(current).toEqual([...additions, ...new Set(terminalToolchainRetryTargets(priorPin))]);
     expect(new Set(current.map(id => id.toLowerCase())).size).toBe(current.length);
     for (const wingetId of additions) {
       const candidate = { wingetId, status: 'failed' as const };
       expect(shouldRetryTerminalToolchainCandidate(priorPin, candidate)).toBe(false);
       expect(shouldRetryTerminalToolchainCandidate(QA_PSADT_TOOLCHAIN.packagerCommit, candidate)).toBe(true);
     }
+  });
+  it('adds only Okta Verify and Windows App Runtime 2 to the unconsumed retry targets', () => {
+    const oktaPin = '804a9d58c3b7baad6282c01a524a837d979a6250';
+    const priorPin = 'a92931fe1316f00b3e5a4bacfb09e64310fd2b3f';
+    const previous = terminalToolchainRetryTargets(priorPin);
+    expect(previous).toEqual(terminalToolchainRetryTargets('665d6f4ec65d457edbd455605a54b4b223392457'));
+    const additions = ['Okta.OktaVerify', 'Microsoft.WindowsAppRuntime.2'];
+    const expected = [...additions, ...new Set(previous)];
+    const current = terminalToolchainRetryTargets(oktaPin);
+    expect(current).toEqual(expected);
+    expect(new Set(current.map(id => id.toLowerCase())).size).toBe(current.length);
+    for (const wingetId of additions) {
+      const candidate = { wingetId, status: 'failed' as const };
+      expect(shouldRetryTerminalToolchainCandidate(priorPin, candidate)).toBe(false);
+      expect(shouldRetryTerminalToolchainCandidate(oktaPin, candidate)).toBe(true);
+    }
     current.push('Unapproved.Extra');
-    expect(terminalToolchainRetryTargets(QA_PSADT_TOOLCHAIN.packagerCommit)).toEqual(expected);
-    expect(shouldRetryTerminalToolchainCandidate(QA_PSADT_TOOLCHAIN.packagerCommit, { wingetId: 'Unapproved.Extra', status: 'failed' })).toBe(false);
+    expect(terminalToolchainRetryTargets(oktaPin)).toEqual(expected);
+    expect(shouldRetryTerminalToolchainCandidate(oktaPin, { wingetId: 'Unapproved.Extra', status: 'failed' })).toBe(false);
   });
   it('retries Bandizip only on the reviewed silent-removal release', () => {
     const previous = '4b4637967c6e2b0188f5713d262dd1219a02465e';

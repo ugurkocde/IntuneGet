@@ -386,6 +386,98 @@ describe('resolveWingetPackageDependencies', () => {
     });
   });
 
+  function resolveVCLibs(
+    architecture: 'x64' | 'arm64' | 'x86',
+    overrides: Partial<NormalizedInstaller> = {},
+    packageIdentifier = 'Microsoft.VCLibs.14',
+    minimumVersion = '14.0.33519.0'
+  ) {
+    const version = '14.0.33519.0';
+    const io = fixtureIo({
+      'HP.SupportAssistant@9.55.10.0': [installer({
+        architecture, packageDependencies: [{ packageIdentifier, minimumVersion }],
+      })],
+      [packageIdentifier + '@14.0.33520.0']: [installer({
+        architecture, type: 'zip', nestedInstallerType: 'msix', silentArgs: '',
+        nestedInstallerPath: architecture + '/Microsoft.VCLibs.140.00_14.0.33520.0_' + architecture + '.appx',
+        packageFamilyName: 'Microsoft.VCLibs.140.00_8wekyb3d8bbwe',
+        url: 'https://github.com/microsoft/winget-cli/releases/download/v1.12.351/DesktopAppInstaller_Dependencies.zip',
+        sha256: VC_SHA,
+      })],
+      [packageIdentifier + '@' + version]: [installer({
+        architecture, type: 'zip', nestedInstallerType: 'msix', silentArgs: '',
+        nestedInstallerPath: architecture + '\\Microsoft.VCLibs.140.00_' + version + '_' + architecture + '.appx',
+        packageFamilyName: 'Microsoft.VCLibs.140.00_8wekyb3d8bbwe',
+        url: 'https://github.com/microsoft/winget-cli/releases/download/v1.12.350/DesktopAppInstaller_Dependencies.zip',
+        sha256: '906CAD3B2BE067D816B20EA4EB1DF541F8A23AC4A4AA9FED70CE675CD918E6A6',
+        ...overrides,
+      })],
+    }, { [packageIdentifier]: packageIdentifier === 'Microsoft.VCLibs.14' ? [version, '14.0.33520.0'] : [version] });
+    return resolveWingetPackageDependencies({
+      wingetId: 'HP.SupportAssistant', version: '9.55.10.0', architecture, installerSha256: ROOT_SHA,
+    }, io);
+  }
+
+  it('chooses the reviewed VCLibs.14 when a newer version is published', async () => {
+    await expect(resolveVCLibs('x64')).resolves.toMatchObject([{ version: '14.0.33519.0' }]);
+  });
+
+  it('rejects a VCLibs.14 minimum above the reviewed version', async () => {
+    await expect(resolveVCLibs('x64', {}, 'Microsoft.VCLibs.14', '14.0.33520.0')).rejects.toThrow(
+      'No compatible installer was found for WinGet dependency Microsoft.VCLibs.14 >= 14.0.33520.0.'
+    );
+  });
+
+  it.each(['x86', 'x64', 'arm64'] as const)('normalizes the reviewed VCLibs.14 %s APPX', async architecture => {
+    await expect(resolveVCLibs(architecture)).resolves.toMatchObject([{
+      packageIdentifier: 'Microsoft.VCLibs.14', architecture, installerType: 'zip',
+      nestedInstallerType: 'appx', packageFamilyName: 'Microsoft.VCLibs.140.00_8wekyb3d8bbwe',
+      nestedInstallerPath: architecture + '/Microsoft.VCLibs.140.00_14.0.33519.0_' + architecture + '.appx',
+    }]);
+  });
+
+  it.each([
+    { url: 'https://example.org/microsoft/winget-cli/releases/download/v1.12.350/DesktopAppInstaller_Dependencies.zip' },
+    { url: 'https://github.com/microsoft/winget-cli/releases/download/v1.12.351/DesktopAppInstaller_Dependencies.zip' },
+    { sha256: VC_SHA }, { sha256: '' }, { type: 'exe' }, { nestedInstallerType: 'exe' },
+    { packageFamilyName: 'Microsoft.VCLibs.140.00.UWPDesktop_8wekyb3d8bbwe' },
+    { nestedInstallerPath: 'x64/Microsoft.VCLibs.140.00_14.0.33520.0_x64.appx' },
+    { nestedInstallerPath: 'x64/Microsoft.VCLibs.140.00_14.0.33519.0_x86.appx' },
+    { nestedInstallerPath: 'arm64/Microsoft.VCLibs.140.00_14.0.33519.0_x64.appx' },
+    { nestedInstallerPath: 'x64/microsoft.vclibs.140.00_14.0.33519.0_x64.appx' },
+    { nestedInstallerPath: '../x64/Microsoft.VCLibs.140.00_14.0.33519.0_x64.appx' },
+    { nestedInstallerPath: 'x64/Microsoft.VCLibs.140.00.UWPDesktop_14.0.33519.0_x64.appx' },
+  ] satisfies Partial<NormalizedInstaller>[])('rejects altered VCLibs.14 metadata %j', async override => {
+    await expect(resolveVCLibs('x64', override)).rejects.toThrow();
+  });
+
+  it('canonicalizes uppercase VCLibs architecture and path segments', async () => {
+    await expect(resolveVCLibs('x64', {
+      architecture: 'X64' as NormalizedInstaller['architecture'],
+      nestedInstallerPath: 'X64/Microsoft.VCLibs.140.00_14.0.33519.0_X64.appx',
+    })).resolves.toMatchObject([{
+      architecture: 'x64', nestedInstallerPath: 'x64/Microsoft.VCLibs.140.00_14.0.33519.0_x64.appx',
+    }]);
+  });
+
+  it('rejects unsupported VCLibs architecture', async () => {
+    await expect(resolveVCLibs('x64', {
+      architecture: 'neutral', nestedInstallerPath: 'neutral/Microsoft.VCLibs.140.00_14.0.33519.0_neutral.appx',
+    })).rejects.toThrow('Unreviewed VCLibs');
+  });
+
+  it.each([
+    { packageFamilyName: 'Microsoft.VCLibs.140.00.UWPDesktop_8wekyb3d8bbwe' },
+    { nestedInstallerPath: 'x64/Microsoft.VCLibs.140.00.UWPDesktop_14.0.33519.0_x64.appx' },
+  ])('rejects mixed Desktop and non-Desktop VCLibs metadata %j', async override => {
+    await expect(resolveVCLibs('x64', { nestedInstallerType: 'appx', ...override }, 'Microsoft.VCLibs.Desktop.14'))
+      .rejects.toThrow('Unreviewed VCLibs');
+  });
+
+  it('rejects VCLibs.14 supplied as VCLibs.Desktop.14', async () => {
+    await expect(resolveVCLibs('x64', { nestedInstallerType: 'appx' }, 'Microsoft.VCLibs.Desktop.14')).rejects.toThrow();
+  });
+
   it('bundles the reviewed Microsoft VCLibs APPX payload for MSIX packages', async () => {
     const io = fixtureIo(
       {
