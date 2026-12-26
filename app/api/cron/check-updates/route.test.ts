@@ -166,12 +166,14 @@ vi.mock('@/lib/auto-update/trigger', () => ({
   getLatestInstallerInfo: state.getLatestInstallerInfo,
 }));
 vi.mock('@/lib/catalog', () => ({
-  getCatalogSource: () => ({
+  getCatalogSource: vi.fn(() => ({
     getAllLatestVersions: async () => state.catalog,
     getAppDescription: state.getAppDescription,
-  }),
+  })),
 }));
 
+import { getCatalogSource, type CatalogSource } from '@/lib/catalog';
+import { withCuratedUpdates } from '@/lib/curated-catalog/catalog-source';
 import { GET } from './route';
 import { CATALOG_DESCRIPTION_BATCH_DEADLINE_MS } from '@/lib/catalog-description';
 
@@ -272,6 +274,28 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     delete process.env.CRON_SECRET;
     delete process.env.NEXT_PUBLIC_SUPABASE_URL;
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  });
+
+  it('reports a WinGet outage while recording curated updates and keeping WinGet results', async () => {
+    const curatedId = 'IntuneGet.Curated.Chrome';
+    vi.mocked(getCatalogSource).mockReturnValueOnce(withCuratedUpdates({
+      getAllLatestVersions: async () => { throw new Error('private upstream detail'); },
+    } as unknown as CatalogSource, async () => [{ winget_id: curatedId, latest_version: '2.0.0' }]));
+    state.tables.upload_history.push(deployment('h4', curatedId, 'curated', '1.0.0'));
+    const prior = [
+      updateRow('recent', 'Own.Current', 'intune-current'),
+      updateRow('older', 'Own.Outdated', 'intune-outdated', { detected_at: '2020-01-01T00:00:00Z' }),
+    ];
+    state.tables.update_check_results = [...prior];
+
+    const result = await runCron();
+
+    expect.soft(state.tables.update_check_results).toEqual([
+      ...prior, expect.objectContaining({ winget_id: curatedId, latest_version: '2.0.0' }),
+    ]);
+    expect(result).toMatchObject({
+      success: false, updatesFound: 1, errors: ['The WinGet catalog was unavailable.'],
+    });
   });
 
   it('keeps refresh rows for apps the cron never scans, with their notified and dismissed state', async () => {
@@ -434,7 +458,11 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     }
   });
 
-  it('reports a rate limit that could not be verified as an error', async () => {
+  it.each([
+    ['RATE_LIMIT_UNVERIFIED', 'Rate limit could not be verified (update count failed: timeout)', 'Rate limit could not be verified'],
+    ['CURATED_RELEASE_UNAVAILABLE', 'Package configuration differs from the approved release.', 'CURATED_RELEASE_UNAVAILABLE'],
+    ['CURATED_CATALOG_EXPIRED', 'Catalog expired.', 'CURATED_CATALOG_EXPIRED'],
+  ])('reports a %s skip as an error', async (code, skipReason, prefix) => {
     state.tables.app_update_policies = [
       {
         id: 'policy-auto',
@@ -450,8 +478,8 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     state.triggerAutoUpdate.mockResolvedValue({
       success: false,
       skipped: true,
-      code: 'RATE_LIMIT_UNVERIFIED',
-      skipReason: 'Rate limit could not be verified (update count failed: timeout), the update will be retried later',
+      code,
+      skipReason,
     });
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
 
@@ -460,7 +488,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
 
       expect(body.autoUpdates).toMatchObject({ skipped: 1, failed: 0 });
       expect(body.errors).toEqual([
-        expect.stringMatching(/^Rate limit could not be verified for Own\.Outdated: .*update count failed: timeout/),
+        `${prefix} for Own.Outdated: ${skipReason}`,
       ]);
     } finally {
       consoleError.mockRestore();

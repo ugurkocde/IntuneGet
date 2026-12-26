@@ -305,12 +305,14 @@ async function processAutoUpdates(
         result.errors.push(`Auto-updates blocked for tenant ${policy.tenant_id}: Tenant consent is no longer active`);
       } else if (triggerResult.skipped) {
         result.skipped++;
-        // A failed rate limit read must not look like an ordinary skip, or a
-        // persistent failure would stop auto-updates without any trace.
+        // Surface persistent verification problems even when the policy stays enabled.
         if (triggerResult.code === 'RATE_LIMIT_UNVERIFIED') {
           result.errors.push(
             `Rate limit could not be verified for ${update.winget_id}: ${triggerResult.skipReason}`
           );
+        }
+        if (triggerResult.code === 'CURATED_RELEASE_UNAVAILABLE' || triggerResult.code === 'CURATED_CATALOG_EXPIRED') {
+          result.errors.push(`${triggerResult.code} for ${update.winget_id}: ${triggerResult.skipReason}`);
         }
         if (triggerResult.code === 'UPDATE_SCOPE_HELD' || triggerResult.code === 'CURATED_LICENCE_NOT_ACCEPTED' || triggerResult.code?.startsWith('CURATED_CONFIG_VERIFICATION')) {
           console.warn(`[auto-update] ${update.winget_id} skipped for tenant ${update.tenant_id}: ${triggerResult.skipReason}`);
@@ -467,7 +469,11 @@ export async function GET(request: Request) {
     }
 
     // Get all curated apps with their latest versions
-    const curatedApps = await getCatalogSource().getAllLatestVersions();
+    const errors: string[] = [];
+    const curatedApps = await getCatalogSource().getAllLatestVersions((catalog) => {
+      errors.push(`The ${catalog} catalog was unavailable.`);
+    });
+    const catalogsComplete = errors.length === 0;
 
     // Create a map for quick lookup
     const latestVersions = new Map<string, string>();
@@ -506,7 +512,6 @@ export async function GET(request: Request) {
 
     let totalUpdatesFound = 0;
     let totalUsersChecked = 0;
-    const errors: string[] = [];
     const allUpdates: UpdateCheckInsert[] = [];
 
     const userIdArray = Array.from(userIds);
@@ -784,15 +789,16 @@ export async function GET(request: Request) {
     }
     errors.push(...autoUpdateResult.errors);
 
-    // Clean up old update records that no longer apply
-    // (app was updated or removed)
-    const { error: cleanupError } = await supabase
-      .from('update_check_results')
-      .delete()
-      .lt('detected_at', new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString());
+    // Age alone cannot tell us whether an unavailable catalog still has an update.
+    if (catalogsComplete) {
+      const { error: cleanupError } = await supabase
+        .from('update_check_results')
+        .delete()
+        .lt('detected_at', new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString());
 
-    if (cleanupError) {
-      errors.push(`Cleanup error: ${cleanupError.message}`);
+      if (cleanupError) {
+        errors.push(`Cleanup error: ${cleanupError.message}`);
+      }
     }
 
     // Surface every collected error (auto-update policy reads, stale deletes,
