@@ -117,6 +117,10 @@ function reviewedDependencyPolicy(
   ) || null;
 }
 
+export function isReviewedWingetDependency(packageIdentifier: string): boolean {
+  return reviewedDependencyPolicy(packageIdentifier) !== null;
+}
+
 export interface PackagedWingetDependency {
   packageIdentifier: string;
   minimumVersion?: string;
