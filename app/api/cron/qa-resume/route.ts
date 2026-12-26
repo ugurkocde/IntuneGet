@@ -2,7 +2,7 @@ import { SLOW_INSTALLER_MESSAGE } from '@/lib/qa/installer-messages';
 import { LATEST_CHECK_START_MS, PICKUP_CUTOFF_MS, slowInstallerRetry } from '@/lib/qa/resume-preflight';
 import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config';
 import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
-import { buildQaPackageIdentityFromWorkflowInput } from '@/lib/qa/package-profile';
+import { buildQaPackageIdentityFromWorkflowInput, differsOnlyByPackagerCommit } from '@/lib/qa/package-profile';
 import { resolveWingetPackageDependencies, WingetDependencyCompatibilityError } from '@/lib/winget-dependencies';
 import { storedJobItem, buildStoredJobWorkflowInputs, resolveStoredJobInstallCommand } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
@@ -49,6 +49,27 @@ import { RESUME_BATCH_SIZE, RESUME_PROBE_LIMIT, resumeProbeShares, loadDecidedRe
 const MANIFEST_FAILURE_MESSAGE = 'The selected package could not be validated. Review your selection before trying again.';
 const TERMINAL_MANIFEST_CODES = new Set(['MANIFEST_UNAVAILABLE', 'INSTALLER_TYPE_UNAVAILABLE', 'INSTALL_SCOPE_UNAVAILABLE', 'SILENT_INSTALL_UNAVAILABLE']);
 export const maxDuration = 300;
+
+async function hasHeldPublicationRow(client: ReturnType<typeof createServerClient>, wingetId: string) {
+  for (const table of ['qa_package_results', 'qa_results'] as const) {
+    let offset = 0;
+    for (;;) {
+      const { data, error, count } = await client.from(table)
+        .select('installer_sha256', { count: 'exact' }).eq('winget_id', wingetId)
+        .order(table === 'qa_package_results' ? 'package_profile_sha256' : 'winget_id')
+        .range(offset, offset + 99);
+      if (error || !data || count == null || (!data.length && offset < count)) {
+        throw new Error('Publication results unavailable');
+      }
+      const hashes = data.flatMap(row => row.installer_sha256 ? [row.installer_sha256.toLowerCase()] : []);
+      if ((await loadInstallerSecurityHolds(client, hashes)).size) return true;
+      // The server can cap the response below the requested page size.
+      offset += data.length;
+      if (offset >= count) break;
+    }
+  }
+  return false;
+}
 
 export async function GET(request: Request) {
   if (!isAuthorizedCronRequest(request)) {
@@ -164,12 +185,13 @@ export async function GET(request: Request) {
         finished_at: string | null;
         failure_summary: string | null;
         package_profile_sha256: string | null;
+        test_config: Json;
         winget_id: string | null; version: string | null; architecture: string | null; installer_sha256: string | null;
       } | null = null;
       if (job.qa_candidate_id && !skipCandidateQa) {
         const { data, error: candidateError } = await supabase
           .from('qa_candidates')
-          .select('id, status, priority, phase, github_run_id, enqueued_at, finished_at, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
+          .select('id, status, priority, phase, github_run_id, enqueued_at, finished_at, failure_summary, package_profile_sha256, test_config, winget_id, version, architecture, installer_sha256')
           .eq('id', job.qa_candidate_id)
           .maybeSingle();
         if (candidateError) {
@@ -354,7 +376,7 @@ export async function GET(request: Request) {
           }
           const { data, error: candidateError } = await supabase
             .from('qa_candidates')
-            .select('id, status, priority, phase, github_run_id, enqueued_at, finished_at, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
+            .select('id, status, priority, phase, github_run_id, enqueued_at, finished_at, failure_summary, package_profile_sha256, test_config, winget_id, version, architecture, installer_sha256')
             .eq('id', demand.candidateId)
             .maybeSingle();
           if (candidateError || !data) {
@@ -485,6 +507,15 @@ export async function GET(request: Request) {
           });
           const identity = buildQaPackageIdentityFromWorkflowInput({ ...inputs, installScope, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies });
           if (identity.executionProfileSha256 !== job.execution_profile_sha256?.toUpperCase()) {
+            // A fresh run cannot clear a hold on a carried publication row.
+            if (differsOnlyByPackagerCommit({
+              testConfig: candidate.test_config, candidatePackageProfileSha256: candidate.package_profile_sha256,
+              candidateWingetId: candidate.winget_id, candidateVersion: candidate.version,
+              candidateArchitecture: candidate.architecture, candidateInstallerSha256: candidate.installer_sha256,
+            }, identity) && await hasHeldPublicationRow(supabase, job.winget_id)) {
+              waiting++;
+              continue;
+            }
             // Requalify changed execution inputs through normal demand. Never use
             // the old payload-wide pass or alter its pending publication record.
             const demand = await ensureQaDemand(supabase, {
