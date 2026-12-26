@@ -21,9 +21,25 @@ describe('classifyPageError', () => {
     [new TypeError('Failed to fetch'), 'network'],
     [new TypeError('NetworkError when attempting to fetch resource'), 'network'],
     [new TypeError('Load failed'), 'network'],
-    [new Error('Failed to fetch'), 'other'],
-    [{ name: 'TypeError', message: 'Failed to fetch' }, 'other'],
-    ['Hydration failed', 'other'],
+    [new Error('Failed to fetch'), 'generic_error'],
+    [{ name: 'TypeError', message: 'Failed to fetch' }, 'non_error'],
+    ['Hydration failed', 'non_error'],
+    [new Error('Minified React error #310'), 'react'],
+    [new TypeError('Minified React error #310'), 'type_error'],
+    [new Error('useMsp must be used within an MspProvider'), 'missing_provider'],
+    [new TypeError('useMsp must be used within an MspProvider'), 'type_error'],
+    [new Error('person@example.test at https://example.test/private'), 'generic_error'],
+    [Object.assign(new Error(), { name: 'NotFoundError' }), 'dom_mutation'],
+    [Object.assign(new Error(), { name: 'QuotaExceededError' }), 'storage'],
+    [Object.assign(new Error(), { name: 'SecurityError' }), 'storage'],
+    [Object.assign(new Error(), { name: 'AbortError' }), 'aborted'],
+    [Object.assign(new Error(), { name: 'TimeoutError' }), 'aborted'],
+    [Object.assign(new Error(), { name: 'BrowserAuthError' }), 'auth'],
+    [Object.assign(new Error(), { name: 'InteractionRequiredAuthError' }), 'auth'],
+    [Object.assign(new Error(), { name: 'ClientAuthError' }), 'auth'],
+    [Object.assign(new Error(), { name: 'ServerError' }), 'auth'],
+    [Object.assign(new Error(), { name: 'BrowserConfigurationAuthError' }), 'auth'],
+    [Object.assign(new Error(), { name: 'UnknownError' }), 'other'],
   ])('classifies %s as %s', (error, kind) => {
     expect(classifyPageError(error)).toBe(kind);
   });
@@ -38,6 +54,8 @@ describe('validatePageErrorReport', () => {
   it.each([
     'chunk_load', 'type_error', 'reference_error', 'syntax_error',
     'range_error', 'hydration', 'network', 'other',
+    'non_error', 'react', 'dom_mutation', 'storage', 'aborted', 'auth',
+    'missing_provider', 'generic_error',
   ])('accepts kind %s', kind => {
     expect(validatePageErrorReport({ ...report, kind })).toEqual({ ...report, kind });
   });

@@ -17,6 +17,11 @@ describe('minimal page diagnostic', () => {
     expect(response.status).toBe(204);
     expect(console.error).toHaveBeenCalledWith('[page-error] area=root digest=none kind=chunk_load');
   });
+  it('accepts a DOM mutation report', async () => {
+    const response = await POST(request({ ...body, kind: 'dom_mutation' }));
+    expect(response.status).toBe(204);
+    expect(console.error).toHaveBeenCalledWith('[page-error] area=dashboard digest=12345 kind=dom_mutation');
+  });
   it.each(['first', 'pending', 'repeat', 'unavailable'])('logs chunk reload state %s', async reload => {
     const response = await POST(request({ ...body, kind: 'chunk_load', reload }));
     expect(response.status).toBe(204);

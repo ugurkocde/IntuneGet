@@ -2,7 +2,9 @@ export type PageErrorArea = 'root' | 'dashboard';
 
 const PAGE_ERROR_KINDS = [
   'chunk_load', 'type_error', 'reference_error', 'syntax_error',
-  'range_error', 'hydration', 'network', 'other',
+  'range_error', 'hydration', 'network',
+  'non_error', 'react', 'dom_mutation', 'storage', 'aborted', 'auth',
+  'missing_provider', 'generic_error', 'other',
 ] as const;
 export type PageErrorKind = typeof PAGE_ERROR_KINDS[number];
 
@@ -32,7 +34,7 @@ function isChunkReloadState(value: unknown): value is ChunkReloadState {
 }
 
 export function classifyPageError(error: unknown): PageErrorKind {
-  if (!(error instanceof Error)) return 'other';
+  if (!(error instanceof Error)) return 'non_error';
 
   const { name, message } = error;
   const text = typeof message === 'string' ? message : '';
@@ -44,6 +46,22 @@ export function classifyPageError(error: unknown): PageErrorKind {
     case 'ReferenceError': return 'reference_error';
     case 'SyntaxError': return 'syntax_error';
     case 'RangeError': return 'range_error';
+  }
+
+  if (/Minified React error #\d+/i.test(text)) return 'react';
+
+  switch (name) {
+    case 'NotFoundError': return 'dom_mutation';
+    case 'QuotaExceededError':
+    case 'SecurityError': return 'storage';
+    case 'AbortError':
+    case 'TimeoutError': return 'aborted';
+    case 'BrowserAuthError':
+    case 'InteractionRequiredAuthError':
+    case 'ClientAuthError':
+    case 'ServerError':
+    case 'BrowserConfigurationAuthError': return 'auth';
+    case 'Error': return text.includes('must be used within') ? 'missing_provider' : 'generic_error';
     default: return 'other';
   }
 }
