@@ -29,7 +29,7 @@ describe('MSP dispatch admission retries', () => {
     { status: 429, identity: true, longDelay: true },
     { status: 503, identity: false, callbackWins: true },
   ])('persists a bounded disposition for $status with identity=$identity', async ({ status, identity: hasIdentity, longDelay = false, callbackWins = false }) => {
-    const batch = { id: 'batch', winget_id: 'Vendor.App', version: '2', display_name: 'App', architecture: 'x64', concurrency_limit: 1,
+    const batch = { id: 'batch', winget_id: 'Microsoft.DotNet.Framework.Runtime', version: '2', display_name: 'App', architecture: 'x64', concurrency_limit: 1,
       created_by_user_id: 'msp-user', created_by_email: null };
     const item = { id: 'item', tenant_id: 'customer' };
     const itemChanges: Array<Record<string, unknown>> = [];
@@ -100,7 +100,11 @@ describe('MSP dispatch admission retries', () => {
     expect(itemChanges).toContainEqual(expect.objectContaining({ packaging_job_id: jobId, status: 'in_progress' }));
     expect(itemChanges.some(change => change.status === 'failed')).toBe(false);
     const saved = create.mock.calls[0][0];
-    expect(saved.package_config).toBeDefined();
+    expect(saved.package_config.psadtConfig).toMatchObject({
+      preserveVendorInstallationOnUninstall: true,
+      reviewedRegistryInstallEvidence: { minimumDword: 533320 },
+    });
+    expect(JSON.parse(triggerPackagingWorkflow.mock.calls[0][0].psadtConfig)).toEqual(saved.package_config.psadtConfig);
     expect(buildStoredJobWorkflowInputs(saved, saved.package_config, {
       callbackUrl: 'https://example.com/api/package/callback', qaOverride: false, sanitizeAssignments: true,
     })).toEqual(triggerPackagingWorkflow.mock.calls[0][0]);

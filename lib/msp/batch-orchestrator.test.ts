@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { buildCuratedCartItem } from '@/lib/curated-catalog/package';
 import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
 import { releaseFixture, signedFixture } from '@/lib/curated-catalog/test-fixtures';
 import { authorizeCuratedWorkflow, validateCuratedPackagingJob } from '@/lib/curated-catalog/server';
@@ -138,9 +139,12 @@ describe('batch deployments', () => {
     const job = create.mock.calls[0][0];
     expect(job).toMatchObject({ winget_id: app.packageId, display_name: app.name, publisher: app.publisher,
       architecture: 'x86', package_config: { curatedSettingsMode: 'tested-defaults' } });
+    const { psadtConfig } = buildCuratedCartItem(app, release);
+    expect(job.package_config.psadtConfig).toEqual(psadtConfig);
     await expect(validateCuratedPackagingJob(job)).resolves.toBeUndefined();
     const [inputs] = vi.mocked(triggerPackagingWorkflow).mock.calls[0];
     expect(inputs).toMatchObject(provenance);
+    expect(JSON.parse(inputs.psadtConfig!)).toEqual(psadtConfig);
     await expect(authorizeCuratedWorkflow(inputs)).resolves.toMatchObject({ release: { id: release.id } });
   });
 
