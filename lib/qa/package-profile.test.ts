@@ -662,6 +662,29 @@ describe('PSADT QA package identity', () => {
       .toBe('Poly Studio');
   });
 
+  it('captures the registered .NET Framework 1.1 name and retains the shared runtime on removal', () => {
+    const displayName = 'Microsoft .NET Framework Version 1.1 Redistributable Package';
+    const normalized = normalizeQaWorkflowPackageInput({
+      wingetId: 'Microsoft.DotNet.Framework.Redistributable.1_1',
+      displayName,
+      publisher: 'Microsoft',
+      version: '1.1',
+      architecture: 'x86',
+      installerSha256: 'b'.repeat(64),
+      installerType: 'exe',
+      silentSwitches: '/q:a /c:"install.exe /q"',
+      uninstallCommand: `REGISTRY_UNINSTALL:${displayName}`,
+      installScope: 'machine',
+    });
+    const expected = {
+      reviewedRegistryUninstallDisplayName: 'Microsoft .NET Framework 1.1',
+      preserveVendorInstallationOnUninstall: true,
+    };
+
+    expect(normalized.identity.profile).toMatchObject({ psadtConfig: expected });
+    expect(JSON.parse(normalized.psadtConfigJson)).toMatchObject(expected);
+  });
+
   it('binds Jamovi customer and QA packages to the observed jamovi ARP identity', () => {
     const normalized = normalizeQaWorkflowPackageInput({
       wingetId: 'Jamovi.Desktop.Current',
