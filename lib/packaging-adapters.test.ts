@@ -2004,9 +2004,9 @@ describe('application packaging adapters', () => {
     ).toBe(true);
   });
 
-  it('preserves Windows App Runtime 2 while relying on manifest AppX evidence', () => {
+  it.each(['2', '2.0'])('preserves Windows App Runtime %s while relying on manifest AppX evidence', version => {
     const config = applyApplicationPackagingAdapter(
-      'microsoft.windowsappruntime.2',
+      `microsoft.windowsappruntime.${version}`,
       DEFAULT_PSADT_CONFIG
     );
     expect(config.preserveVendorInstallationOnUninstall).toBe(true);

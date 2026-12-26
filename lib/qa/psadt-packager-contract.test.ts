@@ -768,11 +768,12 @@ describe('EXE bootstrapper AppX lifecycle', () => {
     } as PackagingJob, 'setup.exe'),
   };
 
-  it.each(canRunWindowsPowerShellPackager ? ['hosted', 'self-hosted'] : ['self-hosted'])(
-    '%s verifies Windows App Runtime 2 and removes only its management marker',
-    (packager) => {
+  it.each(['2', '2.0'].flatMap(version => (canRunWindowsPowerShellPackager
+    ? ['hosted', 'self-hosted'] : ['self-hosted']).map(packager => ({ packager, version }))))(
+    '$packager verifies Windows App Runtime $version and removes only its management marker',
+    ({ packager, version }) => {
       const app = {
-        wingetId: 'Microsoft.WindowsAppRuntime.2', name: 'Windows App Runtime 2',
+        wingetId: `Microsoft.WindowsAppRuntime.${version}`, name: `Windows App Runtime ${version}`,
         publisher: 'Microsoft Corporation', version: '2.7.0',
       };
       const config = buildQaCatalogTestConfig({
@@ -781,14 +782,14 @@ describe('EXE bootstrapper AppX lifecycle', () => {
           InstallerType: 'exe',
           InstallerSwitches: { Silent: '--quiet' },
           ElevationRequirement: 'elevationRequired',
-          PackageFamilyName: 'Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe',
+          PackageFamilyName: `${app.wingetId}_8wekyb3d8bbwe`,
           AppsAndFeaturesEntries: [
-            { DisplayName: 'WindowsAppRuntime.2', DisplayVersion: '2.7.0.0', InstallerType: 'msix' },
+            { DisplayName: `WindowsAppRuntime.${version}`, DisplayVersion: '2.7.0.0', InstallerType: 'msix' },
           ],
         },
         installer: { Architecture: 'x64', InstallerUrl: 'https://example.com/setup.exe' },
       });
-      expect(config.uninstallCommand).toBe('MSIX_UNINSTALL:Microsoft.WindowsAppRuntime.2');
+      expect(config.uninstallCommand).toBe(`MSIX_UNINSTALL:${app.wingetId}`);
       expect(config.silentArgs).toBe('--quiet');
       const script = packager === 'hosted'
         ? generateRegistryUninstallPackage('exe', app.name, [], config.psadtConfig, [],
@@ -799,7 +800,7 @@ describe('EXE bootstrapper AppX lifecycle', () => {
           install_command: `setup.exe ${config.silentArgs}`, uninstall_command: config.uninstallCommand,
           package_config: { psadtConfig: config.psadtConfig },
         } as PackagingJob, 'setup.exe');
-      const check = script.indexOf("$expectedAppxPackageName = 'Microsoft.WindowsAppRuntime.2'");
+      const check = script.indexOf(`$expectedAppxPackageName = '${app.wingetId}'`);
       expect(script.slice(0, check)).toMatch(/Start-ADTProcess[^\n]*setup\.exe/);
       expect(check).toBeGreaterThan(0);
       const verified = script.indexOf('AppX bootstrapper verification failed', check);
@@ -807,10 +808,57 @@ describe('EXE bootstrapper AppX lifecycle', () => {
       expect(script.slice(check, verified)).toContain('Get-AppxPackage -Name $expectedAppxPackageName -AllUsers');
       expect(script.indexOf("-Name 'Version'", verified)).toBeGreaterThan(verified);
       const uninstall = script.slice(script.indexOf('function Uninstall-ADTDeployment'));
+      expect(uninstall).toContain('Retaining the shared vendor installation');
       expect(uninstall).toContain('Remove-ADTRegistryKey -LiteralPath $regPath');
       expect(uninstall).not.toMatch(/Remove-Appx(?:Provisioned)?Package/);
     }
   );
+
+  function selfHostedUninstall(wingetId: string, psadtConfig?: object, sourceType = 'winget') {
+    const script = processor.generateDeployScript({
+      winget_id: wingetId, display_name: displayName, publisher: 'Contoso', version: '1.2.3',
+      installer_type: 'exe', install_scope: 'machine', install_command: 'setup.exe /quiet',
+      uninstall_command: wingetId.startsWith('Microsoft.WindowsAppRuntime.')
+        ? `MSIX_UNINSTALL:${wingetId}` : 'remove.exe /silent',
+      package_config: { sourceType, psadtConfig },
+    } as PackagingJob, 'setup.exe');
+    return script.slice(script.indexOf('function Uninstall-ADTDeployment'), script.indexOf('function Repair-ADTDeployment'));
+  }
+
+  it.each(['1.3', '1.8', '2', '2.0'])('self-hosted retains Windows App Runtime %s even for queued jobs', version => {
+    const id = `Microsoft.WindowsAppRuntime.${version}`;
+    for (const config of [applyApplicationPackagingAdapter(id, DEFAULT_PSADT_CONFIG), undefined]) {
+      const uninstall = selfHostedUninstall(id, config);
+      expect(uninstall).not.toMatch(/Remove-Appx(?:Provisioned)?Package/);
+      expect(uninstall).toContain('Retaining the shared vendor installation');
+      expect(uninstall).toContain('Remove-ADTRegistryKey -LiteralPath $regPath');
+    }
+  });
+
+  it.each(['Microsoft.EdgeWebView2Runtime', 'Microsoft.DotNet.Framework.Runtime', 'abbodi1406.vcredist'])(
+    'self-hosted retains %s ahead of a custom uninstall command', id => {
+      const config = applyApplicationPackagingAdapter(id, DEFAULT_PSADT_CONFIG);
+      for (const saved of [config, undefined]) {
+        const uninstall = selfHostedUninstall(id, { ...saved, uninstallCommand: 'override.exe' });
+        expect(uninstall).not.toMatch(/Start-ADTProcess|override\.exe|remove\.exe/);
+        expect(uninstall).toContain('Retaining the shared vendor installation');
+        expect(uninstall).toContain('Remove-ADTRegistryKey -LiteralPath $regPath');
+      }
+    }
+  );
+
+  it('self-hosted retains a newly reviewed installation without a legacy ID match', () => {
+    const uninstall = selfHostedUninstall('Contoso.Shared', { preserveVendorInstallationOnUninstall: true });
+    expect(uninstall).toContain('Retaining the shared vendor installation');
+    expect(uninstall).not.toContain('remove.exe');
+  });
+
+  it('self-hosted keeps ordinary uninstall commands unchanged for unreviewed flags', () => {
+    const normal = selfHostedUninstall('Contoso.Example');
+    expect(normal).toContain('remove.exe /silent');
+    expect(selfHostedUninstall('Contoso.Example', { preserveVendorInstallationOnUninstall: 'true' })).toBe(normal);
+    expect(selfHostedUninstall('Contoso.Example', { preserveVendorInstallationOnUninstall: true }, 'custom')).toBe(normal);
+  });
 
   it.runIf(canRunWindowsPowerShellPackager).each(['hosted', 'self-hosted'] as const)(
     '%s runs the EXE, waits for exact AppX evidence, then writes the version marker',
