@@ -188,7 +188,7 @@ describe('batch deployments', () => {
     expect(await processPendingBatches()).toMatchObject({ itemsStarted: 0, errors: [] });
     expect(write).toHaveBeenCalledWith(expect.objectContaining({
       status: 'skipped',
-      error_message: `Installer reputation is not verified clean for ${app.packageId} ${release.candidate.version} (${app.architecture}). This deployment was skipped and will not start automatically. Create a new batch deployment once the check passes.`,
+      error_message: `Installer reputation is not verified clean for ${app.packageId} ${release.candidate.version} (${app.architecture}). This deployment was skipped and will not start automatically. Create a new batch deployment once the check passes, or choose another version.`,
     }));
     expect(create).not.toHaveBeenCalled();
   });
@@ -204,9 +204,24 @@ describe('batch deployments', () => {
     expect(await processPendingBatches()).toMatchObject({ itemsStarted: 0, errors: [] });
     expect(write).toHaveBeenCalledWith(expect.objectContaining({
       status: 'skipped',
-      error_message: `${error.message}. This deployment was skipped and will not start automatically. Create a new batch deployment once the check passes.`,
+      error_message: `${error.message}. This deployment was skipped and will not start automatically. Create a new batch deployment once the check passes, or choose another version.`,
     }));
     expect(create).not.toHaveBeenCalled();
+  });
+
+  it('skips the item and cancels its job when reputation blocks dispatch', async () => {
+    const { write, create } = ready();
+    const error = new QaGateNotPassedError({
+      wingetId: 'Vendor.App', version: '2', architecture: 'x64',
+      installerSha256: 'A'.repeat(64), packageProfileSha256: '', reason: 'reputation',
+    });
+    vi.mocked(triggerPackagingWorkflow).mockRejectedValueOnce(error);
+    expect(await processPendingBatches()).toMatchObject({ itemsStarted: 0, errors: [] });
+    const message = `${error.message}. This deployment was skipped and will not start automatically. Create a new batch deployment once the check passes, or choose another version.`;
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ status: 'skipped', error_message: message }));
+    expect(getDatabase().jobs.update).toHaveBeenCalledWith(create.mock.calls[0][0].id, expect.objectContaining({
+      status: 'cancelled', status_message: 'Skipped because a required check has not passed', error_message: message,
+    }));
   });
 
   it('keeps WinGet history, description and maintenance override', async () => {

@@ -230,7 +230,7 @@ export async function advanceInProgressBatches(deferredBatchIds: ReadonlySet<str
 
 function describeBatchQaSkip(error: AnyQaGateError): string {
   return error instanceof QaGateNotPassedError
-    ? `${error.message}. This deployment was skipped and will not start automatically. Create a new batch deployment once the check passes.`
+    ? `${error.message}. This deployment was skipped and will not start automatically. Create a new batch deployment once the check passes, or choose another version.`
     : describeQaGateError(error);
 }
 
@@ -551,7 +551,7 @@ async function startBatchItems(batchId: string, deferredBatchIds?: Set<string>):
       if (isQaSkip && jobId) {
         await db.jobs.update(jobId, {
           status: 'cancelled',
-          status_message: 'Skipped because the installation test failed',
+          status_message: 'Skipped because a required check has not passed',
           error_message: msg,
           cancelled_at: new Date().toISOString(),
           completed_at: new Date().toISOString(),
