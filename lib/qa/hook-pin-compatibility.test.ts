@@ -15,14 +15,15 @@ const thirdFollowupPin = 'a37af42a3fd84a46e9d2bf755d9e4a950fd207ed';
 const fourthFollowupPin = 'deb0be6f065a9df2609ff29d50c2d45cbc3923ff';
 const fifthFollowupPin = '998c50573650ded11d36c93ed76c80d122816e55';
 const sixthFollowupPin = '2cbdcd839ab99ae5c6cf91d5c57e9455bdb912ca';
-const previousPin = 'a92931fe1316f00b3e5a4bacfb09e64310fd2b3f';
-const currentPin = '804a9d58c3b7baad6282c01a524a837d979a6250';
-function check(config = {}, sourceType = 'exe', nestedType = '', priorPin = oldPin) {
+const seventhFollowupPin = 'a92931fe1316f00b3e5a4bacfb09e64310fd2b3f';
+const previousPin = '804a9d58c3b7baad6282c01a524a837d979a6250';
+const currentPin = 'c527fd9f8831bf6d6e5e101912b39f4358342e3e';
+function check(config = {}, sourceType = 'exe', nestedType = '', priorPin = oldPin, nestedInstallerFiles: string[] = []) {
   const current = buildQaPackageIdentity({
     profileKind: 'deployment-config', wingetId: 'Synthetic.Hook', displayName: 'Fixture',
     publisher: 'Fixture', version: '1.0', architecture: 'x64', installerSha256: 'a'.repeat(64),
     sourceInstallerType: sourceType, silentArgs: '/S', uninstallCommand: 'REGISTRY_UNINSTALL:Fixture',
-    installScope: 'machine', nestedInstallerType: nestedType, nestedInstallerFiles: [],
+    installScope: 'machine', nestedInstallerType: nestedType, nestedInstallerFiles,
     psadtConfig: { ...DEFAULT_PSADT_CONFIG, ...config }, detectionRules: [],
   });
   const priorProfile = JSON.parse(current.canonicalJson);
@@ -39,7 +40,7 @@ function check(config = {}, sourceType = 'exe', nestedType = '', priorPin = oldP
 describe('coupled hook activation compatibility', () => {
   it('keeps the hook activation history and the current release ordered once', () => {
     expect(QA_PSADT_TOOLCHAIN.packagerCommit).toBe(currentPin);
-    expect(QA_PACKAGER_RELEASE_HISTORY.slice(-10)).toEqual([oldPin, hookPin, precedingPin, secondFollowupPin, thirdFollowupPin, fourthFollowupPin, fifthFollowupPin, sixthFollowupPin, previousPin, currentPin]);
+    expect(QA_PACKAGER_RELEASE_HISTORY.slice(-11)).toEqual([oldPin, hookPin, precedingPin, secondFollowupPin, thirdFollowupPin, fourthFollowupPin, fifthFollowupPin, sixthFollowupPin, seventhFollowupPin, previousPin, currentPin]);
     expect(new Set(QA_PACKAGER_RELEASE_HISTORY).size).toBe(QA_PACKAGER_RELEASE_HISTORY.length);
   });
   it.each([fifthFollowupPin, oldPin])('requires fresh coverage only for the enabled version check on %s', pin => {
@@ -49,14 +50,14 @@ describe('coupled hook activation compatibility', () => {
     expect(check({}, 'exe', '', pin)).toMatchObject({ valid: true });
     expect(check({ skipInstallIfCurrentVersionPresent: false }, 'exe', '', pin)).toMatchObject({ valid: true });
   });
-  it.each([sixthFollowupPin, previousPin, currentPin])('retains version check coverage from %s', pin => {
+  it.each([sixthFollowupPin, seventhFollowupPin, previousPin, currentPin])('retains version check coverage from %s', pin => {
     expect(check({ skipInstallIfCurrentVersionPresent: true }, 'exe', '', pin)).toMatchObject({ valid: true });
   });
   it.each(['exe', 'msi', 'msix', 'portable'])('retains passing %s profiles across the Chromium failure retry', type => {
     expect(check({}, type, '', sixthFollowupPin)).toMatchObject({ valid: true });
   });
   it.each(['exe', 'msi', 'msix', 'portable', 'burn'])('retains unrelated %s passes across the Okta fix', type => {
-    expect(check({}, type, '', previousPin)).toMatchObject({ valid: true });
+    expect(check({}, type, '', seventhFollowupPin)).toMatchObject({ valid: true });
   });
   it.each(['postInstallPowerShell', 'postUninstallPowerShell'])('rejects old passes with identical nonempty %s', field => {
     expect(check({ [field]: "Write-Output 'fixture'" })).toEqual({ valid: false, reason: 'compatible-powershell-hook-changed' });
@@ -79,8 +80,15 @@ describe('coupled hook activation compatibility', () => {
     expect(check({ reviewedInstallArgumentsOverride: '/qn PROP=1' }, 'exe')).toMatchObject({ valid: true });
     expect(check({ reviewedInstallArgumentsOverride: '/qn /L*v x.log' }, 'exe')).toEqual({ valid: false, reason: 'compatible-msi-reviewed-override-changed' });
   });
+  it.each([previousPin, seventhFollowupPin])('retains ordinary ZIP passes from %s', pin => {
+    expect(check({}, 'zip', '', pin)).toMatchObject({ valid: true });
+    for (const nested of ['msi', 'exe', 'portable']) {
+      expect(check({}, 'zip', nested, pin, [nested === 'msi' ? 'setup.msi' : 'setup.exe']))
+        .toMatchObject({ valid: true });
+    }
+  });
   it('preserves the retry list across the Chromium fix', () => {
-    expect(terminalToolchainRetryTargets(previousPin)).toEqual(terminalToolchainRetryTargets(sixthFollowupPin));
+    expect(terminalToolchainRetryTargets(seventhFollowupPin)).toEqual(terminalToolchainRetryTargets(sixthFollowupPin));
   });
   it('keeps the MSI compatibility pattern equal to the pinned generator guard', () => {
     const generator = readFileSync('.github/scripts/Create-PSADTPackage.ps1', 'utf8');

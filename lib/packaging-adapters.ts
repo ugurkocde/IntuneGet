@@ -1744,6 +1744,13 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
     preserveVendorInstallationOnUninstall: true,
   },
   {
+    // The 1.1 redistributable registers a shorter name than its catalog title.
+    // Keep the shared runtime installed when removing the management marker.
+    wingetId: 'Microsoft.DotNet.Framework.Redistributable.1_1',
+    reviewedRegistryUninstallDisplayName: 'Microsoft .NET Framework 1.1',
+    preserveVendorInstallationOnUninstall: true,
+  },
+  {
     // .NET Framework 4.8.1 is a shared Windows runtime and does not expose one
     // dependable ARP identity. Microsoft documents the Full\Release DWORD as
     // the authoritative version signal; 533320 is the minimum for 4.8.1.

@@ -1,4 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { buildCuratedCartItem } from '@/lib/curated-catalog/package';
+import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
+import { releaseFixture, signedFixture } from '@/lib/curated-catalog/test-fixtures';
+import { authorizeCuratedWorkflow, validateCuratedPackagingJob } from '@/lib/curated-catalog/server';
+import { triggerPackagingWorkflow } from '@/lib/github-actions';
+import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
+import { enforceQaGate } from '@/lib/qa/gate';
+import { loadInstallerSecurityHolds } from '@/lib/qa/installer-security-holds';
+import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
 
 const { getCatalogSourceMock } = vi.hoisted(() => ({
   getCatalogSourceMock: vi.fn(),
@@ -16,8 +26,17 @@ import { advanceInProgressBatches, lookupInstallerDetails, processPendingBatches
 vi.mock('./consent-verification', () => ({ verifyTenantConsent: vi.fn() }));
 vi.mock('@/lib/github-actions', () => ({ isGitHubActionsConfigured: () => true, triggerPackagingWorkflow: vi.fn() }));
 vi.mock('@/lib/config', () => ({ getAppConfig: () => ({ app: { url: 'https://example.com' } }) }));
-vi.mock('@/lib/qa/gate', () => ({ enforceQaGate: vi.fn() }));
-vi.mock('@/lib/qa/maintenance', () => ({ isQaMaintenanceMode: () => false }));
+const envelope = vi.hoisted(() => ({}));
+vi.mock('@/catalog/curated/catalog.json', () => ({ default: envelope }));
+vi.mock('@/lib/intune-approval-guard', () => ({ findPendingApprovalBlocks: vi.fn(async () => []) }));
+vi.mock('@/lib/qa/installer-security-holds', () => ({ loadInstallerSecurityHolds: vi.fn(async () => new Map()) }));
+vi.mock('@/lib/qa/gate', async importOriginal => {
+  const gate = await importOriginal<typeof import('@/lib/qa/gate')>();
+  return { ...gate, enforceQaGate: vi.fn(async input => {
+    if (input.sourceType === 'curated') await gate.enforceQaGate(input);
+  }) };
+});
+vi.mock('@/lib/qa/maintenance', () => ({ isQaMaintenanceMode: vi.fn(() => false) }));
 
 describe('lookupInstallerDetails', () => {
   it('selects the requested architecture from PascalCase installer JSON', async () => {
@@ -53,15 +72,16 @@ describe('lookupInstallerDetails', () => {
   });
 });
 
-describe('batch consent checks', () => {
+describe('batch deployments', () => {
   function setup(minutes = 5, size = 1) {
-    const batch = { id: 'batch', winget_id: 'Vendor.App', version: '2', concurrency_limit: size,
+    const batch = { id: 'batch', winget_id: 'Vendor.App', version: '2', architecture: 'x64', display_name: 'Browser title', concurrency_limit: size,
       started_at: new Date(Date.now() - minutes * 60_000).toISOString(), created_at: new Date(0).toISOString() };
     const items = Array.from({ length: size }, (_, i) => ({ id: String(i), tenant_id: String(i), status: 'pending' }));
     const write = vi.fn();
     const progress = vi.fn();
-    const create = vi.fn();
-    vi.mocked(getDatabase).mockReturnValue({ jobs: { create } } as unknown as ReturnType<typeof getDatabase>);
+    const create = vi.fn(async job => job);
+    const get = vi.fn();
+    vi.mocked(getDatabase).mockReturnValue({ jobs: { create, update: vi.fn() }, curatedLicenceAttestations: { get } } as unknown as ReturnType<typeof getDatabase>);
     vi.mocked(verifyTenantConsent).mockReset().mockResolvedValue({ verified: false, error: 'network_error' });
     getCatalogSourceMock.mockReturnValue({
       getAppDescription: async () => 'App',
@@ -74,13 +94,97 @@ describe('batch consent checks', () => {
         select: () => query, order: () => query, limit: () => query, eq: () => query,
         lt: async () => ({ data: [] }),
         update: (value: unknown) => { (isBatch ? progress : write)(value); return query; },
-        single: async () => ({ data: batch }),
+        single: async () => ({ data: batch }), maybeSingle: async () => ({ data: { id: 1 } }),
         then: (resolve: (result: unknown) => unknown) => resolve({ data: isBatch ? [batch] : items, count: 0 }),
       };
       return query;
     } } as unknown as ReturnType<typeof createServerClient>);
-    return { write, progress, create };
+    return { write, progress, create, batch, get };
   }
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.clearAllMocks();
+    vi.mocked(isQaMaintenanceMode).mockReturnValue(false);
+  });
+
+  function ready(size = 1) {
+    const state = setup(5, size);
+    vi.mocked(verifyTenantConsent).mockResolvedValue({ verified: true });
+    vi.mocked(triggerPackagingWorkflow).mockResolvedValue({ success: true, runId: 1, runUrl: 'https://example.com' });
+    vi.mocked(isQaMaintenanceMode).mockReturnValue(true);
+    return state;
+  }
+
+  function curated(appId = 'winscp', size = 1) {
+    const state = ready(size);
+    const app = CURATED_APPS.find(a => a.id === appId)!;
+    const release = releaseFixture(app);
+    const fixture = signedFixture([release]);
+    Object.assign(envelope, fixture.envelope);
+    vi.stubEnv('CURATED_CATALOG_PUBLIC_KEYS', JSON.stringify(fixture.keys));
+    Object.assign(state.batch, { winget_id: app.packageId.toLowerCase(), architecture: app.architecture,
+      version: release.candidate.version });
+    return { ...state, app, release };
+  }
+
+  it('dispatches signed defaults that pass workflow and stored job authorization', async () => {
+    const { app, release, batch, create } = curated();
+    expect(await processPendingBatches()).toMatchObject({ itemsStarted: 1, errors: [] });
+    expect(getCatalogSourceMock).not.toHaveBeenCalled();
+    expect(findPendingApprovalBlocks).toHaveBeenCalledWith({ tenantId: '0',
+      wingetIds: [app.packageId, batch.winget_id] }, expect.anything());
+    const provenance = { sourceType: 'curated', curatedReleaseId: release.id, qaOverride: false };
+    expect(enforceQaGate).toHaveBeenCalledWith(expect.objectContaining(provenance));
+    const job = create.mock.calls[0][0];
+    expect(job).toMatchObject({ winget_id: app.packageId, display_name: app.name, publisher: app.publisher,
+      architecture: 'x86', package_config: { curatedSettingsMode: 'tested-defaults' } });
+    const { psadtConfig } = buildCuratedCartItem(app, release);
+    expect(job.package_config.psadtConfig).toEqual(psadtConfig);
+    await expect(validateCuratedPackagingJob(job)).resolves.toBeUndefined();
+    const [inputs] = vi.mocked(triggerPackagingWorkflow).mock.calls[0];
+    expect(inputs).toMatchObject(provenance);
+    expect(JSON.parse(inputs.psadtConfig!)).toEqual(psadtConfig);
+    await expect(authorizeCuratedWorkflow(inputs)).resolves.toMatchObject({ release: { id: release.id } });
+  });
+
+  it.each([['version', '999', /verification|withdrawn/i], ['architecture', 'x64', /architecture/i]] as const)(
+    'fails an unapproved %s without a WinGet fallback', async (key, value, message) => {
+      const { batch, create, write } = curated();
+      batch[key] = value;
+      expect(await processPendingBatches()).toMatchObject({ itemsStarted: 0, errors: [] });
+      expect(write).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', error_message: expect.stringMatching(message) }));
+      expect(create).not.toHaveBeenCalled();
+      expect(getCatalogSourceMock).not.toHaveBeenCalled();
+    });
+
+  it('skips only the unlicensed tenant and records the other acceptance', async () => {
+    const { get, create, write, app } = curated('acrobat-reader', 2);
+    get.mockResolvedValueOnce(null).mockResolvedValueOnce({ attestation_id: app.licenceAttestation!.id,
+      attestation_version: app.licenceAttestation!.version, accepted_by_user_id: 'admin' });
+    expect(await processPendingBatches()).toMatchObject({ itemsStarted: 1, errors: [] });
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ status: 'skipped', error_message: expect.stringMatching(/accept/) }));
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0]).toMatchObject({ tenant_id: '1', package_config: {
+      curatedLicenceAcceptance: { acceptedByUserId: 'admin', attestationId: app.licenceAttestation!.id } } });
+  });
+
+  it('respects a curated security hold even during maintenance', async () => {
+    const { create, write, release } = curated();
+    vi.mocked(loadInstallerSecurityHolds).mockResolvedValueOnce(new Map([[release.installerSha256,
+      { nextCheckAt: '', reason: 'reputation', malicious: 1 }]]));
+    expect(await processPendingBatches()).toMatchObject({ itemsStarted: 0, errors: [] });
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ status: 'skipped' }));
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('keeps WinGet history, description and maintenance override', async () => {
+    const { create } = ready();
+    expect(await processPendingBatches()).toMatchObject({ itemsStarted: 1, errors: [] });
+    expect(create.mock.calls[0][0]).toMatchObject({ publisher: null, uninstall_command: '',
+      package_config: { wingetId: 'Vendor.App', installerUrl: 'https://example.com/test.exe', description: 'App' } });
+    expect(vi.mocked(triggerPackagingWorkflow).mock.calls[0][0]).toMatchObject({ qaOverride: true });
+  });
 
   it('leaves a transient failure pending until the next cron invocation', async () => {
     const { write, create, progress } = setup();

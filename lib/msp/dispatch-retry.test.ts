@@ -104,6 +104,7 @@ describe('MSP dispatch admission retries', () => {
       preserveVendorInstallationOnUninstall: true,
       reviewedRegistryInstallEvidence: { minimumDword: 533320 },
     });
+    expect(JSON.parse(triggerPackagingWorkflow.mock.calls[0][0].psadtConfig)).toEqual(saved.package_config.psadtConfig);
     expect(buildStoredJobWorkflowInputs(saved, saved.package_config, {
       callbackUrl: 'https://example.com/api/package/callback', qaOverride: false, sanitizeAssignments: true,
     })).toEqual(triggerPackagingWorkflow.mock.calls[0][0]);
