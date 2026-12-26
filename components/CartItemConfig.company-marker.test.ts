@@ -26,8 +26,7 @@ const item = (): Win32CartItem => ({
   psadtConfig: { ...structuredClone(DEFAULT_PSADT_CONFIG), brandingCompanyName: 'Contoso Ltd', brandingCompanyNameFromTenant: 'Contoso Ltd' },
   assignments: [{ type: 'allDevices', intent: 'required' }],
 });
-async function openCompanyName() {
-  const cart = item();
+async function openCompanyName(cart = item()) {
   useCartStore.setState({ items: [cart] });
   const node = document.createElement('div'); document.body.append(node); root = createRoot(node);
   await act(async () => root.render(createElement(CartItemConfig, { item: cart, onClose: vi.fn() })));
@@ -50,4 +49,52 @@ describe('cart editor company name marker', () => {
     expect(saved.brandingCompanyName).toBe(value || undefined);
     expect(saved.brandingCompanyNameFromTenant).toBeUndefined();
   });
+});
+
+it('writes title and skip choices back to the cart', async () => {
+  await openCompanyName();
+  await type(document.querySelector<HTMLInputElement>('input[name="installTitlePattern"]')!, ' {AppVendor} {AppName} ');
+  await act(async () => document.querySelector<HTMLInputElement>('input[name="omitVendorWhenNamePrefixed"]')!.click());
+  await act(async () => [...document.querySelectorAll('button')].find(button => button.textContent?.includes('Installation Behavior'))!.click());
+  await act(async () => document.querySelector<HTMLInputElement>('input[name="skipInstallIfCurrentVersionPresent"]')!.click());
+  await act(async () => save());
+  expect(useCartStore.getState().items[0].psadtConfig).toMatchObject({
+    installTitlePattern: '{AppVendor} {AppName}', omitVendorWhenNamePrefixed: true, skipInstallIfCurrentVersionPresent: true,
+  });
+});
+
+it('keeps the vendor choice while replacing a title and clears it on empty blur', async () => {
+  await openCompanyName();
+  const field = document.querySelector<HTMLInputElement>('input[name="installTitlePattern"]')!;
+  const vendor = document.querySelector<HTMLInputElement>('input[name="omitVendorWhenNamePrefixed"]')!;
+  await type(field, 'Original');
+  await act(async () => vendor.click());
+  await type(field, '');
+  await type(field, 'Replacement');
+  expect(vendor.checked).toBe(true);
+  await type(field, '');
+  await act(async () => { field.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
+  expect(vendor.checked).toBe(false);
+});
+
+it('links the invalid title warning and clears it on blur', async () => {
+  await openCompanyName();
+  const field = document.querySelector<HTMLInputElement>('input[name="installTitlePattern"]')!;
+  await type(field, 'Bad\u202e');
+  const alert = document.querySelector('[role="alert"]')!;
+  expect(field.getAttribute('aria-invalid')).toBe('true');
+  expect(field.getAttribute('aria-describedby')?.split(' ')).toContain(alert.id);
+  await act(async () => { field.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
+  expect(alert.isConnected).toBe(false);
+  expect(field.getAttribute('aria-invalid')).not.toBe('true');
+  expect(field.getAttribute('aria-describedby')?.split(' ')).not.toContain(alert.id);
+});
+
+it('removes unsupported skip when saving another cart setting', async () => {
+  const cart = item();
+  cart.installerType = 'msix';
+  cart.psadtConfig.skipInstallIfCurrentVersionPresent = true;
+  await type(await openCompanyName(cart), 'New name');
+  await act(async () => save());
+  expect(useCartStore.getState().items[0].psadtConfig).not.toHaveProperty('skipInstallIfCurrentVersionPresent');
 });

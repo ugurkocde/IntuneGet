@@ -47,3 +47,31 @@ it('applies the saved toggle without replacing package specific progress details
   expect(applyPackageDefaults(applied, sanitizePackageDefaults({ progressDialog: { enabled: false } })).progressDialog.enabled).toBe(false);
   expect(applyPackageDefaults(config, null)).toBe(config);
 });
+
+it('trims title patterns, keeps unknown tokens and round trips title defaults only', () => {
+  const title = { installTitlePattern: '{Unknown} {AppName}', omitVendorWhenNamePrefixed: true };
+  const clean = sanitizePackageDefaults({ ...title, installTitlePattern: ' {Unknown} {AppName} ', skipInstallIfCurrentVersionPresent: true });
+  expect(clean).toEqual(title);
+  const seeded = applyPackageDefaults(DEFAULT_PSADT_CONFIG, clean);
+  expect(seeded).toMatchObject(title);
+  const saved = pickPackageDefaults({ ...seeded, skipInstallIfCurrentVersionPresent: true });
+  expect(saved).toMatchObject(title);
+  expect(saved).not.toHaveProperty('skipInstallIfCurrentVersionPresent');
+  const custom = { installTitlePattern: 'Custom', omitVendorWhenNamePrefixed: false };
+  expect(applyPackageDefaults({ ...DEFAULT_PSADT_CONFIG, ...custom }, clean)).toMatchObject(custom);
+  expect(sanitizePackageDefaults({ installTitlePattern: 'a'.repeat(256) })).toEqual({ installTitlePattern: 'a'.repeat(256) });
+});
+
+it.each(['a'.repeat(257), 'a\n', '\u202eb', '\ud800', 7, false, {}, null, '  ', ''])('drops invalid or empty title %j', (installTitlePattern) => {
+  expect(sanitizePackageDefaults({ installTitlePattern, omitVendorWhenNamePrefixed: 'true' })).toBeNull();
+});
+
+it('leaves untouched config keys absent and treats blank titles as cleared', () => {
+  const config = applyPackageDefaults(DEFAULT_PSADT_CONFIG, { deployMode: 'Auto' });
+  for (const key of ['installTitlePattern', 'omitVendorWhenNamePrefixed', 'skipInstallIfCurrentVersionPresent']) {
+    expect(config).not.toHaveProperty(key);
+    expect(pickPackageDefaults(config)).not.toHaveProperty(key);
+  }
+  expect(pickPackageDefaults({ ...config, installTitlePattern: ' ' })).not.toHaveProperty('installTitlePattern');
+  expect(() => pickPackageDefaults({ ...config, installTitlePattern: '\u200b' })).toThrow('installTitlePattern');
+});

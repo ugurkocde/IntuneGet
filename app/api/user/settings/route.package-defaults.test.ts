@@ -253,3 +253,17 @@ describe('assignment group patterns in package defaults', () => {
     expect((await (await get()).json()).settings.packageDefaults).toBeNull();
   });
 });
+
+it.each(['a'.repeat(257), '\u202e', 'x\n', 1, null])('rejects invalid install title %j before writing', async (installTitlePattern) => {
+  const response = await patch({ packageDefaults: { deployMode: 'Auto', installTitlePattern } });
+  expect(response.status).toBe(400);
+  expect((await response.json()).error).toMatch(/install title pattern/i);
+  expect(h.state.lastUpsert).toBeNull();
+});
+
+it('stores a trimmed install title and clears a blank title', async () => {
+  expect((await patch({ packageDefaults: { installTitlePattern: ' {AppName} ' } })).status).toBe(200);
+  expect(h.state.lastUpsert).toMatchObject({ packageDefaults: { installTitlePattern: '{AppName}' } });
+  expect((await patch({ packageDefaults: { installTitlePattern: ' ' } })).status).toBe(200);
+  expect(h.state.lastUpsert).toMatchObject({ packageDefaults: null });
+});

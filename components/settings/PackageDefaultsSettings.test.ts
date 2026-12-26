@@ -141,3 +141,21 @@ it('preserves the patterns when disabling package defaults', async () => {
   await act(async () => toggle.click());
   expect(mock.save).toHaveBeenCalledExactlyOnceWith({ assignmentGroupPatterns });
 });
+
+it('saves and clears the title options while retaining unrelated defaults', async () => {
+  mock.defaults = { deployMode: 'Auto' };
+  await render();
+  const edit = (value: string) => act(async () => {
+    const field = input('Install title pattern');
+    field.value = value;
+    field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  });
+  await edit(' {AppName} {AppVersion} ');
+  await act(async () => input('Leave out the vendor').click());
+  await act(async () => input('Allow deferral').click());
+  expect(mock.defaults).toMatchObject({ installTitlePattern: '{AppName} {AppVersion}', omitVendorWhenNamePrefixed: true });
+  await edit('');
+  expect(mock.defaults).not.toHaveProperty('installTitlePattern');
+  expect(mock.defaults).not.toHaveProperty('omitVendorWhenNamePrefixed');
+  expect(mock.defaults.deployMode).toBe('Auto');
+});

@@ -1,5 +1,6 @@
 'use client';
 
+import { InstallTitleFields, installOptionsForSave, SkipCurrentInstall, supportsSkipCurrentInstall } from '@/components/InstallOptions';
 import { useEffect, useId, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
@@ -155,6 +156,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
   );
   const [installCommand, setInstallCommand] = useState(isWin32 ? item.installCommand : '');
   const [uninstallCommand, setUninstallCommand] = useState(isWin32 ? item.uninstallCommand : '');
+  const skipSupported = isWin32 && supportsSkipCurrentInstall(config, item.installerType, item.nestedInstallerType, uninstallCommand);
   // Editable Intune app description (#117, #162). An empty field keeps the
   // description the item had when this dialog opened.
   const initialDescription = item.description ?? '';
@@ -297,7 +299,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
       updateItem(item.id, {
         curatedSettingsMode,
         intuneDisplayName: customName.value,
-        psadtConfig: { ...savedConfig, registryMarkerPath: item.psadtConfig.registryMarkerPath, processesToClose: curatedProcesses.processes },
+        psadtConfig: { ...installOptionsForSave(savedConfig, skipSupported), registryMarkerPath: item.psadtConfig.registryMarkerPath, processesToClose: curatedProcesses.processes },
         assignments: assignments.length ? assignments : undefined,
         categories: categories.length ? categories : undefined,
         espProfiles: espProfiles.length ? espProfiles : undefined,
@@ -357,9 +359,9 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
         updateItem(item.id, {
           installScope: selectedScope,
           intuneDisplayName: customName.value,
-          psadtConfig: sanitizedProcesses
+          psadtConfig: installOptionsForSave(sanitizedProcesses
             ? { ...config, processesToClose: sanitizedProcesses.processes }
-            : config,
+            : config, skipSupported),
           assignments: !sameApp && assignments.length > 0 ? assignments : undefined,
           categories: !sameApp && categories.length > 0 ? categories : undefined,
           espProfiles: !sameApp && espProfiles.length > 0 ? espProfiles : undefined,
@@ -577,6 +579,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
               >
                 <div className="space-y-4">
                   <p className="text-xs text-text-muted">These choices apply when a dialog is shown. Tested defaults control whether dialogs appear.</p>
+                  <InstallTitleFields config={config} onChange={setConfig} />
                   <div>
                     <label htmlFor="curated-dialog-position" className="block text-sm font-medium text-text-secondary mb-2">Dialog position</label>
                     <select id="curated-dialog-position" value={config.windowLocation || 'Default'}
@@ -646,6 +649,9 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                     checked={config.removeExistingInstall || false}
                     onChange={(checked) => updateConfig({ removeExistingInstall: checked })}
                   />
+
+                  {skipSupported && <SkipCurrentInstall config={config} onChange={updateConfig} />}
+                  {isCurated && <InstallTitleFields config={config} onChange={setConfig} />}
 
                   {/* Verify Install Toggle */}
                   <ToggleOption
@@ -1468,6 +1474,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                 onToggle={() => toggleSection('branding')}
               >
                 <div className="space-y-4">
+                  <InstallTitleFields config={config} onChange={setConfig} />
                   <div>
                     <label className="block text-sm font-medium text-text-secondary mb-2">
                       Company name

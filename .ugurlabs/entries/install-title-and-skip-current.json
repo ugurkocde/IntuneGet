@@ -1,0 +1,1 @@
+{"title":"Customize install titles and skip apps already up to date","summary":"Set a title pattern for installation dialogs and save it for new packages. For individual packages, you can skip installation, dependencies, commands and prompts when the same or a newer version is already installed.","type":"new"}

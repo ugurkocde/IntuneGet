@@ -10,6 +10,8 @@ export type ViewMode = "grid" | "list";
 export interface PackageDefaults {
   assignmentGroupPatterns?: AssignmentGroupPatterns;
   brandingCompanyName?: string;
+  installTitlePattern?: string;
+  omitVendorWhenNamePrefixed?: boolean;
   deployMode?: DeployMode;
   restartBehavior?: RestartBehavior;
   windowLocation?: DialogPosition;
