@@ -120,12 +120,27 @@ describe('automatic changelog publication', () => {
     await expect(publishEntry(url, 'test-only', entry, vi.fn().mockResolvedValue({}))).rejects.toThrow('Unexpected publication');
   });
 
+  it.each([
+    ['GET', '1234567890123-bad'],
+    ['GET', '12345678901234-0'],
+    ['GET', '1234567890123-0&extra=1'],
+    ['POST', '1234567890123-0'],
+    ['PUT', '1234567890123-0'],
+  ])('refuses %s with verification suffix %s', async (method, value) => {
+    const fetchMock = vi.fn();
+    await expect(apiRequest(method, `${url}?limit=100&verify=${value}`, 'test-only', undefined, fetchMock))
+      .rejects.toThrow('Unexpected API destination');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('omits credentials on public reads and refuses redirects on writes', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ entries: [] }) });
     await apiRequest('GET', `${url}?limit=100`, 'test-only', undefined, fetchMock);
     expect(fetchMock.mock.calls[0][1].headers).not.toHaveProperty('Authorization');
+    await apiRequest('GET', `${url}?limit=100&verify=1234567890123-0`, 'test-only', undefined, fetchMock);
+    expect(fetchMock.mock.calls[1][1].headers).not.toHaveProperty('Authorization');
     await apiRequest('POST', url, 'test-only', entry, fetchMock);
-    expect(fetchMock.mock.calls[1][1]).toMatchObject({ redirect: 'error', headers: { Authorization: 'Bearer test-only' } });
+    expect(fetchMock.mock.calls[2][1]).toMatchObject({ redirect: 'error', headers: { Authorization: 'Bearer test-only' } });
   });
 
   it('gates credentialed publication on successful same-repository push CI for main', () => {
@@ -138,7 +153,7 @@ describe('automatic changelog publication', () => {
     expect(job.steps[0].with['persist-credentials']).toBe(false);
   });
 
-  it('registers a missing product, publishes committed entries, verifies the feed, and safely reruns', () => {
+  it('registers a missing product, publishes committed entries, verifies through a stale CDN, and safely reruns', () => {
     const directory = mkdtempSync(join(tmpdir(), 'intuneget-changelog-test-'));
     try {
       mkdirSync(join(directory, '.ugurlabs/entries'), { recursive: true });
@@ -152,12 +167,20 @@ describe('automatic changelog publication', () => {
         import assert from 'node:assert/strict';
         import {main} from ${JSON.stringify(scriptUrl)};
         let registered=false, publications=0, registrations=0, firstPayload;
+        const plainFeed = ${JSON.stringify(url + '?limit=100')};
+        const verificationUrls = new Set();
+        globalThis.setTimeout = callback => queueMicrotask(callback);
         globalThis.fetch=async (url, options)=>{
           let value;
           if(options.method==='GET') {
             assert.equal(options.headers.Authorization, undefined);
-            if(!registered) return {ok:false,status:404};
-            value={product:{id:'intuneget',name:'IntuneGet',websiteUrl:'https://www.intuneget.com/'},entries:publications?[{id:'published-id'}]:[]};
+            if(!registered) {
+              assert.equal(url, plainFeed);
+              return {ok:false,status:404};
+            }
+            const verifying = url.startsWith(plainFeed + '&verify=');
+            if(verifying) verificationUrls.add(url);
+            value={product:{id:'intuneget',name:'IntuneGet',websiteUrl:'https://www.intuneget.com/'},entries:verifying && verificationUrls.size > 1 ? [{id:'published-id'}]:[]};
           } else {
             assert.equal(options.headers.Authorization, 'Bearer test-only');
             assert.equal(options.redirect, 'error');
@@ -172,7 +195,9 @@ describe('automatic changelog publication', () => {
           }
           return {ok:true,status:200,json:async()=>value};
         };
-        await main(); await main();
+        await main();
+        assert.equal(verificationUrls.size,2);
+        await main();
         assert.equal(registrations,1);
         assert.equal(publications,2);
       `], { cwd: directory, env: { ...process.env, CHANGELOG_PUBLISH_TOKEN: 'test-only' }, encoding: 'utf8' });
