@@ -37,6 +37,7 @@ import type {
   CategoryCount,
   CuratedAppRpcRow,
   CuratedAppWithDetails,
+  OnCatalogUnavailable,
   PopularPackagesResult,
   SccmCuratedAppRow,
   SccmMappingQuery,
@@ -810,7 +811,7 @@ export class SupabaseCatalogSource implements CatalogSource {
   // update detection
   // ---------------------------------------------------------------------------
 
-  async getAppsByWingetIds(ids: string[]): Promise<WingetIdLatestVersion[]> {
+  async getAppsByWingetIds(ids: string[], onUnavailable?: OnCatalogUnavailable): Promise<WingetIdLatestVersion[]> {
     const supabase = createServerClient();
 
     const { data, error } = await supabase
@@ -819,6 +820,7 @@ export class SupabaseCatalogSource implements CatalogSource {
       .in('winget_id', ids);
 
     if (error || !data) {
+      onUnavailable?.('WinGet');
       return [];
     }
 

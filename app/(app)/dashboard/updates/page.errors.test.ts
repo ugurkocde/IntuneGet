@@ -2,14 +2,14 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const state = vi.hoisted(() => ({ refresh: vi.fn(), refetch: vi.fn(), error: null as Error | null, userId: 'fixture-user' }));
+const state = vi.hoisted(() => ({ hasUpdates: false, refresh: vi.fn(), refetch: vi.fn(), error: null as Error | null, userId: 'fixture-user' }));
 vi.mock('gt-next', () => ({ T: ({ children }: { children: ReactNode }) => children, Var: ({ children }: { children: ReactNode }) => children, useLocale: () => 'en-US' }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ user: { id: state.userId, tenantId: 'fixture-tenant' } }) }));
 vi.mock('@/hooks/useMspOptional', () => ({ useMspOptional: () => ({ isMspUser: false, selectedTenantId: null, managedTenants: [] }) }));
 vi.mock('@/components/providers/UserSettingsProvider', () => ({ useUserSettings: () => ({ settings: {} }) }));
 vi.mock('@/hooks/use-updates', () => ({
-  useAvailableUpdates: () => ({ data: { updates: [], count: 0, criticalCount: 0 }, isLoading: false, isFetching: false, error: state.error, refetch: state.refetch }),
+  useAvailableUpdates: () => ({ data: { updates: state.hasUpdates ? [{ id: 'app', display_name: 'Stored app', current_version: '1.0', latest_version: '2.0' }] : [], count: state.hasUpdates ? 1 : 0, criticalCount: 0 }, isLoading: false, isFetching: false, error: state.error, refetch: state.refetch }),
   useAutoUpdateHistory: () => ({ data: { history: [] }, isLoading: false, fetchMore: vi.fn(), hasMore: false, refetch: vi.fn() }),
   useRefreshAvailableUpdates: () => ({ refreshUpdates: state.refresh, isRefreshing: false }),
   useTriggerUpdate: () => ({ triggerUpdate: vi.fn() }),
@@ -22,7 +22,7 @@ vi.mock('@/components/dashboard', () => ({
   StatCardGrid: ({ children }: { children: ReactNode }) => children,
   AnimatedEmptyState: ({ title, description, action }: { title: ReactNode; description: ReactNode; action?: { label: ReactNode; onClick: () => void } }) => createElement('section', null, title, description, action && createElement('button', { onClick: action.onClick }, action.label)),
 }));
-vi.mock('@/components/updates', () => ({ UpdateCard: () => null, UpdateCardSkeleton: () => createElement('div', null, 'Checking updates'), AutoUpdateHistory: () => null }));
+vi.mock('@/components/updates', () => ({ UpdateCard: ({ update }: { update: { display_name: string } }) => createElement('article', null, update.display_name), UpdateCardSkeleton: () => createElement('div', null, 'Checking updates'), AutoUpdateHistory: () => null }));
 vi.mock('@/components/updates/AutoUpdateAppsModal', () => ({ AutoUpdateAppsModal: () => null }));
 vi.mock('framer-motion', () => ({ useReducedMotion: () => true, motion: { div: ({ children }: { children: ReactNode }) => createElement('div', null, children) } }));
 import Page from './page';
@@ -35,7 +35,7 @@ const click = async (name: string) => {
   expect(button).toBeDefined(); await act(async () => button!.click());
 };
 beforeEach(() => {
-  state.error = null; state.userId = 'fixture-user'; state.refresh.mockReset().mockResolvedValue({ success: true });
+  state.hasUpdates = false; state.error = null; state.userId = 'fixture-user'; state.refresh.mockReset().mockResolvedValue({ success: true });
   state.refetch.mockReset().mockResolvedValue({ error: null });
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
@@ -49,6 +49,20 @@ it('shows a failed live refresh instead of a successful empty state and can retr
   expect(state.refresh).toHaveBeenCalledTimes(2);
   expect(host.textContent).toContain('All apps are up to date');
   expect(host.textContent).not.toContain('Fixture scan was throttled');
+});
+it('shows a refresh warning above stored updates unless the list query fails', async () => {
+  state.hasUpdates = true;
+  state.refresh.mockRejectedValueOnce(new Error('The WinGet catalog was unavailable.'));
+  await render();
+  await click('Refresh');
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('The WinGet catalog was unavailable.');
+  expect(host.querySelector('article')?.textContent).toBe('Stored app');
+  expect(host.textContent).not.toContain('Failed to load updates');
+
+  state.error = new Error('List unavailable');
+  await render();
+  expect(host.textContent).toContain('Failed to load updates');
+  expect(host.querySelector('article')).toBeNull();
 });
 it('keeps the last successful check time when a later refresh fails', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-13T12:00:00Z'));

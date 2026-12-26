@@ -25,6 +25,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   const { closeSqliteDb } = await import('@/lib/db/sqlite');
   closeSqliteDb();
   rmSync(tempDir, { recursive: true, force: true });
@@ -51,6 +53,72 @@ describe('check-updates cron in SQLite mode', () => {
     const response = await route.GET(request('secret'));
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ mode: 'sqlite', available: 0, triggered: 0 });
+  });
+
+  it.each([
+    { failed: ['WinGet', 'curated'], kept: ['IntuneGet.Curated.Chrome', 'Vendor.App'] },
+    { failed: ['WinGet'], kept: ['Vendor.App'] },
+    { failed: ['curated'], kept: ['IntuneGet.Curated.Chrome'] },
+    { failed: [], kept: [] },
+  ])('cleans only successfully checked catalogs when $failed are unavailable', async ({ failed, kept }) => {
+    process.env.CRON_SECRET = 'secret';
+    const { sqliteDb: db } = await import('@/lib/db/sqlite');
+    const catalog = await import('@/lib/catalog');
+    const { withCuratedUpdates } = await import('@/lib/curated-catalog/catalog-source');
+    const { SnapshotCatalogSource } = await import('@/lib/catalog/snapshot-source');
+    const snapshot = new SnapshotCatalogSource();
+    // A missing snapshot normally degrades to an empty result. A successful
+    // empty lookup means the package is unknown and should be cleaned.
+    vi.stubEnv('CATALOG_SNAPSHOT_FILE', join(tempDir, 'missing.sqlite'));
+    if (!failed.includes('WinGet')) vi.spyOn(snapshot, 'getAppsByWingetIds').mockResolvedValue([]);
+    vi.spyOn(catalog, 'getCatalogSource').mockReturnValue(withCuratedUpdates(snapshot, async () => {
+      if (failed.includes('curated')) throw new Error('private upstream details');
+      return [{ winget_id: 'IntuneGet.Curated.Chrome', latest_version: '1.0' }];
+    }));
+
+    for (const id of ['Vendor.App', 'IntuneGet.Curated.Chrome']) {
+      await db.uploadHistory.create({
+        id, user_id: 'u1', winget_id: id, version: '1.0', display_name: id,
+        intune_app_id: id, intune_tenant_id: 't1',
+      });
+      await db.updateCheckResults.upsert({
+        user_id: 'u1', tenant_id: 't1', winget_id: id, intune_app_id: id,
+        display_name: id, current_version: '1.0', latest_version: '2.0',
+      });
+    }
+
+    const response = await route.GET(request('secret'));
+    const body = await response.json();
+    const rows = await db.updateCheckResults.list('u1', { includeDismissed: true });
+    expect(rows.map(row => row.winget_id).sort()).toEqual(kept);
+    expect(body.success).toBe(failed.length === 0);
+    expect(body.catalogErrors ?? []).toEqual(failed.map(name => 'The ' + name + ' catalog was unavailable.'));
+    expect(JSON.stringify(body)).not.toContain('private upstream details');
+  });
+
+  it('keeps stored rows and reports a WinGet outage when Supabase returns an error', async () => {
+    process.env.CRON_SECRET = 'secret';
+    const { sqliteDb: db } = await import('@/lib/db/sqlite');
+    const supabase = await import('@/lib/supabase');
+    const { createClient } = await import('@supabase/supabase-js');
+    const fetch = vi.fn().mockResolvedValue(Response.json({ message: 'catalog error' }, { status: 400 }));
+    vi.spyOn(supabase, 'isSupabaseConfigured').mockReturnValue(true);
+    vi.spyOn(supabase, 'createServerClient').mockReturnValue(
+      createClient('https://fixture.invalid', 'fixture-key', { global: { fetch } })
+    );
+    await db.uploadHistory.create({
+      id: 'history', user_id: 'u1', winget_id: 'Vendor.App', version: '1.0',
+      display_name: 'App', intune_app_id: 'app', intune_tenant_id: 't1',
+    });
+    await db.updateCheckResults.upsert({
+      user_id: 'u1', tenant_id: 't1', winget_id: 'Vendor.App', intune_app_id: 'app',
+      display_name: 'App', current_version: '1.0', latest_version: '2.0',
+    });
+
+    const response = await route.GET(request('secret'));
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(await db.updateCheckResults.list('u1', {})).toMatchObject([{ winget_id: 'Vendor.App', latest_version: '2.0' }]);
+    expect(await response.json()).toMatchObject({ success: false, catalogErrors: ['The WinGet catalog was unavailable.'] });
   });
 
   it('rejects a wrong secret', async () => {

@@ -161,6 +161,9 @@ export interface SccmMappingQuery {
  */
 export type SccmMappingResult = SccmMatchResult;
 
+export type UpdateCatalog = 'WinGet' | 'curated';
+export type OnCatalogUnavailable = (catalog: UpdateCatalog) => void;
+
 /**
  * The catalog read surface. Every method maps 1:1 to a former direct query.
  */
@@ -244,10 +247,10 @@ export interface CatalogSource {
   // --- update detection ---
 
   /** curated_apps latest versions for a set of winget ids (.in). */
-  getAppsByWingetIds(ids: string[]): Promise<WingetIdLatestVersion[]>;
+  getAppsByWingetIds(ids: string[], onUnavailable?: OnCatalogUnavailable): Promise<WingetIdLatestVersion[]>;
 
   /** curated_apps all rows with non-null latest_version. */
-  getAllLatestVersions(onUnavailable?: (catalog: 'WinGet' | 'curated') => void): Promise<WingetIdLatestVersion[]>;
+  getAllLatestVersions(onUnavailable?: OnCatalogUnavailable): Promise<WingetIdLatestVersion[]>;
 
   // --- small metadata lookups ---
 

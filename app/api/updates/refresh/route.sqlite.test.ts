@@ -53,6 +53,22 @@ describe('updates refresh route in SQLite mode', () => {
     expect(await response.json()).toMatchObject({ success: true, mode: 'sqlite', refreshedCount: 0, updateCount: 0 });
   });
 
+  it('returns an error the refresh page can display during an outage', async () => {
+    const { sqliteDb } = await import('@/lib/db/sqlite');
+    await sqliteDb.uploadHistory.create({
+      id: 'history', user_id: 'u1', winget_id: 'Vendor.App', version: '1.0',
+      display_name: 'App', intune_app_id: 'app', intune_tenant_id: 't1',
+    });
+    const catalog = await import('@/lib/catalog');
+    const { SnapshotCatalogSource } = await import('@/lib/catalog/snapshot-source');
+    const snapshot = new SnapshotCatalogSource();
+    vi.spyOn(snapshot, 'getAppsByWingetIds').mockRejectedValueOnce(new Error('private details'));
+    vi.spyOn(catalog, 'getCatalogSource').mockReturnValueOnce(snapshot);
+    const response = await route.POST(request());
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ success: false, error: 'The WinGet catalog was unavailable.' });
+  });
+
   it('returns 401 without a token', async () => {
     parseAccessTokenMock.mockResolvedValue(null);
     const response = await route.POST(request());

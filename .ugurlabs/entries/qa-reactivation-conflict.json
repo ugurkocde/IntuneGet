@@ -1,0 +1,5 @@
+{
+  "title": "Simultaneous requests can share a queued installation test",
+  "summary": "When another request has already queued the same installer for testing, your deployment now waits for testing instead of failing.",
+  "type": "fixed"
+}

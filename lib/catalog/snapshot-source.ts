@@ -37,6 +37,7 @@ import type {
   CategoryCount,
   CuratedAppRpcRow,
   CuratedAppWithDetails,
+  OnCatalogUnavailable,
   PopularCuratedAppRow,
   PopularPackagesResult,
   SccmCuratedAppRow,
@@ -713,7 +714,7 @@ export class SnapshotCatalogSource implements CatalogSource {
   // update detection
   // ---------------------------------------------------------------------------
 
-  async getAppsByWingetIds(ids: string[]): Promise<WingetIdLatestVersion[]> {
+  async getAppsByWingetIds(ids: string[], onUnavailable?: OnCatalogUnavailable): Promise<WingetIdLatestVersion[]> {
     return withDb(
       (db) => {
         if (ids.length === 0) return [];
@@ -725,7 +726,10 @@ export class SnapshotCatalogSource implements CatalogSource {
           .all(...ids) as WingetIdLatestVersion[];
         return rows;
       },
-      () => []
+      () => {
+        onUnavailable?.('WinGet');
+        return [];
+      }
     );
   }
 
