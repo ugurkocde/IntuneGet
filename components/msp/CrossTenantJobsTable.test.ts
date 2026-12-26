@@ -1,6 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { SLOW_INSTALLER_MESSAGE } from '@/lib/qa/installer-messages';
 import { packageJobStatuses } from '@/lib/package-callback';
 import { CrossTenantJobsTable } from './CrossTenantJobsTable';
 import type { MspJob } from '@/types/msp';
@@ -33,6 +34,12 @@ const presentation = {
 } as const;
 
 describe('MSP job status presentation', () => {
+  it('shows a slow installer retry as on hold instead of active testing', () => {
+    const jobs = [{ ...job, status: 'awaiting_qa', status_message: SLOW_INSTALLER_MESSAGE }];
+    const html = renderToStaticMarkup(createElement(CrossTenantJobsTable, { jobs }));
+    expect(html).toContain('Validation on hold');
+    expect(html).not.toContain('Testing app');
+  });
   it('covers every package callback status', () => {
     expect(packageJobStatuses.every(status => status in presentation)).toBe(true);
   });
@@ -46,7 +53,7 @@ describe('MSP job status presentation', () => {
 });
 
 describe('MSP blocked upstream reason', () => {
-  it.each(['UPSTREAM_SOURCE_BACKOFF', 'UPSTREAM_METADATA_MISMATCH', 'UPSTREAM_VERSION_REMOVED', 'https://private.invalid/hash'])('renders fixed copy for %s without private evidence', code => {
+  it.each(['UPSTREAM_SOURCE_BACKOFF', 'UPSTREAM_METADATA_MISMATCH', 'UPSTREAM_VERSION_REMOVED', 'UPSTREAM_INSTALLER_REPLACED', 'https://private.invalid/hash'])('renders fixed copy for %s without private evidence', code => {
     const job = { id: 'fake-job', status: 'blocked_upstream', error_code: code,
       error_message: 'private producer message with hash', status_message: 'private producer detail',
       display_name: 'Example', winget_id: 'Vendor.App', version: '1', tenant_display_name: 'Example tenant',
@@ -56,7 +63,9 @@ describe('MSP blocked upstream reason', () => {
       ? 'Installer source checks are deferred. Next event: a scheduled source check.'
       : code === 'UPSTREAM_VERSION_REMOVED'
         ? 'The publisher&#x27;s download for this version is not available. You can choose another version in the catalog. We will keep checking this one.'
-        : 'Validation status is temporarily unavailable. Next event: updated validation information.');
+        : code === 'UPSTREAM_INSTALLER_REPLACED'
+          ? 'The publisher replaced the installer for this version, so it can no longer be validated. You can choose another version in the catalog. We will keep checking for updated installer information.'
+          : 'Validation status is temporarily unavailable. Next event: updated validation information.');
     expect(html).not.toContain('private');
     expect(html).not.toContain('UPSTREAM_');
   });

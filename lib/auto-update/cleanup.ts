@@ -35,7 +35,7 @@ interface PackageConfig {
  * On failure (failed/cancelled):
  *   - Marks auto_update_history as failed/cancelled
  *   - Clears the version marker unless an uncertain dispatch has no known run
- *   - Increments consecutive_failures (disables policy after threshold)
+ *   - Counts failures toward the pause threshold unless a newer version superseded the job
  */
 export async function handleAutoUpdateJobCompletion(
   jobId: string,
@@ -136,8 +136,8 @@ export async function handleAutoUpdateJobCompletion(
       return false;
     }
   } else {
-    // Preserve the marker for an uncertain dispatch without a known run.
-    // Other failures clear it; all failures increment the circuit-breaker count.
+    const superseded = terminalStatus === 'failed' && job.error_code === 'QA_SUPERSEDED_BY_NEWER_VERSION';
+    // A superseded job releases the version marker without changing the failure streak.
     const { data: policy, error: policyReadError } = await supabase
       .from('app_update_policies')
       .select('consecutive_failures, policy_type, is_enabled, user_id, winget_id, tenant_id')
@@ -149,12 +149,12 @@ export async function handleAutoUpdateJobCompletion(
     }
 
     const newFailureCount = (policy?.consecutive_failures ?? 0) + 1;
-    const shouldDisable = policy?.policy_type === 'auto_update' &&
+    const shouldDisable = !superseded && policy?.policy_type === 'auto_update' &&
       newFailureCount >= DEFAULT_SAFETY_CONFIG.maxConsecutiveFailures;
 
     const updates: Record<string, unknown> = {
       ...(preserveDispatchCheckpoint ? {} : { last_auto_update_version: null }),
-      consecutive_failures: newFailureCount,
+      ...(!superseded && { consecutive_failures: newFailureCount }),
       updated_at: new Date().toISOString(),
     };
 

@@ -1,3 +1,5 @@
+import { SLOW_INSTALLER_MESSAGE } from '@/lib/qa/installer-messages';
+import { LATEST_CHECK_START_MS, PICKUP_CUTOFF_MS, slowInstallerRetry } from '@/lib/qa/resume-preflight';
 import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config';
 import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { buildQaPackageIdentityFromWorkflowInput } from '@/lib/qa/package-profile';
@@ -25,6 +27,7 @@ import { getAppConfig } from '@/lib/config';
 import { extractSilentSwitches } from '@/lib/msp/silent-switches';
 import { triggerPackagingWorkflow, findPackagingWorkflowRun, getGitHubActionsConfig } from '@/lib/github-actions';
 import { assertCuratedLicenceAccepted, CuratedLicenceError } from '@/lib/curated-catalog/licence';
+import { automaticUpdateGuard } from '@/lib/auto-update/resume-guard';
 import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
 import { ensureQaDemand } from '@/lib/qa/demand';
 import { isDeferredCustomerQaEnabled } from '@/lib/qa/continuity';
@@ -32,9 +35,9 @@ import { QA_PRIORITY_AUTO_UPDATE_CUSTOMER, QA_PRIORITY_CUSTOMER } from '@/lib/qa
 import { InstallerPreflightError, isRetryableForBackgroundDispatch } from '@/lib/installer-preflight';
 import { fetchAvailableVersionsLive, getLiveInstallers } from '@/lib/manifest-api';
 import { resolveListedWingetVersion } from '@/lib/winget-version';
-import { compareVersions } from '@/lib/version-compare';
+import { findNewerPassedVersion } from '@/lib/qa/newer-passed-version';
 import { reconcileCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
-import { getPackageCompatibilityBlock, getPackageCompatibilityBlocks, packageCompatibilityKey, PACKAGE_VERSION_UNAVAILABLE_MESSAGE } from '@/lib/package-eligibility';
+import { getPackageCompatibilityBlock, PACKAGE_VERSION_UNAVAILABLE_MESSAGE } from '@/lib/package-eligibility';
 import { enforceQaGate, describeQaGateError, QaGateError, QaGateNotPassedError, QaSecurityGateError, QaCompatibilityGateError } from '@/lib/qa/gate';
 import { CuratedCatalogError, CuratedEvidenceMismatchError } from '@/lib/curated-catalog/core.mjs';
 import type { Win32CartItem } from '@/types/upload';
@@ -44,47 +47,7 @@ import { RESUME_BATCH_SIZE, RESUME_PROBE_LIMIT, resumeProbeShares, loadDecidedRe
 
 const MANIFEST_FAILURE_MESSAGE = 'The selected package could not be validated. Review your selection before trying again.';
 const TERMINAL_MANIFEST_CODES = new Set(['MANIFEST_UNAVAILABLE', 'INSTALLER_TYPE_UNAVAILABLE', 'INSTALL_SCOPE_UNAVAILABLE', 'SILENT_INSTALL_UNAVAILABLE']);
-export const maxDuration = 60;
-
-async function findNewerPassedVersion(
-  client: ReturnType<typeof createServerClient>,
-  wingetId: string,
-  architecture: string,
-  version: string,
-  jobCreatedAt: string,
-): Promise<string | null> {
-  const pageSize = 500;
-  const candidates: Parameters<typeof getPackageCompatibilityBlocks>[1] = [];
-  try {
-    for (let offset = 0; ; offset += pageSize) {
-      const { data, error } = await client.from('qa_package_results')
-        .select('tested_version, installer_sha256, virustotal_malicious, virustotal_suspicious, tested_at_utc')
-        .eq('winget_id', wingetId).eq('architecture', architecture).eq('outcome', 'Passed')
-        .gt('tested_at_utc', jobCreatedAt)
-        .order('package_profile_sha256').range(offset, offset + pageSize - 1);
-      if (error || !data) return null;
-      for (const row of data) {
-        if (!row.tested_at_utc) continue;
-        if ((row.virustotal_malicious ?? 0) > 0 || (row.virustotal_suspicious ?? 0) > 0) continue;
-        if (compareVersions(row.tested_version, version) <= 0) continue;
-        candidates.push({ wingetId, version: row.tested_version, architecture, installerSha256: row.installer_sha256 });
-      }
-      if (data.length < pageSize) break;
-    }
-
-    if (!candidates.length) return null;
-    const holds = await loadInstallerSecurityHolds(client, candidates.map(candidate => candidate.installerSha256));
-    const blocks = await getPackageCompatibilityBlocks(client, candidates);
-    let newest: string | null = null;
-    for (const candidate of candidates) {
-      if (holds.has(candidate.installerSha256.toLowerCase()) || blocks.has(packageCompatibilityKey(candidate))) continue;
-      if (newest === null || compareVersions(candidate.version, newest) > 0) newest = candidate.version;
-    }
-    return newest;
-  } catch {
-    return null;
-  }
-}
+export const maxDuration = 300;
 
 export async function GET(request: Request) {
   if (!isAuthorizedCronRequest(request)) {
@@ -112,6 +75,7 @@ export async function GET(request: Request) {
   // Issue 2239: interleave decided candidates with due order so they never wait a full rotation.
   const decidedLane = await decidedRead;
   const { jobs, decidedSelected, priorityIds } = mergeResumeLanes(decidedLane.rows as unknown as NonNullable<typeof dueJobs>, dueJobs || []);
+  const repeats = automaticUpdateGuard(supabase, jobs);
   let approvalWriteFailed = false;
 
   const features = getFeatureFlags();
@@ -127,7 +91,7 @@ export async function GET(request: Request) {
   let deferred = 0;
   let budgetExhausted = false;
   let visited = 0;
-  let cutoffSeconds: 30 | 45 | null = null;
+  let cutoffSeconds: number | null = null;
   let timeDeferredFrom = jobs.length;
   let rotationsAttempted = 0;
   let rotationsMatched = 0;
@@ -156,8 +120,8 @@ export async function GET(request: Request) {
 
   const jobErrors: unknown[] = [];
   for (const job of jobs) {
-    if (Date.now() - startedAt >= 45_000) {
-      cutoffSeconds = 45;
+    if (Date.now() - startedAt >= PICKUP_CUTOFF_MS) {
+      cutoffSeconds = PICKUP_CUTOFF_MS / 1000;
       timeDeferredFrom = visited;
       budgetExhausted = true;
       deferred += jobs.length - visited;
@@ -166,6 +130,12 @@ export async function GET(request: Request) {
     visited++;
     const jobStartedAt = Date.now();
     try {
+      if (repeats.retired.has(job.id)) continue;
+      const stopRepeat = async () => {
+        if (await repeats.allowOutcome(job)) return false;
+        if (!repeats.retired.has(job.id)) waiting++;
+        return true;
+      };
       try {
         if (await holdCustomerUpstreamJob(supabase, job)) { held++; continue; }
       } catch {
@@ -189,6 +159,8 @@ export async function GET(request: Request) {
         priority: number;
         phase: string | null;
         github_run_id: string | null;
+        enqueued_at: string | null;
+        finished_at: string | null;
         failure_summary: string | null;
         package_profile_sha256: string | null;
         winget_id: string | null; version: string | null; architecture: string | null; installer_sha256: string | null;
@@ -196,7 +168,7 @@ export async function GET(request: Request) {
       if (job.qa_candidate_id && !skipCandidateQa) {
         const { data, error: candidateError } = await supabase
           .from('qa_candidates')
-          .select('id, status, priority, phase, github_run_id, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
+          .select('id, status, priority, phase, github_run_id, enqueued_at, finished_at, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
           .eq('id', job.qa_candidate_id)
           .maybeSingle();
         if (candidateError) {
@@ -244,6 +216,7 @@ export async function GET(request: Request) {
       }
 
       const failUnchangedManifestJob = async (code: string) => {
+        if (await stopRepeat()) return;
         // Fail only this unchanged execution input. Never expose producer text,
         // or overwrite a cancellation, relink, or concurrently dispatched job.
         let update = supabase.from('packaging_jobs').update({
@@ -355,7 +328,7 @@ export async function GET(request: Request) {
             install_command: item.installCommand || job.install_command,
             uninstall_command: item.uninstallCommand || job.uninstall_command,
             install_scope: item.installScope || job.install_scope,
-            status_message: demand.state === 'waiting'
+            status_message: demand.state === 'waiting' || job.status_message === SLOW_INSTALLER_MESSAGE
               ? 'Waiting for installation validation before deployment'
               : job.status_message,
           })
@@ -375,7 +348,7 @@ export async function GET(request: Request) {
           }
           const { data, error: candidateError } = await supabase
             .from('qa_candidates')
-            .select('id, status, priority, phase, github_run_id, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
+            .select('id, status, priority, phase, github_run_id, enqueued_at, finished_at, failure_summary, package_profile_sha256, winget_id, version, architecture, installer_sha256')
             .eq('id', demand.candidateId)
             .maybeSingle();
           if (candidateError || !data) {
@@ -433,6 +406,7 @@ export async function GET(request: Request) {
           : query.eq('qa_resume_due_at', job.qa_resume_due_at);
       };
       if (compatibilityBlock) {
+        if (await stopRepeat()) continue;
         const now = new Date().toISOString();
         const unsupportedMessage = unsupportedDependencyMessage(compatibilityBlock);
         const message = unsupportedMessage || PACKAGE_VERSION_UNAVAILABLE_MESSAGE;
@@ -467,6 +441,7 @@ export async function GET(request: Request) {
       const unavailable = !skipCandidateQa && demandWasEvaluated && candidateStatus === 'failed' && !observed.qa_candidate_id
         ? knownUnavailableDisposition(candidateFailureSummary, { architecture: item.architecture || job.architecture || 'x64' }) : null;
       if (unavailable) {
+        if (await stopRepeat()) continue;
         const { data: changed, error: unavailableError } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
           status: 'failed', status_message: unavailable.message, error_message: unavailable.message,
           error_code: unavailable.code, error_stage: 'validation', error_category: 'validation',
@@ -517,6 +492,7 @@ export async function GET(request: Request) {
             if (demand.identity.executionProfileSha256 !== identity.executionProfileSha256 ||
                 (demand.state === 'waiting' && !demand.candidateId)) throw new Error('Requalification pending');
             const now = new Date().toISOString();
+            if (demand.state === 'failed' && await stopRepeat()) continue;
             let relink = supabase.from('packaging_jobs').update({
               execution_profile_sha256: identity.executionProfileSha256,
               presentation_profile_sha256: identity.presentationProfileSha256,
@@ -585,6 +561,7 @@ export async function GET(request: Request) {
               } else {
                 const newerVersion = await findNewerPassedVersion(supabase, job.winget_id, candidate.architecture!, job.version, job.created_at);
                 if (newerVersion) {
+                  if (await stopRepeat()) continue;
                   const message = `A security check is still holding this version. Version ${newerVersion} has since passed validation. Deploy ${newerVersion} instead.`;
                   const { data: supersededJob, error: supersededError } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
                     status: 'failed', status_message: message, error_message: message,
@@ -624,6 +601,7 @@ export async function GET(request: Request) {
       const securityRefusal = pretestSecurityRefusal ??
         (candidateSecurityStatus === 'refused' ? installerSecurityReason(2) : null);
       if (securityRefusal) {
+        if (await stopRepeat()) continue;
         const { data: refusedJob, error: refusalError } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
           status: 'failed', status_message: securityRefusal, error_message: securityRefusal,
           error_code: 'QA_SECURITY_FLAGGED_CURRENT_VERSION', error_stage: 'validation', error_category: 'installer',
@@ -648,9 +626,42 @@ export async function GET(request: Request) {
       }
 
       if (!skipCandidateQa && (!candidateStatus || ['failed', 'error'].includes(candidateStatus))) {
+        if (candidate && candidate.id === observed.qa_candidate_id && ['failed', 'error'].includes(candidate.status) &&
+            candidate.finished_at && Number.isFinite(Date.parse(candidate.finished_at)) &&
+            candidate.winget_id === job.winget_id && candidate.version === job.version &&
+            candidate.architecture && candidate.architecture === (observed.architecture || 'x64') &&
+            candidate.installer_sha256 && /^[a-f0-9]{64}$/i.test(candidate.installer_sha256) &&
+            candidate.installer_sha256.toUpperCase() === observed.installer_sha256?.toUpperCase()) {
+          try {
+            // A retest can use a new profile. Its own result must pass on a later tick.
+            const { data: retest, error } = await supabase.from('qa_candidates').select('id')
+              .eq('winget_id', job.winget_id).eq('version', job.version).eq('architecture', candidate.architecture)
+              .ilike('installer_sha256', candidate.installer_sha256).neq('id', candidate.id)
+              .in('status', ['queued', 'dispatched', 'running']).gt('enqueued_at', candidate.finished_at)
+              .order('enqueued_at', { ascending: false }).limit(1).maybeSingle();
+            if (error) { waiting++; continue; }
+            if (retest) {
+              // A lost claim or write error also leaves this tick without a verdict.
+              await guardObservedIdentity(supabase.from('packaging_jobs').update({
+                qa_candidate_id: retest.id,
+                status_message: 'Waiting for installation validation before deployment',
+                qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),
+              }).eq('id', job.id).eq('status', 'awaiting_qa')
+                .eq('winget_id', job.winget_id).eq('version', job.version)
+                .is('cancelled_at', null).is('archived_at', null)
+                .is('github_run_id', null).is('callback_run_id', null).is('intune_app_id', null), true);
+              waiting++;
+              continue;
+            }
+          } catch {
+            waiting++;
+            continue;
+          }
+        }
         const now = new Date().toISOString();
+        if (await stopRepeat()) continue;
         const failureReason = candidateFailureSummary?.trim() || 'The required installation test could not complete.';
-        const { data: updated, error: candidateFailureWriteError } = await supabase
+        const { data: updated, error: candidateFailureWriteError } = await guardObservedIdentity(supabase
           .from('packaging_jobs')
           .update({
             status: 'qa_failed',
@@ -663,7 +674,7 @@ export async function GET(request: Request) {
             completed_at: now,
           })
           .eq('id', job.id)
-          .eq('status', 'awaiting_qa')
+          .eq('status', 'awaiting_qa'), true)
           .select('id')
           .maybeSingle();
         if (candidateFailureWriteError) throw candidateFailureWriteError;
@@ -677,11 +688,45 @@ export async function GET(request: Request) {
         }
         continue;
       }
-      const qaDeferred = customRetry || skipCustomerQa || securityHoldSkipped || (
-        !job.is_auto_update && isDeferredCustomerQaEnabled() &&
-        Boolean(candidateStatus && ['queued', 'dispatched', 'running'].includes(candidateStatus))
-      );
+      let qaDeferred = customRetry || skipCustomerQa || securityHoldSkipped;
+      if (!qaDeferred && !job.is_auto_update && isDeferredCustomerQaEnabled() &&
+          candidateStatus && ['queued', 'dispatched', 'running'].includes(candidateStatus)) {
+        // A live retest must earn its own pass even if the window opened after relinking.
+        if (!candidate?.id || candidate.id !== observed.qa_candidate_id ||
+            !candidate.winget_id || candidate.winget_id !== job.winget_id ||
+            !candidate.version || candidate.version !== job.version ||
+            !candidate.architecture || candidate.architecture !== (observed.architecture || 'x64') ||
+            !candidate.installer_sha256 || !/^[a-f0-9]{64}$/i.test(candidate.installer_sha256) ||
+            candidate.installer_sha256.toUpperCase() !== observed.installer_sha256?.toUpperCase() ||
+            !candidate.enqueued_at || !Number.isFinite(Date.parse(candidate.enqueued_at))) {
+          waiting++;
+          continue;
+        }
+        try {
+          const { data: priorFailure, error } = await supabase.from('qa_candidates').select('id')
+            .eq('winget_id', job.winget_id).eq('version', job.version).eq('architecture', candidate.architecture)
+            .ilike('installer_sha256', candidate.installer_sha256).neq('id', candidate.id)
+            .in('status', ['failed', 'error']).lt('enqueued_at', candidate.enqueued_at)
+            .limit(1).maybeSingle();
+          qaDeferred = !error && !priorFailure;
+        } catch {
+          waiting++;
+          continue;
+        }
+      }
       if (candidateStatus !== 'passed' && !qaDeferred) {
+        if (job.status_message === SLOW_INSTALLER_MESSAGE) {
+          try {
+            await guardObservedIdentity(supabase.from('packaging_jobs').update({
+              status_message: 'Waiting for installation validation before deployment',
+            }).eq('id', job.id).eq('status', 'awaiting_qa')
+              .eq('winget_id', job.winget_id).eq('version', job.version)
+              .is('cancelled_at', null).is('archived_at', null)
+              .is('github_run_id', null).is('callback_run_id', null).is('intune_app_id', null), true);
+          } catch {
+            // A message update can wait until the next tick.
+          }
+        }
         waiting++;
         continue;
       }
@@ -761,6 +806,7 @@ export async function GET(request: Request) {
           : error instanceof QaSecurityGateError ? installerSecurityReason(error.details.malicious)
           : error instanceof QaGateError || error instanceof QaCompatibilityGateError || error instanceof QaGateNotPassedError
             ? describeQaGateError(error) : 'Installer security verification is temporarily unavailable. Packaging remains on hold.';
+        if (terminal && await stopRepeat()) continue;
         const patch = terminal ? {
           status: error instanceof QaSecurityGateError && error.details.malicious >= 2 ? 'failed' : 'qa_failed', status_message: message, error_message: message,
           error_code: error.code, error_stage: 'validation', error_category: error instanceof CuratedEvidenceMismatchError ? 'validation' : 'installer',
@@ -789,6 +835,7 @@ export async function GET(request: Request) {
             waiting++;
             continue;
           }
+          if (await stopRepeat()) continue;
           const { data: failedJob, error: licenceWriteError } = await supabase
             .from('packaging_jobs')
             .update({
@@ -890,6 +937,8 @@ export async function GET(request: Request) {
         continue;
       }
 
+      // From this point the job either fails hosted validation or enters dispatch.
+      if (await stopRepeat()) continue;
       const canReconcileUnconfirmedDispatch =
         customRetry && job.error_code === 'WORKFLOW_DISPATCH_UNCONFIRMED';
 
@@ -939,7 +988,13 @@ export async function GET(request: Request) {
       const now = new Date().toISOString();
       const nextStatus = features.localPackager ? 'queued' : 'packaging';
       const retryIdentity = retryDetails[DISPATCH_IDENTITY_KEY];
-      const deferredClaim = customRetry || Object.hasOwn(retryDetails, DISPATCH_IDENTITY_KEY) || job.error_code === 'WORKFLOW_DISPATCH_UNCONFIRMED';
+      const uncertainUpdate = Boolean(job.is_auto_update && job.auto_update_policy_id) &&
+        (hasUnconfirmedDispatch || job.error_code === 'WORKFLOW_DISPATCH_UNRECONCILED');
+      const deferredClaim = customRetry || Object.hasOwn(retryDetails, DISPATCH_IDENTITY_KEY) ||
+        job.error_code === 'WORKFLOW_DISPATCH_UNCONFIRMED' || uncertainUpdate;
+      const { slowInstallerRetry: priorSlowRetry, ...otherDetails } = retryDetails;
+      const clearedDetails = priorSlowRetry === undefined ? job.error_details :
+        Object.keys(otherDetails).length ? otherDetails : null;
       let claimedPackaging = false;
       let dispatchAttemptAt: string | null = null;
       const claimForDispatch = async () => {
@@ -947,6 +1002,8 @@ export async function GET(request: Request) {
         .from('packaging_jobs')
         .update({
           status: nextStatus,
+          // Restore the prior budget on a retryable check failure below.
+          ...(priorSlowRetry !== undefined && !features.localPackager ? { error_details: clearedDetails } : {}),
           status_message: customRetry ? 'Preparing deployment' : qaDeferred
             ? securityHoldSkipped
               ? 'Security check skipped; packaging started'
@@ -971,6 +1028,15 @@ export async function GET(request: Request) {
         if (!claimed) throw new WorkflowDispatchRetryStopped();
         claimedPackaging = !features.localPackager;
       };
+      // Both paths start verification next. A deferred claim itself runs after verification.
+      if (!features.localPackager && Date.now() - startedAt >= LATEST_CHECK_START_MS) {
+        cutoffSeconds = LATEST_CHECK_START_MS / 1000;
+        timeDeferredFrom = visited - 1;
+        if (visited > 1 && Date.now() - jobStartedAt < 30_000) keepDueIds.add(job.id);
+        budgetExhausted = true;
+        deferred += jobs.length - timeDeferredFrom;
+        break;
+      }
       if (!deferredClaim) {
         try { await claimForDispatch(); }
         catch (error) { if (error instanceof WorkflowDispatchRetryStopped) continue; throw error; }
@@ -988,7 +1054,7 @@ export async function GET(request: Request) {
             status: 'failed',
             // Rejection cannot prove an earlier dispatch did not start, even if
             // its original timestamp is missing. Keep cleanup/admission blocked.
-            error_code: job.error_code === 'WORKFLOW_DISPATCH_UNCONFIRMED'
+            error_code: job.error_code === 'WORKFLOW_DISPATCH_UNCONFIRMED' || uncertainUpdate
               ? 'WORKFLOW_DISPATCH_UNRECONCILED' : 'WORKFLOW_DISPATCH_IDENTITY_CHANGED',
             status_message: message, error_message: message, error_stage: 'validation', error_category: 'validation',
             completed_at: new Date().toISOString(),
@@ -1022,7 +1088,7 @@ export async function GET(request: Request) {
                 githubConfig = getGitHubActionsConfig();
                 found = await findPackagingWorkflowRun(job.id, originalAt, githubConfig);
               } catch { /* A failed read cannot prove dispatch rejection. */ }
-              const hold = found ? null : dispatchRateLimitHold(new WorkflowDispatchUnconfirmedError(null, Date.now(), identity), job.error_details);
+              const hold = found ? null : dispatchRateLimitHold(new WorkflowDispatchUnconfirmedError(null, Date.now(), identity), clearedDetails);
               const message = 'GitHub did not confirm packaging startup. No retry was sent. Check deployment status before trying again.';
               const patch = found ? {
                 status: 'packaging', github_run_id: String(found.id),
@@ -1065,7 +1131,7 @@ export async function GET(request: Request) {
         const licenceRequired = error instanceof CuratedLicenceError;
         const rateLimit = error instanceof WorkflowDispatchRateLimitError || error instanceof WorkflowDispatchUnconfirmedError ? error : null;
         const rateHold = rateLimit ? dispatchRateLimitHold(rateLimit, customRetry && rateLimit instanceof WorkflowDispatchUnconfirmedError
-          ? { ...retryDetails, [UNCONFIRMED_AT_KEY]: dispatchAttemptAt ?? new Date().toISOString() } : job.error_details) : null;
+          ? { ...otherDetails, [UNCONFIRMED_AT_KEY]: dispatchAttemptAt ?? new Date().toISOString() } : clearedDetails) : null;
         if (customRetry && rateHold && rateLimit instanceof WorkflowDispatchUnconfirmedError) rateHold.status_message = 'Checking whether GitHub started packaging. No retry has been sent.';
         if (rateLimit) {
           const { data: heldJob, error: holdError } = await guardObservedIdentity(supabase
@@ -1095,14 +1161,20 @@ export async function GET(request: Request) {
         }
         // Preflight failures can occur before a deferred retry claims the job.
         if (error instanceof InstallerPreflightError && isRetryableForBackgroundDispatch(error)) {
+          const slow = error.code === 'PREFLIGHT_DEADLINE_EXCEEDED'
+            ? slowInstallerRetry(priorSlowRetry, error.health) : null;
           const { data: heldJob, error: holdError } = await guardObservedIdentity(supabase
             .from('packaging_jobs')
             .update({
               status: 'awaiting_qa',
-              status_message: 'Installer verification is temporarily unavailable. Packaging remains on hold.',
+              status_message: slow
+                ? SLOW_INSTALLER_MESSAGE
+                : 'Installer verification is temporarily unavailable. Packaging remains on hold.',
+              ...(slow ? { error_details: { ...otherDetails, slowInstallerRetry: slow.state } }
+                : priorSlowRetry !== undefined && claimedPackaging ? { error_details: job.error_details } : {}),
               qa_completed_at: job.qa_completed_at ?? null,
               packaging_started_at: null,
-              qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),
+              qa_resume_due_at: new Date(Date.now() + (slow?.delayMs ?? 60_000)).toISOString(),
             })
             .eq('id', job.id)
             .eq('status', failureStatus)
@@ -1153,6 +1225,7 @@ export async function GET(request: Request) {
   // Keep fresh probe retries in place during ordinary ticks. On cutoff ticks,
   // also move unvisited and kept due-lane jobs behind the overdue backlog.
   const reschedules = await Promise.allSettled(jobs.map(async (job, index) => {
+    if (repeats.retired.has(job.id)) return;
     const keepDue = keepDueIds.has(job.id);
     if ((keepDue || index >= visited) && (cutoffSeconds === null || priorityIds.has(job.id))) return;
     // Let deferred due jobs retry ahead of jobs that completed this tick's checks.
@@ -1174,11 +1247,12 @@ export async function GET(request: Request) {
   let recoveryDeferred = false;
   let upstreamReopened = 0;
   if (Date.now() - startedAt < 35_000) {
-    try { upstreamReopened = await reopenCustomerUpstreamJobs(supabase, startedAt + 45_000); }
+    try { upstreamReopened = await reopenCustomerUpstreamJobs(supabase, startedAt + PICKUP_CUTOFF_MS); }
     catch { recoveryDeferred = true; }
   }
-  const recoveryDeadline = Math.max(startedAt + 45_000, Date.now() + 8_000);
-  if (recoveryDeadline <= startedAt + maxDuration * 1_000 - 5_000) {
+  const recoveryDeadline = Math.max(startedAt + PICKUP_CUTOFF_MS, Date.now() + 8_000);
+  // Reserve the extended runtime for installer checks. Recovery cannot interrupt in-flight requests.
+  if (recoveryDeadline <= startedAt + 55_000) {
     try {
       reopened = await reopenSupersededQaFailures(supabase, recoveryDeadline);
     } catch {

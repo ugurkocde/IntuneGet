@@ -1,0 +1,5 @@
+{
+  "title": "Automatic retries for slow installer downloads",
+  "summary": "Waiting deployments now start installer checks only when there is time to finish. If the publisher's download is too slow to verify, IntuneGet explains the delay and waits longer between automatic retries.",
+  "type": "fixed"
+}

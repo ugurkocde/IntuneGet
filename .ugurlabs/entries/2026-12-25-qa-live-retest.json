@@ -1,0 +1,5 @@
+{
+  "title": "Deployments wait for active installer retests",
+  "summary": "Manual deployments and automatic updates now wait when the same installer is already being tested again. An earlier failed test no longer ends the job or counts against automatic updates while that retest is active.",
+  "type": "fixed"
+}

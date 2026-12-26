@@ -75,6 +75,7 @@ export class InstallerPreflightError extends Error {
     message: string,
     public readonly retryable = false,
     public readonly actualSha256?: string,
+    public readonly health?: { cacheKey: string; cached: boolean },
   ) {
     super(message);
     this.name = 'InstallerPreflightError';
@@ -178,6 +179,7 @@ function throwForRow(row: InstallerHealthRow): never {
       'INSTALLER_ACCESS_DENIED',
     ].includes(row.reason_code || ''),
     row.actual_sha256 || undefined,
+    { cacheKey: row.cache_key, cached: true },
   );
 }
 
@@ -435,6 +437,8 @@ async function performLivePreflight(
             'PREFLIGHT_DEADLINE_EXCEEDED',
             error.message,
             true,
+            undefined,
+            { cacheKey, cached: false },
           )
         : new InstallerPreflightError(
           'PREFLIGHT_UNAVAILABLE',

@@ -1,3 +1,4 @@
+import { verifyChromiumRetry } from '../../lib/qa/psadt-chromium.fixture';
 import { createHash } from 'node:crypto';
 import { installCases, productCode, verifyGuidLookup, verifyMissingPublisher, verifyUninstallScope } from '../../lib/qa/psadt-uninstall-scope.fixture';
 import { readFileSync } from 'node:fs';
@@ -52,6 +53,13 @@ function packagingJob(overrides: Partial<PackagingJob> = {}): PackagingJob {
   };
 }
 
+it.runIf(process.platform === 'win32')('retries Chromium setup contention within the original deadline', () => {
+  verifyChromiumRetry(uninstallScript(packagingJob({
+    installer_type: 'exe', install_command: 'setup.exe /silent', package_config: {},
+    uninstall_command: 'REGISTRY_UNINSTALL:Brave',
+  })));
+}, 30_000);
+
 function installScript(job: PackagingJob): string {
   return generator.getInstallCommand.call(generator, job, 'piicrawler.zip', '');
 }
@@ -99,7 +107,7 @@ describe('self-hosted current-version check', () => {
         ...overrides,
       }), 'setup.exe');
     expect(createHash('sha256').update(generate()).digest('hex'))
-      .toBe('1a05900d688d3baea4124b840e6c80001c8ea0eae3ee88994d8c39d6b464bbc5');
+      .toBe('b7a1b7240cadd074848c83d57c61e084affbf7639df027d7700295e5715aa9f5');
     expect(generate(false)).toBe(generate());
     expect(generate('true')).toBe(generate());
     expect(generate(1)).toBe(generate());

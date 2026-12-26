@@ -2,9 +2,14 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/types/database';
 import { qaSourceKey } from '@/lib/qa/source-backoff';
-import { createInstallerHealthKey } from '@/lib/installer-preflight';
+import { loadVerifiedSecurityHoldSkip } from '@/lib/qa/security-hold-skip';
+import { createInstallerHealthKey, InstallerPreflightError } from '@/lib/installer-preflight';
 import { holdCustomerUpstreamJob, reopenCustomerUpstreamJobs } from './customer-upstream-recovery';
 
+const { complete, live, blocks } = vi.hoisted(() => ({ complete: vi.fn(), live: vi.fn(), blocks: vi.fn() }));
+vi.mock('@/lib/auto-update/cleanup', () => ({ handleAutoUpdateJobCompletion: complete }));
+vi.mock('@/lib/manifest-api', async original => ({ ...await original<typeof import('@/lib/manifest-api')>(), getLiveInstallers: live }));
+vi.mock('@/lib/package-eligibility', async original => ({ ...await original<typeof import('@/lib/package-eligibility')>(), getPackageCompatibilityBlocks: blocks }));
 const { holds, reconcile } = vi.hoisted(() => ({ holds: vi.fn(), reconcile: vi.fn() }));
 vi.mock('@/lib/qa/installer-security-holds', () => ({ loadInstallerSecurityHolds: holds }));
 vi.mock('@/lib/catalog-installer-reconciliation', () => ({ reconcileCatalogInstaller: reconcile }));
@@ -20,22 +25,30 @@ function client(): SupabaseClient<Database> {
     const filters: Array<(row: Row) => boolean> = [];
     let patch: Row | undefined, limit = Infinity;
     const order: string[] = [];
+    const descending = new Set<string>();
     const q = {
-      select: () => q, order: (key: string) => { order.push(key); return q; },
+      select: () => q, order: (key: string, options?: { ascending: boolean }) => { order.push(key); if (options?.ascending === false) descending.add(key); return q; },
+      gt: (key: string, value: string) => { filters.push(row => Date.parse(String(row[key])) > Date.parse(value)); return q; },
+      range: (start: number, end: number) => { limit = end - start + 1; return q; },
       ilike: (key: string, value: string) => { const literal = value.replace(/\\([\\%_])/g, '$1'); filters.push(row => String(row[key]).toLowerCase() === literal.toLowerCase()); return q; },
       eq: (key: string, value: unknown) => { filters.push(row => row[key] === value); return q; },
       is: (key: string, value: unknown) => { filters.push(row => (row[key] ?? null) === value); return q; },
       lte: (key: string, value: string) => { filters.push(row => Date.parse(String(row[key])) <= Date.parse(value)); return q; },
-      or: () => { filters.push(row => Number(row.virustotal_malicious) > 0 || Number(row.virustotal_suspicious) > 0); return q; },
+      in: (key: string, values: unknown[]) => { filters.push(row => values.includes(row[key])); return q; },
+      or: (filter: string) => {
+        if (table === 'packaging_jobs') filters.push(row => filter.includes(`and(id.eq.${row.id},updated_at.eq.${row.updated_at})`));
+        else filters.push(row => Number(row.virustotal_malicious) > 0 || Number(row.virustotal_suspicious) > 0);
+        return q;
+      },
       limit: (value: number) => { limit = value; return q; },
       update: (value: Row) => { patch = value; return q; },
       run: () => {
         if (errors.has(table)) return { data: null, error: { message: 'private failure' } };
         if (patch && beforeWrite) { const hook = beforeWrite; beforeWrite = undefined; hook(); }
         const selected = (rows[table] || []).filter(row => filters.every(f => f(row)))
-          .sort((a, b) => { for (const key of order) { const n = String(a[key]).localeCompare(String(b[key])); if (n) return n; } return 0; }).slice(0, limit);
+          .sort((a, b) => { for (const key of order) { const n = String(a[key]).localeCompare(String(b[key])); if (n) return descending.has(key) ? -n : n; } return 0; }).slice(0, limit);
         if (patch) for (const row of selected) { calls.push({ table, patch }); Object.assign(row, structuredClone(patch), { updated_at: new Date().toISOString() }); }
-        return { data: structuredClone(selected), error: null };
+        return { data: structuredClone(selected), count: selected.length, error: null };
       },
       maybeSingle: async () => { const result = q.run(); return { ...result, data: result.data?.[0] || null }; },
       then: (resolve: (value: unknown) => unknown) => Promise.resolve(q.run()).then(resolve),
@@ -46,13 +59,35 @@ function client(): SupabaseClient<Database> {
 const job = () => rows.packaging_jobs[0] as unknown as Database['public']['Tables']['packaging_jobs']['Row'];
 beforeEach(() => {
   vi.clearAllMocks(); calls = []; errors = new Set(); beforeWrite = undefined;
+  blocks.mockResolvedValue(new Set());
   holds.mockResolvedValue(new Map()); reconcile.mockResolvedValue({ item: { ...item }, trustedInstallers: [] });
   rows = {
-    packaging_jobs: [{ id: 'job', status: 'awaiting_qa', updated_at: '2026-01-01T00:00:00Z', qa_resume_due_at: '2026-01-01T00:00:00Z', qa_candidate_id: candidateId, winget_id: item.wingetId, version: item.version, architecture: item.architecture, installer_url: item.installerUrl, installer_sha256: digest, package_config: { ...item }, github_run_id: null, intune_app_id: null, archived_at: null, cancelled_at: null }],
+    packaging_jobs: [{ id: 'job', created_at: '2026-01-01T00:00:00Z', status: 'awaiting_qa', updated_at: '2026-01-01T00:00:00Z', qa_resume_due_at: '2026-01-01T00:00:00Z', qa_candidate_id: candidateId, winget_id: item.wingetId, version: item.version, architecture: item.architecture, installer_url: item.installerUrl, installer_sha256: digest, package_config: { ...item }, github_run_id: null, intune_app_id: null, archived_at: null, cancelled_at: null }],
     qa_candidates: [{ id: candidateId, winget_id: item.wingetId, version: item.version, architecture: item.architecture, installer_url: item.installerUrl, installer_sha256: digest, status: 'queued', phase: null }],
     qa_source_backoff: [{ source_key: qaSourceKey({ winget_id: item.wingetId, version: item.version, architecture: item.architecture, installer_url: item.installerUrl, installer_sha256: digest }), failure_count: 7, next_retry_at: '2030-01-01T00:00:00Z' }],
     installer_health: [], qa_package_results: [], qa_package_blocks: [], qa_winget_poll_state: [{ id: 'microsoft/winget-pkgs', head_sha: 'a'.repeat(40) }],
   };
+});
+it.each([
+  { error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED' },
+  { error_code: 'WORKFLOW_DISPATCH_UNRECONCILED' },
+  { error_details: { workflow_dispatch_unconfirmed_at: '2026-01-01T00:00:00Z' } },
+])('skips upstream checks for an uncertain packaging start %j', async evidence => {
+  Object.assign(job(), evidence);
+  const db = client();
+  const from = vi.spyOn(db, 'from');
+  expect(await holdCustomerUpstreamJob(db, job())).toBe(false);
+  expect(from).not.toHaveBeenCalled();
+  expect(calls).toEqual([]);
+  expect(job()).toMatchObject({ status: 'awaiting_qa', ...evidence });
+});
+it('holds a job for source backoff after GitHub explicitly rate limited dispatch', async () => {
+  Object.assign(job(), {
+    error_code: 'WORKFLOW_DISPATCH_RATE_LIMITED',
+    error_details: { workflow_dispatch_rate_limit_attempts: 1 },
+  });
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(true);
+  expect(job()).toMatchObject({ status: 'blocked_upstream', error_code: 'UPSTREAM_SOURCE_BACKOFF' });
 });
 const missingInstaller = { cache_key: createInstallerHealthKey(item), status: 'error', reason_code: 'INSTALLER_NOT_FOUND', expires_at: '2030-01-01T00:00:00Z' };
 it.each(['2030-01-01T00:00:00Z', '2000-01-01T00:00:00Z'])('explains a missing download with health expiry %s', async expires_at => {
@@ -95,8 +130,63 @@ it('keeps publication recovery ahead of an old source block', async () => {
   expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
 });
 const lifecycleBlock = () => ({ winget_id: item.wingetId, version: item.version, architecture: item.architecture, installer_sha256: digest, block_code: 'failed_managed_lifecycle' });
-it.each(['source backoff', 'metadata mismatch'])('keeps an exact lifecycle-blocked customer awaiting QA during %s', async kind => {
+const replaced = { cache_key: createInstallerHealthKey(item), status: 'quarantined', reason_code: 'HASH_MISMATCH', actual_sha256: 'b'.repeat(64), expires_at: null };
+it.each([
+  { status: 'queued', coverage: false },
+  { status: 'queued', coverage: true },
+  { status: 'error', coverage: true },
+])('explains a replaced installer for $status with coverage hold: $coverage', async ({ status, coverage }) => {
+  Object.assign(rows.qa_candidates[0], { status, phase: status === 'error' ? 'scanning_installer' : null });
+  rows.installer_health = [replaced];
+  rows.qa_source_backoff = [];
+  if (coverage) holds.mockResolvedValue(new Map([[digest.toLowerCase(), { malicious: 0 }]]));
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(true);
+  expect(job()).toMatchObject({ status: 'blocked_upstream', error_code: 'UPSTREAM_INSTALLER_REPLACED', qa_candidate_id: candidateId });
+  expect(calls.map(call => call.table)).toEqual(['packaging_jobs']);
+});
+it.each([1, 2])('keeps a replaced installer with %i malicious verdicts awaiting QA', async malicious => {
+  rows.installer_health = [replaced];
+  holds.mockResolvedValue(new Map([[digest.toLowerCase(), { malicious }]]));
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  expect(calls).toEqual([]);
+});
+it.each(['virustotal_suspicious', 'virustotal_malicious'])('preserves %s results for replaced installers', async field => {
+  rows.installer_health = [replaced];
+  rows.qa_package_results = [{ winget_id: item.wingetId, tested_version: item.version, architecture: item.architecture, installer_sha256: digest, [field]: 1 }];
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  expect(calls).toEqual([]);
+});
+it.each([{ reason_code: 'OTHER' }, { actual_sha256: null }, { actual_sha256: 'x'.repeat(64) }, { actual_sha256: digest.toLowerCase() }])('ignores a quarantine without replacement evidence: %o', async override => {
+  rows.installer_health = [{ ...replaced, ...override }];
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  expect(calls).toEqual([]);
+});
+it('ignores replacement evidence for a different installer key', async () => {
+  rows.qa_source_backoff = [];
+  rows.installer_health = [{ ...replaced, cache_key: 'other' }];
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  expect(calls).toEqual([]);
+});
+it.each(['backoff', 'manifest change'])('keeps a coverage hold ahead of %s', async kind => {
+  if (kind === 'manifest change') rows.installer_health = [{ ...missingInstaller, reason_code: 'MANIFEST_CHANGED' }];
+  holds.mockResolvedValue(new Map([[digest.toLowerCase(), { malicious: 0 }]]));
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  expect(calls).toEqual([]);
+});
+it('stops processing a replaced installer after losing the job update', async () => {
+  rows.installer_health = [replaced];
+  beforeWrite = () => Object.assign(job(), { status: 'cancelled' });
+  expect(await holdCustomerUpstreamJob(client(), structuredClone(job()))).toBe(true);
+  expect(calls).toEqual([]);
+});
+it('fails closed on an installer health read error', async () => {
+  errors.add('installer_health');
+  await expect(holdCustomerUpstreamJob(client(), job())).rejects.toThrow();
+  expect(calls).toEqual([]);
+});
+it.each(['source backoff', 'metadata mismatch', 'replacement'])('keeps an exact lifecycle-blocked customer awaiting QA during %s', async kind => {
   rows.qa_package_blocks = [lifecycleBlock()];
+  if (kind === 'replacement') rows.installer_health = [replaced];
   if (kind === 'metadata mismatch') {
     rows.qa_source_backoff = [];
     rows.installer_health = [{ cache_key: createInstallerHealthKey(item), status: 'error', reason_code: 'MANIFEST_CHANGED', expires_at: '2030-01-01T00:00:00Z' }];
@@ -160,6 +250,40 @@ async function block() {
   await holdCustomerUpstreamJob(client(), structuredClone(job()));
   rows.packaging_jobs[0].qa_resume_due_at = '2000-01-01T00:00:00Z'; calls = [];
 }
+it.each(['unchanged', 'changed', 'unavailable', 'different version'])('requires a new same-version fingerprint after the replacement fallback: %s', async kind => {
+  await block();
+  job().error_code = 'UPSTREAM_INSTALLER_REPLACED';
+  (job().error_details as Record<string, unknown>).upstreamRetryAt = '2000-01-01T00:00:00Z';
+  if (kind === 'changed') reconcile.mockResolvedValue({ item: { ...item, installerSha256: 'B'.repeat(64) } });
+  if (kind === 'unavailable') reconcile.mockRejectedValue(new Error('MANIFEST_UNAVAILABLE'));
+  if (kind === 'different version') reconcile.mockResolvedValue({ item: { ...item, version: '2.0' } });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(kind === 'changed' ? 1 : 0);
+  expect(reconcile).toHaveBeenCalledWith(item);
+  if (kind === 'changed') {
+    expect(job()).toMatchObject({
+      status: 'awaiting_qa', qa_candidate_id: null, error_code: null, github_run_id: null,
+      installer_sha256: 'B'.repeat(64), package_config: { ...item, installerSha256: 'B'.repeat(64) },
+    });
+  } else {
+    if (kind === 'unchanged') {
+      expect(Date.parse(String((job().error_details as Row).upstreamRetryAt))).toBeGreaterThan(Date.now());
+    }
+    expect(job()).toMatchObject({ status: 'blocked_upstream', qa_candidate_id: candidateId });
+    expect(Date.parse(job().qa_resume_due_at)).toBeGreaterThan(Date.now());
+  }
+});
+it('reopens a replacement on a changed feed before the daily check', async () => {
+  rows.installer_health = [replaced];
+  await block();
+  rows.qa_winget_poll_state[0].head_sha = 'b'.repeat(40);
+  const updated = { ...item, installerUrl: 'https://example.test/new.exe', installerSha256: 'C'.repeat(64), installCommand: '/quiet' };
+  reconcile.mockResolvedValue({ item: updated });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(1);
+  expect(job()).toMatchObject({
+    status: 'awaiting_qa', qa_candidate_id: null, package_config: updated,
+    installer_url: updated.installerUrl, installer_sha256: updated.installerSha256, install_command: updated.installCommand,
+  });
+});
 it('does not re-read a manifest while the existing feed head is unchanged', async () => {
   await block(); expect(await reopenCustomerUpstreamJobs(client())).toBe(0); expect(reconcile).not.toHaveBeenCalled();
 });
@@ -242,4 +366,216 @@ it('honors the route work deadline before starting another manifest read', async
   await block(); rows.qa_winget_poll_state[0].head_sha = 'b'.repeat(40);
   expect(await reopenCustomerUpstreamJobs(client(), Date.now() - 1)).toBe(0);
   expect(reconcile).not.toHaveBeenCalled(); expect(calls).toEqual([]);
+});
+
+async function blockReplacement() {
+  rows.installer_health = [replaced];
+  await block();
+}
+const newer = { winget_id: item.wingetId, architecture: item.architecture, outcome: 'Passed', tested_version: '2.0',
+  installer_sha256: 'C'.repeat(64), tested_at_utc: '2026-02-01T00:00:00Z' };
+it.each([false, true])('ends a replaced job only after winning the newer pass update, concurrent cancellation: %s', async cancel => {
+  await blockReplacement();
+  rows.qa_package_results = [newer];
+  if (cancel) beforeWrite = () => Object.assign(job(), { status: 'cancelled' });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+  expect(reconcile).not.toHaveBeenCalled();
+  if (cancel) {
+    expect(job().status).toBe('cancelled');
+    expect(complete).not.toHaveBeenCalled();
+  } else {
+    const message = 'The publisher replaced the installer for this version. Version 2.0 has since passed validation. Deploy 2.0 instead.';
+    expect(job()).toMatchObject({ status: 'failed', error_code: 'QA_SUPERSEDED_BY_NEWER_VERSION', error_stage: 'validation',
+      error_category: 'installer', status_message: message, error_message: message, qa_completed_at: null, completed_at: expect.any(String) });
+    expect(complete).toHaveBeenCalledExactlyOnceWith(job().id, 'failed', message);
+  }
+});
+it('skips a superseded blocked repeat without counting a second failure', async () => {
+  await blockReplacement();
+  Object.assign(job(), { is_auto_update: true, auto_update_policy_id: 'policy' });
+  rows.packaging_jobs.push({ ...job(), id: 'newer', created_at: '2026-01-02T00:00:00Z', status: 'awaiting_qa' });
+  rows.qa_package_results = [newer];
+  await reopenCustomerUpstreamJobs(client());
+  expect(job().status).toBe('duplicate_skipped');
+  expect(rows.packaging_jobs[1].status).toBe('awaiting_qa');
+  expect(complete).not.toHaveBeenCalled();
+});
+
+it('defers a newer pass read failure even when a changed installer is available', async () => {
+  await blockReplacement();
+  errors.add('qa_package_results');
+  rows.qa_winget_poll_state[0].head_sha = 'b'.repeat(40);
+  reconcile.mockResolvedValue({ item: { ...item, installerSha256: 'B'.repeat(64) } });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+  expect(reconcile).not.toHaveBeenCalled();
+  expect(Date.parse(job().qa_resume_due_at)).toBeGreaterThan(Date.now());
+});
+it.each([true, false])('schedules manifest errors separately from newer pass checks, retryable: %s', async retryable => {
+  await blockReplacement();
+  const head = 'b'.repeat(40);
+  rows.qa_winget_poll_state[0].head_sha = head;
+  reconcile.mockRejectedValue(new InstallerPreflightError('MANIFEST_UNAVAILABLE', 'private', retryable));
+  const now = Date.now();
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+  expect(job().status).toBe('blocked_upstream');
+  const delay = Date.parse(job().qa_resume_due_at) - now;
+  expect(delay).toBeGreaterThanOrEqual((retryable ? 15 : 5) * 60_000);
+  expect(delay).toBeLessThan((retryable ? 16 : 6) * 60_000);
+  if (!retryable) {
+    expect(job().error_details).toMatchObject({ upstreamManifestSha: head });
+    expect(Date.parse(String((job().error_details as Row).upstreamRetryAt))).toBeGreaterThanOrEqual(now + 86_400_000);
+    rows.qa_winget_poll_state[0].head_sha = 'c'.repeat(40);
+    job().qa_resume_due_at = '2000-01-01T00:00:00Z';
+    await reopenCustomerUpstreamJobs(client());
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    rows.qa_package_results = [newer];
+    job().qa_resume_due_at = '2000-01-01T00:00:00Z';
+    await reopenCustomerUpstreamJobs(client());
+    expect(job().status).toBe('failed');
+  }
+});
+it('rotates ten waiting replacements ahead of an eleventh due job', async () => {
+  await blockReplacement();
+  const template = rows.packaging_jobs[0];
+  rows.packaging_jobs = Array.from({ length: 11 }, (_, i) => ({ ...structuredClone(template), id: String(i).padStart(2, '0') }));
+  await reopenCustomerUpstreamJobs(client());
+  expect(calls).toHaveLength(10);
+  rows.qa_package_results = [newer];
+  await reopenCustomerUpstreamJobs(client());
+  expect(rows.packaging_jobs[10].status).toBe('failed');
+});
+it('keeps a generated command change with the same URL and hash blocked', async () => {
+  await blockReplacement();
+  rows.qa_winget_poll_state[0].head_sha = 'b'.repeat(40);
+  reconcile.mockResolvedValue({ item: { ...item, installCommand: '/quiet', installerSha256: digest.toLowerCase() } });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+  expect(job().status).toBe('blocked_upstream');
+});
+it('preserves customer settings through real catalog reconciliation and clears stale profiles', async () => {
+  const psadtConfig = { installCommand: 'custom.exe /quiet', showProgress: true };
+  const detectionRules = [{ type: 'file', path: 'C:/Apps', fileOrFolderName: 'example.exe' }];
+  Object.assign(job(), { package_config: { ...item, psadtConfig, detectionRules }, execution_profile_sha256: digest, presentation_profile_sha256: digest });
+  await blockReplacement();
+  rows.qa_winget_poll_state[0].head_sha = 'b'.repeat(40);
+  live.mockResolvedValue([{ architecture: 'x64', scope: 'machine', type: 'exe', silentArgs: '/S', url: 'https://example.test/new.exe', sha256: 'B'.repeat(64) }]);
+  const real = await vi.importActual<typeof import('@/lib/catalog-installer-reconciliation')>('@/lib/catalog-installer-reconciliation');
+  reconcile.mockImplementationOnce(real.reconcileCatalogInstaller);
+  vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '');
+  try {
+    expect(await reopenCustomerUpstreamJobs(client())).toBe(1);
+    expect(live).toHaveBeenCalledWith(item.wingetId, item.version);
+    expect(job()).toMatchObject({ package_config: { psadtConfig, detectionRules, installerSha256: 'B'.repeat(64) },
+      execution_profile_sha256: null, presentation_profile_sha256: null, qa_candidate_id: null });
+  } finally { vi.unstubAllEnvs(); }
+});
+it('rejects a verified skip for the old hash after reopening', async () => {
+  job().id = candidateId;
+  await blockReplacement();
+  const input = { jobId: job().id, tenantId: 'tenant', wingetId: item.wingetId, version: item.version };
+  rows.qa_security_hold_skips = [{ job_id: job().id, tenant_id: input.tenantId, winget_id: item.wingetId, version: item.version,
+    installer_sha256: digest, skipped_at: '2026-01-01T00:00:00Z' }];
+  expect(await loadVerifiedSecurityHoldSkip(client(), { ...input, installerSha256: job().installer_sha256 })).not.toBeNull();
+  rows.qa_winget_poll_state[0].head_sha = 'b'.repeat(40);
+  reconcile.mockResolvedValue({ item: { ...item, installerSha256: 'B'.repeat(64) } });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(1);
+  expect(await loadVerifiedSecurityHoldSkip(client(), { ...input, installerSha256: job().installer_sha256 })).toBeNull();
+});
+
+const compactConfig = {
+  assignmentMigration: { carryOverAssignments: true }, assignments: [{ intent: 'required' }],
+  autoSupersede: true, autoUpdateHistoryId: 'history', categories: ['Tools'], forceCreate: true,
+  nestedInstallerPath: 'setup.exe', nestedInstallerType: 'exe', psadtConfig: { installCommand: 'setup.exe /S' },
+  sourceIntuneAppId: 'previous', supersedenceType: 'update',
+};
+const zipItem = { ...item, installerType: 'zip', displayName: 'Example', publisher: 'Publisher',
+  detectionRules: [{ type: 'file', path: 'C:/Apps', fileOrFolderName: 'example.exe' }] } as const;
+
+function compactJob() {
+  Object.assign(job(), {
+    is_auto_update: true, package_config: structuredClone(compactConfig), display_name: zipItem.displayName,
+    publisher: zipItem.publisher, installer_type: zipItem.installerType, install_scope: zipItem.installScope,
+    install_command: zipItem.installCommand, uninstall_command: zipItem.uninstallCommand, detection_rules: zipItem.detectionRules,
+  });
+  rows.installer_health = [{ ...replaced, cache_key: createInstallerHealthKey(zipItem) }];
+}
+
+it('matches compact automatic updates to the full zip installer health key', async () => {
+  compactJob();
+  rows.qa_source_backoff = [];
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(true);
+  expect(job()).toMatchObject({ status: 'blocked_upstream', error_code: 'UPSTREAM_INSTALLER_REPLACED' });
+});
+
+it('holds compact automatic updates on backoff until the fingerprint changes', async () => {
+  compactJob();
+  rows.installer_health = [];
+  await block();
+  expect(job()).toMatchObject({ status: 'blocked_upstream', error_code: 'UPSTREAM_SOURCE_BACKOFF' });
+  rows.qa_winget_poll_state[0].head_sha = 'b'.repeat(40);
+  reconcile.mockResolvedValue({ item: zipItem });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+  expect(reconcile).toHaveBeenCalledWith({ ...zipItem, ...compactConfig });
+  expect(job().status).toBe('blocked_upstream');
+});
+
+function blockedCompactJob() {
+  compactJob();
+  Object.assign(job(), { status: 'blocked_upstream', error_code: 'UPSTREAM_INSTALLER_REPLACED',
+    error_details: { upstreamManifestSha: 'b'.repeat(40) } });
+}
+
+it('ends a compact replacement with the newer validated version', async () => {
+  blockedCompactJob();
+  rows.qa_package_results = [newer];
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+  expect(job()).toMatchObject({ status: 'failed', error_code: 'QA_SUPERSEDED_BY_NEWER_VERSION', package_config: compactConfig });
+  expect(complete).toHaveBeenCalledExactlyOnceWith(job().id, 'failed', expect.stringContaining('Deploy 2.0 instead'));
+});
+
+it('keeps a compact replacement blocked after checking unchanged catalog data', async () => {
+  blockedCompactJob();
+  reconcile.mockResolvedValue({ item: zipItem });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+  expect(reconcile).toHaveBeenCalledWith({ ...zipItem, ...compactConfig });
+  expect(job().status).toBe('blocked_upstream');
+});
+
+it('preserves every compact setting when refreshing a replaced installer', async () => {
+  blockedCompactJob();
+  const url = 'https://example.test/new.zip', sha256 = 'B'.repeat(64);
+  live.mockResolvedValue([{ architecture: 'x64', scope: 'machine', type: 'zip', url, sha256,
+    nestedInstallerType: 'exe', nestedInstallerPath: 'setup.exe', silentArgs: '/S' }]);
+  const real = await vi.importActual<typeof import('@/lib/catalog-installer-reconciliation')>('@/lib/catalog-installer-reconciliation');
+  reconcile.mockImplementationOnce(real.reconcileCatalogInstaller);
+  vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '');
+  try {
+    expect(await reopenCustomerUpstreamJobs(client())).toBe(1);
+    expect(job()).toMatchObject({
+      status: 'awaiting_qa', qa_candidate_id: null, installer_url: url, installer_sha256: sha256,
+      install_command: compactConfig.psadtConfig.installCommand, installer_type: 'zip', install_scope: 'machine',
+      package_config: { ...zipItem, ...compactConfig, installerUrl: url, installerSha256: sha256,
+        installCommand: job().install_command, uninstallCommand: job().uninstall_command },
+    });
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it('keeps malicious compact automatic updates awaiting QA', async () => {
+  compactJob();
+  holds.mockResolvedValue(new Map([[digest.toLowerCase(), { malicious: 1 }]]));
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  expect(calls).toEqual([]);
+});
+
+it('does not fill missing identity for compact manual jobs', async () => {
+  compactJob();
+  job().is_auto_update = false;
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  expect(calls).toEqual([]);
+});
+
+it.each(['wingetId', 'version', 'architecture', 'installerUrl', 'installerSha256'])('preserves a conflicting compact field: %s', async field => {
+  compactJob();
+  job().package_config = { ...compactConfig, [field]: 'other' };
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  expect(calls).toEqual([]);
 });

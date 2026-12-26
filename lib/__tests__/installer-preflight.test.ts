@@ -454,7 +454,13 @@ describe('installer dispatch preflight', () => {
       code: 'PREFLIGHT_DEADLINE_EXCEEDED',
       retryable: true,
       message: 'Installer verification exceeded the 240000ms wall-clock deadline',
+      health: { cached: false },
     });
+    await expect(enforceInstallerPreflight(request)).rejects.toMatchObject({
+      code: 'PREFLIGHT_DEADLINE_EXCEEDED',
+      health: { cached: true },
+    });
+    expect(hashRemoteInstallerMock).toHaveBeenCalledOnce();
   });
 
   it('caches manifest drift as a deterministic tuple error', async () => {

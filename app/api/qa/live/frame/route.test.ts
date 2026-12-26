@@ -236,6 +236,66 @@ describe('/api/qa/live/frame ingest boundary', () => {
     expect(await response.json()).toEqual({ error: 'Unauthorized' });
   });
 
+  describe('frame uploads', () => {
+    const upload = vi.fn();
+    const publish = vi.fn();
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      upload.mockReset();
+      rpcMock.mockResolvedValueOnce({ data: true, error: null });
+      publish.mockResolvedValue({ data: true, error: null });
+      createServerClientMock
+        .mockReturnValueOnce({ rpc: rpcMock })
+        .mockReturnValueOnce({ rpc: publish, storage: { from: () => ({ upload }) } } as never);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    async function postFrame() {
+      const response = POST(new Request('https://intuneget.com/api/qa/live/frame', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer this-is-a-long-enough-test-secret',
+          'x-qa-candidate-id': candidateId,
+          'x-qa-captured-at': new Date().toISOString(),
+          'x-qa-frame-sequence': '1',
+          'x-qa-frame-width': '1280',
+          'x-qa-frame-height': '720',
+          'x-qa-frame-slot': '1',
+        },
+        body: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+      }));
+      await vi.advanceTimersByTimeAsync(249);
+      expect(upload).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      return response;
+    }
+
+    it.each([503, 403, 429, undefined])('retries an upload with status %s once', async (status) => {
+      upload.mockResolvedValueOnce({ error: { status, message: 'Unavailable' } })
+        .mockResolvedValueOnce({ error: null });
+
+      const response = await postFrame();
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ accepted: true });
+      expect(upload).toHaveBeenCalledTimes(2);
+      expect(upload.mock.calls[1]).toEqual(upload.mock.calls[0]);
+      expect(publish).toHaveBeenCalledExactlyOnceWith('publish_qa_live_frame_metadata', expect.any(Object));
+    });
+
+    it.each([[503, 2], [400, 1]])('returns 503 after storage status %i persists', async (status, attempts) => {
+      upload.mockResolvedValue({ error: { status, message: 'Upload failed' } });
+
+      const response = await postFrame();
+      expect(response.status).toBe(503);
+      expect(upload).toHaveBeenCalledTimes(attempts);
+      expect(publish).not.toHaveBeenCalled();
+    });
+  });
+
   it('does not allow unauthenticated cleanup', async () => {
     const response = await DELETE(new Request('https://intuneget.com/api/qa/live/frame', {
       method: 'DELETE',

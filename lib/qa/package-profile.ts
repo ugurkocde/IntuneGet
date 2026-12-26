@@ -17,7 +17,7 @@ import type { PackagedWingetDependency } from '@/lib/winget-dependencies';
 
 export const QA_PSADT_TOOLCHAIN = {
   packagerRepository: 'ugurkocde/IntuneGet',
-  packagerCommit: '998c50573650ded11d36c93ed76c80d122816e55',
+  packagerCommit: '2cbdcd839ab99ae5c6cf91d5c57e9455bdb912ca',
   packagerScriptPath: '.github/scripts/Create-PSADTPackage.ps1',
   psadtVersion: '4.1.8',
   templateUrl:
@@ -657,6 +657,7 @@ export const QA_PACKAGER_RELEASE_HISTORY = [
   '49277e83f5cf0b1576213835a9b8ff22f8d26588',
   'a37af42a3fd84a46e9d2bf755d9e4a950fd207ed',
   'deb0be6f065a9df2609ff29d50c2d45cbc3923ff',
+  '998c50573650ded11d36c93ed76c80d122816e55',
   QA_PSADT_TOOLCHAIN.packagerCommit,
 ] as const;
 
@@ -875,6 +876,13 @@ function passingProfileCompatibilityReason(
     : [];
 
   for (const release of QA_PACKAGER_RELEASE_HISTORY.slice(priorIndex + 1, currentIndex + 1)) {
+    // Earlier generators ignored this option even when the profile enabled it.
+    if (
+      release === '2cbdcd839ab99ae5c6cf91d5c57e9455bdb912ca' &&
+      psadtConfig.skipInstallIfCurrentVersionPresent === true
+    ) {
+      return 'compatible-skip-current-version-changed';
+    }
     if (release === '37cbdcdbbaedf092b39e18777c44c8d613725e14') {
       // Older generators ignored these fields even when the profile contained
       // identical hook text. Their passes cannot certify hook execution.

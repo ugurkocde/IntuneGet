@@ -4,6 +4,7 @@
  */
 
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { ACTIVE_DEPLOYMENT_STATUSES } from '@/lib/deployment-status-groups';
 import { notifyAutoUpdatePaused } from '@/lib/notification-service';
 import { supabaseDb } from '@/lib/db/supabase-adapter';
 import {
@@ -88,6 +89,7 @@ interface TriggerResult {
     | 'CURATED_CONFIG_VERIFICATION_REQUIRED'
     | 'INTUNE_APPROVAL_PENDING'
     | 'CURATED_CONFIG_VERIFICATION_FAILED'
+    | 'UPDATE_IN_PROGRESS'
     | 'UPDATE_SCOPE_HELD'
     | 'RATE_LIMIT_UNVERIFIED'
     | 'PSADT_BACKFILL_UNAVAILABLE'
@@ -320,18 +322,30 @@ export class AutoUpdateTrigger {
         }
       }
 
-      // Archived checkpoints still block the same policy/version. Do not rely
-      // on a policy marker write having succeeded, or on an unchanged error code.
-      const { data: unresolved, error: checkpointError } = await this.supabase
-        .from('packaging_jobs').select('id')
-        .eq('auto_update_policy_id', policy.id).eq('user_id', policy.user_id)
-        .eq('tenant_id', policy.tenant_id).eq('version', updateInfo.latestVersion)
-        .is('github_run_id', null).is('callback_run_id', null)
-        .or('error_code.in.(WORKFLOW_DISPATCH_UNCONFIRMED,WORKFLOW_DISPATCH_UNRECONCILED),error_details->>workflow_dispatch_unconfirmed_at.not.is.null')
-        .limit(1).maybeSingle();
-      if (checkpointError) return { success: false, error: 'Could not verify earlier workflow dispatches. No update was started.' };
-      if (unresolved) return { success: false, skipped: true,
-        skipReason: 'An earlier workflow dispatch for this version is unresolved. No new update was started.' };
+      // Reuse the dispatch lookup. Only uncertain dispatches can block after
+      // archival, and active jobs still count after a workflow run is linked.
+      const active = `and(archived_at.is.null,cancelled_at.is.null,status.in.(${ACTIVE_DEPLOYMENT_STATUSES.join(',')}))`;
+      const uncertain = 'and(github_run_id.is.null,callback_run_id.is.null,' +
+        'or(error_code.in.(WORKFLOW_DISPATCH_UNCONFIRMED,WORKFLOW_DISPATCH_UNRECONCILED),error_details->>workflow_dispatch_unconfirmed_at.not.is.null))';
+      const readError = 'Could not verify earlier updates. No update was started. Try again shortly.';
+      try {
+        const { data: existing, error } = await this.supabase
+          .from('packaging_jobs').select('status, archived_at, cancelled_at')
+          .eq('auto_update_policy_id', policy.id).eq('user_id', policy.user_id)
+          .eq('tenant_id', policy.tenant_id).eq('version', updateInfo.latestVersion)
+          .or(`${active},${uncertain}`).limit(1).maybeSingle();
+        if (error) return { success: false, error: readError };
+        if (existing) {
+          if (!existing.archived_at && !existing.cancelled_at && ACTIVE_DEPLOYMENT_STATUSES.includes(existing.status)) {
+            return { success: false, skipped: true, code: 'UPDATE_IN_PROGRESS',
+              skipReason: `An update to version ${updateInfo.latestVersion} is already in progress. Check Deployments for its status.` };
+          }
+          return { success: false, skipped: true,
+            skipReason: 'An earlier workflow dispatch for this version is unresolved. No new update was started.' };
+        }
+      } catch {
+        return { success: false, error: readError };
+      }
 
       const curated = isCuratedPackageId(updateInfo.wingetId) || updateInfo.sourceType === 'curated'
         ? findCuratedApp(updateInfo.wingetId) : undefined;
@@ -633,6 +647,11 @@ export class AutoUpdateTrigger {
       total += count;
     }
     return { count: total };
+  }
+
+  // Only confirmed hourly limits are cached, never failed reads or cooldowns.
+  isRateLimited(userId: string, tenantId: string): boolean {
+    return this.rateLimitedScopes.has(`user_id:${userId}`) || this.rateLimitedScopes.has(`tenant_id:${tenantId}`);
   }
 
   /**

@@ -99,3 +99,47 @@ describe('pause owner notices', () => {
     if (expected) expect(notifyPaused).toHaveBeenCalledWith({ userId: 'fixture-owner', policyId: 'fixture-policy', wingetId: 'Fixture.App', tenantId: 'fixture-tenant', failures: 3, lastError: 'Fixture failure' });
   });
 });
+
+describe('automatic policy failure counter', () => {
+  it.each([
+    ['failed', 'QA_SUPERSEDED_BY_NEWER_VERSION', 1, 2, true],
+    ['failed', 'QA_SUPERSEDED_BY_NEWER_VERSION', 3, 2, true],
+    ['failed', 'DOWNLOAD_FAILED', 1, 3, false],
+    ['deployed', null, 1, 0, true],
+  ] as const)('handles %s with code %s across %i jobs', async (status, code, count, failures, enabled) => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.supabase.co');
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-key');
+    notifyPaused.mockClear();
+    const policy = { policy_type: 'auto_update', is_enabled: true, consecutive_failures: 2, last_auto_update_version: '1' };
+    const dismissed = vi.fn();
+    for (let i = 0; i < count; i++) {
+      const history = { status: 'pending' };
+      const job = { is_auto_update: true, auto_update_policy_id: 'policy', error_code: code,
+        package_config: { autoUpdateHistoryId: `history-${i}` } };
+      from.mockImplementation((table: string) => {
+        const row = table === 'packaging_jobs' ? job : table === 'auto_update_history' ? history : policy;
+        const builder = {
+          error: null, select: () => builder, eq: () => builder,
+          single: async () => ({ data: { ...row }, error: null }),
+          update: (value: Record<string, unknown>) => {
+            if (table !== 'msp_batch_deployment_items') Object.assign(row, value);
+            return builder;
+          },
+          delete: () => { dismissed(table); return builder; },
+        };
+        return builder;
+      });
+      expect(await handleAutoUpdateJobCompletion(`job-${i}`, status, 'Job ended')).toBe(true);
+      expect(history).toMatchObject(status === 'failed'
+        ? { status: 'failed', completed_at: expect.any(String), error_message: 'Job ended' }
+        : { status: 'completed', completed_at: expect.any(String) });
+    }
+    expect(policy.consecutive_failures).toBe(failures);
+    expect(policy.is_enabled).toBe(enabled);
+    expect(notifyPaused).toHaveBeenCalledTimes(enabled ? 0 : 1);
+    if (status === 'failed') {
+      expect(policy.last_auto_update_version).toBeNull();
+      expect(dismissed).toHaveBeenCalledTimes(count);
+    }
+  });
+});

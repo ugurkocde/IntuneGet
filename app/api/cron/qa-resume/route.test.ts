@@ -1,3 +1,4 @@
+import { SLOW_INSTALLER_MESSAGE } from '@/lib/qa/installer-messages';
 import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config';
 import { createHash } from 'node:crypto';
 import { buildQaPackageIdentityFromWorkflowInput } from '@/lib/qa/package-profile';
@@ -85,7 +86,9 @@ vi.mock('@/lib/auto-update/trigger', () => ({
   AutoUpdateTrigger: class { triggerAutoUpdate = manualMocks.trigger; }, getLatestInstallerInfo: manualMocks.installer,
 }));
 import { POST } from '@/app/api/updates/trigger/route';
-import { GET } from './route';
+import { DISPATCH_RESERVE_MS, LATEST_CHECK_START_MS, PICKUP_CUTOFF_MS, RESUME_DURATION_SECONDS } from '@/lib/qa/resume-preflight';
+import { DEFAULT_TOTAL_TIMEOUT_MS } from '@/lib/installer-download';
+import { GET, maxDuration } from './route';
 import { InstallerPreflightError } from '@/lib/installer-preflight';
 import { fetchAvailableVersionsLive, getLiveInstallers, GitHubUnavailableError } from '@/lib/manifest-api';
 vi.mock('@/lib/manifest-api', async original => ({
@@ -102,9 +105,9 @@ import { QA_PRIORITY_CUSTOMER } from '@/lib/qa/constants';
 import { packageCompatibilityKey, PACKAGE_VERSION_UNAVAILABLE_MESSAGE } from '@/lib/package-eligibility';
 import { QaGateNotPassedError, QaGateError, QaSecurityGateError, QaCompatibilityGateError } from '@/lib/qa/gate';
 
-function chain(result: { data: unknown; error: unknown }) {
+function chain(result: { data: unknown; error: unknown; count?: number }) {
   const builder: Record<string, unknown> = {};
-  for (const method of ['select', 'eq', 'is', 'not', 'filter', 'order', 'limit', 'range', 'update', 'lte', 'in']) {
+  for (const method of ['select', 'eq', 'is', 'or', 'not', 'filter', 'order', 'limit', 'range', 'update', 'lte', 'in']) {
     builder[method] = vi.fn(() => builder);
   }
   builder.maybeSingle = vi.fn(async () => result);
@@ -126,6 +129,12 @@ function candidateQuery(rows: Record<string, unknown>[]) {
     filters.push([column, value]);
     return builder;
   });
+  builder.ilike = (key: string, value: string) => {
+    rows = rows.filter(row => String(row[key]).toUpperCase() === value.toUpperCase()); return builder;
+  };
+  builder.neq = (key: string, value: string) => { rows = rows.filter(row => row[key] !== value); return builder; };
+  builder.lt = (key: string, value: string) => { rows = rows.filter(row => String(row[key]) < value); return builder; };
+  builder.in = (key: string, values: unknown[]) => { rows = rows.filter(row => values.includes(row[key])); return builder; };
   builder.maybeSingle = vi.fn(async () => {
     const matches = rows.filter((row) => filters.every(([column, value]) => row[column] === value));
     if (matches.length > 1) return { data: null, error: { code: 'PGRST116' } };
@@ -190,6 +199,202 @@ describe('GET /api/cron/qa-resume', () => {
       item,
       trustedInstallers: [],
     }));
+  });
+
+  it('allows a full installer check at the loop cutoff with time left for cleanup', () => {
+    expect(maxDuration).toBe(RESUME_DURATION_SECONDS);
+    expect(PICKUP_CUTOFF_MS).toBe(45_000);
+    expect(maxDuration * 1_000).toBeGreaterThanOrEqual(LATEST_CHECK_START_MS + DEFAULT_TOTAL_TIMEOUT_MS + DISPATCH_RESERVE_MS);
+  });
+
+  describe('live installer retest', () => {
+    const identity = { winget_id: 'Vendor.App', version: '1', architecture: 'x64', installer_sha256: 'A'.repeat(64) };
+    const original = { ...identity, id: 'old', status: 'failed', enqueued_at: '2026-12-01T09:00:00Z', finished_at: '2026-12-01T10:00:00Z',
+      package_profile_sha256: 'B'.repeat(64), failure_summary: 'Installation failed' };
+    const live = { ...identity, id: 'new', status: 'running', enqueued_at: '2026-12-01T11:00:00Z',
+      installer_sha256: identity.installer_sha256.toLowerCase(), package_profile_sha256: 'C'.repeat(64) };
+
+    function setup(auto = true) {
+      const store = jobStore({ ...identity, id: 'job', status: 'awaiting_qa', qa_candidate_id: original.id,
+        tenant_id: 'tenant', installer_url: 'https://example.test/installer.exe', installer_type: 'exe',
+        package_config: { sourceType: 'custom', psadtConfig: {}, detectionRules: [] },
+        execution_profile_sha256: original.package_profile_sha256, is_auto_update: auto, qa_resume_due_at: null });
+      const result = { outcome: 'Failed' };
+      const receipt = chain({ data: result, error: null });
+      async function tick(linked = original, retests = [live], fault = '') {
+        let reads = 0;
+        let lookups = 0;
+        createServerClientMock.mockReturnValue({ from: vi.fn((table: string) => {
+          if (table === 'packaging_jobs') {
+            if (!reads++) return chain({ data: [structuredClone(store.row)], error: null });
+            const write = store.updateQuery();
+            if (fault === 'write' && reads === 2) write.maybeSingle = vi.fn(async () => ({ error: { message: 'write failed' } }));
+            return write;
+          }
+          if (table === 'qa_package_results') return receipt;
+          if (table !== 'qa_candidates') throw new Error(`Unexpected table ${table}`);
+          if (!lookups++) return candidateQuery([linked]);
+          if (fault === 'race') store.row.qa_candidate_id = 'other';
+          if (fault.startsWith('owner:')) store.row[fault.slice(6)] = 'changed';
+          const query = chain({ data: null, error: null });
+          let rows = [...retests];
+          query.eq = (key: keyof typeof live, value: string) => { rows = rows.filter(row => row[key] === value); return query; };
+          query.neq = (key: keyof typeof live, value: string) => { rows = rows.filter(row => row[key] !== value); return query; };
+          query.in = (key: keyof typeof live, values: string[]) => { rows = rows.filter(row => values.includes(row[key])); return query; };
+          query.ilike = (key: keyof typeof live, value: string) => {
+            rows = rows.filter(row => row[key].toLowerCase() === value.toLowerCase()); return query;
+          };
+          query.lt = (key: keyof typeof live, value: string) => { rows = rows.filter(row => row[key] < value); return query; };
+          query.gt = (key: keyof typeof live, value: string) => { rows = rows.filter(row => row[key] > value); return query; };
+          query.order = (key: keyof typeof live, { ascending }: { ascending: boolean }) => {
+            rows.sort((a, b) => a[key].localeCompare(b[key]) * (ascending ? 1 : -1)); return query;
+          };
+          query.limit = (count: number) => { rows = rows.slice(0, count); return query; };
+          query.maybeSingle = async () => fault === 'lookup' || rows.length > 1
+            ? { data: null, error: { message: 'lookup failed' } } : { data: rows[0] ?? null, error: null };
+          return query;
+        }) });
+        const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
+        return { ...await response.json(), lookups };
+      }
+      return { row: store.row, writes: store.writes, tick, receipt, result };
+    }
+
+    it.each(['queued', 'dispatched', 'running'])('replaces a stale slow download message for a %s test', async status => {
+      const { row, writes, tick } = setup();
+      row.status_message = SLOW_INSTALLER_MESSAGE;
+      expect(await tick({ ...original, status })).toMatchObject({ waiting: 1, failed: 0, resumed: 0 });
+      expect(row.status_message).toBe('Waiting for installation validation before deployment');
+      expect(writes[0].update).toHaveBeenCalledWith({ status_message: row.status_message });
+    });
+
+    it('only reschedules a running test with another message', async () => {
+      const { row, writes, tick } = setup();
+      row.status_message = 'Checking installer';
+      await tick({ ...original, status: 'running' });
+      expect(writes).toHaveLength(1);
+      expect(writes[0].update).toHaveBeenCalledWith({ qa_resume_due_at: expect.any(String) });
+    });
+
+    it('still counts and reschedules the wait when the message write fails', async () => {
+      const { row, writes, tick } = setup();
+      row.status_message = SLOW_INSTALLER_MESSAGE;
+      expect(await tick({ ...original, status: 'running' }, [], 'write')).toMatchObject({ waiting: 1, failed: 0, resumed: 0 });
+      expect(writes[0].update).toHaveBeenCalledWith({ status_message: 'Waiting for installation validation before deployment' });
+      expect(row.status_message).toBe(SLOW_INSTALLER_MESSAGE);
+      expect(row.qa_resume_due_at).toEqual(expect.any(String));
+    });
+
+    it.each([[true, 'queued', 'failed'], [false, 'dispatched', 'failed'], [true, 'running', 'error']] as const)(
+      'relinks auto=%s to the newest %s retest after %s', async (auto, status, previous) => {
+        const { row, tick } = setup(auto);
+        expect(await tick({ ...original, status: previous }, [
+          { ...live, id: 'earlier', enqueued_at: '2026-12-01T10:30:00Z' }, { ...live, status },
+        ])).toMatchObject({ waiting: 1, failed: 0, resumed: 0 });
+        expect(row).toMatchObject({ status: 'awaiting_qa', qa_candidate_id: live.id, qa_resume_due_at: expect.any(String),
+          status_message: 'Waiting for installation validation before deployment',
+          execution_profile_sha256: original.package_profile_sha256 });
+        expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+      });
+
+    it.each([[], [{ installer_sha256: 'D'.repeat(64) }], [{ version: '2' }], [{ architecture: 'arm64' }],
+      [{ winget_id: 'Other.App' }], [{ enqueued_at: original.finished_at }], [{ enqueued_at: '2026-12-01T09:00:00Z' }],
+      [{ status: 'passed' }], [{ id: original.id }]].map(overrides => ({ overrides })))(
+      'fails without a matching live retest: %j', async ({ overrides }) => {
+        const { row, tick } = setup();
+        expect(await tick(original, overrides.map(fields => ({ ...live, ...fields })))).toMatchObject({ failed: 1, waiting: 0 });
+        expect(row).toMatchObject({ status: 'qa_failed', error_code: 'QA_FAILED_EXECUTION_PROFILE' });
+        expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledTimes(1);
+      });
+
+    it.each(['lookup', 'write', 'race'])('keeps waiting after a %s problem', async fault => {
+      const { row, tick } = setup();
+      expect(await tick(original, [live], fault)).toMatchObject({ waiting: 1, failed: 0 });
+      expect(row).toMatchObject({ status: 'awaiting_qa', qa_candidate_id: fault === 'race' ? 'other' : original.id });
+      expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['callback_run_id', 'cancelled_at', 'archived_at', 'github_run_id', 'intune_app_id'])(
+      'leaves a concurrent %s change alone', async field => {
+        const { row, tick } = setup();
+        expect(await tick(original, [live], `owner:${field}`)).toMatchObject({ waiting: 1, failed: 0 });
+        expect(row).toMatchObject({ status: 'awaiting_qa', qa_candidate_id: original.id, [field]: 'changed' });
+        expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+      });
+
+    it('does not fail a job relinked while the retest lookup was in flight', async () => {
+      const { row, tick } = setup();
+      expect(await tick(original, [], 'race')).toMatchObject({ failed: 0 });
+      expect(row).toMatchObject({ status: 'awaiting_qa', qa_candidate_id: 'other' });
+      expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['failed', 'error'])('requires a passed retest after %s during the upload window', async status => {
+      process.env.QA_DEFERRED_CUSTOMER_UPLOADS_UNTIL = new Date(Date.now() + 60_000).toISOString();
+      getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+      triggerPackagingWorkflowMock.mockResolvedValue({ runId: 123, runUrl: 'https://example.test/run/123' });
+      const { row, tick, result, receipt } = setup(false);
+      const prior = { ...original, status };
+      // The gate allows deferral when the only app result belongs to another version.
+      const qaResults = [{ winget_id: identity.winget_id, tested_version: '2', outcome: 'Failed' }];
+      enforceQaGateMock.mockImplementation(async ({ wingetId, version }) => {
+        if (qaResults.some(r => r.winget_id === wingetId && r.tested_version === version && r.outcome === 'Failed')) {
+          throw new Error('Failed QA');
+        }
+      });
+      expect(await tick(prior)).toMatchObject({ waiting: 1, resumed: 0 });
+      expect(row.qa_candidate_id).toBe(live.id);
+      expect(await tick({ ...original, ...live }, [prior])).toMatchObject({ waiting: 1, resumed: 0, lookups: 2 });
+      expect(row.status).toBe('awaiting_qa');
+      expect(enforceQaGateMock).not.toHaveBeenCalled();
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      result.outcome = 'Passed';
+      expect(await tick({ ...original, ...live, status: 'passed' })).toMatchObject({ resumed: 1, lookups: 1 });
+      expect(receipt.eq).toHaveBeenCalledWith('package_profile_sha256', live.package_profile_sha256);
+      expect(row).toMatchObject({ status: 'packaging', qa_completed_at: expect.any(String) });
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['lookup', 'missing hash', 'no failure'])('handles upload window history: %s', async mode => {
+      process.env.QA_DEFERRED_CUSTOMER_UPLOADS_UNTIL = new Date(Date.now() + 60_000).toISOString();
+      const { row, tick } = setup(false);
+      row.qa_candidate_id = live.id;
+      const linked = { ...original, ...live };
+      if (mode === 'missing hash') linked.installer_sha256 = '';
+      const release = mode === 'no failure';
+      expect(await tick(linked, [], mode)).toMatchObject({ waiting: release ? 0 : 1, resumed: release ? 1 : 0 });
+      expect(row.status).toBe(release ? 'queued' : 'awaiting_qa');
+      if (release) expect(row.qa_completed_at).toBeNull();
+    });
+
+    it('checks the new profile receipt before releasing a passed retest', async () => {
+      const { row, tick, receipt } = setup();
+      await tick();
+      expect(row.qa_candidate_id).toBe(live.id);
+      expect(await tick({ ...original, ...live, status: 'passed' })).toMatchObject({ waiting: 1, failed: 0, lookups: 1 });
+      expect(receipt.eq).toHaveBeenCalledWith('package_profile_sha256', live.package_profile_sha256);
+      expect(enforceQaGateMock).not.toHaveBeenCalled();
+    });
+
+    it('fails when the retest itself fails without a newer retest', async () => {
+      const { row, tick } = setup();
+      await tick();
+      expect(row.qa_candidate_id).toBe(live.id);
+      expect(await tick({ ...original, ...live, status: 'failed', finished_at: '2026-12-01T12:00:00Z' }, [])).toMatchObject({ failed: 1 });
+      expect(row.status).toBe('qa_failed');
+      expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves security refusal without looking up a retest', async () => {
+      const { row, tick } = setup();
+      expect(await tick({ ...original, status: 'error', failure_summary: 'VirusTotal refused execution for this installer hash.' }))
+        .toMatchObject({ failed: 1, lookups: 1 });
+      expect(row.error_code).toBe('QA_SECURITY_FLAGGED_CURRENT_VERSION');
+    });
+
+    it('requires a usable completion time', async () => {
+      expect(await setup().tick({ ...original, finished_at: 'invalid' })).toMatchObject({ failed: 1, lookups: 1 });
+    });
   });
 
   describe('linked candidate priority', () => {
@@ -514,6 +719,18 @@ describe('GET /api/cron/qa-resume', () => {
     beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); });
     afterEach(() => { vi.useRealTimers(); });
 
+    it('defers failure recovery after a long installer check', async () => {
+      const job = passedJob('slow', 'tenant', 'Vendor.Slow');
+      getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+      createServerClientMock.mockReturnValue(client([job], [job]).client);
+      triggerPackagingWorkflowMock.mockImplementationOnce(async () => {
+        vi.setSystemTime(Date.now() + DEFAULT_TOTAL_TIMEOUT_MS);
+        return { runId: 123 };
+      });
+
+      expect(await (await GET(request())).json()).toMatchObject({ resumed: 1, recoveryDeferred: true });
+    });
+
     it('rotates a passed job that exhausts the full probe limit past the next slot so a later passed job advances', async () => {
       const heavy = passedJob('passed-21', 'tenant-heavy', 'Vendor.TwentyOne');
       const light = passedJob('passed-1', 'tenant-light', 'Vendor.One');
@@ -647,15 +864,17 @@ describe('GET /api/cron/qa-resume', () => {
       const candidateStatus = (row: Row) => candidates.find(candidate => candidate.id === row.qa_candidate_id)?.status;
       const reads: Array<{ inner: boolean; limit: number; returned: string[] }> = [];
       // A packaging_jobs query that applies its filters, ordering and limit to the rows above.
+      let revision = 0;
       const jobsQuery = () => {
         const eqs: Array<[string, unknown]> = [];
-        let lte: [string, string] | undefined; let inFilter: [string, unknown[]] | undefined;
+        let lte: [string, string] | undefined; const inFilters: [string, unknown[]][] = [];
         const orders: Array<[string, boolean]> = []; let limit = Infinity; let inner = false; let patch: Row | undefined;
         let returnIds = false;
         const builder: Record<string, unknown> = {};
-        const matching = () => jobs.filter(job => eqs.every(([column, value]) => valueOf(job, column) === value)
+        let revisions: Map<string, string> | undefined;
+        const matching = () => jobs.filter(job => (!revisions || revisions.get(String(job.id)) === job.updated_at) && eqs.every(([column, value]) => valueOf(job, column) === value)
           && (!lte || (job[lte[0]] != null && String(job[lte[0]]) <= lte[1]))
-          && (!inFilter || inFilter[1].includes(candidateStatus(job))));
+          && inFilters.every(([key, values]) => values.includes(key === 'qa_candidates.status' ? candidateStatus(job) : job[key])));
         const read = () => {
           const picked = matching().sort((a, b) => {
             for (const [column, ascending] of orders) {
@@ -665,26 +884,32 @@ describe('GET /api/cron/qa-resume', () => {
             return 0;
           }).slice(0, limit);
           reads.push({ inner, limit, returned: picked.map(job => String(job.id)) });
-          return { data: picked.map(job => structuredClone(inner ? { ...job, qa_candidates: { status: candidateStatus(job) } } : job)), error: null };
+          return { count: picked.length, data: picked.map(job => structuredClone(inner ? { ...job, qa_candidates: { status: candidateStatus(job) } } : { ...job, companion: valueOf(job, 'package_config->>updateOnlyCompanion'), uncertain: valueOf(job, 'error_details->>workflow_dispatch_unconfirmed_at') })), error: null };
         };
         const write = () => {
-          const [target] = matching();
-          if (target && patch) {
+          const targets = matching();
+          const target = targets[0];
+          for (const target of targets) if (patch) {
             onWrite?.(patch);
             Object.assign(target, structuredClone(patch));
+            target.updated_at = String(++revision);
           }
-          return { data: target ? structuredClone(target) : null, error: null };
+          return { data: target ? structuredClone(target) : null, targets, error: null };
         };
         builder.select = (projection: string) => {
           inner ||= !patch && projection.includes('qa_candidates!inner');
           returnIds = Boolean(patch && projection === 'id');
           return builder;
         };
+        builder.or = (condition: string) => {
+          revisions = new Map(Array.from(condition.matchAll(/and\(id\.eq\.([^,]+),updated_at\.eq\.([^)]+)\)/g), match => [match[1], match[2]]));
+          return builder;
+        };
         builder.update = (value: Row) => { patch = value; return builder; };
         builder.eq = (column: string, value: unknown) => { eqs.push([column, value]); return builder; };
         builder.is = (column: string, value: unknown) => { eqs.push([column, value]); return builder; };
         builder.lte = (column: string, value: string) => { lte = [column, value]; return builder; };
-        builder.in = (column: string, values: unknown[]) => { inFilter = [column, values]; return builder; };
+        builder.in = (column: string, values: unknown[]) => { inFilters.push([column, values]); return builder; };
         builder.order = (column: string, options: { ascending: boolean }) => { orders.push([column, options.ascending]); return builder; };
         builder.limit = (value: number) => { limit = value; return builder; };
         builder.abortSignal = () => Promise.resolve(read());
@@ -693,13 +918,280 @@ describe('GET /api/cron/qa-resume', () => {
           if (!patch) return Promise.resolve(read()).then(resolve);
           const result = write();
           return Promise.resolve(returnIds ? {
-            data: result.data ? [{ id: result.data.id }] : [], error: result.error,
+            data: result.targets.map(target => ({ id: target.id })), error: result.error,
           } : result).then(resolve);
         };
         return builder;
       };
       return { jobsQuery, reads };
     }
+
+    describe('repeated automatic updates', () => {
+      function repeats(change: Row = {}, fault = '') {
+        const jobs: Row[] = ['a', 'b', 'c'].map(id => ({
+          ...passedJob(id, 'tenant', 'Vendor.App'), user_id: 'user', auto_update_policy_id: 'policy',
+          is_auto_update: true, created_at: id === 'a' ? '2026-10-01' : '2026-10-02', updated_at: 'revision',
+          qa_resume_due_at: '2026-01-01', package_config: { ...passedJob(id, '', '').package_config, autoUpdateHistoryId: id },
+        }));
+        Object.assign(jobs[2], change);
+        const candidates = jobs.map(job => ({ id: job.qa_candidate_id, status: 'passed', package_profile_sha256: PROFILE }));
+        const writes: Row[] = [];
+        const { jobsQuery } = liveJobs(jobs, candidates, patch => writes.push(patch));
+        const history = jobs.map(job => ({ id: job.id, packaging_job_id: job.id, status: 'pending' }));
+        const lookup = vi.fn();
+        const sizes: number[] = [];
+        createServerClientMock.mockReturnValue({ from(table: string) {
+          if (table === 'qa_candidates') return candidateQuery(candidates);
+          if (table === 'qa_package_results') return chain({ data: { outcome: 'Passed' }, error: null });
+          if (table === 'auto_update_history') return fault === 'history'
+            ? chain({ data: null, error: { message: 'history unavailable' } }) : liveJobs(history, []).jobsQuery();
+          if (table !== 'packaging_jobs') throw new Error(table);
+          const query = jobsQuery();
+          const or = query.or as (filter: string) => unknown;
+          query.or = (filter: string) => {
+            sizes.push(filter.split('and(').length - 1);
+            if (fault === 'race') jobs[0].updated_at = 'race-' + sizes.length;
+            return or(filter);
+          };
+          const update = query.update as (patch: Row) => unknown;
+          query.update = (patch: Row) => fault === 'write' && patch.status === 'duplicate_skipped'
+            ? chain({ data: null, error: { message: 'write unavailable' } }) : update(patch);
+          const select = query.select as (columns: string) => unknown;
+          query.select = (columns: string, options?: { count: string }) => {
+            if (fault === 'late' && columns.includes('updated_at') && !options?.count) {
+              Object.assign(jobs[0], uncertain, { updated_at: 'late' });
+            }
+            if (columns.includes('auto_update_policy_id') && options?.count === 'exact') {
+              lookup();
+              if (fault === 'lookup') return chain({ data: null, error: { message: 'unavailable' } });
+              if (fault === 'capped') {
+                let offset = 0;
+                query.range = (start: number) => { offset = start; return query; };
+                const read = query.then as (resolve: (result: { data: Row[] }) => unknown) => unknown;
+                query.then = (resolve: (result: unknown) => unknown) => read(result =>
+                  resolve({ ...result, data: result.data.slice(offset, offset + 2) }));
+              }
+            }
+            return select(columns);
+          };
+          return query;
+        } });
+        return { jobs, history, lookup, candidates, writes, sizes, run: () => GET(request()) };
+      }
+
+      it.each([1, 2])('dispatches only the newest copy across %i simultaneous runs', async runs => {
+        getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+        triggerPackagingWorkflowMock.mockResolvedValue({ runId: 123 });
+        const { jobs, history, lookup, run } = repeats();
+        await Promise.all(Array.from({ length: runs }, run));
+        expect(jobs.map(job => job.status)).toEqual(['duplicate_skipped', 'duplicate_skipped', 'packaging']);
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledOnce();
+        expect(jobs[2].github_run_id).toBe('123');
+        expect(history.map(row => row.status)).toEqual(['cancelled', 'cancelled', 'pending']);
+        expect(jobs[0].archived_at).toBeTruthy();
+        expect(lookup).toHaveBeenCalledTimes(runs);
+        expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+      });
+
+      it.each(['packaging', 'uploading', 'completed', 'deployed', 'blocked_upstream'])('respects a sibling outside the page in %s', async status => {
+        const { jobs, run } = repeats({ status });
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['duplicate_skipped', 'duplicate_skipped', status]);
+      });
+
+      it('retires both waiting copies before dispatch when the newest is visited first', async () => {
+        const { jobs, writes, run } = repeats({ qa_resume_due_at: '2025-01-01' });
+        await run();
+        expect(writes.map(patch => patch.status)).toEqual(['duplicate_skipped', 'duplicate_skipped', 'queued']);
+        expect(jobs[2].status).toBe('queued');
+      });
+
+      it('does only ordinary scheduling when validation is still running', async () => {
+        const { jobs, candidates, history, writes, lookup, run } = repeats();
+        for (const candidate of candidates) candidate.status = 'running';
+        await run();
+        expect(jobs.every(job => job.status === 'awaiting_qa')).toBe(true);
+        expect(lookup).not.toHaveBeenCalled();
+        expect(writes.every(patch => Object.keys(patch).join() === 'qa_resume_due_at')).toBe(true);
+        expect(history.every(row => row.status === 'pending')).toBe(true);
+      });
+
+      it('counts one validation failure and ends older copies outside the page', async () => {
+        const { jobs, candidates, history, run } = repeats();
+        jobs[0].status = 'blocked_upstream';
+        jobs[1].qa_resume_due_at = '2099-01-01';
+        candidates[2].status = 'failed';
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['duplicate_skipped', 'duplicate_skipped', 'qa_failed']);
+        expect(history.map(row => row.status)).toEqual(['cancelled', 'cancelled', 'pending']);
+        expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledExactlyOnceWith('c', 'failed', expect.any(String));
+      });
+
+      it('skips a failed older copy while the newer one still waits', async () => {
+        const { jobs, candidates, run } = repeats();
+        candidates[0].status = 'failed';
+        candidates[1].status = candidates[2].status = 'running';
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['duplicate_skipped', 'awaiting_qa', 'awaiting_qa']);
+        expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+      });
+
+      it.each(['write', 'history'])('handles a failed %s while retiring older copies', async fault => {
+        const { jobs, run } = repeats({}, fault);
+        jobs[0].status = jobs[1].status = 'blocked_upstream';
+        await run();
+        expect(jobs[2].status).toBe(fault === 'write' ? 'awaiting_qa' : 'queued');
+      });
+
+      it.each(['completed', 'deployed'])('allows a deliberate redeploy after an older %s job', async status => {
+        const { jobs, run } = repeats({ created_at: '2026-10-03T00:00:00.123456+00:00' });
+        Object.assign(jobs[0], { status, completed_at: '2026-10-03T00:00:00.123455+00:00' });
+        Object.assign(jobs[1], { status, completed_at: null });
+        await run();
+        expect(jobs[2].status).toBe('queued');
+      });
+
+      it.each(['completed', 'deployed'])('skips when an older job %s after this request', async status => {
+        const { jobs, run } = repeats({ created_at: '2026-10-03T00:00:00.123456+00:00' });
+        Object.assign(jobs[0], { status, completed_at: '2026-10-03T01:00:00.123457+01:00' });
+        await run();
+        expect(jobs[2].status).toBe('duplicate_skipped');
+      });
+
+      it('reads past the server row cap before deciding whether to dispatch', async () => {
+        const { jobs, run } = repeats({}, 'capped');
+        jobs[0].status = 'uploading';
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['uploading', 'duplicate_skipped', 'duplicate_skipped']);
+      });
+
+      it('claims a job after a passed QA relink changes updated_at in this run', async () => {
+        const { jobs, run } = repeats({ qa_candidate_id: null });
+        ensureQaDemandMock.mockResolvedValueOnce({ state: 'passed', candidateId: 'replacement',
+          identity: { executionProfileSha256: PROFILE, presentationProfileSha256: PROFILE } });
+        await run();
+        expect(jobs[2].updated_at).not.toBe('revision');
+        expect(jobs[2]).toMatchObject({ qa_candidate_id: 'replacement', status: 'queued' });
+      });
+
+      it('does not deploy over an older job already in progress', async () => {
+        const { jobs, run } = repeats();
+        jobs[0].status = 'packaging';
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['packaging', 'duplicate_skipped', 'duplicate_skipped']);
+      });
+
+      it.each([{ user_id: 'other' }, { tenant_id: 'other' }, { version: '2' }, { auto_update_policy_id: 'other' },
+        { is_auto_update: false }, { package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: 'b' } }])('keeps independent jobs %j', async change => {
+        const { jobs, run } = repeats(change);
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['duplicate_skipped', 'queued', 'queued']);
+      });
+
+      it('retires an older job even when a temporary gate hold changes its revision first', async () => {
+        const { jobs, run } = repeats();
+        enforceQaGateMock.mockImplementation(async ({ jobId }) => {
+          if (jobId === 'a') throw new Error('Temporary outage');
+        });
+        await run();
+        expect(jobs[0].status_message).toContain('Skipped');
+        expect(jobs[2].status).toBe('queued');
+      });
+
+      it('retires at most forty older copies per write', async () => {
+        const { jobs, sizes, run } = repeats();
+        jobs[0].status = jobs[1].status = 'blocked_upstream';
+        for (let n = 0; n < 41; n++) jobs.push({ ...jobs[0], id: 'old-' + n });
+        await run();
+        expect(sizes).toEqual([40, 3]);
+        expect(jobs[2].status).toBe('queued');
+      });
+
+      const uncertain = {
+        error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED',
+        error_details: { workflow_dispatch_unconfirmed_at: '2026-01-01', workflow_dispatch_unconfirmed_identity: PROFILE },
+      };
+      it('lets only the uncertain copy reconcile before closing the waiting copies next tick', async () => {
+        getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+        const { jobs, run } = repeats({ qa_resume_due_at: '2025-01-01' });
+        Object.assign(jobs[0], uncertain);
+        triggerPackagingWorkflowMock.mockImplementation(async (_inputs, _config, options) => {
+          await options?.beforeDispatch(PROFILE);
+          return { runId: 123 };
+        });
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['packaging', 'awaiting_qa', 'awaiting_qa']);
+        vi.setSystemTime(Date.now() + 120_000);
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['packaging', 'duplicate_skipped', 'duplicate_skipped']);
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledOnce();
+      });
+
+      it.each(['packaging', 'deployed'])('archives uncertainty with evidence when another copy is %s', async status => {
+        const { jobs, history, run } = repeats({ status, completed_at: '2026-11-01' });
+        Object.assign(jobs[0], uncertain);
+        await run();
+        expect(jobs[0]).toMatchObject({ ...uncertain, status: 'duplicate_skipped', archived_at: expect.any(String) });
+        expect(history[0].status).toBe('cancelled');
+        expect(jobs[2].status).toBe(status);
+        expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+      });
+
+      it('keeps an exhausted uncertain dispatch from releasing its siblings on the next tick', async () => {
+        const { jobs, run } = repeats();
+        getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+        Object.assign(jobs[0], uncertain, { error_details: { ...uncertain.error_details, workflow_dispatch_rate_limit_attempts: 5 } });
+        triggerPackagingWorkflowMock.mockRejectedValueOnce(new WorkflowDispatchUnconfirmedError(503, Date.now(), PROFILE));
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['failed', 'awaiting_qa', 'awaiting_qa']);
+        expect(jobs[0].error_code).toBe('WORKFLOW_DISPATCH_UNCONFIRMED');
+        jobs[0].archived_at = '2026-11-01';
+        vi.setSystemTime(Date.now() + 120_000);
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['failed', 'duplicate_skipped', 'duplicate_skipped']);
+        expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledOnce();
+      });
+
+      it('defers when dispatch evidence appears after the page read', async () => {
+        const { jobs, run } = repeats({ qa_resume_due_at: '2025-01-01' }, 'late');
+        jobs[0].qa_resume_due_at = jobs[1].qa_resume_due_at = '2099-01-01';
+        await run();
+        expect(jobs[0]).toMatchObject(uncertain);
+        expect(jobs.every(job => job.status === 'awaiting_qa')).toBe(true);
+      });
+
+      it.each([{ error_code: 'WORKFLOW_DISPATCH_UNRECONCILED' },
+        { error_details: { workflow_dispatch_unconfirmed_at: 'earlier' } }])('never submits a fresh dispatch without the retry identity %j', async evidence => {
+        const { jobs, run } = repeats();
+        Object.assign(jobs[0], evidence);
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['failed', 'awaiting_qa', 'awaiting_qa']);
+        vi.setSystemTime(Date.now() + 120_000);
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['failed', 'duplicate_skipped', 'duplicate_skipped']);
+      });
+
+      it.each([{ github_run_id: '1' },
+        { callback_run_id: '1' }, { intune_app_id: 'app' }])('preserves dispatch evidence %j', async evidence => {
+        const { jobs, run } = repeats();
+        Object.assign(jobs[0], evidence);
+        await run();
+        expect(jobs[0]).toMatchObject({ ...evidence, status: 'awaiting_qa' });
+        expect(jobs[2].status).toBe('duplicate_skipped');
+      });
+
+      it.each(['lookup', 'race'])('leaves the observed job and history alone after a lost %s', async fault => {
+        const { jobs, history, run } = repeats({}, fault);
+        await run();
+        expect(jobs[0].status).toBe('awaiting_qa');
+        expect(history[0].status).toBe('pending');
+        if (fault === 'race') {
+          expect(jobs[0].qa_resume_due_at).not.toBe('2026-01-01');
+          expect(jobs[2].status).toBe('awaiting_qa');
+        }
+        if (fault === 'lookup') expect(jobs.every(job => job.status === 'awaiting_qa')).toBe(true);
+      });
+    });
 
     it.each([31_000, 46_000])('rotates the oldest queued batch over two ticks after %i ms processing a passed job', async (elapsed) => {
       // Model a cohort already rotated by an earlier tick. Keep the database
@@ -1747,15 +2239,11 @@ describe('GET /api/cron/qa-resume', () => {
           return provenanceUpdate;
         }
         if (table === 'qa_candidates') {
-          return chain({
-            data: {
-              id: 'candidate-queued',
-              status: 'queued',
-              failure_summary: null,
-              package_profile_sha256: 'B'.repeat(64),
-            },
-            error: null,
-          });
+          return candidateQuery([{
+            winget_id: job.winget_id, version: job.version, architecture: job.architecture,
+            installer_sha256: job.installer_sha256, enqueued_at: job.created_at,
+            id: 'candidate-queued', status: 'queued', failure_summary: null, package_profile_sha256: 'B'.repeat(64),
+          }]);
         }
         throw new Error(`Unexpected table ${table}`);
       }),
@@ -1959,7 +2447,7 @@ describe('GET /api/cron/qa-resume', () => {
       tenant_id: 'tenant-1', id: 'job-superseded',
       qa_candidate_id: 'candidate-old',
       execution_profile_sha256: 'A'.repeat(64),
-      status_message: 'Waiting',
+      status_message: SLOW_INSTALLER_MESSAGE,
       created_at: '2026-08-09T12:00:00Z',
       winget_id: 'Example.App',
       display_name: 'Example App',
@@ -2028,6 +2516,7 @@ describe('GET /api/cron/qa-resume', () => {
     }));
     expect(relinkUpdate.update).toHaveBeenCalledWith(expect.objectContaining({
       qa_candidate_id: 'candidate-current',
+      status_message: 'Waiting for installation validation before deployment',
       execution_profile_sha256: 'B'.repeat(64),
       presentation_profile_sha256: 'D'.repeat(64),
     }));
@@ -2233,6 +2722,8 @@ describe('GET /api/cron/qa-resume', () => {
       if (table === 'qa_candidates') return candidateQuery([
         { id: 'old-candidate', status: 'superseded' },
         ...(current === 'missing' ? [] : [{ id: 'publication-candidate',
+          winget_id: job.winget_id, version: job.version, architecture: job.architecture,
+          installer_sha256: job.installer_sha256, enqueued_at: '2026-12-01T10:00:00Z',
           status: current === 'publishing' ? 'error' : 'queued',
           phase: current === 'publishing' ? 'publishing' : null,
           github_run_id: current === 'publishing' ? '123456789' : null,
@@ -2430,7 +2921,7 @@ describe('GET /api/cron/qa-resume', () => {
     function setup() {
       getFeatureFlagsMock.mockReturnValue({ localPackager: false });
       const store = jobStore({
-        id: 'retry-job', tenant_id: 'tenant-test', status: 'awaiting_qa',
+        id: 'retry-job', tenant_id: 'tenant-test', status: 'awaiting_qa', updated_at: 'revision',
         winget_id: 'Example.App', display_name: 'Example App', version: '1.0',
         installer_type: 'exe', install_command: 'installer.exe /silent',
         installer_url: 'https://example.test/installer.exe',
@@ -2444,7 +2935,12 @@ describe('GET /api/cron/qa-resume', () => {
       createServerClientMock.mockReturnValue({ from: vi.fn((table: string) => {
         if (table === 'packaging_jobs') {
           if (reading) { reading = false; return chain({ data: [structuredClone(store.row)], error: null }); }
-          return store.updateQuery();
+          const query = store.updateQuery();
+          const select = query.select;
+          query.select = (columns: string) => columns.includes('auto_update_policy_id')
+            ? chain({ data: [structuredClone(store.row)], error: null, count: 1 })
+            : (select as () => unknown)();
+          return query;
         }
         if (table === 'qa_candidates') return chain({ data: {
           id: 'passed-candidate', status: 'passed', package_profile_sha256: 'B'.repeat(64),
@@ -2460,6 +2956,94 @@ describe('GET /api/cron/qa-resume', () => {
       };
       return { store, run };
     }
+
+    describe('installer check timing', () => {
+      beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); });
+      afterEach(() => { vi.useRealTimers(); });
+
+      it.each([false, true])('defers a late installer check without claiming (pinned %s)', async pinned => {
+        const { store, run } = setup();
+        const start = Date.now();
+        if (pinned) store.row.error_details = { workflow_dispatch_unconfirmed_identity: 'A'.repeat(64) };
+        const before = structuredClone(store.row);
+        findPendingApprovalBlocksMock.mockImplementationOnce(async () => {
+          vi.setSystemTime(start + LATEST_CHECK_START_MS);
+          return [];
+        });
+        expect(await (await run()).json()).toMatchObject({ deferred: 1, resumed: 0, cutoffSeconds: LATEST_CHECK_START_MS / 1000, budgetExhausted: true });
+        expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+        expect(store.row).toEqual({ ...before, qa_resume_due_at: new Date(start + 60_000).toISOString() });
+      });
+
+      it('rotates a decided job that spends the whole tick before its installer check', async () => {
+        const { store, run } = setup();
+        const start = Date.now();
+        decidedLaneMock.mockResolvedValueOnce({ rows: [structuredClone(store.row)], deferred: false });
+        findPendingApprovalBlocksMock.mockImplementationOnce(async () => {
+          vi.setSystemTime(start + LATEST_CHECK_START_MS);
+          return [];
+        });
+        expect(await (await run()).json()).toMatchObject({ visited: 1, deferred: 1, rotationsAttempted: 1 });
+        expect(store.row.qa_resume_due_at).toBe(new Date(start + 60_000).toISOString());
+      });
+
+      it.each([false, true])('allows a timely check or late local packaging (local %s)', async localPackager => {
+        const { store, run } = setup();
+        getFeatureFlagsMock.mockReturnValue({ localPackager });
+        findPendingApprovalBlocksMock.mockImplementationOnce(async () => {
+          vi.setSystemTime(Date.now() + LATEST_CHECK_START_MS + (localPackager ? 1 : -1));
+          return [];
+        });
+        triggerPackagingWorkflowMock.mockResolvedValue({ runId: 42 });
+        expect(await (await run()).json()).toMatchObject({ resumed: 1, deferred: 0 });
+        expect(store.row.status).toBe(localPackager ? 'queued' : 'packaging');
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(localPackager ? 0 : 1);
+      });
+
+      it('resets only the slow count when a pinned check succeeds but dispatch is rate limited', async () => {
+        const { store, run } = setup();
+        const identity = 'A'.repeat(64);
+        const evidence = {
+          workflow_dispatch_unconfirmed_identity: identity,
+          workflow_dispatch_unconfirmed_at: '2026-01-01T00:00:00Z',
+          workflow_dispatch_rate_limit_attempts: 1,
+        };
+        store.row.error_details = evidence;
+        triggerPackagingWorkflowMock.mockRejectedValueOnce(new InstallerPreflightError(
+          'PREFLIGHT_DEADLINE_EXCEEDED', 'timeout', true, undefined, { cacheKey: 'a', cached: false }));
+        expect(await (await run()).json()).toMatchObject({ held: 1 });
+        expect(store.row.error_details).toEqual({ ...evidence, slowInstallerRetry: { cacheKey: 'a', count: 1 } });
+        vi.setSystemTime(Date.now() + 300_000);
+        triggerPackagingWorkflowMock.mockImplementationOnce(async (_input, _config, options) => {
+          await options.beforeDispatch(identity);
+          throw new WorkflowDispatchRateLimitError(429, new Date(Date.now() + 60_000).toISOString());
+        });
+        expect(await (await run()).json()).toMatchObject({ held: 1, failed: 0 });
+        expect(store.row.error_details).toEqual({ ...evidence, workflow_dispatch_rate_limit_attempts: 2 });
+      });
+
+      it('backs off live deadlines per installer, preserves evidence and resets on success', async () => {
+        const { store, run } = setup();
+        const evidence = { workflow_dispatch_rate_limit_attempts: 1, other: 'keep' };
+        store.row.error_details = evidence;
+        async function slow(minutes: number, cacheKey = 'a', cached = false) {
+          triggerPackagingWorkflowMock.mockRejectedValueOnce(new InstallerPreflightError(
+            'PREFLIGHT_DEADLINE_EXCEEDED', 'timeout', true, undefined, { cacheKey, cached }));
+          expect(await (await run()).json()).toMatchObject({ held: 1, failed: 0 });
+          expect(store.row.error_details).toMatchObject(evidence);
+          expect(store.row.status_message).toMatch(/too slow.*automatically/i);
+          expect(Date.parse(String(store.row.qa_resume_due_at))).toBe(Date.now() + minutes * 60_000);
+          vi.setSystemTime(Date.now() + minutes * 60_000);
+        }
+        await slow(5);
+        await slow(5, 'a', true);
+        for (const minutes of [15, 60, 360, 360]) await slow(minutes);
+        await slow(5, 'b');
+        triggerPackagingWorkflowMock.mockResolvedValueOnce({ runId: 42 });
+        expect(await (await run()).json()).toMatchObject({ resumed: 1 });
+        expect(store.row.error_details).toEqual(evidence);
+      });
+    });
 
     it.each([null, '2026-01-01T00:00:00Z'])('keeps a newer hold when preflight waits after reading due time %s', async dueAt => {
       const { store, run } = setup();
@@ -2950,6 +3534,7 @@ describe('GET /api/cron/qa-resume', () => {
       const started = Date.now();
       expect(await (await run()).json()).toMatchObject({ held: 1, failed: 0, resumed: 0 });
       expect(store.row).toMatchObject({ status: 'awaiting_qa', qa_completed_at: priorCompletion, packaging_started_at: null, github_run_id: null });
+      expect(store.row.status_message).toBe('Installer verification is temporarily unavailable. Packaging remains on hold.');
       expect(Date.parse(store.row.qa_resume_due_at as string)).toBeGreaterThanOrEqual(started + 60_000);
       expect(Date.parse(store.row.qa_resume_due_at as string)).toBeLessThanOrEqual(Date.now() + 60_000);
       for (const key of ['completed_at', 'error_code', 'error_message']) expect(store.row).not.toHaveProperty(key);

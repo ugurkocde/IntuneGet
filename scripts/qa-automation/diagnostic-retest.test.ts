@@ -35,6 +35,109 @@ async function seed(){
 async function test(name: string,fn: () => Promise<void>){await sql('begin');try{await seed();await fn();passed.push(name);}finally{await sql('rollback');}}
 async function grant(){return (await query('select public.create_qa_retest_grant($1,now()+interval \'1 hour\',\'bounded diagnostic\') as id',[id])).rows[0].id;}
 async function eligible(){return (await query('select public.qa_retest_grant_eligible($1) as ok',[id])).rows[0].ok;}
+const confirmation='Confirmed lifecycle failure and unrecoverable publication for run ';
+async function regrant(run='101'){
+ return query("select public.create_qa_retest_grant($1,now()+interval '1 hour',$2)",[id,confirmation+run]);
+}
+async function strand(run='101'){
+ await sql(`update public.qa_retest_grants set created_at=created_at-interval '2 hours',
+   expires_at=expires_at-interval '2 hours',closed_at=closed_at-interval '2 hours' where closed_at is not null;
+   update public.qa_retest_grants set created_at=now()-interval '1 hour' where closed_at is null`);
+ await query(`update public.qa_candidates set status='running',phase='publishing',attempts=1,
+   recovery_attempts=0,github_run_id=$1 where id=$2`,[run,id]);
+ assert.equal((await query("select public.report_qa_candidate_result($1,$2,'error','publication failed') as ok",[testSecret,id])).rows[0].ok,true);
+ await sql("update public.qa_candidates set finished_at=finished_at-interval '30 minutes'");
+ assert.deepEqual((await query(`select c.status,c.phase,r.status as repair,
+   (select count(*)::int from public.qa_retest_grants where candidate_id=c.id and closed_at is null) as open_grants
+   from public.qa_candidates c join public.qa_repair_requests r on r.candidate_id=c.id where c.id=$1`,[id])).rows[0],
+   {status:'error',phase:'publishing',repair:'requeued',open_grants:1});
+}
+await test('before migration the failed unpublished retest is stuck',async()=>{
+ await grant();await strand();await assert.rejects(regrant(),/Candidate is not available/);
+});
+await sql(`create table public.qa_installer_security_holds(sha256 text,released_at timestamptz);
+ grant select on public.qa_installer_security_holds to service_role;
+ create function public.authenticate_qa_installer_recheck(text) returns void language plpgsql as $$
+ begin if $1 is distinct from 'local-fixture-only' then raise exception 'Invalid credential'; end if; end; $$;`);
+const attributes=async()=> (await query(`select oid,proowner,proacl,prosecdef,proconfig,prorettype
+ from pg_proc where oid='public.create_qa_retest_grant(uuid,timestamptz,text)'::regprocedure`)).rows;
+const original=await attributes();
+for(const migration of ['20261113032500_qa_publication_allrow_admission.sql',
+ '20261113112519_qa_publication_capacity_preservation.sql','20261226090000_qa_unsettled_retest_grant.sql']){
+ await sql(read('../../supabase/migrations/'+migration).replace(/\r\n/g,'\n'));
+}
+assert.deepEqual(await attributes(),original);
+await test('after migration the grant is replaced and publication stays blocked',async()=>{
+ await grant();await strand();await sql(read('../../supabase/tests/qa_unsettled_retest_grant.sql'));
+});
+await test('an operator can resume an in_progress repair after publication error',async()=>{
+ await grant();await strand();await sql("update qa_repair_requests set status='in_progress'");
+ await regrant();assert.equal(await eligible(),true);
+});
+const requeuedRefusals=[['failed','installing'],['error','installing'],['error',null],['superseded',null]];
+for(const [status,phase] of requeuedRefusals)await test(`requeued repair refuses ${status}/${phase}`,async()=>{
+ await query('update qa_candidates set status=$1,phase=$2 where id=$3',[status,phase,id]);
+ await sql("update qa_repair_requests set status='requeued'");
+ await assert.rejects(regrant(),/Repair is not eligible/);
+});
+await test('three unsettled diagnostics exhaust the candidate grant budget',async()=>{
+ await grant();
+ for(const run of ['101','102']){await strand(run);await regrant(run);}
+ await strand('103');await assert.rejects(regrant('103'),/Candidate is not available/);
+});
+await test('confirmation must name the failed run',async()=>{
+ await grant();await strand();await assert.rejects(regrant('102'),/Candidate is not available/);
+});
+await test('generic diagnostic reason does not attest failure',async()=>{
+ await grant();await strand();await assert.rejects(grant(),/Candidate is not available/);
+});
+await test('a grant swept after the run still proves the previous diagnostic',async()=>{
+ await grant();await strand();
+ await sql("update qa_retest_grants set expires_at=now()-interval '10 minutes',closed_at=now()");
+ await regrant();assert.equal(await eligible(),true);
+});
+const refusals=[
+ ['running',"update qa_candidates set status='running'"],
+ ['failed without settlement',"update qa_candidates set status='failed'"],
+ ['missing finish',"update qa_candidates set finished_at=null"],
+ ['recent finish',"update qa_candidates set finished_at=now()-interval '29 minutes'"],
+ ['no run',"update qa_candidates set github_run_id=null"],
+ ['no grant',"delete from qa_retest_grants"],
+ ['later grant',"update qa_retest_grants set created_at=now()"],
+ ['different profile',"update qa_retest_grants set package_profile_sha256=repeat('C',64)"],
+ ['different installer',"update qa_retest_grants set installer_sha256=repeat('C',64)"],
+ ['different app',"update qa_retest_grants set winget_id='Other.App'"],
+ ['different version',"update qa_retest_grants set version='2'"],
+ ['different architecture',"update qa_retest_grants set architecture='x86'"],
+ ['missing block',"delete from qa_package_blocks"],
+ ['security block',"update qa_package_blocks set block_code='security'"],
+ ['hash hold',"insert into qa_installer_security_holds values(repeat('a',64),null)"],
+ ['repair budget',"update qa_repair_requests set prior_requeues=3"],
+ ['recovery budget',"update qa_candidates set recovery_attempts=5"],
+ ['repair status',"update qa_repair_requests set status='blocked'"],
+ ['repair class',"update qa_repair_requests set failure_class='security'"],
+ ['security repair',"insert into qa_repair_requests(candidate_id,winget_id,failure_class) values(gen_random_uuid(),'Example.App','security')"],
+ ['paused',"update qa_pipeline_control set paused=true"],
+ ['stale scheduler',"update qa_pipeline_control set scheduler_seen_at=now()-interval '6 minutes'"],
+ ['scheduler pin',"update qa_pipeline_control set scheduler_packager_commit=repeat('c',40)"],
+ ['profile pin',"update qa_pipeline_control set required_packager_commit=repeat('c',40),scheduler_packager_commit=repeat('c',40)"],
+ ['digest',"update qa_candidates set test_config=jsonb_set(test_config,'{packageProfileCanonicalJson}',to_jsonb((test_config->>'packageProfileCanonicalJson')||' '))"],
+ ['waiting customer',"insert into packaging_jobs(qa_candidate_id,status) select id,'awaiting_qa' from qa_candidates"],
+ ['settled run',"insert into qa_package_results(package_profile_sha256,github_run_id,outcome) select package_profile_sha256,github_run_id,'Passed' from qa_candidates"],
+ ['another open grant',`update qa_retest_grants set closed_at=now();
+   insert into qa_candidates(winget_id) values('Other.App');
+   insert into qa_retest_grants(candidate_id,repair_request_id,winget_id,version,architecture,installer_sha256,package_profile_sha256,expires_at,reason)
+   select c.id,g.repair_request_id,c.winget_id,g.version,g.architecture,g.installer_sha256,g.package_profile_sha256,g.expires_at,g.reason
+   from qa_candidates c cross join qa_retest_grants g where c.winget_id='Other.App'`],
+];
+for(const [name,change] of refusals)await test(name+' refuses unsettled regrant',async()=>{
+ await grant();await strand();await sql(change);
+ const grants=()=>query('select * from qa_retest_grants order by id');
+ const before=await grants();await sql('savepoint denied');
+ await assert.rejects(regrant(),/Candidate is not available|Repair is not eligible|Current exact package profile|guards rejected|duplicate key/);
+ await sql('rollback to savepoint denied');assert.deepEqual((await grants()).rows,before.rows);
+});
+
 await test('service-only RLS and function access',async()=>{
  assert.equal((await query("select has_table_privilege('anon','public.qa_retest_grants','SELECT') as ok")).rows[0].ok,false);
  assert.equal((await query("select has_function_privilege('authenticated','public.create_qa_retest_grant(uuid,timestamptz,text)','EXECUTE') as ok")).rows[0].ok,false);
@@ -107,5 +210,5 @@ for(const [name,change]of[
  ['wrong architecture',"update public.qa_package_results set architecture='x86'"],
 ])await test(name+' retains the publication guard',async()=>{await settledFailure();await sql(change);await sql('savepoint denied_grant');await assert.rejects(grant());await sql('rollback to savepoint denied_grant');assert.equal((await query('select prior_requeues from public.qa_repair_requests')).rows[0].prior_requeues,1);});
 
-await pg.close();assert.equal(passed.length,39);
+await pg.close();assert.equal(passed.length,39+7+requeuedRefusals.length+refusals.length);
 }, 30000);
