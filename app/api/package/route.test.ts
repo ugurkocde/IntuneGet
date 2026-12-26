@@ -735,6 +735,15 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(createMock).not.toHaveBeenCalled();
   });
 
+  it('explains why retained apps cannot use uninstall registry detection', async () => {
+    const response = await postSingleItem({
+      wingetId: 'Microsoft.DotNet.Framework.Redistributable.1_1', psadtConfig: { uninstallRegistryDetection: true },
+    });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toBe('Test App: Uninstall registry detection is not available because this app stays installed when the Intune assignment is removed.');
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
   it('rejects uninstall detection when the trusted installer resolves to portable', async () => {
     getLiveInstallersMock.mockResolvedValueOnce([{
       architecture: 'x64', url: 'https://example.com/setup.exe', sha256: 'A'.repeat(64), type: 'portable', scope: 'machine',

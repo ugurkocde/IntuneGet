@@ -31,13 +31,17 @@ export function supportsUninstallDetection(item: Target, config: PSADTConfig) {
     supportsSkipCurrentInstall(config, type, effective, item.uninstallCommand);
 }
 
-export const unsupportedUninstallDetection = 'Uninstall registry detection requires a supported Win32 installer and cannot be combined with custom detection.';
+export function unsupportedUninstallDetection(wingetId: string) {
+  return typeof wingetId === 'string' && preservesVendorInstallationOnUninstall(wingetId)
+    ? 'Uninstall registry detection is not available because this app stays installed when the Intune assignment is removed.'
+    : 'Uninstall registry detection requires a supported Win32 installer and cannot be combined with custom detection.';
+}
 
 export function resolveUninstallDetection(
   item: Target, config: PSADTConfig, version: string, identity?: Identity
 ) {
   if (identity?.msixBootstrapperPackageFamilyName || !supportsUninstallDetection(item, config)) {
-    return { error: unsupportedUninstallDetection } as const;
+    return { error: unsupportedUninstallDetection(item.wingetId) } as const;
   }
   const entries = Array.isArray(identity?.appsAndFeaturesEntries) ? identity.appsAndFeaturesEntries : [];
   const values = (source: typeof entries, field: 'DisplayName' | 'DisplayVersion' | 'ProductCode') =>

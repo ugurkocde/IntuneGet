@@ -21,6 +21,14 @@ it.each([
   expect(supportsUninstallDetection(item, DEFAULT_PSADT_CONFIG)).toBe(supported);
 });
 
+it('explains retained installations and keeps the generic error for unsupported installers', () => {
+  const item = { wingetId: 'Microsoft.DotNet.Framework.DeveloperPack_4', displayName: 'Pack', installerType: 'exe' };
+  expect(resolveUninstallDetection(item, DEFAULT_PSADT_CONFIG, '1.0').error)
+    .toBe('Uninstall registry detection is not available because this app stays installed when the Intune assignment is removed.');
+  expect(resolveUninstallDetection({ ...item, wingetId: 'Example.App', installerType: 'portable' }, DEFAULT_PSADT_CONFIG, '1.0').error)
+    .toBe('Uninstall registry detection requires a supported Win32 installer and cannot be combined with custom detection.');
+});
+
 it('generates ordinary 64 bit script rules and limits user lookups to user packages', () => {
   const machine = generate('machine');
   expect(machine).toMatchObject({ type: 'script', runAs32Bit: false, enforceSignatureCheck: false });
