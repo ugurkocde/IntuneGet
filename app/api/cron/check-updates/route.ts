@@ -381,7 +381,7 @@ export async function GET(request: Request) {
   if (isSqliteMode()) {
     try {
       const summary = await runSqliteUpdateCheck(getDatabase());
-      return NextResponse.json({ success: true, mode: 'sqlite', ...summary });
+      return NextResponse.json({ success: !summary.catalogErrors?.length, mode: 'sqlite', ...summary });
     } catch (error) {
       return NextResponse.json(
         { error: error instanceof Error ? error.message : 'Update check failed' },

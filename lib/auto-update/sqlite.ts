@@ -30,6 +30,7 @@ import { retryPendingDependencyRewires } from './parent-dependency-rewire';
 import { parseAssignmentMigration, parsePackageAssignments } from '@/lib/update-policies/build-deployment-config';
 import { logAllowAvailableUninstallDecision } from '@/lib/allow-available-uninstall';
 import { isX64Architecture, parseX64OnlyFromRecord } from '@/lib/x64-only';
+import type { UpdateCatalog } from '@/lib/catalog/types';
 import { getCatalogSource } from '@/lib/catalog';
 import { needsCatalogDescription, resolveCatalogDescriptions, resolveDescription } from '@/lib/catalog-description';
 import { compareVersions } from '@/lib/version-compare';
@@ -86,6 +87,7 @@ export interface SqliteUpdateCheckSummary {
   triggered: number;
   skipped: number;
   errors: number;
+  catalogErrors?: string[];
 }
 
 function isMajorBump(current: string, latest: string): boolean {
@@ -429,7 +431,18 @@ export async function runSqliteUpdateCheck(
   }
 
   const wingetIds = [...new Set([...newest.values()].map((deployment) => deployment.winget_id))];
-  const apps = wingetIds.length > 0 ? await catalog.getAppsByWingetIds(wingetIds).catch(() => []) : [];
+  const catalogFor = (id: string): UpdateCatalog => isCuratedPackageId(id) ? 'curated' : 'WinGet';
+  const unavailable = new Set<UpdateCatalog>();
+  const apps = wingetIds.length > 0 ? await catalog.getAppsByWingetIds(wingetIds, name => unavailable.add(name))
+    .catch(() => {
+      for (const id of wingetIds) unavailable.add(catalogFor(id));
+      return [];
+    }) : [];
+  const catalogErrors = [...unavailable].map(name => `The ${name} catalog was unavailable.`);
+  if (catalogErrors.length) console.warn('[check-updates]', catalogErrors.join(' '));
+  if (unavailable.size && wingetIds.every(id => unavailable.has(catalogFor(id)))) {
+    return { available: 0, triggered: 0, skipped: 0, errors: 0, catalogErrors };
+  }
   const latestVersionByWinget = new Map(apps.map((app) => [app.winget_id, app.latest_version]));
 
   const keepByScope = new Map<string, Array<{ wingetId: string; intuneAppId: string }>>();
@@ -479,7 +492,17 @@ export async function runSqliteUpdateCheck(
   // keep list, so its previously detected updates are removed.
   for (const scopeKey of allScopes) {
     const [userId, tenantId] = scopeKey.split('|');
-    await db.updateCheckResults.deleteMissing(userId, tenantId, keepByScope.get(scopeKey) ?? []);
+    const keep = keepByScope.get(scopeKey) ?? [];
+    if (unavailable.size) {
+      // Include dismissed results and apps outside the deployment history window.
+      const stored = await db.updateCheckResults.list(userId, { tenantId, includeDismissed: true });
+      for (const row of stored) {
+        if (row.tenant_id === tenantId && unavailable.has(catalogFor(row.winget_id))) {
+          keep.push({ wingetId: row.winget_id, intuneAppId: row.intune_app_id });
+        }
+      }
+    }
+    await db.updateCheckResults.deleteMissing(userId, tenantId, keep);
   }
 
   let triggered = 0;
@@ -567,6 +590,6 @@ export async function runSqliteUpdateCheck(
     } else errors += 1;
   }
 
-  return { available, triggered, skipped, errors };
+  return { available, triggered, skipped, errors, catalogErrors: catalogErrors.length ? catalogErrors : undefined };
 }
 import { customDetectionUpdateHold } from '@/lib/custom-detection';

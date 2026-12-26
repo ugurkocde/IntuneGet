@@ -1,0 +1,5 @@
+{
+  "title": "Local update checks keep results during catalog outages",
+  "summary": "If a catalog is unavailable, IntuneGet keeps its previous update results, reports the outage and continues checking apps from the other catalog.",
+  "type": "fixed"
+}

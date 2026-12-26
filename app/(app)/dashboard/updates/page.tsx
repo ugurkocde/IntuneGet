@@ -1026,6 +1026,13 @@ export default function UpdatesPage() {
             </div>
           )}
 
+          {!mspTenantSelectionRequired && !isCheckingUpdates && !updatesError && refreshError && updates.length > 0 && (
+            <div role="alert" className="flex items-center gap-2 px-3 py-2 mb-4 bg-status-warning/10 border border-status-warning/20 rounded-lg text-sm text-status-warning">
+              <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+              <T>Some updates may be out of date. <Var>{refreshError.message}</Var></T>
+            </div>
+          )}
+
           {mspTenantSelectionRequired ? (
             <AnimatedEmptyState
               icon={Package}
@@ -1036,7 +1043,7 @@ export default function UpdatesPage() {
             />
           ) : isCheckingUpdates ? (
             <UpdateCardSkeleton count={6} />
-          ) : updatesError || refreshError ? (
+          ) : updatesError || (refreshError && updates.length === 0) ? (
             <AnimatedEmptyState
               icon={XCircle}
               title={<T>Failed to load updates</T>}
