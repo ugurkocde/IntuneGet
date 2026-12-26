@@ -1,0 +1,5 @@
+{
+  "title": "Clearer deployment status after a slow download",
+  "summary": "When a deployment is waiting for its installation test, IntuneGet now replaces the earlier slow download warning with the current wait reason.",
+  "type": "fixed"
+}

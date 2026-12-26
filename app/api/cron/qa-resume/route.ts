@@ -715,6 +715,18 @@ export async function GET(request: Request) {
         }
       }
       if (candidateStatus !== 'passed' && !qaDeferred) {
+        if (job.status_message === SLOW_INSTALLER_MESSAGE) {
+          try {
+            await guardObservedIdentity(supabase.from('packaging_jobs').update({
+              status_message: 'Waiting for installation validation before deployment',
+            }).eq('id', job.id).eq('status', 'awaiting_qa')
+              .eq('winget_id', job.winget_id).eq('version', job.version)
+              .is('cancelled_at', null).is('archived_at', null)
+              .is('github_run_id', null).is('callback_run_id', null).is('intune_app_id', null), true);
+          } catch {
+            // A message update can wait until the next tick.
+          }
+        }
         waiting++;
         continue;
       }
