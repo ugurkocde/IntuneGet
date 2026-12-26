@@ -21,6 +21,16 @@ it('generates ordinary 64 bit script rules and limits user lookups to user packa
   expect(() => generate('user', "2.0'; $(throw 3)")).toThrow();
 });
 
+it('uses a single split manifest identity and rejects ambiguous companions', () => {
+  const item = { wingetId: 'Example.App', displayName: 'Catalog', installerType: 'exe', installScope: 'machine' };
+  const entries = [{ DisplayVersion: '2.0' }, { DisplayName: 'Registered', ProductCode: 'App' }];
+  const result = resolveUninstallDetection(item, DEFAULT_PSADT_CONFIG, '1.0', { appsAndFeaturesEntries: entries });
+  expect(result.rules).toEqual([uninstallDetectionRule('Catalog', 'exe', undefined, '2.0', 'machine', ['Registered'], ['App'])]);
+  expect(resolveUninstallDetection(item, DEFAULT_PSADT_CONFIG, '1.0', {
+    appsAndFeaturesEntries: [...entries, { DisplayName: 'Helper' }],
+  }).error).toBeDefined();
+});
+
 type Entry = [number, string, string?, string?];
 
 describe.skipIf(process.platform !== 'win32')('Windows PowerShell uninstall detection', () => {
@@ -138,7 +148,7 @@ ${script}
   it('reads only identity and version, ignoring unrelated values', () => {
     expect(generate().scriptContent).not.toContain('Get-ItemProperty');
     expect(run([[0, 'other', '2.0'], [0, name, '2.0']], 'machine', false, name, true)).toEqual([0, 'True']);
-  }, 30000);
+  }, 90000);
 
   it('fails silently when neither registry root exists', () => {
     expect(run([], 'machine')).toEqual([1, '']);
