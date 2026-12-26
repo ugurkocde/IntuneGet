@@ -11,7 +11,9 @@ import type { AppUpdatePolicy, DeploymentConfig } from '@/types/update-policies'
 import type { QaResultRow } from '@/types/qa';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
-import { buildCuratedCartItem } from '@/lib/curated-catalog/package';
+import * as supabaseClient from '@/lib/supabase';
+import { normalizeQaWorkflowPackageInput, QA_PSADT_TOOLCHAIN } from '@/lib/qa/package-profile';
+import { buildCuratedCartItem, curatedWorkflowInput } from '@/lib/curated-catalog/package';
 import { releaseFixture, signedFixture } from '@/lib/curated-catalog/test-fixtures';
 import { buildStoredJobWorkflowInputs } from '../stored-job-workflow-inputs';
 import { remapDependencyRelationships } from '../dependency-relationships';
@@ -1652,14 +1654,14 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
 describe('AutoUpdateTrigger curated licence attestation', () => {
   const acrobat = CURATED_APPS.find(app => app.id === 'acrobat-reader')!;
   const attestation = acrobat.licenceAttestation!;
-  function setup() {
+  function setup(app = acrobat) {
     vi.clearAllMocks();
     curatedState.acceptances.clear();
-    const fixture = signedFixture([releaseFixture(acrobat)]);
+    const fixture = signedFixture([releaseFixture(app)]);
     const original = { ...curatedState.envelope };
     Object.assign(curatedState.envelope, fixture.envelope);
     vi.stubEnv('CURATED_CATALOG_PUBLIC_KEYS', JSON.stringify(fixture.keys));
-    const item = buildCuratedCartItem(acrobat, fixture.envelope.payload.releases[0]);
+    const item = buildCuratedCartItem(app, fixture.envelope.payload.releases[0]);
     ensureQaDemandMock.mockResolvedValue({ state: 'passed', candidateId: null,
       identity: { executionProfileSha256: 'B'.repeat(64), presentationProfileSha256: 'D'.repeat(64) } });
     const insertSpy = vi.fn();
@@ -1679,12 +1681,83 @@ describe('AutoUpdateTrigger curated licence attestation', () => {
       installerType: item.installerType, installScope: 'machine',
     }, { skipRateLimits: true });
     const restore = () => {
+      ensureQaDemandMock.mockReset();
       Object.keys(curatedState.envelope).forEach(key => delete curatedState.envelope[key]);
       Object.assign(curatedState.envelope, original);
       vi.unstubAllEnvs();
     };
-    return { run, insertSpy, restore, policy };
+    // Exercise the second curated authorization inside the real QA demand path.
+    const runResolved = async (overrides: { silentSwitches?: string } = {}) => {
+      const resolved = await getLatestInstallerInfo({} as never, item.wingetId, app.architecture, app.scope);
+      if (!resolved.ok) throw new Error(resolved.failure.message);
+      const { ensureQaDemand } = await vi.importActual<typeof import('@/lib/qa/demand')>('@/lib/qa/demand');
+      ensureQaDemandMock.mockImplementation(ensureQaDemand);
+      return trigger.triggerAutoUpdate(policy, {
+        ...resolved.info, currentVersion: '119.0.0.0', ...overrides,
+      }, { skipRateLimits: true });
+    };
+    return { run, runResolved, insertSpy, restore, policy, trigger, item };
   }
+
+  it.each(CURATED_APPS)('authorizes the resolved curated $id update through QA', async app => {
+    const { runResolved, restore } = setup(app);
+    try {
+      const licence = app.licenceAttestation;
+      if (licence) curatedState.acceptances.add(`tenant-1|${licence.id}|${licence.version}`);
+      expect(await runResolved()).toMatchObject({ success: true, packagingJobId: 'job-1' });
+      expect(ensureQaDemandMock).toHaveBeenCalledOnce();
+    } finally { restore(); }
+  });
+
+  it('skips a curated QA profile mismatch without counting a policy failure', async () => {
+    const { runResolved, trigger, insertSpy, restore } = setup(CURATED_APPS.find(app => app.id === 'zoom')!);
+    try {
+      const increment = vi.spyOn(trigger as never, 'incrementFailureCount' as never);
+      const result = await runResolved({ silentSwitches: '/qn /norestart EXTRA=1' });
+      expect(result).toMatchObject({ success: false, skipped: true, code: 'CURATED_RELEASE_UNAVAILABLE', skipReason: expect.stringContaining('differs from the approved curated release') });
+      expect(increment).not.toHaveBeenCalled();
+      expect(insertSpy).not.toHaveBeenCalled();
+    } finally { restore(); }
+  });
+
+  it.each(['passed', 'verifying'])('keeps a custom install command in PSADT when verification is %s', async status => {
+    const { policy, runResolved, item, insertSpy, restore } = setup(CURATED_APPS.find(app => app.id === 'zoom')!);
+    const client = vi.spyOn(supabaseClient, 'getServerClientOrNull');
+    try {
+      const psadtConfig = { ...item.psadtConfig, installCommand: 'msiexec /i "test.msi" /qn EXTRA=1' };
+      policy.deployment_config!.curatedSettingsMode = 'custom';
+      policy.deployment_config!.psadtConfig = psadtConfig;
+      const { identity } = normalizeQaWorkflowPackageInput(curatedWorkflowInput({ ...item, psadtConfig }));
+      client.mockReturnValue(createSupabaseMock({
+        curated_config_verifications: { maybeSingleResult: { data: {
+          status, packager_commit: QA_PSADT_TOOLCHAIN.packagerCommit,
+          execution_profile_sha256: identity.executionProfileSha256,
+        }, error: null } },
+      }) as never);
+      const result = await runResolved();
+      if (status === 'passed') {
+        expect(result).toMatchObject({ success: true, packageProfileSha256: identity.executionProfileSha256 });
+        expect(insertSpy).toHaveBeenCalledWith(expect.objectContaining({
+          install_command: item.installCommand,
+          package_config: expect.objectContaining({ psadtConfig: expect.objectContaining({ installCommand: psadtConfig.installCommand }) }),
+        }));
+      } else {
+        expect(result).toMatchObject({ skipped: true, code: 'CURATED_CONFIG_VERIFICATION_REQUIRED' });
+        expect(insertSpy).not.toHaveBeenCalled();
+      }
+    } finally { client.mockRestore(); restore(); }
+  });
+
+  it('counts an ordinary QA error before history creation as a policy failure', async () => {
+    const { trigger, run, restore } = setup();
+    try {
+      curatedState.acceptances.add(`tenant-1|${attestation.id}|${attestation.version}`);
+      const increment = vi.spyOn(trigger as never, 'incrementFailureCount' as never).mockResolvedValue(undefined as never);
+      ensureQaDemandMock.mockRejectedValueOnce(new Error('QA unreachable'));
+      expect(await run()).toMatchObject({ success: false, error: 'QA unreachable' });
+      expect(increment).toHaveBeenCalledWith('policy-1', 'QA unreachable');
+    } finally { restore(); }
+  });
 
   it('skips without creating a job or QA demand until the tenant accepts the agreement', async () => {
     const { run, insertSpy, restore } = setup();
