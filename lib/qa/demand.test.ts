@@ -1224,6 +1224,49 @@ describe('ensureQaDemand app-version evidence reuse', () => {
     });
   });
 
+  it.each([
+    { code: '23505', requireExactProfile: false, winner: 'winner', expected: 'winner' },
+    { code: '23505', requireExactProfile: true, winner: 'other-profile', expected: null },
+    { code: '23505', requireExactProfile: true, winner: 'winner', expected: 'winner' },
+    { code: '23505', requireExactProfile: false, winner: null, expected: null },
+    { code: '42501', requireExactProfile: false, winner: 'winner', expected: null },
+  ])('handles reactivation error $code with $winner and exact profile $requireExactProfile', async ({
+    code, requireExactProfile, winner, expected,
+  }) => {
+    const input = { ...demandInput(), requireExactProfile };
+    const profile = buildQaPackageIdentityFromWorkflowInput({
+      ...input, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies: [],
+    }).executionProfileSha256;
+    const update = query({ data: null, error: { code, message: 'update failed' } });
+    const retry = query({ data: null, error: null });
+    let filtered = false;
+    retry.eq = vi.fn((key, value) => {
+      if (key === 'package_profile_sha256' && value === profile) filtered = true;
+      return retry;
+    });
+    retry.maybeSingle = vi.fn(async () => ({
+      data: winner && !(filtered && winner === 'other-profile') ? { id: winner } : null,
+      error: null,
+    }));
+    const candidates = [query({ data: null, error: null }), update, retry];
+    const client = {
+      from: (table: string) => table === 'qa_candidates' ? candidates.shift() : query({ data: null, error: null }),
+      rpc: async () => ({ data: { outcome: 'exact_conflict', candidate: {
+        id: 'terminal', status: 'error', priority: 10, package_profile_sha256: profile,
+      } }, error: null }),
+    };
+
+    const result = ensureQaDemand(client as never, input);
+    if (code === '23505') {
+      await expect(result).resolves.toMatchObject({ state: 'waiting', candidateId: expected });
+      expect(retry.in).toHaveBeenCalledWith('status', ['queued', 'dispatched', 'running']);
+    } else {
+      await expect(result).rejects.toThrow('Could not reactivate exact QA: update failed');
+      expect(retry.select).not.toHaveBeenCalled();
+    }
+    expect(update.update).toHaveBeenCalledWith(expect.objectContaining({ status: 'queued' }));
+  });
+
   it('refreshes dependency metadata when reactivating an exact candidate', async () => {
     const dependency = {
       packageIdentifier: 'Microsoft.VCRedist.2015+.x64',
