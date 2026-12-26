@@ -15,6 +15,23 @@ const installerManifest = {
 };
 
 describe('resolveWingetManifest', () => {
+  it.each([
+    [429, {}, true],
+    [403, { 'x-ratelimit-remaining': '0' }, true],
+    [403, { 'retry-after': '5' }, true],
+    [403, {}, false],
+    [503, { 'retry-after': '5' }, false],
+  ] as const)('identifies limits from the final HTTP %i response with %j', async (status, headers, rateLimited) => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(new Response('', { status: 429 }))
+      .mockResolvedValueOnce(new Response('', { status, headers }));
+    const client = createWingetManifestClient({ fetchImpl, token: 'fixture-token', maxRetries: 0 });
+    await expect(client.fetchVersions('Example.App')).rejects.toMatchObject({
+      code: `HTTP_${status}`, message: expect.stringContaining(`GitHub request failed with HTTP ${status}`), rateLimited,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
   it('resolves a live version with its original v prefix', async () => {
     const version = 'v0.2026.10.14.08.27.stable_01';
     const yaml = [

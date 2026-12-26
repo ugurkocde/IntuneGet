@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WingetSyncOperationalError } from '@/lib/winget-sync-resolution.mjs';
 import { GET } from './route';
 
 const mocks = vi.hoisted(() => ({
@@ -69,6 +70,55 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 describe('conditional hourly package sync', () => {
+  const limited = Object.assign(new WingetSyncOperationalError('HTTP_429', 'limited'), { rateLimited: true });
+
+  it('keeps the previous validator and reports partial progress when GitHub limits one app', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.apps.push({ ...mocks.apps[0], winget_id: 'Other.App' });
+    mocks.client.fetchVersionsWithValidator.mockRejectedValueOnce(limited);
+    const response = await GET(request());
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ success: true, synced: 1, deferred: 1, failed: 0 });
+    expect(completion()).toMatchObject({
+      last_run_status: 'partial', error_message: expect.stringContaining('1 deferred'),
+      metadata: { deferred: 1, failed_samples: [], upstream_etags: { 'Example.App': entry() } },
+    });
+    expect(warn.mock.calls).toEqual([['GitHub rate limit', { deferred: 1 }]]);
+  });
+
+  it('fails an entirely deferred run and keeps the old validator after a changed listing', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.client.fetchInstallerManifest.mockRejectedValueOnce(limited);
+    const response = await GET(request());
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({ success: false, deferred: 1, failed: 0 });
+    expect(completion()).toMatchObject({
+      last_run_status: 'failed', metadata: { upstream_etags: { 'Example.App': entry() } },
+    });
+  });
+
+  it('still fails for a plain 403 alongside a deferred app and a successful app', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.apps.push({ winget_id: 'Limited.App' }, { winget_id: 'Other.App' });
+    mocks.client.fetchVersionsWithValidator
+      .mockRejectedValueOnce(new WingetSyncOperationalError('HTTP_403', 'forbidden'))
+      .mockRejectedValueOnce(limited);
+    const response = await GET(request());
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({ success: false, failed: 1, deferred: 1, synced: 1 });
+    expect(completion()?.last_run_status).toBe('failed');
+    expect(Object.keys((completion()?.metadata as Record<string, object>).upstream_etags)).toEqual(['Other.App']);
+  });
+
+  it('keeps blocked and stale apps unconditional when deferred', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.apps[0].upstream_removed_block = true;
+    mocks.apps.push({ winget_id: 'Not.Selected', latest_version: '3.0' });
+    mocks.client.fetchVersionsWithValidator.mockRejectedValue(limited);
+    expect(await (await GET(request())).json()).toMatchObject({ deferred: 2 });
+    expect((completion()?.metadata as Record<string, unknown>).upstream_etags).toEqual({});
+  });
+
   it('returns the sync result without starting refresh at the invocation deadline', async () => {
     vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValue(299500);
     expect((await GET(request())).status).toBe(200);
