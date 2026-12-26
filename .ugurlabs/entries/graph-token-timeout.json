@@ -1,0 +1,5 @@
+{
+  "title": "Shorter waits when Microsoft sign-in stalls",
+  "summary": "When Microsoft stops responding during a sign-in request, IntuneGet now stops waiting after 10 seconds so deployments and scheduled tasks can report the problem sooner. Batch deployments across multiple tenants now wait and try again for up to an hour from the start of the batch when Microsoft cannot be reached to check consent.",
+  "type": "fixed"
+}

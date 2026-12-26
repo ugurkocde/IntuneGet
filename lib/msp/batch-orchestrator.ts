@@ -35,6 +35,7 @@ import type { WingetInstaller } from '@/types/winget';
 
 // Stale timeout: items in_progress longer than this are marked failed
 const STALE_TIMEOUT_MINUTES = 45;
+const CONSENT_RETRY_WINDOW_MS = 60 * 60_000;
 
 /** Pending tenants in one batch have no individual creation timestamp. */
 export function loadPendingBatchItems(supabase: ReturnType<typeof createServerClient>, batchId: string, availableSlots: number) {
@@ -54,12 +55,14 @@ interface InstallerDetails {
 }
 
 interface BatchSummary {
+  deferredBatchIds: Set<string>;
   batchesProcessed: number;
   itemsStarted: number;
   errors: string[];
 }
 
 interface RecoverySummary {
+  itemsStarted: number;
   staleItemsRecovered: number;
   batchesCompleted: number;
   errors: string[];
@@ -75,7 +78,7 @@ interface RecoverySummary {
  */
 export async function processPendingBatches(): Promise<BatchSummary> {
   const supabase = createServerClient();
-  const summary: BatchSummary = { batchesProcessed: 0, itemsStarted: 0, errors: [] };
+  const summary: BatchSummary = { deferredBatchIds: new Set(), batchesProcessed: 0, itemsStarted: 0, errors: [] };
 
   try {
     // Get all pending batches
@@ -106,7 +109,7 @@ export async function processPendingBatches(): Promise<BatchSummary> {
           .eq('id', batch.id)
           .eq('status', 'pending'); // Optimistic lock
 
-        const started = await startBatchItems(batch.id);
+        const started = await startBatchItems(batch.id, summary.deferredBatchIds);
         summary.itemsStarted += started;
         summary.batchesProcessed++;
       } catch (err) {
@@ -126,9 +129,9 @@ export async function processPendingBatches(): Promise<BatchSummary> {
  * Advance in-progress batches: recover stale items and check for completion.
  * Called by the cron endpoint.
  */
-export async function advanceInProgressBatches(): Promise<RecoverySummary> {
+export async function advanceInProgressBatches(deferredBatchIds: ReadonlySet<string> = new Set()): Promise<RecoverySummary> {
   const supabase = createServerClient();
-  const summary: RecoverySummary = { staleItemsRecovered: 0, batchesCompleted: 0, errors: [] };
+  const summary: RecoverySummary = { itemsStarted: 0, staleItemsRecovered: 0, batchesCompleted: 0, errors: [] };
 
   try {
     // Get all in_progress batches
@@ -194,7 +197,10 @@ export async function advanceInProgressBatches(): Promise<RecoverySummary> {
         }
 
         // Try to start more items and check completion
-        await startBatchItems(batch.id);
+        // Cron also visits newly started batches here. Avoid retrying an outage twice.
+        if (!deferredBatchIds.has(batch.id)) {
+          summary.itemsStarted += await startBatchItems(batch.id);
+        }
         const completed = await advanceBatch(batch.id);
         if (completed) {
           summary.batchesCompleted++;
@@ -220,7 +226,7 @@ export async function advanceInProgressBatches(): Promise<RecoverySummary> {
  * Start pending items for a batch up to its concurrency limit.
  * Returns the number of items started.
  */
-async function startBatchItems(batchId: string): Promise<number> {
+async function startBatchItems(batchId: string, deferredBatchIds?: Set<string>): Promise<number> {
   const supabase = createServerClient();
 
   // Get batch details
@@ -320,7 +326,11 @@ async function startBatchItems(batchId: string): Promise<number> {
     }
   }
 
+  // Pending items have no creation time. Bound retries by the age of the batch.
+  const consentDeadline = Date.parse(batch.started_at ?? batch.created_at) + CONSENT_RETRY_WINDOW_MS;
+  let networkErrors = 0;
   for (const item of pendingItems) {
+    if (networkErrors >= 2) break;
     let jobId: string | null = null;
     let linked = false;
     let dispatched = false;
@@ -353,14 +363,24 @@ async function startBatchItems(batchId: string): Promise<number> {
       // Verify tenant consent
       const consentResult = await verifyTenantConsent(item.tenant_id);
       if (!consentResult.verified) {
+        let message = 'Tenant consent not granted or revoked';
+        if (consentResult.error === 'network_error') {
+          networkErrors++;
+          deferredBatchIds?.add(batchId);
+          if (Date.now() < consentDeadline) continue;
+          message = 'Microsoft could not be reached to check tenant consent. Try the deployment again.';
+        } else if (consentResult.error === 'missing_credentials') {
+          message = 'Server credentials are unavailable. Contact support.';
+        }
         await supabase
           .from('msp_batch_deployment_items')
           .update({
             status: 'failed',
-            error_message: 'Tenant consent not granted or revoked',
+            error_message: message,
             completed_at: new Date().toISOString(),
           })
-          .eq('id', item.id);
+          .eq('id', item.id)
+          .eq('status', 'pending');
         continue;
       }
 
