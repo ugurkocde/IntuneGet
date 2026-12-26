@@ -66,10 +66,10 @@ describe('isQaWorkflowRunCompleted', () => {
   });
 
   it.each([
-    [403, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1893456120' }, '0', 'private'],
-    [429, { 'retry-after': '120' }, 'unknown', 'private'],
-    [403, { 'x-ratelimit-remaining': 'private' }, 'unknown', 'private rate limit detail'],
-  ] as const)('reports HTTP %i rate limits without logging response details', async (status, headers, remaining, body) => {
+    [403, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1893456120', 'x-ratelimit-resource': 'core' }, '0', 'private', 'core'],
+    [429, { 'retry-after': '120', 'x-ratelimit-resource': 'private/path' }, 'unknown', 'private', 'unknown'],
+    [403, { 'x-ratelimit-remaining': 'private' }, 'unknown', 'private rate limit detail', 'unknown'],
+  ] as const)('reports HTTP %i rate limits without logging response details', async (status, headers, remaining, body, resource) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
@@ -80,11 +80,22 @@ describe('isQaWorkflowRunCompleted', () => {
       await expect(isQaWorkflowRunCompleted('34748233863', fetchMock))
         .rejects.toMatchObject({ name: 'QaRunRateLimitError', retryAt });
       expect(warn).toHaveBeenCalledExactlyOnceWith(
-        `GitHub QA run check rate limited: HTTP ${status}, remaining ${remaining}, retry at ${retryAt}`
+        `GitHub QA run check rate limited: HTTP ${status}, resource ${resource}, remaining ${remaining}, retry at ${retryAt}`
       );
     } finally {
       vi.useRealTimers();
       warn.mockRestore();
+    }
+  });
+
+  it.each(['0', '1'])('preserves HTTP 403 with remaining %s when reading the body fails', async remaining => {
+    const response = new Response(null, { status: 403, headers: { 'x-ratelimit-remaining': remaining } });
+    vi.spyOn(response, 'text').mockRejectedValue(new Error('Body unavailable'));
+    const check = isQaWorkflowRunCompleted('34748233863', vi.fn().mockResolvedValue(response));
+    if (remaining === '0') {
+      await expect(check).rejects.toMatchObject({ name: 'QaRunRateLimitError' });
+    } else {
+      await expect(check).rejects.toThrow('Could not inspect QA workflow 34748233863 (403)');
     }
   });
 

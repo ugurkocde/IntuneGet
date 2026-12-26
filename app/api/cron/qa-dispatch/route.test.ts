@@ -784,12 +784,18 @@ describe('GET /api/cron/qa-dispatch', () => {
     expect(dispatchQaCandidateMock).not.toHaveBeenCalled();
   });
 
-  it.each([20, 360])('stops without writes or dispatch when GitHub limits a %i minute old run', async minutes => {
+  it.each([
+    { minutes: 20, earlierCompleted: false },
+    { minutes: 360, earlierCompleted: false },
+    { minutes: 20, earlierCompleted: true },
+  ])('stops on a rate limit after $minutes minutes with earlierCompleted=$earlierCompleted', async ({ minutes, earlierCompleted }) => {
     const started = new Date(Date.now() - minutes * 60_000).toISOString();
     const active = { ...candidate('catalog-default'), status: 'running', started_at: started,
       updated_at: started, github_run_id: '123' };
-    const stub = createSupabaseStub([], [], { activeCandidates: [active] });
+    const earlier = { ...active, id: DEPLOYMENT_ID, github_run_id: '122', attempts: 1 };
+    const stub = createSupabaseStub([], [], { activeCandidates: earlierCompleted ? [earlier, active] : [active] });
     createServerClientMock.mockReturnValue(stub.client);
+    if (earlierCompleted) isQaWorkflowRunCompletedMock.mockResolvedValueOnce(true);
     const { isQaWorkflowRunCompleted } = await vi.importActual<typeof import('@/lib/qa/github-actions-run-status')>(
       '@/lib/qa/github-actions-run-status'
     );
@@ -801,9 +807,10 @@ describe('GET /api/cron/qa-dispatch', () => {
     const response = await GET(cronRequest());
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      success: true, dispatched: false, reason: 'github_rate_limited', retryAt: expect.any(String),
+      success: true, dispatched: false, reason: 'github_actions_unavailable',
+      githubActionsStatus: 'rate_limited', retryAt: expect.any(String),
     });
-    expect(stub.rollbackIds).toEqual([]);
+    expect(stub.rollbackIds).toEqual(earlierCompleted ? [earlier.id] : []);
     expect(stub.terminalErrorIds).toEqual([]);
     expect(stub.claimAttemptIds).toEqual([]);
     expect(dispatchCuratedQueueMock).not.toHaveBeenCalled();

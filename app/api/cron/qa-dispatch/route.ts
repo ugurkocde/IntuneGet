@@ -202,7 +202,8 @@ export async function GET(request: Request) {
       } catch (error) {
         if (!(error instanceof QaRunRateLimitError)) throw error;
         return NextResponse.json({
-          success: true, dispatched: false, reason: 'github_rate_limited', retryAt: error.retryAt,
+          success: true, dispatched: false, reason: 'github_actions_unavailable',
+          githubActionsStatus: 'rate_limited', retryAt: error.retryAt,
         });
       }
       if (!completedWithoutCallback) continue;

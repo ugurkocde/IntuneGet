@@ -57,12 +57,14 @@ export async function isQaWorkflowRunCompleted(
     }
   );
   if (!response.ok) {
-    const detail = response.status === 403 ? await response.text() : '';
+    const detail = response.status === 403 ? await response.text().catch(() => '') : '';
     const limit = dispatchRateLimitError(response, detail);
     if (limit) {
       const remaining = response.headers.get('x-ratelimit-remaining');
       const count = remaining && /^\d+$/.test(remaining) ? remaining : 'unknown';
-      console.warn(`GitHub QA run check rate limited: HTTP ${response.status}, remaining ${count}, retry at ${limit.retryAt}`);
+      const resource = response.headers.get('x-ratelimit-resource');
+      const bucket = resource && /^[a-zA-Z0-9_]{1,40}$/.test(resource) ? resource : 'unknown';
+      console.warn(`GitHub QA run check rate limited: HTTP ${response.status}, resource ${bucket}, remaining ${count}, retry at ${limit.retryAt}`);
       throw new QaRunRateLimitError(limit.retryAt);
     }
     throw new Error(`Could not inspect QA workflow ${numericRunId} (${response.status}).`);
