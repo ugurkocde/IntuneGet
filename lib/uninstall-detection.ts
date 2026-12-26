@@ -1,7 +1,7 @@
 import type { PSADTConfig } from '@/types/psadt';
 import type { NormalizedInstaller } from '@/types/winget';
 import { canUseCustomDetection } from '@/lib/custom-detection';
-import { hasReviewedInstallEvidence, resolveApplicationInstallScope } from '@/lib/packaging-adapters';
+import { hasReviewedInstallEvidence, preservesVendorInstallationOnUninstall, resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { uninstallDetectionRule, validUninstallVersion } from '@/lib/requirement-rules';
 
 export function supportsSkipCurrentInstall(
@@ -25,6 +25,7 @@ export function supportsUninstallDetection(item: Target, config: PSADTConfig) {
   const effective = (item.nestedInstallerType || type)?.toLowerCase();
   return canUseCustomDetection(item) && !/^Custom\./i.test(item.wingetId) &&
     item.sourceType !== 'store' && !config.customDetection && !hasReviewedInstallEvidence(item.wingetId) &&
+    !preservesVendorInstallationOnUninstall(item.wingetId) &&
     ['exe', 'msi', 'wix', 'burn', 'inno', 'nullsoft'].includes(effective) &&
     (type === 'zip' || type === effective) &&
     supportsSkipCurrentInstall(config, type, effective, item.uninstallCommand);
