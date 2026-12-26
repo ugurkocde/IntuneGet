@@ -2039,7 +2039,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                   {uninstallDetectionSupported && !customDetectionActive && (
                     <ToggleOption
                       label="Detect installed versions in the uninstall registry"
-                      description="Count the same or a newer version as installed. If the manifest has no registered version, the app must register the version shown in IntuneGet."
+                      description="A matching installation counts even if it uses another architecture. A newer version counts only if the registered name still matches apart from a version suffix. If the manifest omits the registered version, IntuneGet uses the version shown here as the minimum."
                       checked={uninstallDetectionActive}
                       onChange={(enabled) => {
                         configEditedRef.current = true;

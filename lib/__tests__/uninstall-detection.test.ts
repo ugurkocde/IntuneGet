@@ -1,3 +1,5 @@
+import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
+import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
@@ -24,8 +26,12 @@ type Entry = [number, string, string?, string?];
 describe.skipIf(process.platform !== 'win32')('Windows PowerShell uninstall detection', () => {
   function run(entries: Entry[], scope = 'user', system: boolean | string = false, target = name, corrupt = false,
     installerType = 'msi', productCode = code, version = '2.0') {
+    const rule = uninstallDetectionRule(target, installerType, productCode, version, scope, ['Alias'], ['ExactKey']);
+    return runScript(entries, rule.scriptContent, scope, system, corrupt);
+  }
+
+  function runScript(entries: Entry[], script: string, scope = 'machine', system: boolean | string = false, corrupt = false) {
     const root = 'HKCU:\\IntuneGetTest-' + randomUUID();
-    let script = uninstallDetectionRule(target, installerType, productCode, version, scope, ['Alias'], ['ExactKey'], 'x64').scriptContent;
     // Replace only the generator's fixed paths, never write through a production path.
     let index = 0;
     script = script.replace(/"(?:HKLM|HKCU):[^"]+"/g, () => `"${root}\\${index++}"`);
@@ -70,9 +76,34 @@ ${script}
   }
 
   it.each([
+    ['Microsoft.VSTOR', 'x86', 'Microsoft Visual Studio 2010 Tools for Office Runtime',
+      'Microsoft Visual Studio 2010 Tools for Office Runtime (x64)', '10.0.60917', undefined, undefined],
+    ['Microsoft.VCRedist.2015+.x64', 'x86', 'Microsoft Visual C++ Redistributable',
+      'Microsoft Visual C++ v14 Redistributable (x64) - 14.52.37029', '14.52.37029', '{VC-RUNTIME}', undefined],
+    ['Example.Foo', 'x64', 'Example Foo', 'Foo (32-bit)', '2.0', undefined, 'Foo (32-bit)'],
+  ] as const)('accepts a different registered architecture for %s', (wingetId, architecture, displayName, display, version, key, alias) => {
+    const result = resolveUninstallDetection({ wingetId, architecture, displayName, installerType: 'exe', installScope: 'machine' },
+      DEFAULT_PSADT_CONFIG, version, { productCode: key, appsAndFeaturesEntries: [{ DisplayName: alias }] });
+    expect(runScript([[0, display, version, key]], result.rules![0].scriptContent)).toEqual([0, 'True']);
+  }, 30000);
+
+  it('excludes unversioned helpers when the main entry supplies the version', () => {
+    const result = resolveUninstallDetection({
+      wingetId: 'Example.App', displayName: 'Example', installerType: 'exe', installScope: 'machine',
+    }, DEFAULT_PSADT_CONFIG, '1.0', { productCode: 'Installer', appsAndFeaturesEntries: [
+      { DisplayName: 'Main', DisplayVersion: '2.0', ProductCode: 'App' },
+      { ProductCode: 'Helper' }, { DisplayName: 'Companion' },
+    ] });
+    const script = result.rules![0].scriptContent;
+    expect(runScript([[0, 'Other', '2.0', 'Helper'], [1, 'Companion', '2.0']], script)).toEqual([1, '']);
+    expect(runScript([[0, 'Main', '2.0']], script)).toEqual([0, 'True']);
+    expect(runScript([[0, 'Other', '2.0', 'App']], script)).toEqual([0, 'True']);
+    expect(runScript([[0, 'Other', '2.0', 'Installer']], script)).toEqual([0, 'True']);
+  }, 60000);
+
+  it.each([
+    ['Python 3.12.10', 'Python 3.12.11 (64-bit)', false],
     ['Python 3.12', 'Python 3.13 (64-bit)', false], ['Python 3.12', 'Python 3.120', false],
-    ['7-Zip', '7-Zip 26.07 (x86 edition)', false], ['Git', 'Git (x86)', false],
-    ['Git', 'Git (32-bit)', false], ['Git', 'Git (arm64)', false],
     ['Git', 'GitHub CLI', false], ['Microsoft Edge', 'Microsoft Edge WebView2 Runtime', false],
     ['Git', 'Git Tools', false], ['Git', '  gIt  ', true], ['7-Zip', '7-Zip 24.09 (x64)', true],
     ['Mozilla Firefox', 'Mozilla Firefox (x64 en-US)', true], ['Git', 'Git (Pro)', false], ['Git', 'Git (zz-ZZ)', false],

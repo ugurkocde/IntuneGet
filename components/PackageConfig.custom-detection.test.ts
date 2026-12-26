@@ -157,6 +157,8 @@ describe('custom detection rules', () => {
 
   it('opts into uninstall detection and tracks the selected version', async () => {
     await render();
+    expect(document.body.textContent).toContain('A matching installation counts even if it uses another architecture.');
+    expect(document.body.textContent).toContain('A newer version counts only if the registered name still matches apart from a version suffix.');
     const toggle = customToggle('Detect installed versions in the uninstall registry');
     expect(toggle?.getAttribute('aria-checked')).toBe('false');
     await click(toggle);

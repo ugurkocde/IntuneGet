@@ -210,15 +210,11 @@ export function validUninstallVersion(version: string): boolean {
 
 export function uninstallDetectionRule(
   displayName: string, _installerType: string, productCode: string | undefined,
-  version: string, scope?: string | null, aliases: string[] = [], codes: string[] = [], architecture?: string
+  version: string, scope?: string | null, aliases: string[] = [], codes: string[] = []
 ): ScriptDetectionRule {
   if (!displayName.trim() || !validUninstallVersion(version)) throw new Error('Invalid uninstall registry target');
   const target = [...version.split('.'), '0', '0'].slice(0, 4).map(Number).join('.');
   const keys = productCode?.trim() ? [...codes, productCode.trim()] : codes;
-  // A generic 64-bit label is valid for both x64 and ARM64.
-  const conflictingArchitecture = architecture === 'x64' ? 'x86|32-bit|arm64'
-    : architecture === 'x86' ? 'x64|64-bit|arm64'
-    : architecture === 'arm64' ? 'x86|32-bit|x64' : '';
   const literals = (values: string[]) => [...new Set(values)].map(value => psAsciiStringExpression(value)).join(', ');
   // Under SYSTEM an installation for any loaded user counts.
   const userPaths = scope?.toLowerCase() === 'user' ? String.raw`
@@ -259,7 +255,6 @@ foreach ($path in $uninstallPaths) {
                     !$aliases.Contains($display) -and
                     !$codes.Contains($key) -and
                     !($display.StartsWith($name, $comparison) -and $display.Substring($name.Length) -match $suffix)) { continue }
-                ${conflictingArchitecture ? String.raw`if ($display -match '(?:^|[\s(])(?:${conflictingArchitecture})(?=[\s)]|$)') { continue }` : ''}
                 $value = $app.GetValue('DisplayVersion')
                 if ($value -isnot [string] -or $value -notmatch '^[0-9]+(?:\.[0-9]+){1,3}$') { continue }
                 $v = [version]$value

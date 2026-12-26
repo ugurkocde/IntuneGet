@@ -39,20 +39,24 @@ export function resolveUninstallDetection(
     return { error: unsupportedUninstallDetection } as const;
   }
   const entries = Array.isArray(identity?.appsAndFeaturesEntries) ? identity.appsAndFeaturesEntries : [];
-  const values = (field: 'DisplayName' | 'DisplayVersion' | 'ProductCode') =>
-    [...new Set(entries.flatMap(entry => {
+  const values = (source: typeof entries, field: 'DisplayName' | 'DisplayVersion' | 'ProductCode') =>
+    [...new Set(source.flatMap(entry => {
       const value = entry?.[field];
       return typeof value === 'string' && value.trim() ? [value.trim()] : [];
     }))];
-  const versions = values('DisplayVersion');
+  const versions = values(entries, 'DisplayVersion');
   const target = versions[0] ?? version;
   if (typeof item.displayName !== 'string' || !item.displayName.trim() || versions.length > 1 || !validUninstallVersion(target)) {
     return { error: 'Uninstall registry detection needs an app name and one numeric version such as 1.2.3.' } as const;
   }
+  // Unversioned companion entries cannot identify the app that supplied the registered version.
+  const matchingEntries = versions.length
+    ? entries.filter(entry => typeof entry?.DisplayVersion === 'string' && entry.DisplayVersion.trim() === target)
+    : entries;
   return { rules: [uninstallDetectionRule(
     item.displayName, item.nestedInstallerType || item.installerType, identity?.productCode,
     target, resolveApplicationInstallScope(item.wingetId, item.installScope),
-    values('DisplayName'), values('ProductCode'), item.architecture
+    values(matchingEntries, 'DisplayName'), values(matchingEntries, 'ProductCode')
   )] };
 }
 
