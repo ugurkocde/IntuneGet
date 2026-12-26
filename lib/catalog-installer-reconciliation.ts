@@ -302,6 +302,7 @@ async function healCatalogInstaller(
     Scope: value.scope,
     InstallerSuccessCodes: value.installerSuccessCodes,
     ProductCode: value.productCode,
+    AppsAndFeaturesEntries: value.appsAndFeaturesEntries,
     PackageFamilyName: value.packageFamilyName,
     MsixBootstrapperPackageFamilyName: value.msixBootstrapperPackageFamilyName,
   }));

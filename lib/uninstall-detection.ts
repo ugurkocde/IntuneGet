@@ -15,7 +15,7 @@ export function supportsSkipCurrentInstall(
 type Identity = Pick<NormalizedInstaller, 'productCode' | 'appsAndFeaturesEntries' | 'msixBootstrapperPackageFamilyName'>;
 type Target = {
   wingetId: string; displayName: string; installerType: string; nestedInstallerType?: string;
-  sourceType?: string; uninstallCommand?: string; installScope?: string | null;
+  architecture?: string; sourceType?: string; uninstallCommand?: string; installScope?: string | null;
 };
 
 export function supportsUninstallDetection(item: Target, config: PSADTConfig) {
@@ -52,7 +52,7 @@ export function resolveUninstallDetection(
   return { rules: [uninstallDetectionRule(
     item.displayName, item.nestedInstallerType || item.installerType, identity?.productCode,
     target, resolveApplicationInstallScope(item.wingetId, item.installScope),
-    values('DisplayName'), values('ProductCode')
+    values('DisplayName'), values('ProductCode'), item.architecture
   )] };
 }
 

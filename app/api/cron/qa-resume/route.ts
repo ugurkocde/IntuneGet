@@ -36,6 +36,7 @@ import { InstallerPreflightError, isRetryableForBackgroundDispatch } from '@/lib
 import { fetchAvailableVersionsLive, getLiveInstallers } from '@/lib/manifest-api';
 import { resolveListedWingetVersion } from '@/lib/winget-version';
 import { findNewerPassedVersion } from '@/lib/qa/newer-passed-version';
+import { UninstallDetectionError } from '@/lib/uninstall-detection';
 import { reconcileCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
 import { getPackageCompatibilityBlock, PACKAGE_VERSION_UNAVAILABLE_MESSAGE } from '@/lib/package-eligibility';
 import { enforceQaGate, describeQaGateError, QaGateError, QaGateNotPassedError, QaSecurityGateError, QaCompatibilityGateError } from '@/lib/qa/gate';
@@ -215,13 +216,13 @@ export async function GET(request: Request) {
         }
       }
 
-      const failUnchangedManifestJob = async (code: string) => {
+      const failUnchangedManifestJob = async (code: string, message = MANIFEST_FAILURE_MESSAGE) => {
         if (await stopRepeat()) return;
         // Fail only this unchanged execution input. Never expose producer text,
         // or overwrite a cancellation, relink, or concurrently dispatched job.
         let update = supabase.from('packaging_jobs').update({
-          status: 'failed', status_message: MANIFEST_FAILURE_MESSAGE,
-          error_message: MANIFEST_FAILURE_MESSAGE, error_code: code,
+          status: 'failed', status_message: message,
+          error_message: message, error_code: code,
           error_stage: 'validation', error_category: 'validation',
           completed_at: new Date().toISOString(),
         }).eq('id', job.id).eq('status', 'awaiting_qa')
@@ -237,7 +238,7 @@ export async function GET(request: Request) {
         if (result.error) { waiting++; return; }
         if (result.data) {
           failed++;
-          await handleAutoUpdateJobCompletion(job.id, 'failed', MANIFEST_FAILURE_MESSAGE);
+          await handleAutoUpdateJobCompletion(job.id, 'failed', message);
         }
       };
 
@@ -266,6 +267,10 @@ export async function GET(request: Request) {
             });
             item = reconciled.item;
           } catch (error) {
+            if (error instanceof UninstallDetectionError) {
+              await failUnchangedManifestJob('UNINSTALL_DETECTION_INVALID', error.message);
+              continue;
+            }
             const terminal = error instanceof InstallerPreflightError && !error.retryable && TERMINAL_MANIFEST_CODES.has(error.code);
             if (!terminal) {
               waiting++; continue;

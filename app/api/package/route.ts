@@ -390,10 +390,10 @@ export async function POST(request: NextRequest) {
       }
       const uninstallFlag = (psadtConfig as { uninstallRegistryDetection?: unknown } | undefined)?.uninstallRegistryDetection;
       if (uninstallFlag !== undefined && typeof uninstallFlag !== 'boolean') {
-        return NextResponse.json({ error: 'Invalid uninstall registry detection setting' }, { status: 400 });
+        return NextResponse.json({ error: `${item.displayName || item.wingetId}: Invalid uninstall registry detection setting` }, { status: 400 });
       }
       if (uninstallFlag === true && (isStoreCartItem(item) || !supportsUninstallDetection(item, item.psadtConfig))) {
-        return NextResponse.json({ error: unsupportedUninstallDetection }, { status: 400 });
+        return NextResponse.json({ error: `${item.displayName || item.wingetId}: ${unsupportedUninstallDetection}` }, { status: 400 });
       }
       const flag = (item as unknown as { psadtConfig?: { customDetection?: unknown } }).psadtConfig?.customDetection;
       if (flag !== undefined && typeof flag !== 'boolean') {
@@ -712,7 +712,7 @@ export async function POST(request: NextRequest) {
         const failedItem = batch[failedIndex];
         const error = failed.reason;
         if (error instanceof UninstallDetectionError) {
-          return NextResponse.json({ error: error.message }, { status: 400 });
+          return NextResponse.json({ error: `${failedItem.displayName || failedItem.wingetId}: ${error.message}` }, { status: 400 });
         }
         if (error instanceof InstallerPreflightError) {
           console.warn('Installer selection blocked before dispatch', {

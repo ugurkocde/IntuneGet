@@ -203,7 +203,7 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       const sqlite = await triggerSqliteAutoUpdate({ jobs: { getApprovalFailures: getApprovalFailuresMock } } as never, policy, info, options);
       const hosted = await trigger.triggerAutoUpdate(policy, info, options);
       for (const result of [sqlite, hosted]) {
-        expect(result).toMatchObject({ skipped: true, skipReason: expect.stringMatching(/uninstall registry/i) });
+        expect(result).toMatchObject({ skipped: true, code: 'UNINSTALL_DETECTION_INVALID', skipReason: expect.stringMatching(/uninstall registry/i) });
       }
     });
 

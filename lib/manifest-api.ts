@@ -1099,6 +1099,8 @@ export async function getInstallers(
   return normalizeManifestInstallers(manifest as unknown as Record<string, unknown>)
     .map((installer, index) => normalizeInstaller({
       ...installer,
+      // Preserve a rejected explicit code even when a retained entry has a valid GUID.
+      ProductCode: manifest.Installers[index].ProductCode,
       MsixBootstrapperPackageFamilyName: manifest.Installers[index].MsixBootstrapperPackageFamilyName,
     }));
 }

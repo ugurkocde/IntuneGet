@@ -79,6 +79,7 @@ interface TriggerResult {
   skipped?: boolean;
   skipReason?: string;
   code?:
+    | 'UNINSTALL_DETECTION_INVALID'
     | 'ARCHITECTURE_UNAVAILABLE'
     | 'VERSION_UNAVAILABLE'
     | 'PACKAGE_UNAVAILABLE'
@@ -388,11 +389,11 @@ export class AutoUpdateTrigger {
       let psadtConfig = storedDeploymentConfig.psadtConfig || DEFAULT_PSADT_CONFIG;
       if (psadtConfig.uninstallRegistryDetection === true) {
         const detection = resolveUninstallDetection({
-          ...updateInfo, displayName: storedDeploymentConfig.displayName || updateInfo.displayName,
+          ...updateInfo, architecture: storedDeploymentConfig.architecture || 'x64', displayName: storedDeploymentConfig.displayName || updateInfo.displayName,
           installScope: effectiveInstallScope, sourceType: updateInfo.sourceType || storedDeploymentConfig.sourceType,
           uninstallCommand: updateInfo.uninstallCommand || storedDeploymentConfig.uninstallCommand,
         }, psadtConfig, updateInfo.latestVersion, updateInfo);
-        if (detection.error) return { success: false, skipped: true, skipReason: detection.error };
+        if (detection.error) return { success: false, skipped: true, code: 'UNINSTALL_DETECTION_INVALID', skipReason: detection.error };
         const detectionRules = detection.rules;
         updateInfo.detectionRules = detectionRules;
         psadtConfig = { ...psadtConfig, detectionRules };

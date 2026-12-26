@@ -731,7 +731,7 @@ describe('POST /api/package (workflow dispatch)', () => {
   ])('rejects invalid uninstall detection %j', async overrides => {
     const response = await postSingleItem({ psadtConfig: { uninstallRegistryDetection: true }, ...overrides });
     expect(response.status).toBe(400);
-    expect((await response.json()).error).toMatch(/uninstall registry/i);
+    expect((await response.json()).error).toMatch(/Test App.*uninstall registry/i);
     expect(createMock).not.toHaveBeenCalled();
   });
 
@@ -741,7 +741,7 @@ describe('POST /api/package (workflow dispatch)', () => {
     }]);
     const response = await postSingleItem({ psadtConfig: { uninstallRegistryDetection: true } });
     expect(response.status).toBe(400);
-    expect((await response.json()).error).toMatch(/uninstall registry/i);
+    expect((await response.json()).error).toMatch(/Test App.*uninstall registry/i);
     expect(ensureQaDemandMock).not.toHaveBeenCalled();
     expect(createMock).not.toHaveBeenCalled();
   });

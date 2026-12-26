@@ -476,6 +476,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const customDetectionActive = config.customDetection === true && customDetectionSupported;
   const [uninstallNotice, setUninstallNotice] = useState(false);
   const uninstallTarget = customDetectionSupported && selectedInstaller ? resolveUninstallDetection({
+    architecture: selectedInstaller.architecture,
     wingetId: effectiveWingetId, displayName: pkg.name, installerType: selectedInstaller.type,
     nestedInstallerType: selectedInstaller.nestedInstallerType, uninstallCommand, installScope: selectedScope,
   }, config, selectedVersion, selectedInstaller) : undefined;

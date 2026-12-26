@@ -4,6 +4,7 @@ import {
   normalizeManifestInstallers,
   fetchLocaleManifest,
   getFullManifest,
+  getInstallers,
   getLiveInstallers,
   clearManifestCache,
   fetchAvailableVersionsLive,
@@ -1289,6 +1290,23 @@ describe('getFullManifest description order', () => {
   beforeEach(() => {
     mockFetch.mockReset();
     clearManifestCache();
+  });
+
+  it('does not replace a rejected MSI product code on the second normalization pass', async () => {
+    mockFetch.mockImplementation(async input => String(input).includes('Foo.App.installer.yaml')
+      ? yamlResponse(`PackageIdentifier: Foo.App
+InstallerType: msi
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://example.com/foo.msi
+    InstallerSha256: abc123
+    ProductCode: invalid
+    AppsAndFeaturesEntries:
+      - ProductCode: '{11111111-1111-1111-1111-111111111111}'`)
+      : notFound());
+    const [installer] = await getInstallers('Foo.App', '1.0.0');
+    expect(installer.appsAndFeaturesEntries).toHaveLength(1);
+    expect(installer.productCode).toBeUndefined();
   });
 
   it('prefers ShortDescription over Description, matching the catalog syncs', async () => {

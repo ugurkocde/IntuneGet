@@ -434,6 +434,23 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     }
   });
 
+  it('logs invalid uninstall detection without tenant details', async () => {
+    state.tables.app_update_policies = [{
+      id: 'policy-auto', user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Own.Outdated',
+      policy_type: 'auto_update', is_enabled: true, deployment_config: {},
+    }];
+    state.getLatestInstallerInfo.mockResolvedValue({ ok: true, info: { version: '2.0.0' } });
+    state.triggerAutoUpdate.mockResolvedValue({ success: false, skipped: true,
+      code: 'UNINSTALL_DETECTION_INVALID', skipReason: 'Invalid registered version.' });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect((await runCron()).autoUpdates.skipped).toBe(1);
+      expect(warn).toHaveBeenCalledWith('[auto-update] Own.Outdated skipped (UNINSTALL_DETECTION_INVALID)');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('reports a rate limit that could not be verified as an error', async () => {
     state.tables.app_update_policies = [
       {

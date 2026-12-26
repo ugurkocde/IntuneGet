@@ -22,9 +22,10 @@ it('generates ordinary 64 bit script rules and limits user lookups to user packa
 type Entry = [number, string, string?, string?];
 
 describe.skipIf(process.platform !== 'win32')('Windows PowerShell uninstall detection', () => {
-  function run(entries: Entry[], scope = 'user', system: boolean | string = false, target = name, corrupt = false) {
+  function run(entries: Entry[], scope = 'user', system: boolean | string = false, target = name, corrupt = false,
+    installerType = 'msi', productCode = code, version = '2.0') {
     const root = 'HKCU:\\IntuneGetTest-' + randomUUID();
-    let script = uninstallDetectionRule(target, 'msi', code, '2.0', scope, ['Alias'], ['ExactKey']).scriptContent;
+    let script = uninstallDetectionRule(target, installerType, productCode, version, scope, ['Alias'], ['ExactKey'], 'x64').scriptContent;
     // Replace only the generator's fixed paths, never write through a production path.
     let index = 0;
     script = script.replace(/"(?:HKLM|HKCU):[^"]+"/g, () => `"${root}\\${index++}"`);
@@ -46,7 +47,10 @@ Add-Type -Name Fixture -Namespace Test -MemberDefinition @'
 public static extern int RegSetValueEx(Microsoft.Win32.SafeHandles.SafeRegistryHandle key, string name,
     int reserved, int type, byte[] bytes, int length);
 '@
-if ([Test.Fixture]::RegSetValueEx($k.Handle, 'NoModify', 0, 4, [byte[]]@(1,2), 2)) { throw 'Fixture failed' }` : '',
+if ([Test.Fixture]::RegSetValueEx($k.Handle, 'NoModify', 0, 4, [byte[]]@(1,2,3,4,5,6,7,8), 8)) { throw 'Fixture failed' }
+$threw = $false
+try { Get-ItemProperty -LiteralPath ('Registry::' + $k.Name) -ErrorAction Stop | Out-Null } catch { $threw = $true }
+if (!$threw) { throw 'Expected malformed DWORD to break property enumeration' }` : '',
       '$k.Close()',
     ].join('\n')).join('\n');
     const command = `
@@ -66,11 +70,26 @@ ${script}
   }
 
   it.each([
+    ['Python 3.12', 'Python 3.13 (64-bit)', false], ['Python 3.12', 'Python 3.120', false],
+    ['7-Zip', '7-Zip 26.07 (x86 edition)', false], ['Git', 'Git (x86)', false],
+    ['Git', 'Git (32-bit)', false], ['Git', 'Git (arm64)', false],
     ['Git', 'GitHub CLI', false], ['Microsoft Edge', 'Microsoft Edge WebView2 Runtime', false],
     ['Git', 'Git Tools', false], ['Git', '  gIt  ', true], ['7-Zip', '7-Zip 24.09 (x64)', true],
     ['Mozilla Firefox', 'Mozilla Firefox (x64 en-US)', true], ['Git', 'Git (Pro)', false], ['Git', 'Git (zz-ZZ)', false],
   ] as const)('checks the entire name %s against %s', (target, display, detected) => {
     expect(run([[0, display, '2.103.0']], 'machine', false, target)).toEqual(detected ? [0, 'True'] : [1, '']);
+  }, 30000);
+
+  it.each([
+    ['burn', 'Microsoft Visual C++ v14 Redistributable', 'Microsoft Visual C++ v14 Redistributable (x64) - 14.52.37029', '14.52.37029', '14.52.37029'],
+    ['msi', '7-Zip', '7-Zip 26.07 (x64 edition)', '26.06', '26.07'],
+  ])('recognizes a newer or current %s registration', (type, target, display, version, installed) => {
+    expect(run([[0, display, installed]], 'machine', false, target, false, type, code, version)).toEqual([0, 'True']);
+  }, 30000);
+
+  it.each(['exe', 'burn', 'nullsoft', 'inno'])('uses exact %s uninstall keys', type => {
+    expect(run([[0, 'Mozilla Firefox (x64 en-US)', '126.0', 'Mozilla Firefox']], 'machine', false,
+      'Mozilla Firefox (en-US)', false, type, 'Mozilla Firefox', '126.0')).toEqual([0, 'True']);
   }, 30000);
 
   it.each(['S-1-12-1-1-2-3-4', 'S-1-5-21-1-2-3-1001', 'S-1-5-21-1-2-3-1001_Classes',

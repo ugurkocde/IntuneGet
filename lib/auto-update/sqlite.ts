@@ -77,7 +77,7 @@ export interface SqliteTriggerResult {
   success: boolean;
   skipped?: boolean;
   skipReason?: string;
-  code?: 'CURATED_LICENCE_NOT_ACCEPTED' | 'INTUNE_APPROVAL_PENDING' | 'UPDATE_SCOPE_HELD';
+  code?: 'UNINSTALL_DETECTION_INVALID' | 'CURATED_LICENCE_NOT_ACCEPTED' | 'INTUNE_APPROVAL_PENDING' | 'UPDATE_SCOPE_HELD';
   error?: string;
   packagingJobId?: string;
   companionPackagingJobId?: string;
@@ -181,11 +181,11 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
     if (config.psadtConfig?.uninstallRegistryDetection === true) {
       resolvedScope = resolveApplicationInstallScope(updateInfo.wingetId, resolvedScope);
       const detection = resolveUninstallDetection({
-        ...updateInfo, displayName: config.displayName || updateInfo.displayName,
+        ...updateInfo, architecture: config.architecture || 'x64', displayName: config.displayName || updateInfo.displayName,
         installScope: resolvedScope, sourceType: updateInfo.sourceType || config.sourceType,
         uninstallCommand: updateInfo.uninstallCommand || config.uninstallCommand,
       }, config.psadtConfig, updateInfo.latestVersion, updateInfo);
-      if (detection.error) return { success: false, skipped: true, skipReason: detection.error };
+      if (detection.error) return { success: false, skipped: true, code: 'UNINSTALL_DETECTION_INVALID', skipReason: detection.error };
       const detectionRules = detection.rules;
       config = { ...config, detectionRules, psadtConfig: { ...config.psadtConfig, detectionRules } };
     } else if (config.psadtConfig && updateInfo.detectionRules) {
@@ -577,7 +577,9 @@ export async function runSqliteUpdateCheck(
     if (result.success) triggered += 1;
     else if (result.skipped) {
       skipped += 1;
-      if (result.code) console.warn(`[auto-update] ${policy.winget_id} skipped for tenant ${policy.tenant_id}: ${result.skipReason}`);
+      if (result.code === 'UNINSTALL_DETECTION_INVALID') {
+        console.warn(`[auto-update] ${policy.winget_id} skipped (${result.code})`);
+      } else if (result.code) console.warn(`[auto-update] ${policy.winget_id} skipped for tenant ${policy.tenant_id}: ${result.skipReason}`);
     } else errors += 1;
   }
 
