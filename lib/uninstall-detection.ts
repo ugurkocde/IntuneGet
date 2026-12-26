@@ -46,19 +46,13 @@ export function resolveUninstallDetection(
     }))];
   const versions = values(entries, 'DisplayVersion');
   const target = versions[0] ?? version;
-  const invalidTarget = 'Uninstall registry detection needs an app name and one numeric version such as 1.2.3.';
   if (typeof item.displayName !== 'string' || !item.displayName.trim() || versions.length > 1 || !validUninstallVersion(target)) {
-    return { error: invalidTarget } as const;
+    return { error: 'Uninstall registry detection needs an app name and one numeric version such as 1.2.3.' } as const;
   }
-  let matchingEntries = versions.length
+  // Unversioned companion entries cannot identify the app that supplied the registered version.
+  const matchingEntries = versions.length
     ? entries.filter(entry => typeof entry?.DisplayVersion === 'string' && entry.DisplayVersion.trim() === target)
     : entries;
-  // Only borrow a companion identity when the versioned entries supply none.
-  const companionCount = entries.length - matchingEntries.length;
-  if (companionCount && !values(matchingEntries, 'DisplayName').length && !values(matchingEntries, 'ProductCode').length) {
-    if (companionCount !== 1) return { error: invalidTarget } as const;
-    matchingEntries = entries;
-  }
   return { rules: [uninstallDetectionRule(
     item.displayName, item.nestedInstallerType || item.installerType, identity?.productCode,
     target, resolveApplicationInstallScope(item.wingetId, item.installScope),

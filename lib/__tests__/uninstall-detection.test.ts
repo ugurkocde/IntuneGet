@@ -21,14 +21,16 @@ it('generates ordinary 64 bit script rules and limits user lookups to user packa
   expect(() => generate('user', "2.0'; $(throw 3)")).toThrow();
 });
 
-it('uses a single split manifest identity and rejects ambiguous companions', () => {
+it('ignores unversioned companions when the versioned entry has no identity', () => {
   const item = { wingetId: 'Example.App', displayName: 'Catalog', installerType: 'exe', installScope: 'machine' };
-  const entries = [{ DisplayVersion: '2.0' }, { DisplayName: 'Registered', ProductCode: 'App' }];
-  const result = resolveUninstallDetection(item, DEFAULT_PSADT_CONFIG, '1.0', { appsAndFeaturesEntries: entries });
-  expect(result.rules).toEqual([uninstallDetectionRule('Catalog', 'exe', undefined, '2.0', 'machine', ['Registered'], ['App'])]);
+  const entries = [{ DisplayVersion: '2.0' }, { DisplayName: 'WebView2 Runtime', ProductCode: 'RuntimeCode' }];
+  for (const productCode of ['InstallerCode', undefined]) {
+    const result = resolveUninstallDetection(item, DEFAULT_PSADT_CONFIG, '1.0', { productCode, appsAndFeaturesEntries: entries });
+    expect.soft(result.rules).toEqual([uninstallDetectionRule('Catalog', 'exe', productCode, '2.0', 'machine')]);
+  }
   expect(resolveUninstallDetection(item, DEFAULT_PSADT_CONFIG, '1.0', {
-    appsAndFeaturesEntries: [...entries, { DisplayName: 'Helper' }],
-  }).error).toBeDefined();
+    productCode: 'InstallerCode', appsAndFeaturesEntries: [...entries, { DisplayName: 'Helper' }],
+  }).error).toBeUndefined();
 });
 
 type Entry = [number, string, string?, string?];
