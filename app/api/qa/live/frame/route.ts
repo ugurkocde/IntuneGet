@@ -201,11 +201,17 @@ export async function POST(request: Request) {
 
     const supabase = createServerClient();
     const objectPath = `${authorization.id}/slot-${slot}.jpg`;
-    const { error: uploadError } = await supabase.storage.from(BUCKET).upload(objectPath, bytes, {
+    const upload = () => supabase.storage.from(BUCKET).upload(objectPath, bytes, {
       contentType: 'image/jpeg',
       upsert: true,
       cacheControl: '0',
     });
+    let { error: uploadError } = await upload();
+    const status = uploadError?.status;
+    if (uploadError && (typeof status !== 'number' || status === 403 || status === 429 || status >= 500)) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      ({ error: uploadError } = await upload());
+    }
     if (uploadError) throw new Error(`Could not store QA live frame: ${uploadError.message}`);
 
     const { data: published, error: metadataError } = await supabase.rpc('publish_qa_live_frame_metadata', {
