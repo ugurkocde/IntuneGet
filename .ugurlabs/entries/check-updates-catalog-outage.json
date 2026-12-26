@@ -1,0 +1,5 @@
+{
+  "title": "Daily update checks report catalog outages",
+  "summary": "When one catalog is unavailable, daily checks report the outage, keep previous results and continue finding updates from the other catalog.",
+  "type": "fixed"
+}

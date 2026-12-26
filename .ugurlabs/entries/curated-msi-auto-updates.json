@@ -1,0 +1,5 @@
+{
+  "title": "Automatic updates for curated MSI apps",
+  "summary": "Automatic updates for curated MSI apps now preserve the machine installation setting so approved updates can start without triggering repeated policy failures.",
+  "type": "fixed"
+}

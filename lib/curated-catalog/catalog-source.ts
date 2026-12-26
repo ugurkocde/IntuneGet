@@ -6,7 +6,8 @@ export function withCuratedUpdates(base: CatalogSource, curated: () => Promise<W
   return new Proxy(base, {
     get(target, property) {
       if (property === 'getAllLatestVersions' || property === 'getAppsByWingetIds') {
-        return async (ids?: string[]) => {
+        return async (argument?: string[] | ((catalog: 'WinGet' | 'curated') => void)) => {
+          const ids = Array.isArray(argument) ? argument : undefined;
           const ordinaryIds = ids?.filter(id => !isCuratedPackageId(id));
           const needsCurated = !ids || ids.some(isCuratedPackageId);
           const results = await Promise.allSettled([
@@ -15,7 +16,10 @@ export function withCuratedUpdates(base: CatalogSource, curated: () => Promise<W
             needsCurated ? curated() : Promise.resolve([]),
           ]);
           for (let index = 0; index < results.length; index++) {
-            if (results[index].status === 'rejected') console.warn(`Update lookup unavailable for ${index === 0 ? 'Winget' : 'curated'} catalog.`);
+            if (results[index].status === 'rejected') {
+              console.warn(`Update lookup unavailable for ${index === 0 ? 'Winget' : 'curated'} catalog.`);
+              if (typeof argument === 'function') argument(index === 0 ? 'WinGet' : 'curated');
+            }
           }
           if (results.every(result => result.status === 'rejected')) throw new Error('Application update catalogs are unavailable.');
           const ordinary = results[0].status === 'fulfilled' ? results[0].value : [];
