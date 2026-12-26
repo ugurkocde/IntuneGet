@@ -1801,6 +1801,18 @@ describe('application packaging adapters', () => {
     expect(adapted.reviewedUninstallArguments).toEqual([]);
   });
 
+  it('disables only Azure Data Studio’s silent post-install launch and keeps registered removal', () => {
+    const id = 'Microsoft.Azure.DataStudio';
+    const adapted = applyApplicationPackagingAdapter(id, DEFAULT_PSADT_CONFIG);
+    expect(adapted.reviewedInstallArguments).toEqual(['/MERGETASKS=!runcode']);
+    expect(adapted.reviewedInstallArgumentsOverride).toBeUndefined();
+    expect(adapted.reviewedUninstallArguments).toEqual([]);
+    const command = 'REGISTRY_UNINSTALL:Azure Data Studio';
+    expect(resolveApplicationUninstallCommand(id, command)).toBe(command);
+    expect(applyApplicationPackagingAdapter('Microsoft.VisualStudioCode', DEFAULT_PSADT_CONFIG))
+      .toEqual(DEFAULT_PSADT_CONFIG);
+  });
+
   it('selects TreeSize administrative Inno mode for LocalSystem deployment', () => {
     expect(resolveApplicationInstallScope('JAMSoftware.TreeSize', 'user')).toBe('machine');
     const adapted = applyApplicationPackagingAdapter(
