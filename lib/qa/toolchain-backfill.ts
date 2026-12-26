@@ -666,6 +666,15 @@ const ARVIS_USER_SCOPE_RELEASE_RETRY_TARGETS = [
 ] as const;
 
 const TOOLCHAIN_TERMINAL_RETRY_TARGETS: Readonly<Record<string, readonly string[]>> = {
+  get 'c527fd9f8831bf6d6e5e101912b39f4358342e3e'() {
+    return [
+      'EPSON.EpsonScan2',
+      'EPSON.EpsonNetPrint',
+      'Microsoft.Azure.DataStudio',
+      'HP.SupportAssistant',
+      ...new Set(terminalToolchainRetryTargets('804a9d58c3b7baad6282c01a524a837d979a6250')),
+    ];
+  },
   get '804a9d58c3b7baad6282c01a524a837d979a6250'() {
     return [
       // Okta Verify now uses the vendor's uninstall switches.
