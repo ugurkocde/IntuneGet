@@ -17,7 +17,7 @@ import type { PackagedWingetDependency } from '@/lib/winget-dependencies';
 
 export const QA_PSADT_TOOLCHAIN = {
   packagerRepository: 'ugurkocde/IntuneGet',
-  packagerCommit: '804a9d58c3b7baad6282c01a524a837d979a6250',
+  packagerCommit: 'c527fd9f8831bf6d6e5e101912b39f4358342e3e',
   packagerScriptPath: '.github/scripts/Create-PSADTPackage.ps1',
   psadtVersion: '4.1.8',
   templateUrl:
@@ -660,6 +660,7 @@ export const QA_PACKAGER_RELEASE_HISTORY = [
   '998c50573650ded11d36c93ed76c80d122816e55',
   '2cbdcd839ab99ae5c6cf91d5c57e9455bdb912ca',
   'a92931fe1316f00b3e5a4bacfb09e64310fd2b3f',
+  '804a9d58c3b7baad6282c01a524a837d979a6250',
   QA_PSADT_TOOLCHAIN.packagerCommit,
 ] as const;
 

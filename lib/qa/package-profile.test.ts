@@ -7,6 +7,7 @@ import {
   buildQaPackageIdentity,
   buildQaPackageIdentityFromWorkflowInput,
   canonicalQaJson,
+  compatiblePriorExecutionProfileReason,
   normalizeQaWorkflowPackageInput,
   QA_COMPATIBLE_PASSED_PACKAGER_COMMITS,
   QA_PACKAGE_PROFILE_SCHEMA_VERSION,
@@ -819,7 +820,7 @@ describe('PSADT QA package identity', () => {
     expect(normalized.uninstallCommand).toBe(exact);
     const profile = normalized.identity.profile as { installer: { uninstallCommand: string }; toolchain: { packagerCommit: string } };
     expect(profile.installer.uninstallCommand).toBe(exact);
-    expect(profile.toolchain.packagerCommit).toBe('804a9d58c3b7baad6282c01a524a837d979a6250');
+    expect(profile.toolchain.packagerCommit).toBe('c527fd9f8831bf6d6e5e101912b39f4358342e3e');
     const oldProfile = structuredClone(normalized.identity.profile) as typeof profile;
     oldProfile.installer.uninstallCommand = workflow.uninstallCommand;
     expect(qaSha256(canonicalQaJson(oldProfile))).not.toBe(normalized.identity.packageProfileSha256);
@@ -3498,6 +3499,40 @@ describe('current catalog QA package validation', () => {
       prior, currentCanonicalJson: current.canonicalJson,
       currentPackageProfileSha256: current.packageProfileSha256,
     })).toEqual({ valid: false, reason: 'compatible-execution-profile-changed' });
+  });
+
+  it('requires fresh coverage when HP gains VCLibs.14 but retains unchanged dependencies', () => {
+    const pin = '804a9d58c3b7baad6282c01a524a837d979a6250';
+    const hp = { ...input, wingetId: 'HP.SupportAssistant', version: '9.55.10.0' };
+    const prior = identityWithPackagerCommit(buildQaPackageIdentity(hp), pin);
+    const current = buildQaPackageIdentity({
+      ...hp,
+      packageDependencies: [{
+        packageIdentifier: 'Microsoft.VCLibs.14', version: '14.0.33519.0', architecture: 'x64',
+        installerUrl: 'https://github.com/microsoft/winget-cli/releases/download/v1.12.350/DesktopAppInstaller_Dependencies.zip',
+        installerSha256: '906CAD3B2BE067D816B20EA4EB1DF541F8A23AC4A4AA9FED70CE675CD918E6A6',
+        installerType: 'zip', nestedInstallerType: 'appx',
+        nestedInstallerPath: 'x64/Microsoft.VCLibs.140.00_14.0.33519.0_x64.appx',
+        silentArgs: '', successCodes: [0], rebootCodes: [], fileName: 'DesktopAppInstaller_Dependencies.zip',
+        order: 1, depth: 1,
+      }],
+    });
+    expect(compatiblePriorExecutionProfileReason(current.canonicalJson, pin, prior.packageProfileSha256))
+      .toBe('compatible-execution-profile-changed');
+    expect(compatiblePriorExecutionProfileReason(buildQaPackageIdentity(hp).canonicalJson, pin, prior.packageProfileSha256))
+      .toBeNull();
+  });
+
+  it('rejects prior Azure Data Studio passes without the launch override', () => {
+    const prior = (overrides: Partial<Parameters<typeof buildQaPackageIdentity>[0]>) =>
+      validateCompatiblePassedCatalogQaProfile(candidateFromIdentity(identityWithPackagerCommit(
+        buildQaPackageIdentity({ ...input, ...overrides }), '804a9d58c3b7baad6282c01a524a837d979a6250'
+      )));
+    const wingetId = 'Microsoft.Azure.DataStudio';
+    expect(prior({ wingetId })).toEqual({ valid: false, reason: 'compatible-application-adapter-changed' });
+    expect(prior({ wingetId, psadtConfig: applyApplicationPackagingAdapter(wingetId, input.psadtConfig) }))
+      .toMatchObject({ valid: true });
+    expect(prior({})).toMatchObject({ valid: true });
   });
 
   it('does not reuse an older pass when the current app adapter adds behavior', () => {
