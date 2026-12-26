@@ -58,6 +58,17 @@ describe('execution-based guardian health', () => {
     const invokeCron = async () => ({ status: 200, body: { reason } });
     expect(await reconcileActive({ candidate, invokeCron, snapshot, now })).not.toHaveProperty('repairRequired');
   });
+  it('waits without repair when GitHub rate limits a stale running candidate', async () => {
+    const running = { ...candidate, status: 'running', started_at: '2026-09-30T11:00:00Z',
+      phase_updated_at: '2026-09-30T11:30:00Z', updated_at: '2026-09-30T11:30:00Z' };
+    const invokeCron = async () => ({ status: 200, body: {
+      success: true, dispatched: false, reason: 'github_actions_unavailable',
+      githubActionsStatus: 'rate_limited', retryAt: '2026-09-30T12:05:00.000Z',
+    } });
+    const result = await reconcileActive({ candidate: running, invokeCron, snapshot: () => ({ active: [running] }), now });
+    expect(result.action).toBe('github_actions_unavailable');
+    expect(result).not.toHaveProperty('repairRequired');
+  });
   it('is read-only in dry run and does not swallow provider failures', async () => {
     const invokeCron = vi.fn(async () => { throw new Error('GitHub cooldown'); });
     expect(await reconcileActive({ candidate, invokeCron, snapshot, now, dryRun: true })).toMatchObject({ action: 'would_reconcile_active' });
