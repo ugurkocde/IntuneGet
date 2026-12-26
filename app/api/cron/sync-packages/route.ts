@@ -5,6 +5,7 @@ import {
   classifyWingetSyncRun,
   createWingetManifestClient,
   resolveWingetManifest,
+  WingetSyncOperationalError,
 } from '@/lib/winget-sync-resolution.mjs';
 import { normalizeInstaller, normalizeManifestInstallers } from '@/lib/manifest-api';
 import { selectAppsToSync } from './select-apps';
@@ -113,6 +114,7 @@ export async function GET(request: Request) {
         last_run_completed_at: new Date().toISOString(),
         last_run_status: 'success',
         items_processed: 0,
+        metadata: { ...previousStatus?.metadata, deferred: 0 },
         error_message: 'No curated apps to sync',
         updated_at: new Date().toISOString(),
       });
@@ -123,6 +125,7 @@ export async function GET(request: Request) {
         count: 0,
         synced: 0,
         failed: 0,
+        deferred: 0,
         skipped: 0,
         unavailable: 0,
         newVersions: 0,
@@ -132,6 +135,7 @@ export async function GET(request: Request) {
 
     let synced = 0;
     let failed = 0;
+    let deferred = 0;
     let skipped = 0;
     let unavailable = 0;
     const unavailableItems: Array<{ id: string; reason: string }> = [];
@@ -144,12 +148,13 @@ export async function GET(request: Request) {
 
       await Promise.all(
         batch.map(async (app) => {
+          let previous: SyncValidator | null = null;
           try {
             const { winget_id, latest_version } = app;
 
             // A blocked app must be fetched in full so a resolving package can
             // lift its upstream_removed block; a 304 would skip that.
-            const previous = process.env.GITHUB_PAT && !app.upstream_removed_block
+            previous = process.env.GITHUB_PAT && !app.upstream_removed_block
               ? previousValidator(previousStatus?.metadata, winget_id, latest_version, Date.now()) : null;
             if (previous) validatorsSent++;
             const listing = await manifestClient.fetchVersionsWithValidator(winget_id, previous?.etag ?? null);
@@ -297,6 +302,11 @@ export async function GET(request: Request) {
 
             synced++;
           } catch (error) {
+            if (error instanceof WingetSyncOperationalError && error.rateLimited) {
+              deferred++;
+              if (previous) validators.set(app.winget_id, previous);
+              return;
+            }
             failed++;
             failedItems.push({
               id: app.winget_id,
@@ -312,12 +322,19 @@ export async function GET(request: Request) {
       }
     }
 
-    const classification = classifyWingetSyncRun({ complete: true, failed, unavailable });
+    if (deferred > 0) console.warn('GitHub rate limit', { deferred });
+    const classification = classifyWingetSyncRun({
+      complete: deferred < curatedApps.length,
+      failed,
+      unavailable: unavailable + deferred,
+    });
     const errorMessage = failed > 0
       ? `${failed} operational sync failures`
-      : unavailable > 0
-        ? `${unavailable} upstream packages unavailable`
-        : null;
+      : deferred > 0
+        ? `${deferred} deferred due to GitHub rate limiting`
+        : unavailable > 0
+          ? `${unavailable} upstream packages unavailable`
+          : null;
 
     const { error: completionStatusError } = await supabase.from('curated_sync_status').upsert({
       id: SYNC_STATUS_ID,
@@ -328,6 +345,7 @@ export async function GET(request: Request) {
       metadata: {
         synced,
         failed,
+        deferred,
         skipped,
         unavailable,
         unavailable_samples: unavailableItems.slice(0, 20),
@@ -345,10 +363,11 @@ export async function GET(request: Request) {
       success: !classification.shouldFail,
       synced,
       failed,
+      deferred,
       skipped,
       unavailable,
       newVersions: newVersions.length,
-      message: `Synced ${synced} apps, ${unavailable} unavailable, ${failed} failed, ${skipped} skipped`,
+      message: `Synced ${synced} apps, ${unavailable} unavailable, ${failed} failed, ${deferred} deferred, ${skipped} skipped`,
     }, { status: classification.shouldFail ? 500 : 200 });
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
