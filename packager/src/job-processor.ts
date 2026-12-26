@@ -17,6 +17,19 @@ import {
   UTF8_BOM,
 } from './powershell-encoding.js';
 
+// The standalone packager cannot import the web adapters. Claims do not
+// refresh stored config, so protect jobs queued before these flags were saved.
+// New adapters use the job flag and do not need an entry here.
+const legacySharedInstallations = new Set([
+  'microsoft.windowsappruntime.1.3',
+  'microsoft.windowsappruntime.1.8',
+  'microsoft.windowsappruntime.2',
+  'microsoft.windowsappruntime.2.0',
+  'microsoft.edgewebview2runtime',
+  'microsoft.dotnet.framework.runtime',
+  'abbodi1406.vcredist',
+]);
+
 /**
  * True when an uninstall value carries an internal REGISTRY_UNINSTALL or
  * MSIX_UNINSTALL marker that is not one of the exact marker forms, including
@@ -2013,13 +2026,15 @@ ${this.usesShortEclipseRoot(job) ? `        if (-not (Test-Path -LiteralPath (Jo
 
   /**
    * Get uninstall command (PSADT v4 cmdlets)
-   * A custom uninstall command override from psadtConfig takes precedence
+   * Reviewed shared installations take precedence over command overrides.
    */
   private getUninstallCommand(job: PackagingJob, installerFileName: string, checkCurrentVersion = false): string {
-    // Keep the shared framework even though its bootstrapper uses the MSIX
-    // marker for install verification. The caller removes our registry marker.
-    if (job.winget_id.trim().toLowerCase() === 'microsoft.windowsappruntime.2') {
-      return '';
+    // Custom uploads bypass the catalog adapter and can supply arbitrary config.
+    const sourceType = (job.package_config as { sourceType?: unknown } | null)?.sourceType;
+    const preserve = this.getPsadtConfig(job)?.preserveVendorInstallationOnUninstall;
+    const legacyShared = preserve == null && legacySharedInstallations.has(job.winget_id.trim().toLowerCase());
+    if (sourceType !== 'custom' && (preserve === true || legacyShared)) {
+      return `Write-ADTLogEntry -Message "Retaining the shared vendor installation and removing only the IntuneGet management marker." -Severity 'Info' -Source 'Uninstall-ADTDeployment'`;
     }
 
     const uninstallOverride = this.getCommandOverride(job, 'uninstallCommand');

@@ -1721,6 +1721,12 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
     preserveVendorInstallationOnUninstall: true,
   },
   {
+    // Separate WinGet and AppX identity from .2. Use the manifest family
+    // for verification without inferring a framework version from the EXE.
+    wingetId: 'Microsoft.WindowsAppRuntime.2.0',
+    preserveVendorInstallationOnUninstall: true,
+  },
+  {
     // The Evergreen WebView2 Runtime is shared by every WebView2 application,
     // automatically serviced by Microsoft, and preinstalled on Windows 11.
     // Removing the shared runtime can break unrelated applications, while the
