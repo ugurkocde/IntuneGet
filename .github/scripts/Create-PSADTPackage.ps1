@@ -1692,6 +1692,11 @@ $extensionTypeMap = @{
     '.zip' = 'zip'
 }
 
+# Only a full nested contract identifies a self-extracting ZIP.
+$isSelfExtractingZip = $installerTypeLower -eq 'zip' -and $fileExtension -eq '.exe' -and
+    -not [string]::IsNullOrWhiteSpace($NestedInstallerType) -and
+    -not [string]::IsNullOrWhiteSpace($NestedInstallerPath)
+
 # Override if extension doesn't match declared type
 if ($extensionTypeMap.ContainsKey($fileExtension)) {
     $detectedType = $extensionTypeMap[$fileExtension]
@@ -1699,7 +1704,7 @@ if ($extensionTypeMap.ContainsKey($fileExtension)) {
 
     switch ($fileExtension) {
         '.exe' {
-            if ($installerTypeLower -eq 'zip') {
+            if ($installerTypeLower -eq 'zip' -and -not $isSelfExtractingZip) {
                 $shouldOverride = $true
             }
         }
@@ -3238,6 +3243,45 @@ if ($reviewedInstallShieldAdministrativeImageConfigured) {
             # safely staged as complete portable application folders.
             $nestedInstallerPathEscaped = ConvertTo-PSSingleQuotedContent $NestedInstallerPath
             $nestedInstallerTypeLower = if ($NestedInstallerType) { $NestedInstallerType.ToLower() } else { '' }
+            $stageDirectory = if ($isNestedPortable -or $isPlainPortableArchive) { '$portableStageDir' } else { '$zipExtractDir' }
+            # PowerShell 5.1 can silently return null when a property getter throws on invalid offsets.
+            $archiveEntries = if ($isSelfExtractingZip) { '$archive.get_Entries()' } else { '$archive.Entries' }
+            $extractArchiveLines = @(
+                '        Add-Type -AssemblyName System.IO.Compression.FileSystem'
+                "        `$stageRoot = [System.IO.Path]::GetFullPath($stageDirectory)"
+                '        $stageRootPrefix = $stageRoot.TrimEnd([char[]]@(''\'', ''/'')) + [System.IO.Path]::DirectorySeparatorChar'
+                '        $archive = [System.IO.Compression.ZipFile]::OpenRead($installerPath)'
+                '        try {'
+                "            foreach (`$entry in $archiveEntries) {"
+                '                $entryRelativePath = $entry.FullName.Replace(''/'', [System.IO.Path]::DirectorySeparatorChar)'
+                '                if ([string]::IsNullOrWhiteSpace($entryRelativePath)) { continue }'
+                '                if ($entryRelativePath.Contains('':'')) { throw "Archive entry contains an unsupported path: $($entry.FullName)" }'
+                '                $targetPath = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($stageRoot, $entryRelativePath))'
+                '                if ($targetPath -ne $stageRoot -and -not $targetPath.StartsWith($stageRootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {'
+                '                    throw "Archive entry escapes the portable staging directory: $($entry.FullName)"'
+                '                }'
+                '                if ([string]::IsNullOrEmpty($entry.Name)) {'
+                '                    $null = New-Item -Path $targetPath -ItemType Directory -Force'
+                '                    continue'
+                '                }'
+                '                $targetDirectory = [System.IO.Path]::GetDirectoryName($targetPath)'
+                '                if ($targetDirectory) { $null = New-Item -Path $targetDirectory -ItemType Directory -Force }'
+                '                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $targetPath, $true)'
+                '            }'
+                '        }'
+                '        finally {'
+                '            if ($archive) { $archive.Dispose() }'
+                '        }'
+            )
+            if ($isSelfExtractingZip) {
+                $extractArchiveLines = @(
+                    '        try {'
+                    $extractArchiveLines | ForEach-Object { "    $_" }
+                    '        } catch {'
+                    '            throw "Cannot extract self-extracting ZIP (invalid archive or unsupported offsets): $_"'
+                    '        }'
+                )
+            }
             if ($isNestedPortable -or $isPlainPortableArchive) {
                     Write-Host "Staging zip as portable archive"
                     $lines += @(
@@ -3253,31 +3297,7 @@ if ($reviewedInstallShieldAdministrativeImageConfigured) {
                         '    $replacementStarted = $false'
                         '    try {'
                         '        $null = New-Item -Path $portableStageDir -ItemType Directory -Force'
-                        '        Add-Type -AssemblyName System.IO.Compression.FileSystem'
-                        '        $stageRoot = [System.IO.Path]::GetFullPath($portableStageDir)'
-                        '        $stageRootPrefix = $stageRoot.TrimEnd([char[]]@(''\'', ''/'')) + [System.IO.Path]::DirectorySeparatorChar'
-                        '        $archive = [System.IO.Compression.ZipFile]::OpenRead($installerPath)'
-                        '        try {'
-                        '            foreach ($entry in $archive.Entries) {'
-                        '                $entryRelativePath = $entry.FullName.Replace(''/'', [System.IO.Path]::DirectorySeparatorChar)'
-                        '                if ([string]::IsNullOrWhiteSpace($entryRelativePath)) { continue }'
-                        '                if ($entryRelativePath.Contains('':'')) { throw "Archive entry contains an unsupported path: $($entry.FullName)" }'
-                        '                $targetPath = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($stageRoot, $entryRelativePath))'
-                        '                if ($targetPath -ne $stageRoot -and -not $targetPath.StartsWith($stageRootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {'
-                        '                    throw "Archive entry escapes the portable staging directory: $($entry.FullName)"'
-                        '                }'
-                        '                if ([string]::IsNullOrEmpty($entry.Name)) {'
-                        '                    $null = New-Item -Path $targetPath -ItemType Directory -Force'
-                        '                    continue'
-                        '                }'
-                        '                $targetDirectory = [System.IO.Path]::GetDirectoryName($targetPath)'
-                        '                if ($targetDirectory) { $null = New-Item -Path $targetDirectory -ItemType Directory -Force }'
-                        '                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $targetPath, $true)'
-                        '            }'
-                        '        }'
-                        '        finally {'
-                        '            if ($archive) { $archive.Dispose() }'
-                        '        }'
+                        $extractArchiveLines
                     )
                     if ($isNestedPortable) {
                         $lines += @(
@@ -3434,7 +3454,9 @@ if ($reviewedInstallShieldAdministrativeImageConfigured) {
                         '    try {'
                         '        Write-ADTLogEntry -Message "Extracting zip archive to: $zipExtractDir" -Severity ''Info'' -Source ''Install-ADTDeployment'''
                     )
-                    if ($IsUserScope) {
+                    if ($isSelfExtractingZip) {
+                        $lines += $extractArchiveLines
+                    } elseif ($IsUserScope) {
                         # Per-user installs: copy the zip to user temp first (consistent with the
                         # exe branch - some installers fail when run from the IMECache directory)
                         $lines += @(
