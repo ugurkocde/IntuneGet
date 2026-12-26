@@ -77,6 +77,57 @@ describe('azure-app-credential', () => {
       vi.unstubAllGlobals();
     });
 
+    describe('request deadline', () => {
+      beforeEach(() => {
+        process.env.AZURE_CLIENT_ID = 'client-123';
+        process.env.AZURE_CLIENT_SECRET = 'secret';
+        vi.useFakeTimers();
+        // Node's native AbortSignal.timeout bypasses fake timers.
+        vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+          const controller = new AbortController();
+          setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), ms);
+          return controller.signal;
+        });
+      });
+
+      afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      });
+
+      function hangUntilAbort(signal?: AbortSignal) {
+        return new Promise<never>((_, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      }
+
+      it.each(['headers', 'body', 'error body'])('times out after 10 seconds waiting for %s', async (stage) => {
+        const fetchMock = vi.fn(async (_url, { signal }) => {
+          if (stage === 'headers') return hangUntilAbort(signal);
+          return { ok: stage === 'body', json: () => hangUntilAbort(signal) };
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const settled = vi.fn();
+        const caller = stage === 'error body' ? new AbortController().signal : undefined;
+        void acquireAppOnlyToken('tenant-1', caller).then(settled);
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledWith({ ok: false, error: 'network_error' });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('honors an earlier caller cancellation', async () => {
+        vi.stubGlobal('fetch', vi.fn((_url, { signal }) => hangUntilAbort(signal)));
+        const caller = new AbortController();
+        const result = acquireAppOnlyToken('tenant-1', caller.signal);
+        caller.abort();
+        await expect(result).resolves.toEqual({ ok: false, error: 'network_error' });
+      });
+    });
+
     it('classifies an invalid client secret as missing_credentials', async () => {
       process.env.AZURE_CLIENT_ID = 'client-123';
       process.env.AZURE_CLIENT_SECRET = 'bad';

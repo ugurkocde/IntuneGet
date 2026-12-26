@@ -106,14 +106,17 @@ async function acquireViaClientSecret(tenantId: string, signal?: AbortSignal): P
     return { ok: false, error: 'missing_credentials' };
   }
 
+  let requestSignal: AbortSignal;
   let response: Response;
   try {
+    const deadline = AbortSignal.timeout(10_000);
+    requestSignal = signal ? AbortSignal.any([deadline, signal]) : deadline;
     response = await fetch(
       `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        ...(signal && { signal }),
+        signal: requestSignal,
         body: new URLSearchParams({
           client_id: clientId,
           client_secret: clientSecret,
@@ -136,6 +139,7 @@ async function acquireViaClientSecret(tenantId: string, signal?: AbortSignal): P
   }
 
   const errorData = await response.json().catch(() => ({}));
+  if (requestSignal.aborted) return { ok: false, error: 'network_error' };
   const errorCode: string | undefined = errorData.error;
   const errorDescription: string = errorData.error_description || '';
 
