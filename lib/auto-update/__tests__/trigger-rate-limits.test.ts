@@ -149,7 +149,11 @@ describe('auto-update rate limits', () => {
     // The completed updates belong to policies past the first 200.
     state.tables.auto_update_history = history(tenantPolicies.slice(240, 243).map((p) => p.id));
 
-    const result = await checkRateLimits('user-1', 'tenant-1', tenantPolicies[0].id);
+    const trigger = createTrigger();
+    expect(trigger.isRateLimited('user-1', 'tenant-1')).toBe(false);
+    const result = await checkRateLimits('user-1', 'tenant-1', tenantPolicies[0].id, trigger);
+    expect(trigger.isRateLimited('user-2', 'tenant-1')).toBe(true);
+    expect(trigger.isRateLimited('user-1', 'tenant-2')).toBe(false);
 
     expect(result.allowed).toBe(false);
     expect(result.reason).toContain('per tenant per hour');
@@ -240,6 +244,8 @@ describe('auto-update rate limits', () => {
     expect(state.reads.app_update_policies).toBe(policyReads);
 
     const historyReads = state.reads.auto_update_history;
+    expect(trigger.isRateLimited('user-1', 'tenant-2')).toBe(true);
+    expect(trigger.isRateLimited('user-2', 'tenant-1')).toBe(false);
     const again = await checkRateLimits('user-1', 'tenant-1', userPolicies[2].id, trigger);
     expect(again).toEqual(limited);
     expect(state.reads.auto_update_history).toBe(historyReads);

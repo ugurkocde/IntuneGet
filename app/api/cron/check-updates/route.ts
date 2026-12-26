@@ -25,6 +25,8 @@ import { logValue } from '@/lib/server-log';
 import { filterPoliciesByCurrentAccess } from '@/lib/msp/revocation';
 
 const BATCH_SIZE = 50;
+// Overlap network waits within the cron budget while bounding database load.
+const AUTO_UPDATE_CONCURRENCY = 4;
 const UTC_DAY_MS = 24 * 60 * 60 * 1000;
 // Leave time for the current batch or trigger to finish and for cleanup.
 const RUN_BUDGET_MS = 240_000;
@@ -224,40 +226,46 @@ async function processAutoUpdates(
   const processedPolicies = new Set<string>();
   const blockedTenants = new Set<string>();
   // Process each policy once, even when several Intune apps share a Winget ID.
-  for (const { update, policy } of candidates) {
-    if (processedPolicies.has(policy.id)) continue;
+  async function processCandidate({ update, policy }: typeof candidates[number]) {
+    if (processedPolicies.has(policy.id)) return;
 
     // Check if update should be skipped based on policy
     if (shouldSkipUpdate(policy, update.latest_version)) {
       result.skipped++;
-      continue;
+      return;
     }
 
     if (blockedTenants.has(policy.tenant_id)) {
       processedPolicies.add(policy.id);
       result.skipped++;
-      continue;
+      return;
     }
 
     if (budgetSpent()) {
       // Count the remaining policies without doing any work for them.
       processedPolicies.add(policy.id);
       result.deferred++;
-      continue;
+      return;
+    }
+
+    if (autoUpdateTrigger.isRateLimited(policy.user_id, policy.tenant_id)) {
+      processedPolicies.add(policy.id);
+      result.skipped++;
+      return;
     }
 
     try {
       const source = await getLatestSupabaseUpload(supabase, update.user_id, update.tenant_id, update.winget_id, {
         intuneDisplayName: policy.deployment_config?.intuneDisplayName ?? null,
       });
-      if (!source && (policy.deployment_config?.intuneDisplayName || update.is_managed)) continue;
+      if (!source && (policy.deployment_config?.intuneDisplayName || update.is_managed)) return;
       const currentVersion = source && source.intune_app_id !== update.intune_app_id
         ? source.version : update.current_version;
       processedPolicies.add(policy.id);
       if (compareVersions(currentVersion, update.latest_version) >= 0 ||
           autoUpdateScopeReason(policy.auto_update_scope, currentVersion, update.latest_version)) {
         result.skipped++;
-        continue;
+        return;
       }
 
       // Get installer info for the new version
@@ -273,7 +281,7 @@ async function processAutoUpdates(
           `${update.winget_id} v${update.latest_version}: ${installerResolution.failure.message}`
         );
         result.failed++;
-        continue;
+        return;
       }
       const installerInfo = installerResolution.info;
 
@@ -321,6 +329,35 @@ async function processAutoUpdates(
         }`
       );
     }
+  }
+
+  // Rate checks read before writing. Reserve both scopes through the entire
+  // trigger, including any decision to block a tenant or retry a sibling.
+  const active = new Map<Promise<void>, AppUpdatePolicy>();
+  while (candidates.length || active.size) {
+    const users = new Set<string>();
+    const tenants = new Set<string>();
+    for (const policy of active.values()) {
+      users.add(policy.user_id);
+      tenants.add(policy.tenant_id);
+    }
+
+    for (let i = 0; i < candidates.length && active.size < AUTO_UPDATE_CONCURRENCY;) {
+      const { policy } = candidates[i];
+      const waiting = users.has(policy.user_id) || tenants.has(policy.tenant_id);
+      // Reserve waiting candidates' scopes too so neither queue can jump ahead.
+      users.add(policy.user_id);
+      tenants.add(policy.tenant_id);
+      if (waiting) {
+        i++;
+        continue;
+      }
+
+      const [candidate] = candidates.splice(i, 1);
+      const task = processCandidate(candidate).finally(() => active.delete(task));
+      active.set(task, policy);
+    }
+    await Promise.race(active.keys());
   }
 
   return result;
