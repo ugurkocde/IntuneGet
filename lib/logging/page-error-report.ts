@@ -52,10 +52,19 @@ export function classifyPageError(error: unknown): PageErrorKind {
 
   switch (name) {
     case 'NotFoundError': return 'dom_mutation';
+    case 'NetworkError': return 'network';
+    case 'CacheError':
     case 'QuotaExceededError':
     case 'SecurityError': return 'storage';
     case 'AbortError':
     case 'TimeoutError': return 'aborted';
+    case 'AuthError':
+    case 'ClientConfigurationError':
+    case 'ReactAuthError':
+    case 'NativeAuthError':
+    case 'NestedAppAuthError':
+    case 'PlatformBrokerError':
+    case 'JoseHeaderError':
     case 'BrowserAuthError':
     case 'InteractionRequiredAuthError':
     case 'ClientAuthError':

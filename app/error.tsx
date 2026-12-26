@@ -16,7 +16,7 @@ export default function Error({
 }) {
   useEffect(() => {
     const kind = classifyPageError(error);
-    reportPageError('root', error.digest, kind);
+    reportPageError('root', error?.digest, kind);
   }, [error]);
   return (
     <div className="min-h-screen bg-bg-deepest flex flex-col">

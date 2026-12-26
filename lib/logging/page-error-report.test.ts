@@ -39,6 +39,15 @@ describe('classifyPageError', () => {
     [Object.assign(new Error(), { name: 'ClientAuthError' }), 'auth'],
     [Object.assign(new Error(), { name: 'ServerError' }), 'auth'],
     [Object.assign(new Error(), { name: 'BrowserConfigurationAuthError' }), 'auth'],
+    [Object.assign(new Error(), { name: 'AuthError' }), 'auth'],
+    [Object.assign(new Error(), { name: 'ClientConfigurationError' }), 'auth'],
+    [Object.assign(new Error(), { name: 'ReactAuthError' }), 'auth'],
+    [Object.assign(new Error(), { name: 'NativeAuthError' }), 'auth'],
+    [Object.assign(new Error(), { name: 'NestedAppAuthError' }), 'auth'],
+    [Object.assign(new Error(), { name: 'PlatformBrokerError' }), 'auth'],
+    [Object.assign(new Error(), { name: 'JoseHeaderError' }), 'auth'],
+    [Object.assign(new Error(), { name: 'CacheError' }), 'storage'],
+    [Object.assign(new Error(), { name: 'NetworkError' }), 'network'],
     [Object.assign(new Error(), { name: 'UnknownError' }), 'other'],
   ])('classifies %s as %s', (error, kind) => {
     expect(classifyPageError(error)).toBe(kind);
