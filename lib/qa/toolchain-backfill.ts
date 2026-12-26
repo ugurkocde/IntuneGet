@@ -666,6 +666,15 @@ const ARVIS_USER_SCOPE_RELEASE_RETRY_TARGETS = [
 ] as const;
 
 const TOOLCHAIN_TERMINAL_RETRY_TARGETS: Readonly<Record<string, readonly string[]>> = {
+  get '804a9d58c3b7baad6282c01a524a837d979a6250'() {
+    return [
+      // Okta Verify now uses the vendor's uninstall switches.
+      'Okta.OktaVerify',
+      // The separate runtime adapter keeps the shared runtime on uninstall.
+      'Microsoft.WindowsAppRuntime.2',
+      ...new Set(terminalToolchainRetryTargets('a92931fe1316f00b3e5a4bacfb09e64310fd2b3f')),
+    ];
+  },
   get 'a92931fe1316f00b3e5a4bacfb09e64310fd2b3f'() {
     return [...terminalToolchainRetryTargets('2cbdcd839ab99ae5c6cf91d5c57e9455bdb912ca')];
   },

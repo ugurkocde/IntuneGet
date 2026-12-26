@@ -819,7 +819,7 @@ describe('PSADT QA package identity', () => {
     expect(normalized.uninstallCommand).toBe(exact);
     const profile = normalized.identity.profile as { installer: { uninstallCommand: string }; toolchain: { packagerCommit: string } };
     expect(profile.installer.uninstallCommand).toBe(exact);
-    expect(profile.toolchain.packagerCommit).toBe('a92931fe1316f00b3e5a4bacfb09e64310fd2b3f');
+    expect(profile.toolchain.packagerCommit).toBe('804a9d58c3b7baad6282c01a524a837d979a6250');
     const oldProfile = structuredClone(normalized.identity.profile) as typeof profile;
     oldProfile.installer.uninstallCommand = workflow.uninstallCommand;
     expect(qaSha256(canonicalQaJson(oldProfile))).not.toBe(normalized.identity.packageProfileSha256);
@@ -3473,6 +3473,30 @@ describe('current catalog QA package validation', () => {
       },
       currentCanonicalJson: currentIdentity.canonicalJson,
       currentPackageProfileSha256: currentIdentity.packageProfileSha256,
+    })).toEqual({ valid: false, reason: 'compatible-execution-profile-changed' });
+  });
+
+  it.each([
+    ['7.0.1.0', '1cc5fb513cf3c23120f2b0741d66f11ee435d409'],
+    ['6.12.2.0', '25849ac512c211e616c135149ef1e059db367ebc'],
+  ])('rejects Okta Verify %s passes using the generic Burn uninstall command', (version, pin) => {
+    const okta = {
+      ...input, wingetId: 'Okta.OktaVerify', displayName: 'Okta Verify', version,
+      sourceInstallerType: 'burn', silentArgs: '/q', uninstallCommand: 'REGISTRY_UNINSTALL:Okta Verify',
+    };
+    const catalog = identityWithPackagerCommit(buildQaPackageIdentity(okta), pin);
+    expect(validateCompatiblePassedCatalogQaProfile(candidateFromIdentity(catalog)))
+      .toEqual({ valid: false, reason: 'compatible-application-adapter-changed' });
+
+    const deployment = { ...okta, profileKind: 'deployment-config' as const };
+    const prior = candidateFromIdentity(identityWithPackagerCommit(buildQaPackageIdentity(deployment), pin));
+    prior.testConfig.profileKind = deployment.profileKind;
+    const psadtConfig = applyApplicationPackagingAdapter(okta.wingetId, okta.psadtConfig);
+    expect(psadtConfig.reviewedBurnUninstallArguments).toEqual(['/uninstall', '/q']);
+    const current = buildQaPackageIdentity({ ...deployment, psadtConfig });
+    expect(validateCompatiblePassedDeploymentQaProfile({
+      prior, currentCanonicalJson: current.canonicalJson,
+      currentPackageProfileSha256: current.packageProfileSha256,
     })).toEqual({ valid: false, reason: 'compatible-execution-profile-changed' });
   });
 

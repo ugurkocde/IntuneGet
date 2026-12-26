@@ -15,12 +15,22 @@ describe('QA toolchain targeted retries', () => {
     expect(shouldRetryTerminalToolchainCandidate('25849ac512c211e616c135149ef1e059db367ebc', { wingetId: 'Wacom.WacomTabletDriver', status: 'failed' })).toBe(true);
     expect(shouldRetryTerminalToolchainCandidate('25849ac512c211e616c135149ef1e059db367ebc', { wingetId: 'Wacom.OtherDriver', status: 'failed' })).toBe(false);
   });
-  it('carries the preceding unconsumed retry targets without adding applications', () => {
-    const previous = terminalToolchainRetryTargets('665d6f4ec65d457edbd455605a54b4b223392457');
-    expect(terminalToolchainRetryTargets(QA_PSADT_TOOLCHAIN.packagerCommit)).toEqual(previous);
+  it('adds only Okta Verify and Windows App Runtime 2 to the unconsumed retry targets', () => {
+    const priorPin = 'a92931fe1316f00b3e5a4bacfb09e64310fd2b3f';
+    const previous = terminalToolchainRetryTargets(priorPin);
+    expect(previous).toEqual(terminalToolchainRetryTargets('665d6f4ec65d457edbd455605a54b4b223392457'));
+    const additions = ['Okta.OktaVerify', 'Microsoft.WindowsAppRuntime.2'];
+    const expected = [...additions, ...new Set(previous)];
     const current = terminalToolchainRetryTargets(QA_PSADT_TOOLCHAIN.packagerCommit);
+    expect(current).toEqual(expected);
+    expect(new Set(current.map(id => id.toLowerCase())).size).toBe(current.length);
+    for (const wingetId of additions) {
+      const candidate = { wingetId, status: 'failed' as const };
+      expect(shouldRetryTerminalToolchainCandidate(priorPin, candidate)).toBe(false);
+      expect(shouldRetryTerminalToolchainCandidate(QA_PSADT_TOOLCHAIN.packagerCommit, candidate)).toBe(true);
+    }
     current.push('Unapproved.Extra');
-    expect(terminalToolchainRetryTargets(QA_PSADT_TOOLCHAIN.packagerCommit)).toEqual(previous);
+    expect(terminalToolchainRetryTargets(QA_PSADT_TOOLCHAIN.packagerCommit)).toEqual(expected);
     expect(shouldRetryTerminalToolchainCandidate(QA_PSADT_TOOLCHAIN.packagerCommit, { wingetId: 'Unapproved.Extra', status: 'failed' })).toBe(false);
   });
   it('retries Bandizip only on the reviewed silent-removal release', () => {
