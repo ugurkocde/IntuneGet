@@ -257,6 +257,20 @@ describe('bulk manifest sync', () => {
     expect(fetchImpl.mock.calls[0][1].headers.Authorization).toBeUndefined();
   });
 
+  it.each([
+    { retryAfter: '0', waits: [1000, 2000] },
+    { retryAfter: '10', waits: [10000] },
+    { retryAfter: '120', waits: [30000] },
+  ])('respects backoff and the 30-second cap for 503 with Retry-After $retryAfter', async ({ retryAfter, waits }) => {
+    const fetchImpl = vi.fn(async () => new Response('', { status: 503, headers: { 'Retry-After': retryAfter } }));
+    const delays: number[] = [];
+    const sleepImpl = async (ms: number) => { delays.push(ms); };
+    const client = createWingetManifestClient({ fetchImpl, sleepImpl, preferRaw: true, maxRetries: waits.length });
+
+    await expect(client.fetchInstallerManifest('Example.App', '2.0.0')).rejects.toMatchObject({ code: 'HTTP_503' });
+    expect(delays).toEqual(waits);
+  });
+
   it.each([503, 403, 429, 'network'])('uses authenticated Contents after exhausting raw retries for %s', async (failure) => {
     const sleepImpl = vi.fn(async () => {});
     const fetchImpl = vi.fn(async (url: string) => {
