@@ -247,7 +247,7 @@ export interface CatalogSource {
   getAppsByWingetIds(ids: string[]): Promise<WingetIdLatestVersion[]>;
 
   /** curated_apps all rows with non-null latest_version. */
-  getAllLatestVersions(): Promise<WingetIdLatestVersion[]>;
+  getAllLatestVersions(onUnavailable?: (catalog: 'WinGet' | 'curated') => void): Promise<WingetIdLatestVersion[]>;
 
   // --- small metadata lookups ---
 
