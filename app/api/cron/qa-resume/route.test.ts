@@ -3656,6 +3656,15 @@ describe('GET /api/cron/qa-resume', () => {
       expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
     });
 
+    it('classifies invalid uninstall detection after QA as a validation failure', async () => {
+      const { store, run } = setup();
+      const error = new UninstallDetectionError('Invalid registered version.');
+      triggerPackagingWorkflowMock.mockRejectedValueOnce(error);
+      expect(await (await run()).json()).toMatchObject({ failed: 1, resumed: 0 });
+      expect(store.row).toMatchObject({ status: 'failed', error_code: 'UNINSTALL_DETECTION_INVALID',
+        error_category: 'validation', error_message: error.message });
+    });
+
     it.each([
       new InstallerPreflightError('MANIFEST_CHANGED', 'manifest changed'),
       new InstallerPreflightError('INSTALLER_QUARANTINED', 'quarantined'),

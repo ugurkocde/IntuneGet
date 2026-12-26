@@ -1155,6 +1155,7 @@ export async function GET(request: Request) {
         if (error instanceof WorkflowDispatchRetryStopped) continue;
         const failureStatus = claimedPackaging ? 'packaging' : 'awaiting_qa';
         const licenceRequired = error instanceof CuratedLicenceError;
+        const invalidDetection = error instanceof UninstallDetectionError;
         const rateLimit = error instanceof WorkflowDispatchRateLimitError || error instanceof WorkflowDispatchUnconfirmedError ? error : null;
         const rateHold = rateLimit ? dispatchRateLimitHold(rateLimit, customRetry && rateLimit instanceof WorkflowDispatchUnconfirmedError
           ? { ...otherDetails, [UNCONFIRMED_AT_KEY]: dispatchAttemptAt ?? new Date().toISOString() } : clearedDetails) : null;
@@ -1220,9 +1221,9 @@ export async function GET(request: Request) {
               : qaDeferred
               ? 'Packaging could not start during the continuity window'
               : 'Installation test passed, but packaging could not start automatically',
-            error_code: licenceRequired ? error.code : 'QA_RESUME_DISPATCH_FAILED',
+            error_code: licenceRequired ? error.code : invalidDetection ? 'UNINSTALL_DETECTION_INVALID' : 'QA_RESUME_DISPATCH_FAILED',
             error_stage: licenceRequired ? 'validation' : 'authenticate',
-            error_category: licenceRequired ? 'validation' : 'network',
+            error_category: licenceRequired || invalidDetection ? 'validation' : 'network',
             error_message: error instanceof Error ? error.message : 'Unknown resume error',
             completed_at: new Date().toISOString(),
           })
