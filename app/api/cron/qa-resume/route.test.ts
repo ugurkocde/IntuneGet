@@ -85,6 +85,7 @@ vi.mock('@/lib/auto-update/trigger', () => ({
   AutoUpdateTrigger: class { triggerAutoUpdate = manualMocks.trigger; }, getLatestInstallerInfo: manualMocks.installer,
 }));
 import { POST } from '@/app/api/updates/trigger/route';
+import { DISPATCH_RESERVE_MS, LATEST_CHECK_START_MS, PICKUP_CUTOFF_MS, RESUME_DURATION_SECONDS } from '@/lib/qa/resume-preflight';
 import { DEFAULT_TOTAL_TIMEOUT_MS } from '@/lib/installer-download';
 import { GET, maxDuration } from './route';
 import { InstallerPreflightError } from '@/lib/installer-preflight';
@@ -200,7 +201,9 @@ describe('GET /api/cron/qa-resume', () => {
   });
 
   it('allows a full installer check at the loop cutoff with time left for cleanup', () => {
-    expect(maxDuration * 1_000).toBeGreaterThanOrEqual(45_000 + DEFAULT_TOTAL_TIMEOUT_MS + 5_000);
+    expect(maxDuration).toBe(RESUME_DURATION_SECONDS);
+    expect(PICKUP_CUTOFF_MS).toBe(45_000);
+    expect(maxDuration * 1_000).toBeGreaterThanOrEqual(LATEST_CHECK_START_MS + DEFAULT_TOTAL_TIMEOUT_MS + DISPATCH_RESERVE_MS);
   });
 
   describe('live installer retest', () => {
@@ -2926,6 +2929,94 @@ describe('GET /api/cron/qa-resume', () => {
       return { store, run };
     }
 
+    describe('installer check timing', () => {
+      beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); });
+      afterEach(() => { vi.useRealTimers(); });
+
+      it.each([false, true])('defers a late installer check without claiming (pinned %s)', async pinned => {
+        const { store, run } = setup();
+        const start = Date.now();
+        if (pinned) store.row.error_details = { workflow_dispatch_unconfirmed_identity: 'A'.repeat(64) };
+        const before = structuredClone(store.row);
+        findPendingApprovalBlocksMock.mockImplementationOnce(async () => {
+          vi.setSystemTime(start + LATEST_CHECK_START_MS);
+          return [];
+        });
+        expect(await (await run()).json()).toMatchObject({ deferred: 1, resumed: 0, cutoffSeconds: LATEST_CHECK_START_MS / 1000, budgetExhausted: true });
+        expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+        expect(store.row).toEqual({ ...before, qa_resume_due_at: new Date(start + 60_000).toISOString() });
+      });
+
+      it('rotates a decided job that spends the whole tick before its installer check', async () => {
+        const { store, run } = setup();
+        const start = Date.now();
+        decidedLaneMock.mockResolvedValueOnce({ rows: [structuredClone(store.row)], deferred: false });
+        findPendingApprovalBlocksMock.mockImplementationOnce(async () => {
+          vi.setSystemTime(start + LATEST_CHECK_START_MS);
+          return [];
+        });
+        expect(await (await run()).json()).toMatchObject({ visited: 1, deferred: 1, rotationsAttempted: 1 });
+        expect(store.row.qa_resume_due_at).toBe(new Date(start + 60_000).toISOString());
+      });
+
+      it.each([false, true])('allows a timely check or late local packaging (local %s)', async localPackager => {
+        const { store, run } = setup();
+        getFeatureFlagsMock.mockReturnValue({ localPackager });
+        findPendingApprovalBlocksMock.mockImplementationOnce(async () => {
+          vi.setSystemTime(Date.now() + LATEST_CHECK_START_MS + (localPackager ? 1 : -1));
+          return [];
+        });
+        triggerPackagingWorkflowMock.mockResolvedValue({ runId: 42 });
+        expect(await (await run()).json()).toMatchObject({ resumed: 1, deferred: 0 });
+        expect(store.row.status).toBe(localPackager ? 'queued' : 'packaging');
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(localPackager ? 0 : 1);
+      });
+
+      it('resets only the slow count when a pinned check succeeds but dispatch is rate limited', async () => {
+        const { store, run } = setup();
+        const identity = 'A'.repeat(64);
+        const evidence = {
+          workflow_dispatch_unconfirmed_identity: identity,
+          workflow_dispatch_unconfirmed_at: '2026-01-01T00:00:00Z',
+          workflow_dispatch_rate_limit_attempts: 1,
+        };
+        store.row.error_details = evidence;
+        triggerPackagingWorkflowMock.mockRejectedValueOnce(new InstallerPreflightError(
+          'PREFLIGHT_DEADLINE_EXCEEDED', 'timeout', true, undefined, { cacheKey: 'a', cached: false }));
+        expect(await (await run()).json()).toMatchObject({ held: 1 });
+        expect(store.row.error_details).toEqual({ ...evidence, slowInstallerRetry: { cacheKey: 'a', count: 1 } });
+        vi.setSystemTime(Date.now() + 300_000);
+        triggerPackagingWorkflowMock.mockImplementationOnce(async (_input, _config, options) => {
+          await options.beforeDispatch(identity);
+          throw new WorkflowDispatchRateLimitError(429, new Date(Date.now() + 60_000).toISOString());
+        });
+        expect(await (await run()).json()).toMatchObject({ held: 1, failed: 0 });
+        expect(store.row.error_details).toEqual({ ...evidence, workflow_dispatch_rate_limit_attempts: 2 });
+      });
+
+      it('backs off live deadlines per installer, preserves evidence and resets on success', async () => {
+        const { store, run } = setup();
+        const evidence = { workflow_dispatch_rate_limit_attempts: 1, other: 'keep' };
+        store.row.error_details = evidence;
+        async function slow(minutes: number, cacheKey = 'a', cached = false) {
+          triggerPackagingWorkflowMock.mockRejectedValueOnce(new InstallerPreflightError(
+            'PREFLIGHT_DEADLINE_EXCEEDED', 'timeout', true, undefined, { cacheKey, cached }));
+          expect(await (await run()).json()).toMatchObject({ held: 1, failed: 0 });
+          expect(store.row.error_details).toMatchObject(evidence);
+          expect(store.row.status_message).toMatch(/too slow.*automatically/i);
+          expect(Date.parse(String(store.row.qa_resume_due_at))).toBe(Date.now() + minutes * 60_000);
+          vi.setSystemTime(Date.now() + minutes * 60_000);
+        }
+        await slow(5);
+        await slow(5, 'a', true);
+        for (const minutes of [15, 60, 360, 360]) await slow(minutes);
+        await slow(5, 'b');
+        triggerPackagingWorkflowMock.mockResolvedValueOnce({ runId: 42 });
+        expect(await (await run()).json()).toMatchObject({ resumed: 1 });
+        expect(store.row.error_details).toEqual(evidence);
+      });
+    });
+
     it.each([null, '2026-01-01T00:00:00Z'])('keeps a newer hold when preflight waits after reading due time %s', async dueAt => {
       const { store, run } = setup();
       Object.assign(store.row, { qa_candidate_id: null, qa_resume_due_at: dueAt });
@@ -3415,6 +3506,7 @@ describe('GET /api/cron/qa-resume', () => {
       const started = Date.now();
       expect(await (await run()).json()).toMatchObject({ held: 1, failed: 0, resumed: 0 });
       expect(store.row).toMatchObject({ status: 'awaiting_qa', qa_completed_at: priorCompletion, packaging_started_at: null, github_run_id: null });
+      expect(store.row.status_message).toBe('Installer verification is temporarily unavailable. Packaging remains on hold.');
       expect(Date.parse(store.row.qa_resume_due_at as string)).toBeGreaterThanOrEqual(started + 60_000);
       expect(Date.parse(store.row.qa_resume_due_at as string)).toBeLessThanOrEqual(Date.now() + 60_000);
       for (const key of ['completed_at', 'error_code', 'error_message']) expect(store.row).not.toHaveProperty(key);
