@@ -469,7 +469,11 @@ export async function GET(request: Request) {
     }
 
     // Get all curated apps with their latest versions
-    const curatedApps = await getCatalogSource().getAllLatestVersions();
+    const errors: string[] = [];
+    const curatedApps = await getCatalogSource().getAllLatestVersions((catalog) => {
+      errors.push(`The ${catalog} catalog was unavailable.`);
+    });
+    const catalogsComplete = errors.length === 0;
 
     // Create a map for quick lookup
     const latestVersions = new Map<string, string>();
@@ -508,7 +512,6 @@ export async function GET(request: Request) {
 
     let totalUpdatesFound = 0;
     let totalUsersChecked = 0;
-    const errors: string[] = [];
     const allUpdates: UpdateCheckInsert[] = [];
 
     const userIdArray = Array.from(userIds);
@@ -786,15 +789,16 @@ export async function GET(request: Request) {
     }
     errors.push(...autoUpdateResult.errors);
 
-    // Clean up old update records that no longer apply
-    // (app was updated or removed)
-    const { error: cleanupError } = await supabase
-      .from('update_check_results')
-      .delete()
-      .lt('detected_at', new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString());
+    // Age alone cannot tell us whether an unavailable catalog still has an update.
+    if (catalogsComplete) {
+      const { error: cleanupError } = await supabase
+        .from('update_check_results')
+        .delete()
+        .lt('detected_at', new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString());
 
-    if (cleanupError) {
-      errors.push(`Cleanup error: ${cleanupError.message}`);
+      if (cleanupError) {
+        errors.push(`Cleanup error: ${cleanupError.message}`);
+      }
     }
 
     // Surface every collected error (auto-update policy reads, stale deletes,
