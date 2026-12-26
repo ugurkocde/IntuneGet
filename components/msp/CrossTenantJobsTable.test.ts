@@ -1,6 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { SLOW_INSTALLER_MESSAGE } from '@/lib/qa/installer-messages';
 import { packageJobStatuses } from '@/lib/package-callback';
 import { CrossTenantJobsTable } from './CrossTenantJobsTable';
 import type { MspJob } from '@/types/msp';
@@ -33,6 +34,12 @@ const presentation = {
 } as const;
 
 describe('MSP job status presentation', () => {
+  it('shows a slow installer retry as on hold instead of active testing', () => {
+    const jobs = [{ ...job, status: 'awaiting_qa', status_message: SLOW_INSTALLER_MESSAGE }];
+    const html = renderToStaticMarkup(createElement(CrossTenantJobsTable, { jobs }));
+    expect(html).toContain('Validation on hold');
+    expect(html).not.toContain('Testing app');
+  });
   it('covers every package callback status', () => {
     expect(packageJobStatuses.every(status => status in presentation)).toBe(true);
   });

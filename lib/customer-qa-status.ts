@@ -1,3 +1,4 @@
+import { SLOW_INSTALLER_MESSAGE } from '@/lib/qa/installer-messages';
 import { knownUnavailableDisposition, unsupportedDependencyIdentifier } from '@/lib/unsupported-dependency';
 import { COMPATIBILITY_BATCH_LIMIT, PACKAGE_VERSION_UNAVAILABLE_MESSAGE, packageCompatibilityKey } from '@/lib/package-eligibility';
 import type { PackagingJob } from '@/lib/db/types';
@@ -56,7 +57,10 @@ function installerFindings(hash: string, { heldMalicious, cached, result, record
 }
 
 /** Recognize a recorded gate disposition without rendering arbitrary stored text. */
-function storedReputationHold(job: PackagingJob): CustomerQaStatus {
+function storedWaitingStatus(job: PackagingJob): CustomerQaStatus {
+  if (job.status_message === SLOW_INSTALLER_MESSAGE) {
+    return { category: 'source_retry', message: SLOW_INSTALLER_MESSAGE, nextEventAt: time(job.qa_resume_due_at) };
+  }
   if (job.status_message === INSTALLER_SECURITY_REVIEW_MESSAGE) {
     return { ...reputationUnknown, message: INSTALLER_SECURITY_REVIEW_MESSAGE };
   }
@@ -107,7 +111,7 @@ async function enrichExistingCustomerQaStatus<T extends PackagingJob>(jobs: T[])
       const findings = installerFindings(job.installer_sha256?.toLowerCase() ?? '', { recordedDetection: true });
       return { ...job, qa_status: findings ? { ...flaggedStatus, installerFindings: findings } : flaggedStatus };
     }
-    return job.status === 'awaiting_qa' ? { ...job, qa_status: storedReputationHold(job) } : job;
+    return job.status === 'awaiting_qa' ? { ...job, qa_status: storedWaitingStatus(job) } : job;
   });
   const ids = [...new Set([...waiting, ...eligibleFailed, ...flagged].map(job => job.qa_candidate_id).filter((id): id is string => typeof id === 'string' && uuid.test(id)))];
   const evidenceJobs = [...waiting, ...eligibleFailed, ...flagged].filter(job =>
@@ -177,8 +181,10 @@ async function enrichExistingCustomerQaStatus<T extends PackagingJob>(jobs: T[])
       if (hold) status = { category: 'installer_security_hold', message: hold.reason + ' Next event: a scheduled security check.', nextEventAt: time(hold.nextCheckAt), ...evidence };
       else if (findings || ['flagged', 'suspicious'].includes(result?.virustotal_status ?? '')) {
         status = { ...flaggedStatus, message: 'Installer security review is required. Next event: updated security evidence.', ...evidence };
+      } else if (job.status_message === SLOW_INSTALLER_MESSAGE) {
+        status = candidate?.status === 'failed' || result?.outcome === 'Failed' ? { ...unavailable } : storedWaitingStatus(job);
       } else if (!candidate || !holds || !reputation || !results || !retries) {
-        status = storedReputationHold(job);
+        status = storedWaitingStatus(job);
       } else {
         const sourceTimes = [candidate.next_retry_at, retries.get(qaSourceKey(candidate))].map(time).filter((t): t is string => t !== null && Date.parse(t) > Date.now()).sort();
         if (sourceTimes.length) status = { category: 'source_retry', message: 'Installer source checks are deferred. Next event: a scheduled source check.', nextEventAt: sourceTimes.at(-1)! };
@@ -186,7 +192,7 @@ async function enrichExistingCustomerQaStatus<T extends PackagingJob>(jobs: T[])
         else if (candidate.phase === 'publishing') status = { category: 'publication', message: 'Installation validation has finished. Next event: publication of the verified result.', nextEventAt: null };
         else if (['dispatched', 'running'].includes(candidate.status)) status = { category: 'testing', message: 'Installation validation is in progress. Next event: the completed validation result.', nextEventAt: null };
         else if (candidate.status === 'queued') status = { category: 'queued', message: 'Waiting for installation validation. Next event: an available validation slot.', nextEventAt: null };
-        else status = storedReputationHold(job);
+        else status = storedWaitingStatus(job);
       }
       return { ...job, qa_status: status };
     });

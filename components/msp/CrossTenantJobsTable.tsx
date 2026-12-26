@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
 import { cn } from '@/lib/utils';
 import type { CrossTenantJobsTableProps, MspJob, GetMspJobsResponse } from '@/types/msp';
+import { SLOW_INSTALLER_MESSAGE } from '@/lib/qa/installer-messages';
 import { customerUpstreamStatus } from '@/lib/customer-upstream-status';
 
 export function CrossTenantJobsTable({ jobs: initialJobs, isLoading: externalLoading, onRefresh }: CrossTenantJobsTableProps) {
@@ -93,7 +94,7 @@ export function CrossTenantJobsTable({ jobs: initialJobs, isLoading: externalLoa
     }
   };
 
-  const getStatusText = (status: string) => {
+  const getStatusText = (status: string, message: string | null) => {
     switch (status) {
       case 'completed':
         return 'Completed';
@@ -112,7 +113,7 @@ export function CrossTenantJobsTable({ jobs: initialJobs, isLoading: externalLoa
       case 'blocked_upstream':
         return 'Blocked upstream';
       case 'awaiting_qa':
-        return 'Testing app';
+        return message === SLOW_INSTALLER_MESSAGE ? 'Validation on hold' : 'Testing app';
       case 'packaging':
         return 'Packaging';
       case 'uploading':
@@ -275,7 +276,7 @@ export function CrossTenantJobsTable({ jobs: initialJobs, isLoading: externalLoa
                         ['queued', 'cancelled'].includes(job.status) && 'text-text-muted',
                         ['blocked_upstream', 'awaiting_qa'].includes(job.status) && 'text-accent-violet'
                       )}>
-                        {getStatusText(job.status)}
+                        {getStatusText(job.status, job.status_message)}
                       </span>
                     </div>
                     {job.status === 'blocked_upstream' && (

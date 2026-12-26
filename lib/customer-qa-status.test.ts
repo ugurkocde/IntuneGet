@@ -1,3 +1,4 @@
+import { SLOW_INSTALLER_MESSAGE } from '@/lib/qa/installer-messages';
 import { enrichCustomerQaStatus } from './customer-qa-status';
 import type { PackagingJob } from '@/lib/db/types';
 import { describeQaGateError, QaGateNotPassedError, QaSecurityGateError } from '@/lib/qa/gate';
@@ -33,6 +34,28 @@ beforeEach(() => {
     return q;
   });
 });
+describe('slow installer download', () => {
+  const message = SLOW_INSTALLER_MESSAGE;
+  const slow = { status_message: message, qa_resume_due_at: '2030-01-01T00:00:00Z', error_code: null };
+  it.each([id, null])('shows the automatic retry for candidate %s', async qa_candidate_id => {
+    state.candidates = qa_candidate_id ? [candidate({ status: 'passed' })] : [];
+    if (qa_candidate_id) state.results = [{ ...candidate(), tested_version: '1.0', outcome: 'Passed' }];
+    const [actual] = await enrichCustomerQaStatus([job({ ...slow, qa_candidate_id })]);
+    expect(actual.qa_status).toEqual({ category: 'source_retry', message, nextEventAt: '2030-01-01T00:00:00.000Z' });
+  });
+  it('keeps a security hold ahead of the download retry', async () => {
+    holds.mockResolvedValue(new Map([[hash, { reason: 'Installer flagged', nextCheckAt: '2030-02-01' }]]));
+    const [actual] = await enrichCustomerQaStatus([job(slow)]);
+    expect(actual.qa_status).toMatchObject({ category: 'installer_security_hold', nextEventAt: '2030-02-01T00:00:00.000Z' });
+  });
+  it('does not advertise a download retry after a failed test', async () => {
+    state.candidates = [candidate({ status: 'failed' })];
+    state.results = [{ ...candidate(), tested_version: '1.0', outcome: 'Failed', virustotal_status: 'clean' }];
+    const [actual] = await enrichCustomerQaStatus([job(slow)]);
+    expect(actual.qa_status?.message).not.toBe(message);
+  });
+});
+
 it('shows a real security hold and next check without returning internal evidence', async () => {
   holds.mockResolvedValue(new Map([[hash, { reason: 'VirusTotal: 1 engine flagged, rechecking daily', nextCheckAt: '2030-01-01T00:00:00Z', private: 'RawEngine' }]]));
   const [actual] = await enrichCustomerQaStatus([job()]);

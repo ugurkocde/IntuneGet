@@ -1,3 +1,5 @@
+import { SLOW_INSTALLER_MESSAGE } from '@/lib/qa/installer-messages';
+import { LATEST_CHECK_START_MS, PICKUP_CUTOFF_MS, slowInstallerRetry } from '@/lib/qa/resume-preflight';
 import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config';
 import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { buildQaPackageIdentityFromWorkflowInput } from '@/lib/qa/package-profile';
@@ -89,7 +91,7 @@ export async function GET(request: Request) {
   let deferred = 0;
   let budgetExhausted = false;
   let visited = 0;
-  let cutoffSeconds: 30 | 45 | null = null;
+  let cutoffSeconds: number | null = null;
   let timeDeferredFrom = jobs.length;
   let rotationsAttempted = 0;
   let rotationsMatched = 0;
@@ -118,8 +120,8 @@ export async function GET(request: Request) {
 
   const jobErrors: unknown[] = [];
   for (const job of jobs) {
-    if (Date.now() - startedAt >= 45_000) {
-      cutoffSeconds = 45;
+    if (Date.now() - startedAt >= PICKUP_CUTOFF_MS) {
+      cutoffSeconds = PICKUP_CUTOFF_MS / 1000;
       timeDeferredFrom = visited;
       budgetExhausted = true;
       deferred += jobs.length - visited;
@@ -326,7 +328,7 @@ export async function GET(request: Request) {
             install_command: item.installCommand || job.install_command,
             uninstall_command: item.uninstallCommand || job.uninstall_command,
             install_scope: item.installScope || job.install_scope,
-            status_message: demand.state === 'waiting'
+            status_message: demand.state === 'waiting' || job.status_message === SLOW_INSTALLER_MESSAGE
               ? 'Waiting for installation validation before deployment'
               : job.status_message,
           })
@@ -642,6 +644,7 @@ export async function GET(request: Request) {
               // A lost claim or write error also leaves this tick without a verdict.
               await guardObservedIdentity(supabase.from('packaging_jobs').update({
                 qa_candidate_id: retest.id,
+                status_message: 'Waiting for installation validation before deployment',
                 qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),
               }).eq('id', job.id).eq('status', 'awaiting_qa')
                 .eq('winget_id', job.winget_id).eq('version', job.version)
@@ -977,6 +980,9 @@ export async function GET(request: Request) {
         (hasUnconfirmedDispatch || job.error_code === 'WORKFLOW_DISPATCH_UNRECONCILED');
       const deferredClaim = customRetry || Object.hasOwn(retryDetails, DISPATCH_IDENTITY_KEY) ||
         job.error_code === 'WORKFLOW_DISPATCH_UNCONFIRMED' || uncertainUpdate;
+      const { slowInstallerRetry: priorSlowRetry, ...otherDetails } = retryDetails;
+      const clearedDetails = priorSlowRetry === undefined ? job.error_details :
+        Object.keys(otherDetails).length ? otherDetails : null;
       let claimedPackaging = false;
       let dispatchAttemptAt: string | null = null;
       const claimForDispatch = async () => {
@@ -984,6 +990,8 @@ export async function GET(request: Request) {
         .from('packaging_jobs')
         .update({
           status: nextStatus,
+          // Restore the prior budget on a retryable check failure below.
+          ...(priorSlowRetry !== undefined && !features.localPackager ? { error_details: clearedDetails } : {}),
           status_message: customRetry ? 'Preparing deployment' : qaDeferred
             ? securityHoldSkipped
               ? 'Security check skipped; packaging started'
@@ -1008,6 +1016,15 @@ export async function GET(request: Request) {
         if (!claimed) throw new WorkflowDispatchRetryStopped();
         claimedPackaging = !features.localPackager;
       };
+      // Both paths start verification next. A deferred claim itself runs after verification.
+      if (!features.localPackager && Date.now() - startedAt >= LATEST_CHECK_START_MS) {
+        cutoffSeconds = LATEST_CHECK_START_MS / 1000;
+        timeDeferredFrom = visited - 1;
+        if (visited > 1 && Date.now() - jobStartedAt < 30_000) keepDueIds.add(job.id);
+        budgetExhausted = true;
+        deferred += jobs.length - timeDeferredFrom;
+        break;
+      }
       if (!deferredClaim) {
         try { await claimForDispatch(); }
         catch (error) { if (error instanceof WorkflowDispatchRetryStopped) continue; throw error; }
@@ -1059,7 +1076,7 @@ export async function GET(request: Request) {
                 githubConfig = getGitHubActionsConfig();
                 found = await findPackagingWorkflowRun(job.id, originalAt, githubConfig);
               } catch { /* A failed read cannot prove dispatch rejection. */ }
-              const hold = found ? null : dispatchRateLimitHold(new WorkflowDispatchUnconfirmedError(null, Date.now(), identity), job.error_details);
+              const hold = found ? null : dispatchRateLimitHold(new WorkflowDispatchUnconfirmedError(null, Date.now(), identity), clearedDetails);
               const message = 'GitHub did not confirm packaging startup. No retry was sent. Check deployment status before trying again.';
               const patch = found ? {
                 status: 'packaging', github_run_id: String(found.id),
@@ -1102,7 +1119,7 @@ export async function GET(request: Request) {
         const licenceRequired = error instanceof CuratedLicenceError;
         const rateLimit = error instanceof WorkflowDispatchRateLimitError || error instanceof WorkflowDispatchUnconfirmedError ? error : null;
         const rateHold = rateLimit ? dispatchRateLimitHold(rateLimit, customRetry && rateLimit instanceof WorkflowDispatchUnconfirmedError
-          ? { ...retryDetails, [UNCONFIRMED_AT_KEY]: dispatchAttemptAt ?? new Date().toISOString() } : job.error_details) : null;
+          ? { ...otherDetails, [UNCONFIRMED_AT_KEY]: dispatchAttemptAt ?? new Date().toISOString() } : clearedDetails) : null;
         if (customRetry && rateHold && rateLimit instanceof WorkflowDispatchUnconfirmedError) rateHold.status_message = 'Checking whether GitHub started packaging. No retry has been sent.';
         if (rateLimit) {
           const { data: heldJob, error: holdError } = await guardObservedIdentity(supabase
@@ -1132,14 +1149,20 @@ export async function GET(request: Request) {
         }
         // Preflight failures can occur before a deferred retry claims the job.
         if (error instanceof InstallerPreflightError && isRetryableForBackgroundDispatch(error)) {
+          const slow = error.code === 'PREFLIGHT_DEADLINE_EXCEEDED'
+            ? slowInstallerRetry(priorSlowRetry, error.health) : null;
           const { data: heldJob, error: holdError } = await guardObservedIdentity(supabase
             .from('packaging_jobs')
             .update({
               status: 'awaiting_qa',
-              status_message: 'Installer verification is temporarily unavailable. Packaging remains on hold.',
+              status_message: slow
+                ? SLOW_INSTALLER_MESSAGE
+                : 'Installer verification is temporarily unavailable. Packaging remains on hold.',
+              ...(slow ? { error_details: { ...otherDetails, slowInstallerRetry: slow.state } }
+                : priorSlowRetry !== undefined && claimedPackaging ? { error_details: job.error_details } : {}),
               qa_completed_at: job.qa_completed_at ?? null,
               packaging_started_at: null,
-              qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(),
+              qa_resume_due_at: new Date(Date.now() + (slow?.delayMs ?? 60_000)).toISOString(),
             })
             .eq('id', job.id)
             .eq('status', failureStatus)
@@ -1212,10 +1235,10 @@ export async function GET(request: Request) {
   let recoveryDeferred = false;
   let upstreamReopened = 0;
   if (Date.now() - startedAt < 35_000) {
-    try { upstreamReopened = await reopenCustomerUpstreamJobs(supabase, startedAt + 45_000); }
+    try { upstreamReopened = await reopenCustomerUpstreamJobs(supabase, startedAt + PICKUP_CUTOFF_MS); }
     catch { recoveryDeferred = true; }
   }
-  const recoveryDeadline = Math.max(startedAt + 45_000, Date.now() + 8_000);
+  const recoveryDeadline = Math.max(startedAt + PICKUP_CUTOFF_MS, Date.now() + 8_000);
   // Reserve the extended runtime for installer checks. Recovery cannot interrupt in-flight requests.
   if (recoveryDeadline <= startedAt + 55_000) {
     try {
