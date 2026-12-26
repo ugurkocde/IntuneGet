@@ -9,6 +9,7 @@ import { findNewerPassedVersion } from '@/lib/qa/newer-passed-version';
 import { automaticUpdateGuard } from '@/lib/auto-update/resume-guard';
 import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
 import { createInstallerHealthKey, InstallerPreflightError } from '@/lib/installer-preflight';
+import { UninstallDetectionError } from '@/lib/uninstall-detection';
 import { reconcileCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
 import { customerUpstreamStatus, isCustomerUpstreamReason, type CustomerUpstreamReason } from './customer-upstream-status';
 
@@ -152,6 +153,18 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
       if (result.error) throw new Error('Could not recheck the upstream job block');
       return result.data;
     };
+    const fail = async (code: string, message: string, category: 'installer' | 'validation') => {
+      if (!await repeats.allowOutcome(job)) return;
+      const ended = await write({
+        status: 'failed', status_message: message, error_message: message,
+        error_code: code, error_stage: 'validation', error_category: category,
+        qa_completed_at: null, completed_at: new Date().toISOString(),
+      });
+      if (ended) {
+        try { await handleAutoUpdateJobCompletion(job.id, 'failed', message); }
+        catch { console.error('[QA Resume] Could not finish auto update tracking for a failed upstream job.'); }
+      }
+    };
     const defer = () => write({ qa_resume_due_at: new Date(Date.now() + 15 * minute).toISOString() });
     if (!isCustomerUpstreamReason(job.error_code)) { await defer(); continue; }
     const previous = details(job);
@@ -164,17 +177,8 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
       if (Date.now() >= deadline) break;
       if (newer === undefined) { await defer(); continue; }
       if (newer) {
-        if (!await repeats.allowOutcome(job)) continue;
         const message = `The publisher replaced the installer for this version. Version ${newer} has since passed validation. Deploy ${newer} instead.`;
-        const ended = await write({
-          status: 'failed', status_message: message, error_message: message,
-          error_code: 'QA_SUPERSEDED_BY_NEWER_VERSION', error_stage: 'validation', error_category: 'installer',
-          qa_completed_at: null, completed_at: new Date().toISOString(),
-        });
-        if (ended) {
-          try { await handleAutoUpdateJobCompletion(job.id, 'failed', message); }
-          catch { console.error('[QA Resume] Could not finish auto update tracking after superseding a replaced installer.'); }
-        }
+        await fail('QA_SUPERSEDED_BY_NEWER_VERSION', message, 'installer');
         continue;
       }
     }
@@ -196,6 +200,10 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
           wake = wakeOnTimeout || fingerprint(reconciled.item) !== previous.upstreamFingerprint;
         }
       } catch (error) {
+        if (error instanceof UninstallDetectionError) {
+          await fail('UNINSTALL_DETECTION_INVALID', error.message, 'validation');
+          continue;
+        }
         // Pause only manifest reads. Newer validated versions still get checked every five minutes.
         if (replaced && error instanceof InstallerPreflightError && !error.retryable) unavailable = true;
         else if (wakeOnTimeout) wake = true;
@@ -209,6 +217,7 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
       // refreshed hash now so an old installer skip cannot apply to new bytes.
       ...(refreshed && {
         execution_profile_sha256: null, presentation_profile_sha256: null,
+        ...(refreshed.psadtConfig?.uninstallRegistryDetection === true && { detection_rules: refreshed.detectionRules as unknown as Json }),
         package_config: refreshed as unknown as Json, installer_url: refreshed.installerUrl,
         installer_sha256: refreshed.installerSha256, installer_type: refreshed.installerType,
         install_command: refreshed.installCommand, uninstall_command: refreshed.uninstallCommand,

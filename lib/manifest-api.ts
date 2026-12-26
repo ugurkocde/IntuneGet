@@ -648,6 +648,7 @@ function coerceInstallersArray(
     );
     return ({
     ...(msixBootstrapperFamily ? { MsixBootstrapperPackageFamilyName: msixBootstrapperFamily } : {}),
+    AppsAndFeaturesEntries: inst.AppsAndFeaturesEntries as WingetInstaller['AppsAndFeaturesEntries'],
     Architecture: (inst.Architecture as WingetInstaller['Architecture']) || 'x64',
     InstallerUrl: (inst.InstallerUrl as string) || '',
     InstallerSha256: (inst.InstallerSha256 as string) || '',
@@ -844,6 +845,7 @@ export function normalizeManifestInstallers(manifest: Record<string, unknown>): 
     const msixBootstrapperFamily = resolveMsixBootstrapperPackageFamilyName(installer, manifest);
     return ({
     ...(msixBootstrapperFamily ? { MsixBootstrapperPackageFamilyName: msixBootstrapperFamily } : {}),
+    AppsAndFeaturesEntries: (installer.AppsAndFeaturesEntries ?? manifest.AppsAndFeaturesEntries) as WingetInstaller['AppsAndFeaturesEntries'],
     Architecture: (installer.Architecture as WingetInstaller['Architecture']) || 'x64',
     InstallerUrl: (installer.InstallerUrl as string) || '',
     InstallerSha256: (installer.InstallerSha256 as string) || '',
@@ -1065,6 +1067,8 @@ export function normalizeInstaller(installer: WingetInstaller): NormalizedInstal
     ...(normalizeInstallerSuccessCodes(installer.InstallerSuccessCodes)
       ? { installerSuccessCodes: normalizeInstallerSuccessCodes(installer.InstallerSuccessCodes) }
       : {}),
+    ...(Array.isArray(installer.AppsAndFeaturesEntries)
+      ? { appsAndFeaturesEntries: installer.AppsAndFeaturesEntries } : {}),
     productCode: normalizeProductCode(installer.ProductCode, installer.InstallerType),
     packageFamilyName: installer.PackageFamilyName,
     ...(installer.MsixBootstrapperPackageFamilyName
@@ -1095,6 +1099,8 @@ export async function getInstallers(
   return normalizeManifestInstallers(manifest as unknown as Record<string, unknown>)
     .map((installer, index) => normalizeInstaller({
       ...installer,
+      // Preserve a rejected explicit code even when a retained entry has a valid GUID.
+      ProductCode: manifest.Installers[index].ProductCode,
       MsixBootstrapperPackageFamilyName: manifest.Installers[index].MsixBootstrapperPackageFamilyName,
     }));
 }

@@ -299,6 +299,20 @@ describe('triggerPackagingWorkflow hash validation payload', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(JSON.parse(fetchMock.mock.calls[1][1].body).client_payload).toEqual(JSON.parse(fetchMock.mock.calls[0][1].body).client_payload);
   });
+  it('dispatches reconciled uninstall detection instead of the stale saved rules', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const rules = [{ type: 'script', scriptContent: 'refreshed uninstall script' }];
+    reconcileCatalogInstallerMock.mockImplementationOnce(async item => ({
+      item: { ...item, detectionRules: rules }, trustedInstallers: [],
+    }));
+    await triggerPackagingWorkflow(workflowInputs({ sourceType: 'winget', wingetId: 'Example.App', detectionRules: '[]',
+      psadtConfig: JSON.stringify({ uninstallRegistryDetection: true }) }), config, { skipRunCapture: true });
+    const payload = JSON.parse(fetchMock.mock.calls[0][1].body).client_payload.config;
+    expect(JSON.parse(payload.detectionRules)).toEqual(rules);
+    expect(JSON.parse(payload.psadtConfig)).toMatchObject({ uninstallRegistryDetection: true, detectionRules: rules });
+  });
+
   it('dispatches authored catalog detection rules with the matching QA identity', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchMock);

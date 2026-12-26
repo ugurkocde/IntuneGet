@@ -4,6 +4,7 @@ import {
   normalizeManifestInstallers,
   fetchLocaleManifest,
   getFullManifest,
+  getInstallers,
   getLiveInstallers,
   clearManifestCache,
   fetchAvailableVersionsLive,
@@ -708,6 +709,7 @@ describe('normalizeManifestInstallers', () => {
         InstallerUrl: 'https://example.com/reader.exe',
         InstallerSha256: 'abc123',
         AppsAndFeaturesEntries: [{
+          DisplayName: 'Reader', DisplayVersion: '1.2.7150.0',
           ProductCode: 'ac76ba86-1033-ff00-7760-bc15014ea700',
         }],
       }],
@@ -724,6 +726,11 @@ describe('normalizeManifestInstallers', () => {
       }],
     });
 
+    expect(normalizeInstaller(installerIdentity[0]).appsAndFeaturesEntries).toMatchObject([
+      { DisplayName: 'Reader', DisplayVersion: '1.2.7150.0' },
+    ]);
+    expect(normalizeInstaller(inheritedIdentity[0]).appsAndFeaturesEntries?.[0].ProductCode)
+      .toBe('{97b6de30-6082-48d1-9bb4-9f43296531a4}');
     expect(installerIdentity[0].ProductCode).toBe(
       '{AC76BA86-1033-FF00-7760-BC15014EA700}'
     );
@@ -1283,6 +1290,23 @@ describe('getFullManifest description order', () => {
   beforeEach(() => {
     mockFetch.mockReset();
     clearManifestCache();
+  });
+
+  it('does not replace a rejected MSI product code on the second normalization pass', async () => {
+    mockFetch.mockImplementation(async input => String(input).includes('Foo.App.installer.yaml')
+      ? yamlResponse(`PackageIdentifier: Foo.App
+InstallerType: msi
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://example.com/foo.msi
+    InstallerSha256: abc123
+    ProductCode: invalid
+    AppsAndFeaturesEntries:
+      - ProductCode: '{11111111-1111-1111-1111-111111111111}'`)
+      : notFound());
+    const [installer] = await getInstallers('Foo.App', '1.0.0');
+    expect(installer.appsAndFeaturesEntries).toHaveLength(1);
+    expect(installer.productCode).toBeUndefined();
   });
 
   it('prefers ShortDescription over Description, matching the catalog syncs', async () => {

@@ -76,6 +76,7 @@ import type { ReactNode } from 'react';
 import { generateDetectionRules, generateInstallCommand, generateUninstallCommand } from '@/lib/detection-rules';
 import { getClientFeatureFlags } from '@/lib/features';
 import { INTUNE_APP_SOURCE_MARKER } from '@/lib/intune-description';
+import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { buildCartItemRequirementRules } from '@/lib/requirement-rules';
 import { isX64Architecture } from '@/lib/x64-only';
 import { canUseCustomDetection, validateCustomDetectionRules } from '@/lib/custom-detection';
@@ -473,6 +474,15 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       nestedInstallerType: selectedInstaller.nestedInstallerType,
     });
   const customDetectionActive = config.customDetection === true && customDetectionSupported;
+  const [uninstallNotice, setUninstallNotice] = useState(false);
+  const uninstallTarget = customDetectionSupported && selectedInstaller ? resolveUninstallDetection({
+    architecture: selectedInstaller.architecture,
+    wingetId: effectiveWingetId, displayName: pkg.name, installerType: selectedInstaller.type,
+    nestedInstallerType: selectedInstaller.nestedInstallerType, uninstallCommand, installScope: selectedScope,
+  }, config, selectedVersion, selectedInstaller) : undefined;
+  const uninstallDetectionSupported = !!uninstallTarget?.rules;
+  const uninstallDetectionActive = uninstallDetectionSupported && !customDetectionActive &&
+    config.uninstallRegistryDetection === true;
   const lastCustomRulesRef = useRef<DetectionRule[] | null>(null);
   useEffect(() => {
     if (customDetectionActive) lastCustomRulesRef.current = config.detectionRules;
@@ -564,7 +574,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   // off (or selecting an installer that does not support it) restores generated rules.
   useEffect(() => {
     if (!selectedInstaller || customDetectionActive) return;
-    const rules = generateDetectionRules(
+    if (config.uninstallRegistryDetection === true && !uninstallDetectionSupported) setUninstallNotice(true);
+    const rules = uninstallDetectionActive ? uninstallTarget.rules : generateDetectionRules(
       selectedInstaller,
       pkg.name,
       effectiveWingetId,
@@ -572,11 +583,15 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       config.registryMarkerPath
     );
     setConfig((prev) => {
+      if (!uninstallDetectionActive && prev.uninstallRegistryDetection) {
+        const { uninstallRegistryDetection: _uninstall, customDetection: _custom, ...rest } = prev;
+        return { ...rest, detectionRules: rules };
+      }
       if (prev.customDetection !== true) return { ...prev, detectionRules: rules };
       const { customDetection: _customDetection, ...rest } = prev;
       return { ...rest, detectionRules: rules };
     });
-  }, [selectedInstaller, pkg.name, effectiveWingetId, selectedVersion, config.registryMarkerPath, customDetectionActive]);
+  }, [selectedInstaller, pkg.name, effectiveWingetId, selectedVersion, config.registryMarkerPath, customDetectionActive, uninstallDetectionActive, selectedScope, uninstallDetectionSupported, config.uninstallRegistryDetection]);
 
   const setCustomDetection = (enabled: boolean) => {
     configEditedRef.current = true;
@@ -675,6 +690,9 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
           version: selectedVersion,
           architecture: selectedInstaller!.architecture,
           installScope: selectedScope,
+          ...(uninstallDetectionActive ? { uninstallIdentity: {
+            productCode: selectedInstaller!.productCode, appsAndFeaturesEntries: selectedInstaller!.appsAndFeaturesEntries,
+          } } : {}),
           installerType: selectedInstaller!.type,
           installerUrl: selectedInstaller!.url,
           installerSha256: selectedInstaller!.sha256,
@@ -2015,7 +2033,23 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                 onToggle={() => toggleSection('detection')}
               >
                 <div className="space-y-3">
-                  {customDetectionSupported && (
+                  {uninstallNotice && <p role="status" className="text-sm text-text-secondary">
+                    Uninstall registry detection was turned off because this installer or version does not support it.
+                  </p>}
+                  {uninstallDetectionSupported && !customDetectionActive && (
+                    <ToggleOption
+                      label="Detect installed versions in the uninstall registry"
+                      description="A matching installation counts even if it uses another architecture. A newer version counts only if the registered name still matches apart from a version suffix. If the manifest omits the registered version, IntuneGet uses the version shown here as the minimum."
+                      checked={uninstallDetectionActive}
+                      onChange={(enabled) => {
+                        configEditedRef.current = true;
+                        setUninstallNotice(false);
+                        setConfig(({ uninstallRegistryDetection: _previous, ...rest }) =>
+                          enabled ? { ...rest, uninstallRegistryDetection: true } : rest);
+                      }}
+                    />
+                  )}
+                  {customDetectionSupported && !uninstallDetectionActive && (
                     <ToggleOption
                       label="Use my own detection rules"
                       description="Your registry, file or MSI rules replace the IntuneGet version marker. They stay fixed, so edit them before you deploy a newer version."
@@ -2065,6 +2099,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                     />
                     <p className="text-text-muted text-xs mt-1.5">
                       Registry key under HKLM/HKCU where the detection marker is written. Customize to track deployments under your own key, e.g. SOFTWARE\CompanyName\Apps.
+                      {uninstallDetectionActive && ' Intune uses the uninstall registry for detection.'}
                       {customDetectionActive && ' The marker is still written during install, but Intune uses your own rules for detection.'}
                     </p>
                   </div>

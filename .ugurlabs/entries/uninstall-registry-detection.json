@@ -1,0 +1,5 @@
+{
+  "title": "Detect existing Windows apps by installed version",
+  "summary": "For Win32 packages, you can now check the Windows uninstall registry for the same or a newer version. This lets Intune recognize apps installed outside IntuneGet.",
+  "type": "new"
+}

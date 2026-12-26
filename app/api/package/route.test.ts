@@ -724,6 +724,46 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { version: '2024a' }, { installerType: 'portable' }, { installerType: 'zip', nestedInstallerType: 'portable' },
+    { installerType: 'msix' }, { sourceType: 'custom' }, { sourceType: 'curated' }, { appSource: 'store', wingetId: '9WZDNCRFJ3PZ', packageIdentifier: '9WZDNCRFJ3PZ' },
+    { psadtConfig: { uninstallRegistryDetection: 'true' } },
+  ])('rejects invalid uninstall detection %j', async overrides => {
+    const response = await postSingleItem({ psadtConfig: { uninstallRegistryDetection: true }, ...overrides });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toMatch(/Test App.*uninstall registry/i);
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects uninstall detection when the trusted installer resolves to portable', async () => {
+    getLiveInstallersMock.mockResolvedValueOnce([{
+      architecture: 'x64', url: 'https://example.com/setup.exe', sha256: 'A'.repeat(64), type: 'portable', scope: 'machine',
+    }]);
+    const response = await postSingleItem({ psadtConfig: { uninstallRegistryDetection: true } });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toMatch(/Test App.*uninstall registry/i);
+    expect(ensureQaDemandMock).not.toHaveBeenCalled();
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  it('refreshes uninstall detection from the trusted user installer before packaging', async () => {
+    getLiveInstallersMock.mockResolvedValueOnce([{
+      architecture: 'x64', url: 'https://example.com/setup.exe', sha256: 'A'.repeat(64),
+      type: 'exe', scope: 'user', silentArgs: '/S',
+      appsAndFeaturesEntries: [{ DisplayName: 'Exact Alias', DisplayVersion: '1.0.7150.0' }],
+    }]);
+    const response = await postSingleItem({ wingetId: 'Fixture.PerUser', psadtConfig: { uninstallRegistryDetection: true },
+      detectionRules: [{ type: 'script', scriptContent: 'exit 0' }] });
+    expect(response.status).toBe(200);
+    const job = createMock.mock.calls[0][0];
+    expect(ensureQaDemandMock.mock.calls[0][1]).toMatchObject({
+      installScope: 'user', detectionRules: JSON.stringify(job.detection_rules),
+    });
+    expect(job.detection_rules[0].scriptContent).toContain('HKCU:');
+    expect(job.detection_rules[0].scriptContent).toContain("[version]'1.0.7150.0'");
+    expect(job.package_config.psadtConfig.detectionRules).toEqual(job.detection_rules);
+  });
+
   it('preserves exact custom marker-shaped rules in both persisted rule stores', async () => {
     const rules = [{type:'registry',keyPath:'HKEY_LOCAL_MACHINE\\SOFTWARE\\IntuneGet\\Apps\\Test_App',valueName:'Version',detectionType:'version',operator:'equal',detectionValue:'0.9.0'}];
     const response = await POST(new NextRequest('http://localhost:3000/api/package', {

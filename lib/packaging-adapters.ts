@@ -2015,6 +2015,12 @@ export function hasReviewedApplicationInstallContract(wingetId: string): boolean
   );
 }
 
+export function hasReviewedInstallEvidence(wingetId: string): boolean {
+  const adapter = applicationPackagingAdapter(wingetId);
+  return adapter?.reviewedMultiProductInstallMinimumCount != null ||
+    adapter?.reviewedRegistryInstallEvidence != null || adapter?.reviewedAppxInstallEvidence != null;
+}
+
 export function resolveApplicationInstallScope(
   wingetId: string,
   requestedScope?: string | null
