@@ -81,6 +81,14 @@ it.each([
   expect(calls).toEqual([]);
   expect(job()).toMatchObject({ status: 'awaiting_qa', ...evidence });
 });
+it('holds a job for source backoff after GitHub explicitly rate limited dispatch', async () => {
+  Object.assign(job(), {
+    error_code: 'WORKFLOW_DISPATCH_RATE_LIMITED',
+    error_details: { workflow_dispatch_rate_limit_attempts: 1 },
+  });
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(true);
+  expect(job()).toMatchObject({ status: 'blocked_upstream', error_code: 'UPSTREAM_SOURCE_BACKOFF' });
+});
 const missingInstaller = { cache_key: createInstallerHealthKey(item), status: 'error', reason_code: 'INSTALLER_NOT_FOUND', expires_at: '2030-01-01T00:00:00Z' };
 it.each(['2030-01-01T00:00:00Z', '2000-01-01T00:00:00Z'])('explains a missing download with health expiry %s', async expires_at => {
   rows.installer_health = [{ ...missingInstaller, expires_at }];

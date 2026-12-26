@@ -1,5 +1,5 @@
 {
-  "title": "Prevent duplicate packaging after an uncertain start",
-  "summary": "When an installer changes or its source is temporarily unavailable, IntuneGet now keeps the record of an earlier packaging attempt so it can check whether that attempt started.",
+  "title": "Keep the record of an uncertain packaging start",
+  "summary": "When an installer changes or its source is temporarily unavailable, IntuneGet now keeps the record of an earlier packaging attempt that GitHub did not confirm. If the installer has changed since then, the deployment stops instead of being packaged a second time.",
   "type": "fixed"
 }
