@@ -13,11 +13,15 @@ describe('independent curated update lookups', () => {
   });
   it('preserves approved curated updates during a Winget outage', async () => {
     const catalog = withCuratedUpdates({ getAllLatestVersions: vi.fn(async () => { throw new Error('offline'); }) } as unknown as CatalogSource, async () => approved);
-    expect(await catalog.getAllLatestVersions()).toEqual(approved);
+    const unavailable = vi.fn();
+    expect(await catalog.getAllLatestVersions(unavailable)).toEqual(approved);
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith('WinGet');
   });
   it('preserves Winget updates during a curated approval outage', async () => {
     const catalog = withCuratedUpdates({ getAllLatestVersions: vi.fn(async () => ordinary) } as unknown as CatalogSource, async () => { throw new Error('expired'); });
-    expect(await catalog.getAllLatestVersions()).toEqual(ordinary);
+    const unavailable = vi.fn();
+    expect(await catalog.getAllLatestVersions(unavailable)).toEqual(ordinary);
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith('curated');
   });
   it('filters each source and binds requested identifiers case-insensitively', async () => {
     const lookup = vi.fn(async () => [...ordinary, ...approved]);
