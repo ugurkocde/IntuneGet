@@ -5675,3 +5675,40 @@ describe('PSADT install command override', () => {
     30_000
   );
 });
+describe('reviewed Burn arguments', () => {
+  function generate(kind: 'hosted' | 'local', id: string, config: object) {
+    if (kind === 'hosted') return generateRegistryUninstallPackage('burn', id, [], config, [], id);
+    const processor = JobProcessor.prototype as unknown as {
+      generateDeployScript(job: PackagingJob, name: string): string;
+    };
+    return processor.generateDeployScript({
+      winget_id: id, display_name: id, publisher: 'Vendor', version: '1.0.0',
+      architecture: 'x64', installer_type: 'burn', install_command: 'setup.exe /quiet',
+      uninstall_command: `REGISTRY_UNINSTALL:${id}`, package_config: { psadtConfig: config },
+    } as PackagingJob, 'setup.exe');
+  }
+
+  for (const kind of ['hosted', 'local'] as const) {
+    const testGenerator = it.runIf(kind === 'local' || canRunWindowsPowerShellPackager);
+    testGenerator('uses only the Okta switches for either bundle after MSI selection in ' + kind, () => {
+      const id = 'Okta.OktaVerify';
+      const config = applyApplicationPackagingAdapter(id, {
+        ...DEFAULT_PSADT_CONFIG, reviewedUninstallArguments: ['/extra'],
+      });
+      const script = generate(kind, id, config);
+      const bundle = script.slice(script.indexOf('if ($capturedMsiProductCode)'));
+      expect(bundle).toMatch(/^if \(\$capturedMsiProductCode\)[\s\S]*?exact MSI uninstall\.[\s\S]*?} else \{[\s\S]*?The captured Burn bundle/);
+      expect(bundle.match(/.*\$registeredUninstallArguments\s*\+?=.*/g)?.map(line => line.trim()))
+        .toEqual(["[string[]]$registeredUninstallArguments = @('/uninstall', '/q')"]);
+      expect(bundle).toMatch(/\$burnUninstaller = \$registeredUninstallFile[\s\S]*?} else \{\s*\$burnUninstaller = \$bundledUninstaller[\s\S]*?FilePath\s*(?:= )?\$burnUninstaller\s+-?ArgumentList\s*(?:= )?\$registeredUninstallArguments/);
+      expect(bundle).toContain('UtcNow.AddMinutes(10)');
+      expect(bundle).toContain('PSChildName -eq $registeredUninstallRegistryKey');
+    });
+
+    testGenerator('validates and quotes replacement arguments in ' + kind, () => {
+      const render = (args: unknown) => generate(kind, 'Test.Bundle', { reviewedBurnUninstallArguments: args });
+      expect(() => render(['bad\nargument'])).toThrow(/single-line/);
+      expect(render(["vendor's", '/a', '/a'])).toContain("$registeredUninstallArguments = @('vendor''s', '/a', '/a')");
+    }, 30000);
+  }
+});
