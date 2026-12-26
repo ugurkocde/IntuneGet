@@ -6,7 +6,7 @@ import { releaseFixture, signedFixture } from '@/lib/curated-catalog/test-fixtur
 import { authorizeCuratedWorkflow, validateCuratedPackagingJob } from '@/lib/curated-catalog/server';
 import { triggerPackagingWorkflow } from '@/lib/github-actions';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
-import { enforceQaGate } from '@/lib/qa/gate';
+import { enforceQaGate, QaGateNotPassedError } from '@/lib/qa/gate';
 import { loadInstallerSecurityHolds } from '@/lib/qa/installer-security-holds';
 import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
 
@@ -103,6 +103,7 @@ describe('batch deployments', () => {
   }
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     vi.clearAllMocks();
     vi.mocked(isQaMaintenanceMode).mockReturnValue(false);
@@ -116,11 +117,11 @@ describe('batch deployments', () => {
     return state;
   }
 
-  function curated(appId = 'winscp', size = 1) {
+  function curated(appId = 'winscp', size = 1, withdrawn = false) {
     const state = ready(size);
     const app = CURATED_APPS.find(a => a.id === appId)!;
     const release = releaseFixture(app);
-    const fixture = signedFixture([release]);
+    const fixture = signedFixture([release], withdrawn ? [release.id] : []);
     Object.assign(envelope, fixture.envelope);
     vi.stubEnv('CURATED_CATALOG_PUBLIC_KEYS', JSON.stringify(fixture.keys));
     Object.assign(state.batch, { winget_id: app.packageId.toLowerCase(), architecture: app.architecture,
@@ -158,6 +159,17 @@ describe('batch deployments', () => {
       expect(getCatalogSourceMock).not.toHaveBeenCalled();
     });
 
+  it.each(['withdrawn', 'expired'])('fails a curated item when the release or catalog is %s', async reason => {
+    const { create, write } = curated('winscp', 1, reason === 'withdrawn');
+    if (reason === 'expired') vi.useFakeTimers().setSystemTime(Date.now() + 2 * 86_400_000);
+    expect(await processPendingBatches()).toMatchObject({ itemsStarted: 0, errors: [] });
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'failed', error_message: expect.stringContaining(reason),
+    }));
+    expect(create).not.toHaveBeenCalled();
+    expect(getCatalogSourceMock).not.toHaveBeenCalled();
+  });
+
   it('skips only the unlicensed tenant and records the other acceptance', async () => {
     const { get, create, write, app } = curated('acrobat-reader', 2);
     get.mockResolvedValueOnce(null).mockResolvedValueOnce({ attestation_id: app.licenceAttestation!.id,
@@ -170,11 +182,30 @@ describe('batch deployments', () => {
   });
 
   it('respects a curated security hold even during maintenance', async () => {
-    const { create, write, release } = curated();
+    const { create, write, release, app } = curated();
     vi.mocked(loadInstallerSecurityHolds).mockResolvedValueOnce(new Map([[release.installerSha256,
       { nextCheckAt: '', reason: 'reputation', malicious: 1 }]]));
     expect(await processPendingBatches()).toMatchObject({ itemsStarted: 0, errors: [] });
-    expect(write).toHaveBeenCalledWith(expect.objectContaining({ status: 'skipped' }));
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'skipped',
+      error_message: `Installer reputation is not verified clean for ${app.packageId} ${release.candidate.version} (${app.architecture}). This deployment was skipped and will not start automatically. Create a new batch deployment once the check passes.`,
+    }));
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing', 'reputation'] as const)('explains how to retry a skipped WinGet item (%s)', async reason => {
+    const { write, create } = ready();
+    vi.mocked(isQaMaintenanceMode).mockReturnValue(false);
+    const error = new QaGateNotPassedError({
+      wingetId: 'Vendor.App', version: '2', architecture: 'x64',
+      installerSha256: 'A'.repeat(64), packageProfileSha256: '', reason,
+    });
+    vi.mocked(enforceQaGate).mockRejectedValueOnce(error);
+    expect(await processPendingBatches()).toMatchObject({ itemsStarted: 0, errors: [] });
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'skipped',
+      error_message: `${error.message}. This deployment was skipped and will not start automatically. Create a new batch deployment once the check passes.`,
+    }));
     expect(create).not.toHaveBeenCalled();
   });
 
