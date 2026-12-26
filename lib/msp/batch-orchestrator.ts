@@ -17,6 +17,8 @@ import { assertCuratedLicenceAccepted, CuratedLicenceError } from '@/lib/curated
 import { getAppConfig } from '@/lib/config';
 import { buildStoredJobWorkflowInputs } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { DISPATCH_IDENTITY_KEY, dispatchRateLimitHold, WorkflowDispatchRateLimitError, WorkflowDispatchUnconfirmedError } from '@/lib/workflow-dispatch-rate-limit';
+import { applyApplicationPackagingAdapter } from '@/lib/packaging-adapters';
+import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import type { Win32CartItem } from '@/types/upload';
 import type { Json } from '@/types/database';
 import { verifyTenantConsent } from '@/lib/msp/consent-verification';
@@ -419,6 +421,7 @@ async function startBatchItems(batchId: string, deferredBatchIds?: Set<string>):
         installerType: installerDetails.installer_type, installCommand: installerDetails.silent_args,
         uninstallCommand: '', installScope: installerDetails.installer_scope,
         description: appDescription ?? undefined,
+        psadtConfig: applyApplicationPackagingAdapter(batch.winget_id, DEFAULT_PSADT_CONFIG),
       } as Win32CartItem;
       const jobRecord = await db.jobs.create({
         id: jobId,
