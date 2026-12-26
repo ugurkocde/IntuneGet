@@ -685,6 +685,30 @@ describe('PSADT QA package identity', () => {
     expect(JSON.parse(normalized.psadtConfigJson)).toMatchObject(expected);
   });
 
+  it('retains the .NET Framework Developer Pack and keeps its product code for install verification', () => {
+    const displayName = 'Microsoft .NET Framework Developer Pack';
+    const uninstallCommand = `REGISTRY_UNINSTALL_PRODUCT:{81EF376F-C9A1-42A3-8997-22A1DE4687F0}:${displayName}`;
+    const normalized = normalizeQaWorkflowPackageInput({
+      wingetId: 'Microsoft.DotNet.Framework.DeveloperPack_4',
+      displayName,
+      publisher: 'Microsoft',
+      version: '4.8.1',
+      architecture: 'x64',
+      installerSha256: 'b'.repeat(64),
+      installerType: 'exe',
+      silentSwitches: '/quiet /norestart',
+      uninstallCommand,
+      installScope: 'machine',
+    });
+    const expected = { preserveVendorInstallationOnUninstall: true };
+
+    expect(normalized.identity.profile).toMatchObject({
+      installer: { uninstallCommand },
+      psadtConfig: expected,
+    });
+    expect(JSON.parse(normalized.psadtConfigJson)).toMatchObject(expected);
+  });
+
   it('binds Jamovi customer and QA packages to the observed jamovi ARP identity', () => {
     const normalized = normalizeQaWorkflowPackageInput({
       wingetId: 'Jamovi.Desktop.Current',
