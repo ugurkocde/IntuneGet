@@ -23,7 +23,8 @@ import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import type { Json } from '@/types/database';
 import type { DetectionRule } from '@/types/intune';
 import { reconcileManagedMarkerDetectionRules } from '@/lib/registry-marker';
-import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
+import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
+import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules, uninstallDetectionRule } from '@/lib/requirement-rules';
 import { companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { retryPendingDependencyRewires } from './parent-dependency-rewire';
@@ -175,7 +176,14 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
     // Refresh generated rules only when the saved settings establish that
     // detection is not custom. Older policies without settings keep their
     // original rules rather than silently replacing an administrator's rules.
-    if (config.psadtConfig && updateInfo.detectionRules) {
+    if (config.psadtConfig?.uninstallRegistryDetection === true) {
+      resolvedScope = resolveApplicationInstallScope(updateInfo.wingetId, resolvedScope);
+      const detectionRules = [uninstallDetectionRule(
+        updateInfo.displayName, updateInfo.nestedInstallerType || updateInfo.installerType,
+        updateInfo.productCode, updateInfo.latestVersion, resolvedScope
+      )];
+      config = { ...config, detectionRules, psadtConfig: { ...config.psadtConfig, detectionRules } };
+    } else if (config.psadtConfig && updateInfo.detectionRules) {
       // Change scope casing only together with the rules. Retained legacy
       // rules must keep the packager's original hive selection behavior.
       resolvedScope = resolvedScope?.toLowerCase();

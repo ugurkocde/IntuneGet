@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { uninstallDetectionRule } from '@/lib/requirement-rules';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { applyApplicationPackagingAdapter } from '@/lib/packaging-adapters';
 import curatedDefinitions from '@/lib/curated-catalog/definitions.json';
@@ -41,10 +42,23 @@ describe('PSADT QA package identity', () => {
     psadtConfig: JSON.stringify(psadtConfig), detectionRules: '[]',
   });
 
+  it('preserves the generated uninstall script in the QA profile and workflow input', () => {
+    const rules = [uninstallDetectionRule(input.displayName, 'inno', undefined, input.version, 'machine')];
+    const normalized = normalizeQaWorkflowPackageInput({
+      ...input, installerType: 'inno', silentSwitches: '/VERYSILENT',
+      psadtConfig: JSON.stringify({ uninstallRegistryDetection: true }), detectionRules: JSON.stringify(rules),
+    });
+    expect(normalized.detectionRulesJson).toBe(JSON.stringify(rules));
+    expect(normalized.psadtConfig).toMatchObject({ uninstallRegistryDetection: true, detectionRules: rules });
+    expect(normalized.identity.packageProfileSha256).not.toBe(buildTitleProfile({}).identity.packageProfileSha256);
+  });
+
   it('preserves the pre-split workflow hashes when no title is configured', () => {
     // Captured from the unchanged no-pattern workflow before splitting title settings.
     const execution = 'EF0AE1E12C4E1493E0BFF4A2D1EAE6A333C6FAE6EB63A0B2ACBED80591B7F5B6';
     const { identity } = buildTitleProfile({});
+    expect(buildTitleProfile({ uninstallRegistryDetection: false }).identity.packageProfileSha256)
+      .toBe(identity.packageProfileSha256);
     const historical = JSON.parse(identity.canonicalJson);
     historical.toolchain.packagerCommit = '998c50573650ded11d36c93ed76c80d122816e55';
     expect(qaSha256(canonicalQaJson(historical))).toBe(execution);

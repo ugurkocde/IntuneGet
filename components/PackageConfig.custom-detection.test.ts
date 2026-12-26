@@ -65,10 +65,10 @@ function buttonWithText(text: string) {
   return [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === text);
 }
 
-function customToggle() {
+function customToggle(label = TOGGLE_LABEL) {
   return [...document.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find((s) => {
     const labelId = s.getAttribute('aria-labelledby');
-    return labelId && document.getElementById(labelId)?.textContent === TOGGLE_LABEL;
+    return labelId && document.getElementById(labelId)?.textContent === label;
   });
 }
 
@@ -133,6 +133,36 @@ describe('custom detection rules', () => {
     const item = await save();
     expect(item?.detectionRules).toEqual([expect.objectContaining(generatedMarker('1.0'))]);
     expect(item?.psadtConfig).not.toHaveProperty('customDetection');
+    expect(item?.psadtConfig).not.toHaveProperty('uninstallRegistryDetection');
+  });
+
+  it('opts into uninstall detection and tracks the selected version', async () => {
+    await render();
+    const toggle = customToggle('Detect installed versions in the uninstall registry');
+    expect(toggle?.getAttribute('aria-checked')).toBe('false');
+    await click(toggle);
+    await selectVersion('1.0');
+    const item = await save();
+    expect(item?.psadtConfig.uninstallRegistryDetection).toBe(true);
+    expect(item?.detectionRules).toEqual([expect.objectContaining({
+      type: 'script', scriptContent: expect.stringContaining("[version]'1.0.0.0'"),
+    })]);
+  });
+
+  it('uses the reviewed user scope even when the installer requests machine scope', async () => {
+    await render({ package: { ...pkg, id: 'VNGCorp.Zalo' } });
+    await click(customToggle('Detect installed versions in the uninstall registry'));
+    expect(JSON.stringify((await save())?.detectionRules)).toContain('HKCU:');
+  });
+
+  it('removes the choice when returning to default detection', async () => {
+    await render();
+    const label = 'Detect installed versions in the uninstall registry';
+    await click(customToggle(label));
+    await click(customToggle(label));
+    const item = await save();
+    expect(item?.psadtConfig).not.toHaveProperty('uninstallRegistryDetection');
+    expect(item?.detectionRules).toEqual([expect.objectContaining(generatedMarker('2.0'))]);
   });
 
   it('offers only registry, file and MSI rule types', async () => {
@@ -308,6 +338,7 @@ describe('custom detection rules', () => {
     });
     expect(document.body.textContent).toContain('Detection Rules');
     expect(customToggle()).toBeUndefined();
+    expect(customToggle('Detect installed versions in the uninstall registry')).toBeUndefined();
     expect(document.body.textContent).not.toContain('Rule 1 type');
     const item = await save();
     expect(item?.psadtConfig).not.toHaveProperty('customDetection');

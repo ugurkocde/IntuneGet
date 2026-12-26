@@ -866,7 +866,7 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
     expect(storedConfig.detectionRules).toEqual([staleMsixDetection]);
   });
 
-  it('uses a reviewed user scope for both auto-update QA and the packaging job', async () => {
+  it.each([false, true])('uses reviewed user scope for QA and packaging with uninstall detection %s', async (enabled) => {
     const supabase = createSupabaseMock({});
     const trigger = makeTrigger(supabase);
     const storedConfig: DeploymentConfig = {
@@ -878,7 +878,8 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       uninstallCommand: 'REGISTRY_UNINSTALL:Zalo',
       installScope: 'machine',
       detectionRules: [],
-      psadtConfig: DEFAULT_PSADT_CONFIG,
+      psadtConfig: enabled ? { ...DEFAULT_PSADT_CONFIG, uninstallRegistryDetection: true,
+        detectionRules: [{ type: 'script', scriptContent: 'old version' }] } : DEFAULT_PSADT_CONFIG,
     };
     const policy = makePolicy(storedConfig);
     policy.original_upload_history_id = 'prior-upload';
@@ -911,6 +912,16 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
     expect((effectivePolicy.deployment_config as DeploymentConfig).installScope).toBe('user');
     const effectiveUpdate = createPackagingJobSpy.mock.calls[0][1] as { installScope?: string };
     expect(effectiveUpdate.installScope).toBe('user');
+    if (enabled) {
+      const config = effectivePolicy.deployment_config as DeploymentConfig;
+      expect(config.detectionRules).toEqual([expect.objectContaining({
+        type: 'script', scriptContent: expect.stringContaining("[version]'2.0.0.0'"),
+      })]);
+      expect(JSON.stringify(config.detectionRules)).toContain('HKCU:');
+      expect(config.psadtConfig?.detectionRules).toEqual(config.detectionRules);
+      expect(ensureQaDemandMock).toHaveBeenCalledWith(expect.anything(),
+        expect.objectContaining({ detectionRules: JSON.stringify(config.detectionRules) }));
+    }
     expect(storedConfig.installScope).toBe('machine');
   });
 

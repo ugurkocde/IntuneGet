@@ -8,6 +8,7 @@ import type {
   RequirementRule,
   RegistryRequirementRule,
   ScriptRequirementRule,
+  ScriptDetectionRule,
 } from '@/types/intune';
 import type { PackageAssignment } from '@/types/upload';
 import { psAsciiStringExpression, psCommentContent } from '@/lib/powershell-encoding';
@@ -130,60 +131,7 @@ function generateUninstallRegistryScriptRule(
   targetVersion?: string,
   productCode?: string
 ): ScriptRequirementRule {
-  // Encode the display name for PowerShell. The pattern source text is ASCII
-  // only, so it reads the same whether the script is decoded as UTF-8 or ANSI.
-  const namePattern = psAsciiStringExpression(`*${displayName}*`);
-
-  // Major MSI upgrades may use a different product code. Match the old
-  // installation by display name in that case.
-  const match = `$_.DisplayName -like ${namePattern}` +
-    (productCode ? ` -or $_.PSChildName -eq ${psAsciiStringExpression(productCode)}` : '');
-  const scriptLines = [
-    targetVersion ? VERSION_HEADER : EXISTENCE_HEADER,
-    // The whole script stays ASCII; other characters in the comment become '?'.
-    `# App: ${psCommentContent(displayName).replace(/[^\x20-\x7E]/g, '?')}`,
-    '$ErrorActionPreference = "SilentlyContinue"',
-    ...(targetVersion ? [`$targetVersion = [version]'${targetVersion}'`] : []),
-    '',
-    '$uninstallPaths = @(',
-    '    "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*",',
-    '    "HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*",',
-    '    "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*"',
-    ')',
-    '',
-    'foreach ($path in $uninstallPaths) {',
-    '    $apps = Get-ItemProperty $path -ErrorAction SilentlyContinue |',
-    `        Where-Object { ${match} }`,
-    ...(targetVersion ? [
-      '    foreach ($app in $apps) {',
-      "        if ([string]$app.DisplayVersion -match '(\\d+(?:\\.\\d+)*)') {",
-      '            $versionText = $Matches[1]',
-      '        } else {',
-      "            $versionText = ''",
-      '        }',
-      '        $installedVersion = $null',
-      '        if ([version]::TryParse($versionText, [ref]$installedVersion)) {',
-      '            $installedVersion = [version]::new(',
-      '                $installedVersion.Major, $installedVersion.Minor,',
-      '                [math]::Max($installedVersion.Build, 0), [math]::Max($installedVersion.Revision, 0))',
-      '            if ($installedVersion -ge $targetVersion) { continue }',
-      '        }',
-      '        Write-Output "True"',
-      '        exit 0',
-      '    }',
-    ] : [
-      '    if ($apps) {',
-      '        Write-Output "True"',
-      '        exit 0',
-      '    }',
-    ]),
-    '}',
-    '',
-    'Write-Output "False"',
-    'exit 0',
-  ];
-
-  const scriptContent = scriptLines.join('\r\n');
+  const scriptContent = uninstallLookup(displayName, targetVersion, productCode);
   const base64Script = Buffer.from(scriptContent, 'utf-8').toString('base64');
 
   return {
@@ -198,4 +146,104 @@ function generateUninstallRegistryScriptRule(
     operator: 'equal',
     comparisonValue: 'True',
   };
+}
+
+export function validUninstallVersion(version: string): boolean {
+  const parts = version.split('.');
+  return parts.length >= 2 && parts.length <= 4 &&
+    parts.every(part => /^\d+$/.test(part) && Number(part) <= 2_147_483_647);
+}
+
+export function uninstallDetectionRule(
+  displayName: string, installerType: string, productCode: string | undefined,
+  version: string, scope?: string | null
+): ScriptDetectionRule {
+  const valid = displayName.trim() && validUninstallVersion(version);
+  return {
+    type: 'script', enforceSignatureCheck: false, runAs32Bit: false,
+    scriptContent: valid ? uninstallLookup(
+      displayName, [...version.split('.'), '0', '0'].slice(0, 4).join('.'),
+      /^(msi|wix)$/i.test(installerType) ? productCode : undefined,
+      scope?.toLowerCase() === 'user' ? 'user' : 'machine'
+    ) : '# Invalid uninstall detection target\r\nexit 1',
+  };
+}
+
+// A detection script has no runAsAccount. Under SYSTEM, HKCU is the service
+// profile. Only loaded domain/local and Entra user hives can supply user data.
+function uninstallLookup(
+  displayName: string, targetVersion?: string, productCode?: string,
+  detectionScope?: 'machine' | 'user'
+): string {
+  // Encode the display name for PowerShell. The pattern source text is ASCII
+  // only, so it reads the same whether the script is decoded as UTF-8 or ANSI.
+  const namePattern = psAsciiStringExpression(`*${displayName}*`);
+
+  // Major MSI upgrades may use a different product code. Match the old
+  // installation by display name in that case.
+  const match = (detectionScope
+    ? `([string]$_.DisplayName).IndexOf(${psAsciiStringExpression(displayName)}, [StringComparison]::OrdinalIgnoreCase) -ge 0`
+    : `$_.DisplayName -like ${namePattern}`) +
+    (productCode ? ` -or $_.PSChildName -eq ${psAsciiStringExpression(productCode)}` : '');
+  const scriptLines = [
+    detectionScope ? '# IntuneGet uninstall detection' : targetVersion ? VERSION_HEADER : EXISTENCE_HEADER,
+    // The whole script stays ASCII; other characters in the comment become '?'.
+    `# App: ${psCommentContent(displayName).replace(/[^\x20-\x7E]/g, '?')}`,
+    detectionScope ? '$ErrorActionPreference = "Stop"' : '$ErrorActionPreference = "SilentlyContinue"',
+    ...(targetVersion ? [`$targetVersion = [version]'${targetVersion}'`] : []),
+    '',
+    '$uninstallPaths = @(',
+    '    "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*",',
+    '    "HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*"' + (detectionScope ? '' : ','),
+    ...(!detectionScope ? ['    "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*"'] : []),
+    ')',
+    ...(detectionScope === 'user' ? [
+      'if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) {',
+      "    $hives = Get-ChildItem 'Registry::HKEY_USERS'",
+      '    foreach ($hive in $hives) {',
+      "        if ($hive.PSChildName -match '^S-1-(5-21|12-1)(-\\d+){4}$') {",
+      '            $uninstallPaths += "Registry::HKEY_USERS\\$($hive.PSChildName)\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*"',
+      '        }',
+      '    }',
+      '} else {',
+      '    $uninstallPaths += "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*"',
+      '}',
+    ] : []),
+    '',
+    'foreach ($path in $uninstallPaths) {',
+    '    $apps = Get-ItemProperty $path -ErrorAction SilentlyContinue |',
+    `        Where-Object { ${match} }`,
+    ...(targetVersion ? [
+      '    foreach ($app in $apps) {',
+      detectionScope
+        ? "        if ([string]$app.DisplayVersion -match '^([0-9]+(?:\\.[0-9]+){1,3})$') {"
+        : "        if ([string]$app.DisplayVersion -match '(\\d+(?:\\.\\d+)*)') {",
+      '            $versionText = $Matches[1]',
+      '        } else {',
+      "            $versionText = ''",
+      '        }',
+      '        $installedVersion = $null',
+      '        if ([version]::TryParse($versionText, [ref]$installedVersion)) {',
+      '            $installedVersion = [version]::new(',
+      '                $installedVersion.Major, $installedVersion.Minor,',
+      '                [math]::Max($installedVersion.Build, 0), [math]::Max($installedVersion.Revision, 0))',
+      detectionScope
+        ? '            if ($installedVersion -lt $targetVersion) { continue }'
+        : '            if ($installedVersion -ge $targetVersion) { continue }',
+      detectionScope ? '        } else { continue }' : '        }',
+      '        Write-Output "True"',
+      '        exit 0',
+      '    }',
+    ] : [
+      '    if ($apps) {',
+      '        Write-Output "True"',
+      '        exit 0',
+      '    }',
+    ]),
+    '}',
+    '',
+    ...(detectionScope ? ['exit 1'] : ['Write-Output "False"', 'exit 0']),
+  ];
+
+  return scriptLines.join('\r\n');
 }

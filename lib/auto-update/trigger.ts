@@ -40,7 +40,7 @@ import {
   generateInstallCommand,
   generateUninstallCommand,
 } from '@/lib/detection-rules';
-import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
+import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules, uninstallDetectionRule } from '@/lib/requirement-rules';
 import { companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { normalizeInstaller } from '@/lib/manifest-api';
@@ -383,6 +383,15 @@ export class AutoUpdateTrigger {
         storedDeploymentConfig.installScope || updateInfo.installScope
       );
       updateInfo = { ...updateInfo, installScope: effectiveInstallScope };
+      let psadtConfig = storedDeploymentConfig.psadtConfig || DEFAULT_PSADT_CONFIG;
+      if (psadtConfig.uninstallRegistryDetection === true) {
+        const detectionRules = [uninstallDetectionRule(
+          updateInfo.displayName, updateInfo.nestedInstallerType || updateInfo.installerType,
+          updateInfo.productCode, updateInfo.latestVersion, effectiveInstallScope
+        )];
+        updateInfo.detectionRules = detectionRules;
+        psadtConfig = { ...psadtConfig, detectionRules };
+      }
       let deploymentConfig: DeploymentConfig = {
         ...storedDeploymentConfig,
         installScope: effectiveInstallScope,
@@ -390,10 +399,7 @@ export class AutoUpdateTrigger {
           updateInfo.uninstallCommand || storedDeploymentConfig.uninstallCommand,
         detectionRules:
           updateInfo.detectionRules || storedDeploymentConfig.detectionRules,
-        psadtConfig: applyApplicationPackagingAdapter(
-          updateInfo.wingetId,
-          storedDeploymentConfig.psadtConfig || DEFAULT_PSADT_CONFIG
-        ),
+        psadtConfig: applyApplicationPackagingAdapter(updateInfo.wingetId, psadtConfig),
       };
       if (isCuratedPackageId(updateInfo.wingetId)) {
         const approved = assertCuratedInstaller({
