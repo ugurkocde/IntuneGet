@@ -45,7 +45,7 @@ import { RESUME_BATCH_SIZE, RESUME_PROBE_LIMIT, resumeProbeShares, loadDecidedRe
 
 const MANIFEST_FAILURE_MESSAGE = 'The selected package could not be validated. Review your selection before trying again.';
 const TERMINAL_MANIFEST_CODES = new Set(['MANIFEST_UNAVAILABLE', 'INSTALLER_TYPE_UNAVAILABLE', 'INSTALL_SCOPE_UNAVAILABLE', 'SILENT_INSTALL_UNAVAILABLE']);
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 export async function GET(request: Request) {
   if (!isAuthorizedCronRequest(request)) {
@@ -1216,7 +1216,8 @@ export async function GET(request: Request) {
     catch { recoveryDeferred = true; }
   }
   const recoveryDeadline = Math.max(startedAt + 45_000, Date.now() + 8_000);
-  if (recoveryDeadline <= startedAt + maxDuration * 1_000 - 5_000) {
+  // Reserve the extended runtime for installer checks. Recovery cannot interrupt in-flight requests.
+  if (recoveryDeadline <= startedAt + 55_000) {
     try {
       reopened = await reopenSupersededQaFailures(supabase, recoveryDeadline);
     } catch {
