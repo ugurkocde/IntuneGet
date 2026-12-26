@@ -1713,6 +1713,14 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
     },
   },
   {
+    // The EXE manifest supplies the AppX package family for the bootstrapper
+    // presence check. Its WinGet version is not a framework version floor.
+    // Keep this shared dependency when removing the management marker.
+    // https://learn.microsoft.com/windows/apps/windows-app-sdk/remove-windows-app-sdk-versions
+    wingetId: 'Microsoft.WindowsAppRuntime.2',
+    preserveVendorInstallationOnUninstall: true,
+  },
+  {
     // The Evergreen WebView2 Runtime is shared by every WebView2 application,
     // automatically serviced by Microsoft, and preinstalled on Windows 11.
     // Removing the shared runtime can break unrelated applications, while the
