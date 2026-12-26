@@ -566,7 +566,8 @@ function generateRegistryUninstallPackage(
   nestedInstallerPath = '',
   verifyPackage?: (packageDirectory: string) => void,
   divergeProcessDirectory = false,
-  publisher = 'IntuneGet'
+  publisher = 'IntuneGet',
+  installerFileName = installerType === 'zip' && nestedInstallerPath ? 'setup.zip' : 'setup.exe'
 ): string {
   const fixtureRoot = mkdtempSync(join(tmpdir(), 'intuneget-psadt-packager-'));
 
@@ -580,9 +581,6 @@ function generateRegistryUninstallPackage(
       mkdirSync(join(fixtureRoot, directory), { recursive: true });
     }
 
-    const installerFileName = installerType === 'zip' && nestedInstallerPath
-      ? 'setup.zip'
-      : 'setup.exe';
     const installerPath = join(fixtureRoot, installerFileName);
     writeFileSync(installerPath, 'fixture');
     writeFileSync(join(fixtureRoot, 'psadt/Invoke-AppDeployToolkit.exe'), 'fixture');
@@ -1042,6 +1040,81 @@ Write-Output 'CUSTOM_PORTABLE_PRESERVED'
       for (const result of results) expect(result.stdout).toContain('CUSTOM_PORTABLE_PRESERVED');
     },
   );
+
+  it.runIf(canRunWindowsPowerShellPackager).each(['hosted', 'self-hosted'])(
+    'extracts self-extracting ZIPs safely with Windows PowerShell in %s packages',
+    (source) => {
+      const generate = (type: string, path: string, args = '/NODISP') => {
+        if (source === 'hosted') {
+          return generateRegistryUninstallPackage('zip', 'Fixture', [], {}, [], 'Example.Fixture',
+            'Fixture', '1.0', '', args, 'user', type, path, undefined, false, 'Fixture', 'setup.exe');
+        }
+        const processor = JobProcessor.prototype as unknown as {
+          getInstallCommand(job: PackagingJob, file: string, switches: string): string;
+        };
+        return processor.getInstallCommand({
+          installer_type: 'zip', install_scope: 'user',
+          package_config: { nestedInstallerType: type, nestedInstallerPath: path },
+        } as PackagingJob, 'setup.exe', args);
+      };
+      const script = generate('exe', 'inner/Setup.exe').replace(/\r\n/g, '\n');
+      expect(script).toContain("Start-ADTProcess -FilePath $nestedInstallerPath -ArgumentList '/NODISP'");
+      expect(generate('msi', 'inner/Setup.msi', '/qn TEST=1')).toContain(
+        "Start-ADTMsiProcess -Action 'Install' -FilePath $nestedInstallerPath -AdditionalArgumentList 'TEST=1'");
+      expect(() => generate('exe', '../bad.exe')).toThrow(/Unsafe nested installer path/);
+      for (const [type, path] of [['', ''], ['exe', ''], ['', 'inner.exe']]) {
+        expect(generate(type, path)).not.toContain('$zipExtractDir');
+      }
+      const start = script.indexOf('$zipExtractDir =');
+      const end = script.indexOf('\n    }', script.indexOf('\n    finally {', start));
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      const root = mkdtempSync(join(tmpdir(), 'intuneget-sfx-'));
+      try {
+        const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+          '& ([scriptblock]::Create([Console]::In.ReadToEnd()))'], {
+          encoding: 'utf8', cwd: root, timeout: 20_000, input: `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression
+$env:TEMP = $PWD.Path
+$adtSession = @{ DirFiles = $PWD.Path }
+$installerPath = Join-Path $PWD 'setup.exe'
+function Write-ADTLogEntry {}
+function Start-ADTProcess {
+    param($FilePath, $ArgumentList)
+    if ((Get-Content -LiteralPath $FilePath -Raw) -ne 'inner' -or $ArgumentList -ne '/NODISP') { throw 'Wrong payload' }
+    $script:called = $true
+}
+foreach ($case in 'adjusted', 'unadjusted', 'escape') {
+    $stream = New-Object IO.MemoryStream
+    $prefix = [Text.Encoding]::ASCII.GetBytes('MZ fixture')
+    if ($case -ne 'unadjusted') { $stream.Write($prefix, 0, $prefix.Length) }
+    $zip = [IO.Compression.ZipArchive]::new($stream, 'Create', $true)
+    $name = if ($case -eq 'escape') { '../outside' } else { 'inner/Setup.exe' }
+    $writer = [IO.StreamWriter]::new($zip.CreateEntry($name).Open())
+    $writer.Write('inner')
+    $writer.Dispose()
+    $zip.Dispose()
+    $bytes = $stream.ToArray()
+    if ($case -eq 'unadjusted') { $bytes = $prefix + $bytes }
+    [IO.File]::WriteAllBytes($installerPath, $bytes)
+    $script:called = $false
+    $failure = ''
+    try {
+        ${script.slice(start, end + 6)}
+    } catch { $failure = $_.Exception.Message }
+    if ($case -eq 'adjusted' -and (!$script:called -or $failure)) { throw "Adjusted ZIP failed $failure" }
+    if ($case -ne 'adjusted' -and $script:called) { throw 'Unexpected launch' }
+    if ($case -eq 'unadjusted' -and $failure -notmatch 'self-extracting ZIP') { throw "Unexpected error $failure" }
+    if ($case -eq 'escape' -and ($failure -notmatch 'escapes' -or (Test-Path outside))) { throw "Traversal $failure" }
+}
+`,
+        });
+        expect(result.status, result.stderr).toBe(0);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }, 60_000);
 
   it.runIf(canRunWindowsPowerShellPackager).each([false, true])(
     'keeps nested EXE ZIP verification aligned across generators, verifyInstall=%s',

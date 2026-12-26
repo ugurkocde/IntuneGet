@@ -1766,9 +1766,10 @@ ${appxLookup}
     Write-ADTLogEntry -Message "Portable app installed to: $installPath" -Severity 'Success' -Source 'Install-ADTDeployment'`;
     }
 
-    // Zip archives carry a nested installer or are installed as portable archives.
-    // A zip-declared installer that is actually an .exe or .msi still runs natively.
-    if (ext === '.zip' || (installerType === 'zip' && ext !== '.exe' && ext !== '.msi')) {
+    // Only a complete nested contract distinguishes a self-extracting ZIP from a native EXE.
+    const nested = this.getNestedInstaller(job);
+    const selfExtractingZip = installerType.toLowerCase() === 'zip' && ext === '.exe' && nested.type && nested.path;
+    if (selfExtractingZip || ext === '.zip' || (installerType === 'zip' && ext !== '.exe' && ext !== '.msi')) {
       return this.getZipInstallCommand(job, fileName, silentSwitches);
     }
 
@@ -1936,7 +1937,9 @@ ${appxLookup}
     return `$zipExtractDir = [System.IO.Path]::Combine($env:TEMP, "IntuneGet_Zip_" + [System.Guid]::NewGuid().ToString("N").Substring(0, 8))
     $null = New-Item -Path $zipExtractDir -ItemType Directory -Force
     try {
-        Expand-Archive -Path "$($adtSession.DirFiles)\\${psDoubleQuotedContent(fileName)}" -DestinationPath $zipExtractDir -Force
+${path.extname(fileName).toLowerCase() === '.exe'
+      ? this.getZipExtraction(fileName, '$zipExtractDir')
+      : `        Expand-Archive -Path "$($adtSession.DirFiles)\\${psDoubleQuotedContent(fileName)}" -DestinationPath $zipExtractDir -Force`}
         $nestedInstallerPath = Join-Path $zipExtractDir '${nestedPathEscaped}'
         if (-not (Test-Path -LiteralPath $nestedInstallerPath)) {
             throw "Nested installer not found in archive: ${psDoubleQuotedContent(normalizedNestedPath)}"
@@ -1951,29 +1954,17 @@ ${appxLookup}
     }`;
   }
 
-  private getPortableZipInstallCommand(
-    job: PackagingJob,
-    fileName: string,
-    nestedPath?: string
-  ): string {
+  private getZipExtraction(fileName: string, stageDirectory: '$portableStageDir' | '$zipExtractDir'): string {
     const fileNameEscaped = psSingleQuotedContent(fileName);
-    return `${this.getPortableInstallPathLine(job)}
-    $installParent = [System.IO.Path]::GetDirectoryName($installPath)
-    $null = New-Item -Path $installParent -ItemType Directory -Force
-    if ((Get-Item -LiteralPath $installParent).Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
-        throw 'Portable install parent must not be a reparse point.'
-    }
-    $portableStageDir = [System.IO.Path]::Combine($installParent, "IntuneGet_Portable_" + [System.Guid]::NewGuid().ToString("N").Substring(0, 8))
-    $replacementStarted = $false
-    try {
-        $null = New-Item -Path $portableStageDir -ItemType Directory -Force
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        $stageRoot = [System.IO.Path]::GetFullPath($portableStageDir)
+    // PowerShell 5.1 can hide invalid offsets when accessing the Entries property.
+    const selfExtracting = path.extname(fileName).toLowerCase() === '.exe';
+    const extraction = `        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $stageRoot = [System.IO.Path]::GetFullPath(${stageDirectory})
         $stageRootPrefix = $stageRoot.TrimEnd([char[]]@('\\', '/')) + [System.IO.Path]::DirectorySeparatorChar
         $archivePath = Join-Path $adtSession.DirFiles '${fileNameEscaped}'
         $archive = [System.IO.Compression.ZipFile]::OpenRead($archivePath)
         try {
-            foreach ($entry in $archive.Entries) {
+            foreach ($entry in ${selfExtracting ? '$archive.get_Entries()' : '$archive.Entries'}) {
                 $entryRelativePath = $entry.FullName.Replace('/', [System.IO.Path]::DirectorySeparatorChar)
                 if ([string]::IsNullOrWhiteSpace($entryRelativePath)) { continue }
                 if ($entryRelativePath.Contains(':')) { throw "Archive entry contains an unsupported path: $($entry.FullName)" }
@@ -1992,7 +1983,31 @@ ${appxLookup}
         }
         finally {
             if ($archive) { $archive.Dispose() }
-        }
+        }`;
+    if (!selfExtracting) return extraction;
+    return `        try {
+${extraction.replace(/^/gm, '    ')}
+        } catch {
+            throw "Cannot extract self-extracting ZIP (invalid archive or unsupported offsets): $_"
+        }`;
+  }
+
+  private getPortableZipInstallCommand(
+    job: PackagingJob,
+    fileName: string,
+    nestedPath?: string
+  ): string {
+    return `${this.getPortableInstallPathLine(job)}
+    $installParent = [System.IO.Path]::GetDirectoryName($installPath)
+    $null = New-Item -Path $installParent -ItemType Directory -Force
+    if ((Get-Item -LiteralPath $installParent).Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        throw 'Portable install parent must not be a reparse point.'
+    }
+    $portableStageDir = [System.IO.Path]::Combine($installParent, "IntuneGet_Portable_" + [System.Guid]::NewGuid().ToString("N").Substring(0, 8))
+    $replacementStarted = $false
+    try {
+        $null = New-Item -Path $portableStageDir -ItemType Directory -Force
+${this.getZipExtraction(fileName, '$portableStageDir')}
 ${nestedPath ? `        $declaredNestedPath = [System.IO.Path]::GetFullPath((Join-Path $stageRoot '${psSingleQuotedContent(nestedPath)}'))
         if (-not $declaredNestedPath.StartsWith($stageRootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
             throw "Nested installer path escapes the portable staging directory"
