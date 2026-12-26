@@ -1,5 +1,5 @@
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
-import { resolveUninstallDetection } from '@/lib/uninstall-detection';
+import { resolveUninstallDetection, supportsUninstallDetection } from '@/lib/uninstall-detection';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +10,16 @@ const name = "Caf\u00e9 ' \" ` $(throw 1) [abc]*?";
 const code = "{' ` $(throw 2) [abc]*?}";
 const generate = (scope = 'user', version = '2.0') =>
   uninstallDetectionRule(name, 'msi', code, version, scope);
+
+it.each([
+  ['Microsoft.EdgeWebView2Runtime', false],
+  ['Microsoft.DotNet.Framework.Redistributable.1_1', false],
+  ['Microsoft.DotNet.Framework.DeveloperPack_4', false],
+  ['Example.App', true],
+] as const)('checks uninstall registry detection against the adapter for %s', (wingetId, supported) => {
+  const item = { wingetId, displayName: wingetId, installerType: 'exe', installScope: 'machine' };
+  expect(supportsUninstallDetection(item, DEFAULT_PSADT_CONFIG)).toBe(supported);
+});
 
 it('generates ordinary 64 bit script rules and limits user lookups to user packages', () => {
   const machine = generate('machine');

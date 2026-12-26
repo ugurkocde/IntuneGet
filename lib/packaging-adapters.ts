@@ -1751,6 +1751,12 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
     preserveVendorInstallationOnUninstall: true,
   },
   {
+    // The Developer Pack bundle disables removal and installs the shared 4.8.1 runtime.
+    // WiX dependency checks can leave the SDK registered after msiexec reports success.
+    wingetId: 'Microsoft.DotNet.Framework.DeveloperPack_4',
+    preserveVendorInstallationOnUninstall: true,
+  },
+  {
     // .NET Framework 4.8.1 is a shared Windows runtime and does not expose one
     // dependable ARP identity. Microsoft documents the Full\Release DWORD as
     // the authoritative version signal; 533320 is the minimum for 4.8.1.
@@ -2050,6 +2056,10 @@ export function hasReviewedApplicationInstallContract(wingetId: string): boolean
       adapter.reviewedInstallShieldAdministrativeImage
     )
   );
+}
+
+export function preservesVendorInstallationOnUninstall(wingetId: string): boolean {
+  return applicationPackagingAdapter(wingetId)?.preserveVendorInstallationOnUninstall === true;
 }
 
 export function hasReviewedInstallEvidence(wingetId: string): boolean {
