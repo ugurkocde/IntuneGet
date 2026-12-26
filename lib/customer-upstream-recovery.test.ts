@@ -25,24 +25,30 @@ function client(): SupabaseClient<Database> {
     const filters: Array<(row: Row) => boolean> = [];
     let patch: Row | undefined, limit = Infinity;
     const order: string[] = [];
+    const descending = new Set<string>();
     const q = {
-      select: () => q, order: (key: string) => { order.push(key); return q; },
+      select: () => q, order: (key: string, options?: { ascending: boolean }) => { order.push(key); if (options?.ascending === false) descending.add(key); return q; },
       gt: (key: string, value: string) => { filters.push(row => Date.parse(String(row[key])) > Date.parse(value)); return q; },
       range: (start: number, end: number) => { limit = end - start + 1; return q; },
       ilike: (key: string, value: string) => { const literal = value.replace(/\\([\\%_])/g, '$1'); filters.push(row => String(row[key]).toLowerCase() === literal.toLowerCase()); return q; },
       eq: (key: string, value: unknown) => { filters.push(row => row[key] === value); return q; },
       is: (key: string, value: unknown) => { filters.push(row => (row[key] ?? null) === value); return q; },
       lte: (key: string, value: string) => { filters.push(row => Date.parse(String(row[key])) <= Date.parse(value)); return q; },
-      or: () => { filters.push(row => Number(row.virustotal_malicious) > 0 || Number(row.virustotal_suspicious) > 0); return q; },
+      in: (key: string, values: unknown[]) => { filters.push(row => values.includes(row[key])); return q; },
+      or: (filter: string) => {
+        if (table === 'packaging_jobs') filters.push(row => filter.includes(`and(id.eq.${row.id},updated_at.eq.${row.updated_at})`));
+        else filters.push(row => Number(row.virustotal_malicious) > 0 || Number(row.virustotal_suspicious) > 0);
+        return q;
+      },
       limit: (value: number) => { limit = value; return q; },
       update: (value: Row) => { patch = value; return q; },
       run: () => {
         if (errors.has(table)) return { data: null, error: { message: 'private failure' } };
         if (patch && beforeWrite) { const hook = beforeWrite; beforeWrite = undefined; hook(); }
         const selected = (rows[table] || []).filter(row => filters.every(f => f(row)))
-          .sort((a, b) => { for (const key of order) { const n = String(a[key]).localeCompare(String(b[key])); if (n) return n; } return 0; }).slice(0, limit);
+          .sort((a, b) => { for (const key of order) { const n = String(a[key]).localeCompare(String(b[key])); if (n) return descending.has(key) ? -n : n; } return 0; }).slice(0, limit);
         if (patch) for (const row of selected) { calls.push({ table, patch }); Object.assign(row, structuredClone(patch), { updated_at: new Date().toISOString() }); }
-        return { data: structuredClone(selected), error: null };
+        return { data: structuredClone(selected), count: selected.length, error: null };
       },
       maybeSingle: async () => { const result = q.run(); return { ...result, data: result.data?.[0] || null }; },
       then: (resolve: (value: unknown) => unknown) => Promise.resolve(q.run()).then(resolve),
@@ -363,6 +369,17 @@ it.each([false, true])('ends a replaced job only after winning the newer pass up
     expect(complete).toHaveBeenCalledExactlyOnceWith(job().id, 'failed', message);
   }
 });
+it('skips a superseded blocked repeat without counting a second failure', async () => {
+  await blockReplacement();
+  Object.assign(job(), { is_auto_update: true, auto_update_policy_id: 'policy' });
+  rows.packaging_jobs.push({ ...job(), id: 'newer', created_at: '2026-01-02T00:00:00Z', status: 'awaiting_qa' });
+  rows.qa_package_results = [newer];
+  await reopenCustomerUpstreamJobs(client());
+  expect(job().status).toBe('duplicate_skipped');
+  expect(rows.packaging_jobs[1].status).toBe('awaiting_qa');
+  expect(complete).not.toHaveBeenCalled();
+});
+
 it('defers a newer pass read failure even when a changed installer is available', async () => {
   await blockReplacement();
   errors.add('qa_package_results');

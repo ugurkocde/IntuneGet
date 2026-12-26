@@ -1881,11 +1881,16 @@ describe('unfinished hosted auto-updates', () => {
     const jobs: Record<string, unknown>[] = [];
     const read = vi.fn((filters: Record<string, string>, condition: string) => {
       const statuses = condition.match(/status\.in\.\(([^)]+)\)/)?.[1].split(',') ?? [];
-      const data = jobs.find(job =>
-        Object.entries(filters).every(([key, value]) => job[key] === value)
-        && statuses.includes(String(job.status))
-        && !(condition.includes('archived_at.is.null') && job.archived_at)
-        && !(condition.includes('cancelled_at.is.null') && job.cancelled_at));
+      const codes = condition.match(/error_code\.in\.\(([^)]+)\)/)?.[1].split(',') ?? [];
+      const data = jobs.find(job => {
+        if (!Object.entries(filters).every(([key, value]) => job[key] === value)) return false;
+        const active = statuses.includes(String(job.status))
+          && !(condition.includes('archived_at.is.null') && job.archived_at)
+          && !(condition.includes('cancelled_at.is.null') && job.cancelled_at);
+        const uncertain = condition.includes('github_run_id.is.null,callback_run_id.is.null')
+          && !job.github_run_id && !job.callback_run_id && codes.includes(String(job.error_code));
+        return active || uncertain;
+      });
       return { data: data ?? null, error: null };
     });
     const supabase = createSupabaseMock({ packaging_jobs: {
@@ -1908,6 +1913,15 @@ describe('unfinished hosted auto-updates', () => {
         : { admitViaQaResume: true });
     return { jobs, run, history, failures, read };
   }
+
+  it('blocks an archived uncertain dispatch even when no active job remains', async () => {
+    const { jobs, run, history } = setup();
+    await run();
+    Object.assign(jobs[0], { status: 'failed', archived_at: 'yesterday', error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED' });
+    expect(await run()).toMatchObject({ skipped: true, skipReason: expect.stringContaining('unresolved') });
+    expect(history).toHaveBeenCalledOnce();
+    expect(jobs).toHaveLength(1);
+  });
 
   it.each(['awaiting_qa', 'blocked_upstream', 'queued', 'packaging', 'uploading'])(
     'creates one job across two daily runs and explains a manual retry while %s', async status => {
