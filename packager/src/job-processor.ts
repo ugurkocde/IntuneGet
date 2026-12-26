@@ -1418,10 +1418,13 @@ ${steps}
       };
     }
 
+    const webViewKey = job.winget_id.trim().toLowerCase() === 'microsoft.edgewebview2runtime' &&
+      (job.package_config as { sourceType?: unknown } | null)?.sourceType !== 'custom'
+      ? 'Microsoft EdgeWebView' : '';
     const displayNameMatch = job.uninstall_command?.match(/^REGISTRY_UNINSTALL:([\s\S]+)$/);
     if (displayNameMatch) {
       return {
-        productCode: '',
+        productCode: webViewKey,
         displayName: psSingleQuotedContent(displayNameMatch[1]),
       };
     }
@@ -1441,6 +1444,11 @@ ${steps}
         productCode: productCodeMatch?.[0] || '',
         displayName: psSingleQuotedContent(job.display_name),
       };
+    }
+
+    // Older batch jobs have no uninstall marker to supply the WebView2 identity.
+    if (webViewKey) {
+      return { productCode: webViewKey, displayName: psSingleQuotedContent(job.display_name) };
     }
 
     return null;
@@ -1572,6 +1580,55 @@ ${appxLookup}
 `;
     }
     const identity = this.getRegistryUninstallIdentity(job);
+    // These retained runtimes can install successfully without an ARP delta.
+    // Mirror the reviewed catalog evidence even for jobs queued before the adapter.
+    const sourceType = (job.package_config as { sourceType?: unknown } | null)?.sourceType;
+    const runtimeId = sourceType === 'custom' ? '' : job.winget_id.trim().toLowerCase();
+    let runtimeEvidence = '';
+    if (runtimeId === 'microsoft.dotnet.framework.runtime') {
+      if (job.install_scope === 'user') throw new Error('.NET Framework requires machine-scope verification.');
+      runtimeEvidence = `
+        try {
+            $key = Get-Item -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full' -ErrorAction Stop
+            if ($key.GetValueKind('Release') -eq [Microsoft.Win32.RegistryValueKind]::DWord -and
+                [uint64]$key.GetValue('Release', $null) -ge 533320) { $runtimeVerified = $true }
+        } catch { $runtimeVerified = $false }`;
+    } else if (runtimeId === 'abbodi1406.vcredist') {
+      runtimeEvidence = `
+        $runtimeMatches = @(Get-ADTApplication -ErrorAction Stop | Where-Object {
+            $name = [string]$_.DisplayName
+            $name.StartsWith('Microsoft Visual C++', [StringComparison]::OrdinalIgnoreCase) -or
+                $name.StartsWith('Visual C++', [StringComparison]::OrdinalIgnoreCase)
+        })
+        $runtimeVerified = $runtimeMatches.Count -ge 10`;
+    } else if (runtimeId === 'microsoft.edgewebview2runtime') {
+      runtimeEvidence = `
+        $runtimeMatches = @(Get-ADTApplication -ErrorAction Stop | Where-Object {
+            if ([string]$_.PSChildName -ne $configuredUninstallProductCode -or
+                -not (${this.getApplicationScopeFilter(job)})) { return $false }
+            $installed = $null
+            $requested = $null
+            [version]::TryParse([string]$_.DisplayVersion, [ref]$installed) -and
+                [version]::TryParse([string]$adtSession.AppVersion, [ref]$requested) -and
+                $installed -ge $requested
+        })
+        if ($runtimeMatches.Count -eq 1) {
+            $selectedApplications = $runtimeMatches
+            $capturedUninstallKey = [string]$runtimeMatches[0].PSChildName
+            $capturedUninstallName = [string]$runtimeMatches[0].DisplayName
+            $runtimeVerified = $true
+        }`;
+    }
+    if (runtimeEvidence) {
+      return `
+    $runtimeVerified = $false
+    foreach ($verificationAttempt in 1..30) {${runtimeEvidence}
+        if ($runtimeVerified) { break }
+        if ($verificationAttempt -lt 30) { Start-Sleep -Seconds 2 }
+    }
+    if (-not $runtimeVerified) { throw 'Post-install verification failed: shared runtime evidence missing.' }
+`;
+    }
     if (identity) {
       const escapedPublisher = psSingleQuotedContent(job.publisher);
       const installerType = job.installer_type.toLowerCase();
@@ -2047,7 +2104,7 @@ ${this.usesShortEclipseRoot(job) ? `        if (-not (Test-Path -LiteralPath (Jo
     // Custom uploads bypass the catalog adapter and can supply arbitrary config.
     const sourceType = (job.package_config as { sourceType?: unknown } | null)?.sourceType;
     const preserve = this.getPsadtConfig(job)?.preserveVendorInstallationOnUninstall;
-    const legacyShared = preserve == null && legacySharedInstallations.has(job.winget_id.trim().toLowerCase());
+    const legacyShared = legacySharedInstallations.has(job.winget_id.trim().toLowerCase());
     if (sourceType !== 'custom' && (preserve === true || legacyShared)) {
       return `Write-ADTLogEntry -Message "Retaining the shared vendor installation and removing only the IntuneGet management marker." -Severity 'Info' -Source 'Uninstall-ADTDeployment'`;
     }

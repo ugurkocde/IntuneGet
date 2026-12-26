@@ -836,7 +836,7 @@ describe('EXE bootstrapper AppX lifecycle', () => {
   it.each(['Microsoft.EdgeWebView2Runtime', 'Microsoft.DotNet.Framework.Runtime', 'abbodi1406.vcredist'])(
     'self-hosted retains %s ahead of a custom uninstall command', id => {
       const config = applyApplicationPackagingAdapter(id, DEFAULT_PSADT_CONFIG);
-      for (const saved of [config, undefined]) {
+      for (const saved of [config, undefined, { preserveVendorInstallationOnUninstall: false }]) {
         const uninstall = selfHostedUninstall(id, { ...saved, uninstallCommand: 'override.exe' });
         expect(uninstall).not.toMatch(/Start-ADTProcess|override\.exe|remove\.exe/);
         expect(uninstall).toContain('Retaining the shared vendor installation');
@@ -844,6 +844,104 @@ describe('EXE bootstrapper AppX lifecycle', () => {
       }
     }
   );
+
+  it('keeps custom WebView2 uploads on ordinary verification and uninstall paths', () => {
+    const id = 'Microsoft.EdgeWebView2Runtime';
+    const job = {
+      winget_id: id, display_name: displayName, installer_type: 'exe', install_scope: 'machine',
+      package_config: { sourceType: 'custom' },
+    } as PackagingJob;
+    expect(JobProcessor.prototype['getRegistryUninstallIdentity'](job)).toBeNull();
+    expect(JobProcessor.prototype['getPostInstallVerificationBlock'](job, displayName)).not.toContain('$runtimeVerified');
+    expect(selfHostedUninstall(id, { preserveVendorInstallationOnUninstall: true }, 'custom')).toContain('remove.exe');
+  });
+
+  const displayMarker = `REGISTRY_UNINSTALL:${displayName}`;
+  it.runIf(canRunWindowsPowerShellPackager).each([
+    ['Microsoft.EdgeWebView2Runtime', 'machine', displayMarker, `
+$entry.DisplayName = 'Microsoft Edge WebView2-Laufzeit'
+Test-Evidence $true
+$entry.DisplayVersion = '1.2.4'
+Test-Evidence $true
+$entries = @($entry, $entry)
+Test-Evidence $false
+$entries = @($entry)
+$entry.PSChildName = 'wrong'
+$entry.DisplayName = $configuredUninstallDisplayName
+Test-Evidence $false
+$entry.PSChildName = 'Microsoft EdgeWebView'
+$entry.DisplayVersion = '1.2.2'
+Test-Evidence $false
+$entry.DisplayVersion = 'unknown'
+Test-Evidence $false`],
+    ['Microsoft.EdgeWebView2Runtime', 'machine', '', `
+$entries = @($user, $machine)
+Test-Evidence $true
+$machine.DisplayVersion = '1.2.2'
+Test-Evidence $false
+$entries = @($user)
+Test-Evidence $false`],
+    ['Microsoft.EdgeWebView2Runtime', 'user', '', `
+$entries = @($machine)
+Test-Evidence $false
+$entries = @($machine, $user)
+Test-Evidence $true
+$user.DisplayName = 'Microsoft Edge WebView2-Laufzeit'
+$entries = @($user)
+Test-Evidence $true`],
+    ['Microsoft.DotNet.Framework.Runtime', 'machine', displayMarker, `
+$key = [pscustomobject]@{ Kind = 'DWord'; Release = 533320 }
+$key | Add-Member ScriptMethod GetValueKind { param($name) if ($name -eq 'Release') { $this.Kind } }
+$key | Add-Member ScriptMethod GetValue { $this.Release }
+function Get-Item { param($LiteralPath) if ($LiteralPath -eq 'Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full') { $key } }
+Test-Evidence $true
+$key.Kind = 'String'
+Test-Evidence $false
+$key.Kind = 'DWord'
+$key.Release--
+Test-Evidence $false`],
+    ['abbodi1406.vcredist', 'machine', displayMarker, `
+$entries = @(1..10 | ForEach-Object { [pscustomobject]@{ PSPath = "$_"; DisplayName = "Microsoft Visual C++ $_" } })
+Test-Evidence $true
+$entries[0].DisplayName = 'Visual C++ 1'
+Test-Evidence $true
+$entries[0].DisplayName = 'Unrelated Visual C++'
+Test-Evidence $false`],
+  ])('self-hosted runtime %s (%s, marker=%s) requires positive evidence even on reinstall', (id, scope, marker, scenarios) => {
+    const job = {
+      winget_id: id, display_name: displayName, publisher: 'Contoso', version: '1.2.3',
+      installer_type: 'exe', install_scope: scope, uninstall_command: marker,
+      package_config: { psadtConfig: applyApplicationPackagingAdapter(id, DEFAULT_PSADT_CONFIG) },
+    } as PackagingJob;
+    const block = JobProcessor.prototype['getPostInstallVerificationBlock'](job, displayName);
+    const snapshot = JobProcessor.prototype['getRegistryInstallSnapshotBlock'](job, displayName);
+    const script = `
+$ErrorActionPreference = 'Stop'
+$adtSession = @{ AppVersion = '1.2.3' }
+$machine = [pscustomobject]@{ PSPath = 'Registry::HKEY_LOCAL_MACHINE\\Software'; PSChildName = 'Microsoft EdgeWebView'; DisplayName = '${displayName}'; DisplayVersion = '1.2.3' }
+$user = $machine.PSObject.Copy()
+$user.PSPath = 'Microsoft.PowerShell.Core\\Registry::HKEY_CURRENT_USER\\Software'
+$entry = $machine
+$entries = @($entry)
+function Get-ADTApplication { $entries }
+${snapshot}
+function Start-Sleep {}
+function Write-ADTLogEntry {}
+function Test-Evidence($expected) {
+    $preInstallApplications = $entries
+    try {
+${block}
+        $verified = $true
+    } catch { $verified = $false }
+    if ($verified -ne $expected) { throw "Expected verification: $expected" }
+}
+${scenarios}
+`;
+    for (const shell of ['pwsh', 'powershell']) {
+      const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' });
+      expect(result.status, `${shell}: ${result.stderr}`).toBe(0);
+    }
+  });
 
   it('self-hosted retains a newly reviewed installation without a legacy ID match', () => {
     const uninstall = selfHostedUninstall('Contoso.Shared', { preserveVendorInstallationOnUninstall: true });
@@ -1133,6 +1231,7 @@ foreach ($case in 'adjusted', 'unadjusted', 'escape') {
         ? generated.slice(portableStart, generated.indexOf('\n', portableEnd))
         : generated.match(/    ## Verify the application actually installed[\s\S]*?Write-ADTLogEntry[^\r\n]+/)?.[0] ?? '';
       const job = {
+        winget_id: 'Example.NestedInstaller',
         installer_type: 'zip', install_scope: 'machine', display_name: 'Nested Installer Fixture',
         uninstall_command: '',
         package_config: { nestedInstallerType: 'exe', nestedInstallerPath: 'setup.exe', psadtConfig: { verifyInstall } },

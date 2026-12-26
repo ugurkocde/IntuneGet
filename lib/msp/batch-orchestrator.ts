@@ -13,10 +13,15 @@ import {
   isGitHubActionsConfigured,
   triggerPackagingWorkflow,
 } from '@/lib/github-actions';
+import { CuratedCatalogError, isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
+import { buildCuratedCartItem } from '@/lib/curated-catalog/package';
+import { getApprovedCuratedRelease } from '@/lib/curated-catalog/server';
 import { assertCuratedLicenceAccepted, CuratedLicenceError } from '@/lib/curated-catalog/licence';
 import { getAppConfig } from '@/lib/config';
 import { buildStoredJobWorkflowInputs } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { DISPATCH_IDENTITY_KEY, dispatchRateLimitHold, WorkflowDispatchRateLimitError, WorkflowDispatchUnconfirmedError } from '@/lib/workflow-dispatch-rate-limit';
+import { applyApplicationPackagingAdapter } from '@/lib/packaging-adapters';
+import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import type { Win32CartItem } from '@/types/upload';
 import type { Json } from '@/types/database';
 import { verifyTenantConsent } from '@/lib/msp/consent-verification';
@@ -288,15 +293,33 @@ async function startBatchItems(batchId: string, deferredBatchIds?: Set<string>):
     return 0;
   }
 
-  // Get installer details from version_history
-  const installerDetails = await lookupInstallerDetails(
-    batch.winget_id,
-    batch.version,
-    batch.architecture || 'x64',
-  );
-
-  // Get the curated app description (falls back to the generic marker text)
-  const appDescription = await lookupAppDescription(batch.winget_id);
+  const curated = isCuratedPackageId(batch.winget_id);
+  let packageDefaults: Omit<Win32CartItem, 'id' | 'addedAt'> | null = null;
+  let unavailableMessage = 'Package version not found in catalog';
+  if (curated) {
+    try {
+      const { app, release } = getApprovedCuratedRelease(batch.winget_id, batch.version);
+      if (batch.architecture && batch.architecture !== app.architecture) {
+        throw new CuratedCatalogError('The selected architecture does not match the approved curated release.');
+      }
+      packageDefaults = buildCuratedCartItem(app, release);
+    } catch (error) {
+      unavailableMessage = error instanceof CuratedCatalogError
+        ? error.message : 'The curated release could not be verified. Try again later.';
+    }
+  } else {
+    const installer = await lookupInstallerDetails(batch.winget_id, batch.version, batch.architecture || 'x64');
+    if (installer) {
+      packageDefaults = {
+        wingetId: batch.winget_id, displayName: batch.display_name, publisher: '', version: batch.version,
+        architecture: installer.architecture, installerUrl: installer.installer_url,
+        installerSha256: installer.installer_sha256, installerType: installer.installer_type,
+        installCommand: installer.silent_args, uninstallCommand: '', installScope: installer.installer_scope,
+        description: await lookupAppDescription(batch.winget_id) ?? undefined,
+        psadtConfig: applyApplicationPackagingAdapter(batch.winget_id, DEFAULT_PSADT_CONFIG),
+      } as Win32CartItem;
+    }
+  }
 
   // Build callback URL
   const config = getAppConfig();
@@ -311,18 +334,22 @@ async function startBatchItems(batchId: string, deferredBatchIds?: Set<string>):
   // Evaluate the package tuple once before processing tenants. This avoids
   // creating one misleading job per tenant for a known current QA failure.
   let qaGateError: AnyQaGateError | null = null;
-  if (installerDetails) {
+  if (packageDefaults) {
     try {
       await enforceQaGate({
-        qaOverride: isQaMaintenanceMode(),
-        wingetId: batch.winget_id,
-        version: batch.version,
-        architecture: installerDetails.architecture,
-        installerSha256: installerDetails.installer_sha256,
+        qaOverride: !curated && isQaMaintenanceMode(),
+        wingetId: packageDefaults.wingetId,
+        version: packageDefaults.version,
+        architecture: packageDefaults.architecture,
+        installerSha256: packageDefaults.installerSha256,
+        ...(curated && { sourceType: 'curated', curatedReleaseId: packageDefaults.curatedReleaseId }),
       });
     } catch (error) {
       if (isQaGateError(error)) qaGateError = error;
-      else throw error;
+      else if (curated && error instanceof CuratedCatalogError) {
+        packageDefaults = null;
+        unavailableMessage = error.message;
+      } else throw error;
     }
   }
 
@@ -336,12 +363,12 @@ async function startBatchItems(batchId: string, deferredBatchIds?: Set<string>):
     let dispatched = false;
     try {
       // If no installer details, fail the item
-      if (!installerDetails) {
+      if (!packageDefaults) {
         await supabase
           .from('msp_batch_deployment_items')
           .update({
             status: 'failed',
-            error_message: 'Package version not found in catalog',
+            error_message: unavailableMessage,
             completed_at: new Date().toISOString(),
           })
           .eq('id', item.id);
@@ -386,8 +413,9 @@ async function startBatchItems(batchId: string, deferredBatchIds?: Set<string>):
 
       // A curated publisher licence is accepted per customer tenant, so an
       // acceptance for one tenant never authorizes the rest of the batch.
+      let acceptance;
       try {
-        await assertCuratedLicenceAccepted(item.tenant_id, batch.winget_id, db);
+        acceptance = await assertCuratedLicenceAccepted(item.tenant_id, packageDefaults.wingetId, db);
       } catch (error) {
         if (!(error instanceof CuratedLicenceError)) throw error;
         await supabase
@@ -402,7 +430,7 @@ async function startBatchItems(batchId: string, deferredBatchIds?: Set<string>):
       }
 
       const approvalBlocks = await findPendingApprovalBlocks({ tenantId: item.tenant_id,
-        wingetIds: [batch.winget_id] }, { db });
+        wingetIds: curated ? [packageDefaults.wingetId, batch.winget_id] : [batch.winget_id] }, { db });
       if (approvalBlocks.length) {
         await supabase.from('msp_batch_deployment_items').update({ status: 'skipped',
           error_message: approvalBlocks[0].message, completed_at: new Date().toISOString() })
@@ -413,30 +441,27 @@ async function startBatchItems(batchId: string, deferredBatchIds?: Set<string>):
       // Create packaging job
       jobId = crypto.randomUUID();
       const packageConfig = {
-        id: jobId, wingetId: batch.winget_id, displayName: batch.display_name,
-        publisher: '', version: batch.version, architecture: installerDetails.architecture,
-        installerUrl: installerDetails.installer_url, installerSha256: installerDetails.installer_sha256,
-        installerType: installerDetails.installer_type, installCommand: installerDetails.silent_args,
-        uninstallCommand: '', installScope: installerDetails.installer_scope,
-        description: appDescription ?? undefined,
+        ...packageDefaults, id: jobId,
+        ...(acceptance && { curatedLicenceAcceptance: acceptance }),
       } as Win32CartItem;
       const jobRecord = await db.jobs.create({
         id: jobId,
         user_id: batch.created_by_user_id,
         user_email: batch.created_by_email,
         tenant_id: item.tenant_id,
-        winget_id: batch.winget_id,
-        version: batch.version,
-        display_name: batch.display_name,
-        publisher: null,
-        architecture: installerDetails.architecture,
-        install_command: installerDetails.silent_args,
-        uninstall_command: '',
+        winget_id: packageConfig.wingetId,
+        version: packageConfig.version,
+        display_name: packageConfig.displayName,
+        publisher: packageConfig.publisher || null,
+        architecture: packageConfig.architecture,
+        install_command: packageConfig.installCommand,
+        uninstall_command: packageConfig.uninstallCommand,
+        ...(curated && { detection_rules: packageConfig.detectionRules as unknown as Json }),
         package_config: packageConfig as unknown as Json,
-        installer_type: installerDetails.installer_type,
-        installer_url: installerDetails.installer_url,
-        installer_sha256: installerDetails.installer_sha256,
-        install_scope: installerDetails.installer_scope,
+        installer_type: packageConfig.installerType,
+        installer_url: packageConfig.installerUrl,
+        installer_sha256: packageConfig.installerSha256,
+        install_scope: packageConfig.installScope,
         status: 'queued',
         progress_percent: 0,
       });
@@ -470,7 +495,7 @@ async function startBatchItems(batchId: string, deferredBatchIds?: Set<string>):
       // Trigger GitHub Actions workflow
       const workflowInputs = buildStoredJobWorkflowInputs(
         jobRecord as Parameters<typeof buildStoredJobWorkflowInputs>[0], packageConfig,
-        { callbackUrl, qaOverride: isQaMaintenanceMode(), sanitizeAssignments: false },
+        { callbackUrl, qaOverride: !curated && isQaMaintenanceMode(), sanitizeAssignments: false },
       );
       const triggerResult = await triggerPackagingWorkflow(workflowInputs, undefined, { newJobAdmission: true });
 
