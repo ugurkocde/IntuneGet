@@ -256,6 +256,51 @@ describe('bulk manifest sync', () => {
     expect(fetchImpl.mock.calls[0][0]).toContain('raw.githubusercontent.com');
     expect(fetchImpl.mock.calls[0][1].headers.Authorization).toBeUndefined();
   });
+
+  it.each([503, 403, 429, 'network'])('uses authenticated Contents after exhausting raw retries for %s', async (failure) => {
+    const sleepImpl = vi.fn(async () => {});
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.startsWith('https://raw.githubusercontent.com/')) {
+        if (failure === 'network') throw new TypeError('fetch failed');
+        return new Response('', { status: Number(failure) });
+      }
+      return Response.json({
+        encoding: 'base64', content: Buffer.from(JSON.stringify(installerManifest)).toString('base64'),
+      });
+    });
+    const client = createWingetManifestClient({ fetchImpl, sleepImpl, token: 'test-token', preferRaw: true });
+
+    await expect(client.fetchInstallerManifest('Example.App', '2.0.0')).resolves.toEqual(installerManifest);
+    expect(sleepImpl).toHaveBeenCalledTimes(5);
+    expect(fetchImpl).toHaveBeenCalledTimes(7);
+    expect(fetchImpl).toHaveBeenLastCalledWith(
+      'https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/e/Example/App/2.0.0/Example.App.installer.yaml',
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer test-token' }) }),
+    );
+  });
+
+  it('propagates the Contents error when both sources fail', async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(new Response('', { status: 503 }))
+      .mockResolvedValueOnce(new Response('', { status: 502 }));
+    const client = createWingetManifestClient({ fetchImpl, preferRaw: true, token: 'test-token', maxRetries: 0 });
+
+    await expect(client.fetchInstallerManifest('Example.App', '2.0.0'))
+      .rejects.toMatchObject({ name: 'WingetSyncOperationalError', code: 'HTTP_502' });
+  });
+
+  it.each([
+    ['', 503, 'HTTP_503'],
+    ['test-token', 200, 'RESPONSE_TOO_LARGE'],
+  ] as const)('does not call Contents for raw %s %i with error %s', async (token, status, code) => {
+    const fetchImpl = vi.fn().mockResolvedValue(new Response('too large', { status }));
+    const client = createWingetManifestClient({ fetchImpl, preferRaw: true, token, maxRetries: 0, maxBytes: 4 });
+
+    await expect(client.fetchInstallerManifest('Example.App', '2.0.0')).rejects.toMatchObject({ code });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls[0][0]).toContain('raw.githubusercontent.com');
+  });
+
   it('skips stored versions only for incremental syncs with complete descriptions', () => {
     const input = { mode: 'incremental', forceRefresh: false, version: '1', hasVersion: true, description: 'App' };
     expect(canSkipStoredManifest(input)).toBe(true);

@@ -1,3 +1,4 @@
+import { SLOW_INSTALLER_MESSAGE } from '@/lib/qa/installer-messages';
 import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config';
 import { createHash } from 'node:crypto';
 import { buildQaPackageIdentityFromWorkflowInput } from '@/lib/qa/package-profile';
@@ -256,8 +257,33 @@ describe('GET /api/cron/qa-resume', () => {
         const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
         return { ...await response.json(), lookups };
       }
-      return { row: store.row, tick, receipt, result };
+      return { row: store.row, writes: store.writes, tick, receipt, result };
     }
+
+    it.each(['queued', 'dispatched', 'running'])('replaces a stale slow download message for a %s test', async status => {
+      const { row, writes, tick } = setup();
+      row.status_message = SLOW_INSTALLER_MESSAGE;
+      expect(await tick({ ...original, status })).toMatchObject({ waiting: 1, failed: 0, resumed: 0 });
+      expect(row.status_message).toBe('Waiting for installation validation before deployment');
+      expect(writes[0].update).toHaveBeenCalledWith({ status_message: row.status_message });
+    });
+
+    it('only reschedules a running test with another message', async () => {
+      const { row, writes, tick } = setup();
+      row.status_message = 'Checking installer';
+      await tick({ ...original, status: 'running' });
+      expect(writes).toHaveLength(1);
+      expect(writes[0].update).toHaveBeenCalledWith({ qa_resume_due_at: expect.any(String) });
+    });
+
+    it('still counts and reschedules the wait when the message write fails', async () => {
+      const { row, writes, tick } = setup();
+      row.status_message = SLOW_INSTALLER_MESSAGE;
+      expect(await tick({ ...original, status: 'running' }, [], 'write')).toMatchObject({ waiting: 1, failed: 0, resumed: 0 });
+      expect(writes[0].update).toHaveBeenCalledWith({ status_message: 'Waiting for installation validation before deployment' });
+      expect(row.status_message).toBe(SLOW_INSTALLER_MESSAGE);
+      expect(row.qa_resume_due_at).toEqual(expect.any(String));
+    });
 
     it.each([[true, 'queued', 'failed'], [false, 'dispatched', 'failed'], [true, 'running', 'error']] as const)(
       'relinks auto=%s to the newest %s retest after %s', async (auto, status, previous) => {
@@ -266,6 +292,7 @@ describe('GET /api/cron/qa-resume', () => {
           { ...live, id: 'earlier', enqueued_at: '2026-12-01T10:30:00Z' }, { ...live, status },
         ])).toMatchObject({ waiting: 1, failed: 0, resumed: 0 });
         expect(row).toMatchObject({ status: 'awaiting_qa', qa_candidate_id: live.id, qa_resume_due_at: expect.any(String),
+          status_message: 'Waiting for installation validation before deployment',
           execution_profile_sha256: original.package_profile_sha256 });
         expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
       });
@@ -2420,7 +2447,7 @@ describe('GET /api/cron/qa-resume', () => {
       tenant_id: 'tenant-1', id: 'job-superseded',
       qa_candidate_id: 'candidate-old',
       execution_profile_sha256: 'A'.repeat(64),
-      status_message: 'Waiting',
+      status_message: SLOW_INSTALLER_MESSAGE,
       created_at: '2026-08-09T12:00:00Z',
       winget_id: 'Example.App',
       display_name: 'Example App',
@@ -2489,6 +2516,7 @@ describe('GET /api/cron/qa-resume', () => {
     }));
     expect(relinkUpdate.update).toHaveBeenCalledWith(expect.objectContaining({
       qa_candidate_id: 'candidate-current',
+      status_message: 'Waiting for installation validation before deployment',
       execution_profile_sha256: 'B'.repeat(64),
       presentation_profile_sha256: 'D'.repeat(64),
     }));
