@@ -243,13 +243,14 @@ foreach ($dependency in $PackageDependencies) {
     $isEdgeWebView2Runtime = $dependencyIdentifier -eq 'Microsoft.EdgeWebView2Runtime'
     $isPowerShell = $dependencyIdentifier -eq 'Microsoft.PowerShell'
     $isVCLibsDesktop = $dependencyIdentifier -eq 'Microsoft.VCLibs.Desktop.14'
-    if (-not ($isVCRedistributable -or $isDotNetDesktopRuntime -or $isDotNetAspNetCoreRuntime -or $isEdgeWebView2Runtime -or $isPowerShell -or $isVCLibsDesktop)) {
+    $isVCLibs = $isVCLibsDesktop -or ($dependencyIdentifier -eq 'Microsoft.VCLibs.14')
+    if (-not ($isVCRedistributable -or $isDotNetDesktopRuntime -or $isDotNetAspNetCoreRuntime -or $isEdgeWebView2Runtime -or $isPowerShell -or $isVCLibs)) {
         throw "Package dependency is not in the reviewed redistribution allowlist: $(ConvertTo-LogSafeText $dependency.packageIdentifier)"
     }
     $reviewedInstallerTypes = if ($isPowerShell) {
         @('msi', 'wix')
     }
-    elseif ($isVCLibsDesktop) {
+    elseif ($isVCLibs) {
         @('zip')
     }
     elseif ($isEdgeWebView2Runtime) {
@@ -261,16 +262,30 @@ foreach ($dependency in $PackageDependencies) {
     if ($dependencyInstallerType -notin $reviewedInstallerTypes) {
         throw "Package dependency uses an unreviewed installer type: $(ConvertTo-LogSafeText $dependency.installerType)"
     }
-    if ($isVCLibsDesktop) {
-        $dependencyNestedType = ([string]$dependency.nestedInstallerType).ToLowerInvariant()
-        $dependencyNestedPath = ([string]$dependency.nestedInstallerPath).Replace('/', '\')
-        $dependencyPackageFamilyName = [string]$dependency.packageFamilyName
-        if ($dependencyNestedType -ne 'appx' -or
-            [string]::IsNullOrWhiteSpace($dependencyNestedPath) -or
-            [string]::IsNullOrWhiteSpace($dependencyPackageFamilyName) -or
-            [System.IO.Path]::IsPathRooted($dependencyNestedPath) -or
-            @($dependencyNestedPath.Split('\')) -contains '..') {
-            throw 'Microsoft.VCLibs.Desktop.14 must use the reviewed relative APPX payload from its ZIP package.'
+    if ($isVCLibs) {
+        $vcArchitecture = [string]$dependency.architecture
+        $vcVersion = [string]$dependency.version
+        $vcInstallerUrl = [string]$dependency.installerUrl
+        $vcInstallerSha256 = [string]$dependency.installerSha256
+        $vcNestedInstallerType = [string]$dependency.nestedInstallerType
+        $vcNestedInstallerPath = [string]$dependency.nestedInstallerPath
+        $vcPackageFamilyName = [string]$dependency.packageFamilyName
+        $vcName = if ($isVCLibsDesktop) { 'Microsoft.VCLibs.140.00.UWPDesktop' } else { 'Microsoft.VCLibs.140.00' }
+        $reviewedRelease = if ($isVCLibsDesktop) {
+            $vcInstallerUrl -cmatch '\Ahttps://github\.com/microsoft/winget-cli/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/DesktopAppInstaller_Dependencies\.zip\z' -and
+            $vcInstallerSha256 -match '\A[a-f0-9]{64}\z'
+        }
+        else {
+            $vcVersion -ceq '14.0.33519.0' -and
+            $vcInstallerUrl -ceq 'https://github.com/microsoft/winget-cli/releases/download/v1.12.350/DesktopAppInstaller_Dependencies.zip' -and
+            $vcInstallerSha256 -eq '906CAD3B2BE067D816B20EA4EB1DF541F8A23AC4A4AA9FED70CE675CD918E6A6'
+        }
+        if (-not $reviewedRelease -or $vcArchitecture -cnotin @('x64', 'x86', 'arm64') -or
+            $vcVersion -notmatch '\A[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\z' -or
+            $vcNestedInstallerType -ne 'appx' -or
+            $vcNestedInstallerPath -cne "$vcArchitecture/$($vcName)_$($vcVersion)_$vcArchitecture.appx" -or
+            $vcPackageFamilyName -cne "$($vcName)_8wekyb3d8bbwe") {
+            throw "Package dependency VCLibs metadata is outside the reviewed nested APPX contract: $dependencyIdentifier"
         }
     }
     if ([string]$dependency.fileName -match '[\\/:*?"<>|]' -or

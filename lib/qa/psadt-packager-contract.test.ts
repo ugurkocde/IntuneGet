@@ -3242,6 +3242,36 @@ describe('PSADT offline dependency contract', () => {
   );
 
   it.runIf(canRunWindowsPowerShellPackager)(
+    'accepts only reviewed VCLibs.14 metadata before checking the downloaded bytes',
+    () => {
+      const runtime = {
+        packageIdentifier: 'Microsoft.VCLibs.14', version: '14.0.33519.0',
+        fileName: 'vclibs.zip', architecture: 'x64', installerType: 'zip',
+        installerUrl: 'https://github.com/microsoft/winget-cli/releases/download/v1.12.350/DesktopAppInstaller_Dependencies.zip',
+        installerSha256: '906CAD3B2BE067D816B20EA4EB1DF541F8A23AC4A4AA9FED70CE675CD918E6A6',
+        nestedInstallerType: 'appx', nestedInstallerPath: 'x64/Microsoft.VCLibs.140.00_14.0.33519.0_x64.appx',
+        packageFamilyName: 'Microsoft.VCLibs.140.00_8wekyb3d8bbwe',
+        silentArgs: '', successCodes: [0], rebootCodes: [1641, 3010], order: 1,
+      };
+      const generate = (override: Partial<typeof runtime>) =>
+        generateRegistryUninstallPackage('inno', 'VCLibs Contract App', [], {}, [{ ...runtime, ...override }]);
+      // The fixture uses dummy bytes. Valid metadata must reach the independent file hash check.
+      expect(() => generate({})).toThrow(/dependency hash changed before packaging/i);
+      for (const change of [
+        { installerUrl: runtime.installerUrl.replace('github.com', 'example.org') },
+        { installerUrl: runtime.installerUrl.replace('v1.12.350', 'v1.12.351') },
+        { installerSha256: 'A'.repeat(64) }, { nestedInstallerType: 'exe' },
+        { nestedInstallerPath: '../' + runtime.nestedInstallerPath },
+        { packageFamilyName: 'Microsoft.VCLibs.140.00.UWPDesktop_8wekyb3d8bbwe' },
+        { packageIdentifier: 'Microsoft.VCLibs.Desktop.14' },
+      ]) {
+        expect(() => generate(change)).toThrow(/VCLibs metadata is outside/i);
+      }
+    },
+    60_000
+  );
+
+  it.runIf(canRunWindowsPowerShellPackager)(
     'extracts and provisions the reviewed Microsoft VCLibs APPX dependency',
     () => {
       const dependencySha256 = createHash('sha256')
@@ -3256,6 +3286,8 @@ describe('PSADT offline dependency contract', () => {
         [{
           packageIdentifier: 'Microsoft.VCLibs.Desktop.14',
           version: '14.0.33728.0',
+          architecture: 'x64',
+          installerUrl: 'https://github.com/microsoft/winget-cli/releases/download/v1.9.25180/DesktopAppInstaller_Dependencies.zip',
           fileName: 'Microsoft.VCLibs.Desktop.14-DesktopAppInstaller_Dependencies.zip',
           installerSha256: dependencySha256,
           installerType: 'zip',
