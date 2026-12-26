@@ -1,3 +1,4 @@
+import { resolveUninstallDetection, UninstallDetectionError } from '@/lib/uninstall-detection';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { reconcileCuratedCartItem } from '@/lib/curated-catalog/server';
 import {
@@ -221,6 +222,17 @@ export async function reconcileCatalogInstaller(
     /^REGISTRY_UNINSTALL(?:_PRODUCT|_KEY)?:/.test(requestedUninstallCommand || '')
     ? undefined
     : requestedUninstallCommand;
+  const uninstallCommand = customUninstallCommand || resolveApplicationUninstallCommand(
+    item.wingetId, generateUninstallCommand(installer, item.displayName),
+  );
+  if (item.psadtConfig?.uninstallRegistryDetection === true) {
+    const detection = resolveUninstallDetection({
+      ...item, installerType: installer.type, nestedInstallerType: installer.nestedInstallerType, installScope, uninstallCommand,
+    }, item.psadtConfig, item.version, installer);
+    if (detection.error) throw new UninstallDetectionError(detection.error);
+    item = { ...item, detectionRules: detection.rules, psadtConfig: { ...item.psadtConfig, detectionRules: detection.rules },
+      uninstallIdentity: { productCode: installer.productCode, appsAndFeaturesEntries: installer.appsAndFeaturesEntries } };
+  }
   const packagingContract = evaluatePackagingContract({
     wingetId: item.wingetId,
     installerType: installer.type,
@@ -251,10 +263,7 @@ export async function reconcileCatalogInstaller(
     installerSuccessCodes: installer.installerSuccessCodes,
     manifestDependencies: installer.packageDependencies,
     installCommand: customInstallCommand || generateInstallCommand(installer, installScope),
-    uninstallCommand: customUninstallCommand || resolveApplicationUninstallCommand(
-      item.wingetId,
-      generateUninstallCommand(installer, item.displayName),
-    ),
+    uninstallCommand,
   };
 
   if (
@@ -293,6 +302,7 @@ async function healCatalogInstaller(
     Scope: value.scope,
     InstallerSuccessCodes: value.installerSuccessCodes,
     ProductCode: value.productCode,
+    AppsAndFeaturesEntries: value.appsAndFeaturesEntries,
     PackageFamilyName: value.packageFamilyName,
     MsixBootstrapperPackageFamilyName: value.msixBootstrapperPackageFamilyName,
   }));

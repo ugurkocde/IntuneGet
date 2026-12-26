@@ -28,7 +28,14 @@ export interface WingetPackage {
 }
 
 // Installer information from manifest
+export interface AppsAndFeaturesEntry {
+  DisplayName?: string;
+  DisplayVersion?: string;
+  ProductCode?: string;
+}
+
 export interface WingetInstaller {
+  AppsAndFeaturesEntries?: AppsAndFeaturesEntry[];
   Architecture: WingetArchitecture;
   InstallerUrl: string;
   InstallerSha256: string;
@@ -174,6 +181,7 @@ export interface NormalizedPackage {
 
 // Normalized installer for internal use
 export interface NormalizedInstaller {
+  appsAndFeaturesEntries?: AppsAndFeaturesEntry[];
   architecture: WingetArchitecture;
   installerLocale?: string;
   url: string;

@@ -67,6 +67,7 @@ import type {
 import type { WingetScope } from '@/types/winget';
 import { useCartStore } from '@/stores/cart-store';
 import { useUserSettings } from '@/components/providers/UserSettingsProvider';
+import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { buildCartItemRequirementRules } from '@/lib/requirement-rules';
 import { isX64Architecture } from '@/lib/x64-only';
 import { useFocusTrap } from '@/hooks/use-focus-trap';
@@ -356,12 +357,22 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
             )
           : undefined;
 
+        const detection = isWin32 && config.uninstallRegistryDetection === true
+          ? resolveUninstallDetection({ ...item, installScope: selectedScope, uninstallCommand }, config, item.version, item.uninstallIdentity)
+          : undefined;
+        if (detection?.error) {
+          setProcessesError(detection.error);
+          setExpandedSection('behavior');
+          return;
+        }
+        const savedConfig = installOptionsForSave(sanitizedProcesses
+          ? { ...config, processesToClose: sanitizedProcesses.processes }
+          : config, skipSupported);
         updateItem(item.id, {
           installScope: selectedScope,
+          ...(detection?.rules ? { detectionRules: detection.rules } : {}),
           intuneDisplayName: customName.value,
-          psadtConfig: installOptionsForSave(sanitizedProcesses
-            ? { ...config, processesToClose: sanitizedProcesses.processes }
-            : config, skipSupported),
+          psadtConfig: detection?.rules ? { ...savedConfig, detectionRules: detection.rules } : savedConfig,
           assignments: !sameApp && assignments.length > 0 ? assignments : undefined,
           categories: !sameApp && categories.length > 0 ? categories : undefined,
           espProfiles: !sameApp && espProfiles.length > 0 ? espProfiles : undefined,

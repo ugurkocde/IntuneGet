@@ -46,6 +46,17 @@ const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => act(
 const descriptionField = () => document.querySelector<HTMLTextAreaElement>('#cart-description-override')!;
 
 describe('cart item advanced options (#162)', () => {
+  it('refreshes uninstall detection in both stores when switching to per-user', async () => {
+    const cart = { ...item(), wingetId: 'Fixture.App' };
+    cart.psadtConfig.uninstallRegistryDetection = true;
+    await render(cart);
+    await act(async () => button('Per-User').click());
+    await save();
+    const saved = useCartStore.getState().items[0] as Win32CartItem;
+    expect(JSON.stringify(saved.detectionRules)).toContain('HKCU:');
+    expect(saved.psadtConfig.detectionRules).toEqual(saved.detectionRules);
+  });
+
   it('offers the same advanced options as the catalog deployment configuration', async () => {
     await render(item());
     await openAdvanced();
