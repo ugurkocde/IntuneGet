@@ -65,6 +65,35 @@ describe('isQaWorkflowRunCompleted', () => {
       .rejects.toThrow('GitHub returned an invalid QA workflow response');
   });
 
+  it.each([
+    [403, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1893456120' }, '0', 'private'],
+    [429, { 'retry-after': '120' }, 'unknown', 'private'],
+    [403, { 'x-ratelimit-remaining': 'private' }, 'unknown', 'private rate limit detail'],
+  ] as const)('reports HTTP %i rate limits without logging response details', async (status, headers, remaining, body) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
+    try {
+      const fetchMock = vi.fn().mockResolvedValue(new Response(body, { status, headers }));
+      const retryAt = status === 403 && remaining === 'unknown'
+        ? '2030-01-01T00:01:00.000Z' : '2030-01-01T00:02:00.000Z';
+      await expect(isQaWorkflowRunCompleted('34748233863', fetchMock))
+        .rejects.toMatchObject({ name: 'QaRunRateLimitError', retryAt });
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        `GitHub QA run check rate limited: HTTP ${status}, remaining ${remaining}, retry at ${retryAt}`
+      );
+    } finally {
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
+  });
+
+  it('fails closed on a plain 403', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('Forbidden', { status: 403 }));
+    await expect(isQaWorkflowRunCompleted('34748233863', fetchMock))
+      .rejects.toThrow('Could not inspect QA workflow 34748233863 (403)');
+  });
+
   it('fails closed when GitHub cannot provide the run', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response('unavailable', { status: 503 }));
 

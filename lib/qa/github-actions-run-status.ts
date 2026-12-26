@@ -1,4 +1,12 @@
 import { getGitHubActionsConfig } from '@/lib/github-actions';
+import { dispatchRateLimitError } from '@/lib/workflow-dispatch-rate-limit';
+
+export class QaRunRateLimitError extends Error {
+  constructor(readonly retryAt: string) {
+    super('GitHub rate limited the QA workflow run check.');
+    this.name = 'QaRunRateLimitError';
+  }
+}
 
 const QA_WORKFLOW_PATH = '.github/workflows/intune-qa.yml';
 const GITHUB_RUN_TIMEOUT_MS = 10_000;
@@ -49,6 +57,14 @@ export async function isQaWorkflowRunCompleted(
     }
   );
   if (!response.ok) {
+    const detail = response.status === 403 ? await response.text() : '';
+    const limit = dispatchRateLimitError(response, detail);
+    if (limit) {
+      const remaining = response.headers.get('x-ratelimit-remaining');
+      const count = remaining && /^\d+$/.test(remaining) ? remaining : 'unknown';
+      console.warn(`GitHub QA run check rate limited: HTTP ${response.status}, remaining ${count}, retry at ${limit.retryAt}`);
+      throw new QaRunRateLimitError(limit.retryAt);
+    }
     throw new Error(`Could not inspect QA workflow ${numericRunId} (${response.status}).`);
   }
 

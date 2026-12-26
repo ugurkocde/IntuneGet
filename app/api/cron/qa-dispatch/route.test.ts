@@ -36,7 +36,8 @@ vi.mock('@/lib/qa/github-actions-health', () => ({
 vi.mock('@/lib/qa/github-actions-waiting-runs', () => ({
   cancelStaleWaitingQaRuns: cancelStaleWaitingQaRunsMock,
 }));
-vi.mock('@/lib/qa/github-actions-run-status', () => ({
+vi.mock('@/lib/qa/github-actions-run-status', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/qa/github-actions-run-status')>(),
   isQaWorkflowRunCompleted: isQaWorkflowRunCompletedMock,
 }));
 
@@ -781,6 +782,42 @@ describe('GET /api/cron/qa-dispatch', () => {
     });
     expect(claimedIds).toEqual([]);
     expect(dispatchQaCandidateMock).not.toHaveBeenCalled();
+  });
+
+  it.each([20, 360])('stops without writes or dispatch when GitHub limits a %i minute old run', async minutes => {
+    const started = new Date(Date.now() - minutes * 60_000).toISOString();
+    const active = { ...candidate('catalog-default'), status: 'running', started_at: started,
+      updated_at: started, github_run_id: '123' };
+    const stub = createSupabaseStub([], [], { activeCandidates: [active] });
+    createServerClientMock.mockReturnValue(stub.client);
+    const { isQaWorkflowRunCompleted } = await vi.importActual<typeof import('@/lib/qa/github-actions-run-status')>(
+      '@/lib/qa/github-actions-run-status'
+    );
+    isQaWorkflowRunCompletedMock.mockImplementationOnce(isQaWorkflowRunCompleted);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('Forbidden', {
+      status: 403, headers: { 'x-ratelimit-remaining': '0' },
+    }));
+
+    const response = await GET(cronRequest());
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      success: true, dispatched: false, reason: 'github_rate_limited', retryAt: expect.any(String),
+    });
+    expect(stub.rollbackIds).toEqual([]);
+    expect(stub.terminalErrorIds).toEqual([]);
+    expect(stub.claimAttemptIds).toEqual([]);
+    expect(dispatchCuratedQueueMock).not.toHaveBeenCalled();
+    expect(dispatchQaCandidateMock).not.toHaveBeenCalled();
+    expect(dispatchReaderStaticScanMock).not.toHaveBeenCalled();
+  });
+
+  it('propagates ordinary run inspection errors', async () => {
+    const active = { ...candidate('catalog-default'), status: 'running', github_run_id: '123' };
+    const stub = createSupabaseStub([], [], { activeCandidates: [active] });
+    createServerClientMock.mockReturnValue(stub.client);
+    const error = new Error('Could not inspect QA workflow 123 (403).');
+    isQaWorkflowRunCompletedMock.mockRejectedValueOnce(error);
+    await expect(GET(cronRequest())).rejects.toBe(error);
   });
 
   it('requeues a stale candidate as soon as its exact QA workflow has completed', async () => {
