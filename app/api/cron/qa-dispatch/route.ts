@@ -13,7 +13,7 @@ import { loadStaleQaCatalogCandidateIds, orderQaQueue, qaQueueCandidateReason } 
 import { loadInstallerSecurityHolds } from '@/lib/qa/installer-security-holds';
 import { getGitHubActionsHealth } from '@/lib/qa/github-actions-health';
 import { cancelStaleWaitingQaRuns } from '@/lib/qa/github-actions-waiting-runs';
-import { isQaWorkflowRunCompleted } from '@/lib/qa/github-actions-run-status';
+import { isQaWorkflowRunCompleted, QaRunRateLimitError } from '@/lib/qa/github-actions-run-status';
 import { qaSourceKey, qaSourceRetryAt } from '@/lib/qa/source-backoff';
 import { dispatchCuratedQueue } from '@/lib/qa/curated-queue';
 import { readLiveQaInventory } from '@/lib/qa/github-live-qa-inventory';
@@ -179,14 +179,6 @@ export async function GET(request: Request) {
     const lifecycleStartedAt = typeof timestamp === 'string' ? Date.parse(timestamp) : Number.NaN;
     const hardTimedOut = !Number.isFinite(lifecycleStartedAt) ||
       now.getTime() - lifecycleStartedAt > timeout;
-    let completedWithoutCallback = false;
-    if (hardTimedOut && candidate.github_run_id) {
-      // Do not erase the only link to a workflow that still owns GitHub's
-      // concurrency slot (including a queued result publisher). The guardian
-      // can recover that exact run without repeating its completed VM test.
-      completedWithoutCallback = await isQaWorkflowRunCompleted(candidate.github_run_id);
-      if (!completedWithoutCallback) continue;
-    }
     if (!hardTimedOut) {
       const heartbeatCandidates = [
         candidate.activity_updated_at,
@@ -199,7 +191,21 @@ export async function GET(request: Request) {
       const latestHeartbeat = heartbeatCandidates.length ? Math.max(...heartbeatCandidates) : null;
       if (latestHeartbeat === null || now.getTime() - latestHeartbeat <= STALE_HEARTBEAT_MS) continue;
       if (!candidate.github_run_id) continue;
-      completedWithoutCallback = await isQaWorkflowRunCompleted(candidate.github_run_id);
+    }
+    let completedWithoutCallback = false;
+    if (candidate.github_run_id) {
+      // Do not erase the only link to a workflow that still owns GitHub's
+      // concurrency slot (including a queued result publisher). The guardian
+      // can recover that exact run without repeating its completed VM test.
+      try {
+        completedWithoutCallback = await isQaWorkflowRunCompleted(candidate.github_run_id);
+      } catch (error) {
+        if (!(error instanceof QaRunRateLimitError)) throw error;
+        return NextResponse.json({
+          success: true, dispatched: false, reason: 'github_actions_unavailable',
+          githubActionsStatus: 'rate_limited', retryAt: error.retryAt,
+        });
+      }
       if (!completedWithoutCallback) continue;
     }
 
