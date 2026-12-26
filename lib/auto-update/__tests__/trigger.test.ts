@@ -4,6 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AutoUpdateTrigger, getLatestInstallerInfo } from '../trigger';
+import { triggerSqliteAutoUpdate } from '../sqlite';
 import { createClient } from '@supabase/supabase-js';
 import { handleAutoUpdateJobCompletion } from '../cleanup';
 import { dispatchRateLimitHold, WorkflowDispatchUnconfirmedError, WorkflowDispatchRateLimitError, UNCONFIRMED_AT_KEY } from '@/lib/workflow-dispatch-rate-limit';
@@ -191,6 +192,38 @@ function makeTrigger(supabaseMock: ReturnType<typeof createSupabaseMock>): AutoU
 }
 
 describe('AutoUpdateTrigger psadtConfig handling', () => {
+  it.each([{ latestVersion: '125' }, { latestVersion: '2024a' }, { nestedInstallerType: 'portable' }])(
+    'skips unsupported uninstall detection in both update paths %j', async overrides => {
+      const policy = { ...makePolicy({ displayName: 'Test App',
+        psadtConfig: { ...DEFAULT_PSADT_CONFIG, uninstallRegistryDetection: true } }), consecutive_failures: 0 };
+      const trigger = makeTrigger(createSupabaseMock({}));
+      Object.assign(trigger, { verifyTenantConsent: async () => true, ensureCurrentPackageDefaults: async () => undefined });
+      const info = { ...UPDATE_INFO, ...overrides, currentIntuneAppId: 'original', uninstallCommand: 'remove' };
+      const options = { skipRateLimits: true, skipPriorDeploymentCheck: true };
+      const sqlite = await triggerSqliteAutoUpdate({ jobs: { getApprovalFailures: getApprovalFailuresMock } } as never, policy, info, options);
+      const hosted = await trigger.triggerAutoUpdate(policy, info, options);
+      for (const result of [sqlite, hosted]) {
+        expect(result).toMatchObject({ skipped: true, skipReason: expect.stringMatching(/uninstall registry/i) });
+      }
+    });
+
+  it('queues SQLite uninstall detection with the current manifest version and scope', async () => {
+    const create = vi.fn().mockResolvedValue({ id: 'job' });
+    const db = { jobs: { create, getApprovalFailures: getApprovalFailuresMock }, updatePolicies: { update: vi.fn() },
+      autoUpdateHistory: { create: vi.fn().mockResolvedValue({ id: 'history' }), update: vi.fn() } };
+    const policy = { ...makePolicy({ displayName: 'Test App', installScope: 'machine',
+      psadtConfig: { ...DEFAULT_PSADT_CONFIG, uninstallRegistryDetection: true } }), consecutive_failures: 0 };
+    const info = { ...UPDATE_INFO, currentIntuneAppId: null, uninstallCommand: 'remove',
+      appsAndFeaturesEntries: [{ DisplayVersion: '2.0.7150.0' }] };
+    const result = await triggerSqliteAutoUpdate(db as never, policy, info,
+      { skipRateLimits: true, skipPriorDeploymentCheck: true, catalogDescriptions: new Map() });
+    expect(result).toMatchObject({ success: true });
+    const job = create.mock.calls[0][0];
+    expect(job.detection_rules[0].scriptContent).toContain("[version]'2.0.7150.0'");
+    expect(job.detection_rules[0].scriptContent).toContain('HKCU:');
+    expect(job.package_config.psadtConfig.detectionRules).toEqual(job.detection_rules);
+  });
+
   it.each([true, false])('persists the manual carry-over snapshot before dispatch: %s', async carryOverAssignments => {
     const insert = vi.fn();
     const trigger = makeTrigger(createSupabaseMock({
@@ -898,7 +931,7 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
     const result = await trigger.triggerAutoUpdate(policy, {
       ...UPDATE_INFO,
       wingetId: 'VNGCorp.Zalo',
-      displayName: 'Zalo',
+      displayName: 'Zalo Catalog',
       installerType: 'exe',
       installScope: 'machine',
     }, { skipRateLimits: true });
@@ -918,6 +951,7 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
         type: 'script', scriptContent: expect.stringContaining("[version]'2.0.0.0'"),
       })]);
       expect(JSON.stringify(config.detectionRules)).toContain('HKCU:');
+      expect(JSON.stringify(config.detectionRules)).toContain("$name = 'Zalo'");
       expect(config.psadtConfig?.detectionRules).toEqual(config.detectionRules);
       expect(ensureQaDemandMock).toHaveBeenCalledWith(expect.anything(),
         expect.objectContaining({ detectionRules: JSON.stringify(config.detectionRules) }));

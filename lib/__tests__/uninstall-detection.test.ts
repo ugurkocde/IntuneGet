@@ -16,28 +16,37 @@ it('generates ordinary 64 bit script rules and limits user lookups to user packa
   expect(machine.scriptContent).not.toMatch(/HKCU|HKEY_USERS/);
   expect(generate().scriptContent).toContain('HKEY_USERS');
   expect(generate().scriptContent).not.toMatch(/[^\x00-\x7f]/);
-  expect(generate('user', "2.0'; $(throw 3)").scriptContent).toMatch(/exit 1$/);
+  expect(() => generate('user', "2.0'; $(throw 3)")).toThrow();
 });
 
 type Entry = [number, string, string?, string?];
 
 describe.skipIf(process.platform !== 'win32')('Windows PowerShell uninstall detection', () => {
-  function run(entries: Entry[], scope = 'user', system = false) {
+  function run(entries: Entry[], scope = 'user', system: boolean | string = false, target = name, corrupt = false) {
     const root = 'HKCU:\\IntuneGetTest-' + randomUUID();
-    let script = generate(scope).scriptContent;
+    let script = uninstallDetectionRule(target, 'msi', code, '2.0', scope, ['Alias'], ['ExactKey']).scriptContent;
     // Replace only the generator's fixed paths, never write through a production path.
     let index = 0;
-    script = script.replace(/"(?:HKLM|HKCU):[^"]+?\\\*"/g, () => `"${root}\\${index++}\\*"`);
+    script = script.replace(/"(?:HKLM|HKCU):[^"]+"/g, () => `"${root}\\${index++}"`);
     expect(index).toBe(scope === 'user' ? 3 : 2);
-    if (system) {
-      script = script.replace('[Security.Principal.WindowsIdentity]::GetCurrent().IsSystem', '$true')
-        .replace("Get-ChildItem 'Registry::HKEY_USERS'", "[pscustomobject]@{ PSChildName = 'S-1-5-21-1-2-3-1000' }")
-        .replace(/"Registry::HKEY_USERS[^"]+"/, `"${root}\\2\\*"`);
+    if (scope === 'user') {
+      script = script.replace('[Security.Principal.WindowsIdentity]::GetCurrent().IsSystem', system ? '$true' : '$false')
+        .replace("Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue", `[pscustomobject]@{ PSChildName = '${system === true ? "S-1-5-21-1-2-3-1000" : system}' }`)
+        .replace(/"Registry::HKEY_USERS[^"]+"/, `"${root}\\2"`);
     }
+    expect(script).not.toMatch(/HKLM:|HKEY_USERS|CurrentVersion/);
     const setup = entries.map(([view, display, version, key], i) => [
-      `$k = (New-Item -Path '${root}\\${view}' -Force).CreateSubKey(${literal(key ?? String(i))})`,
+      `$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('${root.slice(6)}\\${view}').CreateSubKey(${literal(key ?? String(i))})`,
       `$k.SetValue('DisplayName', ${literal(display)})`,
       version === undefined ? '' : `$k.SetValue('DisplayVersion', ${literal(version)})`,
+      // Write a REG_DWORD with an invalid size under the disposable key.
+      corrupt && i === 0 ? `
+Add-Type -Name Fixture -Namespace Test -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern int RegSetValueEx(Microsoft.Win32.SafeHandles.SafeRegistryHandle key, string name,
+    int reserved, int type, byte[] bytes, int length);
+'@
+if ([Test.Fixture]::RegSetValueEx($k.Handle, 'NoModify', 0, 4, [byte[]]@(1,2), 2)) { throw 'Fixture failed' }` : '',
       '$k.Close()',
     ].join('\n')).join('\n');
     const command = `
@@ -56,16 +65,33 @@ ${script}
     return [result.status, result.stdout.trim()];
   }
 
-  it('never signals detection after a terminating registry error', () => {
-    const script = `
-$ProgressPreference = 'SilentlyContinue'
-function Get-ItemProperty { throw 'Registry unavailable' }
-${generate('machine').scriptContent}`;
-    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
-      Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8' });
-    expect(result.status).toBe(1);
-    expect(result.stdout).toBe('');
-    expect(result.stderr).toContain('Registry unavailable');
+  it.each([
+    ['Git', 'GitHub CLI', false], ['Microsoft Edge', 'Microsoft Edge WebView2 Runtime', false],
+    ['Git', 'Git Tools', false], ['Git', '  gIt  ', true], ['7-Zip', '7-Zip 24.09 (x64)', true],
+    ['Mozilla Firefox', 'Mozilla Firefox (x64 en-US)', true], ['Git', 'Git (Pro)', false], ['Git', 'Git (zz-ZZ)', false],
+  ] as const)('checks the entire name %s against %s', (target, display, detected) => {
+    expect(run([[0, display, '2.103.0']], 'machine', false, target)).toEqual(detected ? [0, 'True'] : [1, '']);
+  }, 30000);
+
+  it.each(['S-1-12-1-1-2-3-4', 'S-1-5-21-1-2-3-1001', 'S-1-5-21-1-2-3-1001_Classes',
+    '.DEFAULT', 'S-1-5-18', 'S-1-5-19', 'S-1-5-20'])('filters loaded hive %s', sid => {
+    const user = sid.endsWith('-4') || sid.endsWith('-1001');
+    expect(run([[2, name, '2.0']], 'user', sid)).toEqual(user ? [0, 'True'] : [1, '']);
+  }, 30000);
+
+  it('accepts only exact manifest aliases and product keys', () => {
+    expect(run([[0, 'alias', '2.0']])).toEqual([0, 'True']);
+    expect(run([[0, 'other', '2.0', 'exactkey']])).toEqual([0, 'True']);
+    expect(run([[0, 'Alias Tools', '2.0', 'ExactKey2']])).toEqual([1, '']);
+  }, 30000);
+
+  it('reads only identity and version, ignoring unrelated values', () => {
+    expect(generate().scriptContent).not.toContain('Get-ItemProperty');
+    expect(run([[0, 'other', '2.0'], [0, name, '2.0']], 'machine', false, name, true)).toEqual([0, 'True']);
+  }, 30000);
+
+  it('fails silently when neither registry root exists', () => {
+    expect(run([], 'machine')).toEqual([1, '']);
   }, 30000);
 
   it('requires identity and version in the same entry in either order', () => {

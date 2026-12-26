@@ -24,7 +24,8 @@ import type { Json } from '@/types/database';
 import type { DetectionRule } from '@/types/intune';
 import { reconcileManagedMarkerDetectionRules } from '@/lib/registry-marker';
 import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
-import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules, uninstallDetectionRule } from '@/lib/requirement-rules';
+import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
+import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { retryPendingDependencyRewires } from './parent-dependency-rewire';
@@ -62,6 +63,7 @@ export interface SqliteUpdateInfo {
   installerSha256: string;
   installerType: string;
   productCode?: string;
+  appsAndFeaturesEntries?: import('@/types/winget').AppsAndFeaturesEntry[];
   installCommand: string;
   uninstallCommand: string;
   detectionRules?: DetectionRule[];
@@ -178,10 +180,13 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
     // original rules rather than silently replacing an administrator's rules.
     if (config.psadtConfig?.uninstallRegistryDetection === true) {
       resolvedScope = resolveApplicationInstallScope(updateInfo.wingetId, resolvedScope);
-      const detectionRules = [uninstallDetectionRule(
-        updateInfo.displayName, updateInfo.nestedInstallerType || updateInfo.installerType,
-        updateInfo.productCode, updateInfo.latestVersion, resolvedScope
-      )];
+      const detection = resolveUninstallDetection({
+        ...updateInfo, displayName: config.displayName || updateInfo.displayName,
+        installScope: resolvedScope, sourceType: updateInfo.sourceType || config.sourceType,
+        uninstallCommand: updateInfo.uninstallCommand || config.uninstallCommand,
+      }, config.psadtConfig, updateInfo.latestVersion, updateInfo);
+      if (detection.error) return { success: false, skipped: true, skipReason: detection.error };
+      const detectionRules = detection.rules;
       config = { ...config, detectionRules, psadtConfig: { ...config.psadtConfig, detectionRules } };
     } else if (config.psadtConfig && updateInfo.detectionRules) {
       // Change scope casing only together with the rules. Retained legacy
@@ -559,6 +564,7 @@ export async function runSqliteUpdateCheck(
       installerSha256: resolution.info.installerSha256,
       installerType: resolution.info.installerType,
       productCode: resolution.info.productCode,
+      appsAndFeaturesEntries: resolution.info.appsAndFeaturesEntries,
       installCommand: resolution.info.installCommand ?? '',
       uninstallCommand: resolution.info.uninstallCommand ?? '',
       detectionRules: resolution.info.detectionRules,

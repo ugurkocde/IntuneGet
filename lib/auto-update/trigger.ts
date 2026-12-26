@@ -40,7 +40,8 @@ import {
   generateInstallCommand,
   generateUninstallCommand,
 } from '@/lib/detection-rules';
-import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules, uninstallDetectionRule } from '@/lib/requirement-rules';
+import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
+import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { normalizeInstaller } from '@/lib/manifest-api';
@@ -108,6 +109,7 @@ export interface UpdateInfo {
   installerSha256: string;
   installerType: string;
   productCode?: string;
+  appsAndFeaturesEntries?: import('@/types/winget').AppsAndFeaturesEntry[];
   installCommand?: string;
   uninstallCommand?: string;
   detectionRules?: DetectionRule[];
@@ -385,10 +387,13 @@ export class AutoUpdateTrigger {
       updateInfo = { ...updateInfo, installScope: effectiveInstallScope };
       let psadtConfig = storedDeploymentConfig.psadtConfig || DEFAULT_PSADT_CONFIG;
       if (psadtConfig.uninstallRegistryDetection === true) {
-        const detectionRules = [uninstallDetectionRule(
-          updateInfo.displayName, updateInfo.nestedInstallerType || updateInfo.installerType,
-          updateInfo.productCode, updateInfo.latestVersion, effectiveInstallScope
-        )];
+        const detection = resolveUninstallDetection({
+          ...updateInfo, displayName: storedDeploymentConfig.displayName || updateInfo.displayName,
+          installScope: effectiveInstallScope, sourceType: updateInfo.sourceType || storedDeploymentConfig.sourceType,
+          uninstallCommand: updateInfo.uninstallCommand || storedDeploymentConfig.uninstallCommand,
+        }, psadtConfig, updateInfo.latestVersion, updateInfo);
+        if (detection.error) return { success: false, skipped: true, skipReason: detection.error };
+        const detectionRules = detection.rules;
         updateInfo.detectionRules = detectionRules;
         psadtConfig = { ...psadtConfig, detectionRules };
       }
@@ -1548,6 +1553,7 @@ export async function getLatestInstallerInfo(
       installerSha256: normalizedSha256,
       installerType: installerType || 'exe',
       productCode: normalizedInstaller.productCode,
+      appsAndFeaturesEntries: normalizedInstaller.appsAndFeaturesEntries,
       installCommand: buildCurrentVersionInstallCommand(normalizedInstaller),
       uninstallCommand: generateUninstallCommand(
         normalizedInstaller,

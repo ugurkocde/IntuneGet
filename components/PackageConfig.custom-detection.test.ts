@@ -136,6 +136,25 @@ describe('custom detection rules', () => {
     expect(item?.psadtConfig).not.toHaveProperty('uninstallRegistryDetection');
   });
 
+  it.each([['portable', undefined], ['zip', undefined], ['zip', 'portable'], ['zip', 'appx']])(
+    'hides uninstall detection for %s %s', async (type, nestedInstallerType) => {
+      await render({ installers: [{ ...installer, type, nestedInstallerType }] });
+      expect(customToggle('Detect installed versions in the uninstall registry')).toBeUndefined();
+    });
+
+  it.each(['Microsoft.DotNet.Framework.Runtime', 'abbodi1406.vcredist', 'Microsoft.WindowsAppRuntime.1.8'])(
+    'hides uninstall detection for reviewed evidence on %s', async id => {
+      await render({ package: { ...pkg, id } });
+      expect(customToggle('Detect installed versions in the uninstall registry')).toBeUndefined();
+    });
+
+  it('explains why uninstall detection was turned off', async () => {
+    await render({ versions: ['2.0', '125'] });
+    await click(customToggle('Detect installed versions in the uninstall registry'));
+    await selectVersion('125');
+    expect(document.body.textContent).toContain('Uninstall registry detection was turned off');
+  });
+
   it('opts into uninstall detection and tracks the selected version', async () => {
     await render();
     const toggle = customToggle('Detect installed versions in the uninstall registry');

@@ -209,6 +209,7 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
       // refreshed hash now so an old installer skip cannot apply to new bytes.
       ...(refreshed && {
         execution_profile_sha256: null, presentation_profile_sha256: null,
+        ...(refreshed.psadtConfig?.uninstallRegistryDetection === true && { detection_rules: refreshed.detectionRules as unknown as Json }),
         package_config: refreshed as unknown as Json, installer_url: refreshed.installerUrl,
         installer_sha256: refreshed.installerSha256, installer_type: refreshed.installerType,
         install_command: refreshed.installCommand, uninstall_command: refreshed.uninstallCommand,

@@ -321,6 +321,7 @@ export async function GET(request: Request) {
             execution_profile_sha256: demand.identity.executionProfileSha256,
             presentation_profile_sha256: demand.identity.presentationProfileSha256,
             qa_requested_at: new Date().toISOString(),
+            ...(item.psadtConfig?.uninstallRegistryDetection === true && { detection_rules: item.detectionRules as unknown as Json }),
             package_config: item as unknown as Json,
             installer_url: item.installerUrl || job.installer_url,
             installer_sha256: item.installerSha256 || job.installer_sha256,

@@ -6,13 +6,7 @@ import type { PSADTConfig } from '@/types/psadt';
 
 const SWITCH_CLASS = 'h-6 w-10 shrink-0 cursor-pointer appearance-none rounded-full bg-overlay/15 p-1 before:block before:h-4 before:w-4 before:rounded-full before:bg-white before:transition-transform checked:bg-accent-cyan checked:before:translate-x-4 focus-visible:ring-2 focus-visible:ring-accent-cyan disabled:cursor-not-allowed disabled:opacity-50';
 
-export function supportsSkipCurrentInstall(
-  config: PSADTConfig, installerType?: string, nestedInstallerType?: string, uninstallCommand?: string,
-) {
-  const type = (installerType?.toLowerCase() === 'zip' ? nestedInstallerType : installerType)?.toLowerCase();
-  return !!type && !['portable', 'msix', 'appx'].includes(type) && !uninstallCommand?.startsWith('MSIX_UNINSTALL:') &&
-    config.reviewedMultiProductInstallMinimumCount == null && config.reviewedRegistryInstallEvidence == null;
-}
+export { supportsSkipCurrentInstall } from '@/lib/uninstall-detection';
 
 // Keep transient choices in the editor, including when a submit happens before blur.
 export function installOptionsForSave(config: PSADTConfig, skipSupported: boolean): PSADTConfig {

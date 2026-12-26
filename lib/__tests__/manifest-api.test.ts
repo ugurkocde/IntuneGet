@@ -708,6 +708,7 @@ describe('normalizeManifestInstallers', () => {
         InstallerUrl: 'https://example.com/reader.exe',
         InstallerSha256: 'abc123',
         AppsAndFeaturesEntries: [{
+          DisplayName: 'Reader', DisplayVersion: '1.2.7150.0',
           ProductCode: 'ac76ba86-1033-ff00-7760-bc15014ea700',
         }],
       }],
@@ -724,6 +725,11 @@ describe('normalizeManifestInstallers', () => {
       }],
     });
 
+    expect(normalizeInstaller(installerIdentity[0]).appsAndFeaturesEntries).toMatchObject([
+      { DisplayName: 'Reader', DisplayVersion: '1.2.7150.0' },
+    ]);
+    expect(normalizeInstaller(inheritedIdentity[0]).appsAndFeaturesEntries?.[0].ProductCode)
+      .toBe('{97b6de30-6082-48d1-9bb4-9f43296531a4}');
     expect(installerIdentity[0].ProductCode).toBe(
       '{AC76BA86-1033-FF00-7760-BC15014EA700}'
     );
