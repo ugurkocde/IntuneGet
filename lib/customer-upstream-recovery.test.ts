@@ -68,6 +68,27 @@ beforeEach(() => {
     installer_health: [], qa_package_results: [], qa_package_blocks: [], qa_winget_poll_state: [{ id: 'microsoft/winget-pkgs', head_sha: 'a'.repeat(40) }],
   };
 });
+it.each([
+  { error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED' },
+  { error_code: 'WORKFLOW_DISPATCH_UNRECONCILED' },
+  { error_details: { workflow_dispatch_unconfirmed_at: '2026-01-01T00:00:00Z' } },
+])('skips upstream checks for an uncertain packaging start %j', async evidence => {
+  Object.assign(job(), evidence);
+  const db = client();
+  const from = vi.spyOn(db, 'from');
+  expect(await holdCustomerUpstreamJob(db, job())).toBe(false);
+  expect(from).not.toHaveBeenCalled();
+  expect(calls).toEqual([]);
+  expect(job()).toMatchObject({ status: 'awaiting_qa', ...evidence });
+});
+it('holds a job for source backoff after GitHub explicitly rate limited dispatch', async () => {
+  Object.assign(job(), {
+    error_code: 'WORKFLOW_DISPATCH_RATE_LIMITED',
+    error_details: { workflow_dispatch_rate_limit_attempts: 1 },
+  });
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(true);
+  expect(job()).toMatchObject({ status: 'blocked_upstream', error_code: 'UPSTREAM_SOURCE_BACKOFF' });
+});
 const missingInstaller = { cache_key: createInstallerHealthKey(item), status: 'error', reason_code: 'INSTALLER_NOT_FOUND', expires_at: '2030-01-01T00:00:00Z' };
 it.each(['2030-01-01T00:00:00Z', '2000-01-01T00:00:00Z'])('explains a missing download with health expiry %s', async expires_at => {
   rows.installer_health = [{ ...missingInstaller, expires_at }];
