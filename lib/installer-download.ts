@@ -7,7 +7,7 @@ import { isPublicIpAddress } from '@/lib/net/public-address';
 
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 180_000;
-const DEFAULT_TOTAL_TIMEOUT_MS = 240_000;
+export const DEFAULT_TOTAL_TIMEOUT_MS = 240_000;
 const MAX_REDIRECTS = 5;
 const DEFAULT_RANGE_CHUNK_BYTES = 1024 * 1024;
 const RANGE_DOWNLOAD_CONCURRENCY = 4;
