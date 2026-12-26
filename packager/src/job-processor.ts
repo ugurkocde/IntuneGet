@@ -19,7 +19,8 @@ import {
 
 // The standalone packager cannot import the web adapters. Claims do not
 // refresh stored config, so protect jobs queued before these flags were saved.
-// New adapters use the job flag and do not need an entry here.
+// Every retained adapter needs an entry here, as checked by
+// lib/qa/psadt-packager-contract.test.ts.
 export const legacySharedInstallations: ReadonlySet<string> = new Set([
   'microsoft.windowsappruntime.1.3',
   'microsoft.windowsappruntime.1.8',
