@@ -77,7 +77,11 @@ export function publicationPayload(config, entry, filename, commit, date) {
 }
 
 export async function apiRequest(method, url, token, body, fetchImpl = fetch) {
-  if (url !== `${API}/intuneget` && url !== `${API}/intuneget?limit=100`) throw new Error('Unexpected API destination');
+  const feed = `${API}/intuneget?limit=100`;
+  const prefix = `${feed}&verify=`;
+  const verification = method === 'GET' && typeof url === 'string' && url.startsWith(prefix) &&
+    /^\d{13}-\d{1,2}$/.test(url.slice(prefix.length));
+  if (url !== `${API}/intuneget` && url !== feed && !verification) throw new Error('Unexpected API destination');
   const response = await fetchImpl(url, {
     method, redirect: 'error', signal: AbortSignal.timeout(20_000),
     headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}),
@@ -137,7 +141,8 @@ export async function main(validateOnly = false) {
   // Verify new writes through the same public API used by the bell. Previously
   // published entries may eventually fall outside the latest 100 results.
   for (let attempt = 0; attempt < 35; attempt++) {
-    const publicFeed = await apiRequest('GET', `${url}?limit=100`);
+    // A fresh URL keeps the CDN from serving a feed cached before publication.
+    const publicFeed = await apiRequest('GET', `${url}?limit=100&verify=${Date.now()}-${attempt}`);
     if (publicFeed?.product?.id === config.productId && Array.isArray(publicFeed.entries) &&
         createdIds.every(id => publicFeed.entries.some(entry => entry.id === id))) {
       console.log(`Verified public IntuneGet feed (${createdIds.length} new entries).`);
