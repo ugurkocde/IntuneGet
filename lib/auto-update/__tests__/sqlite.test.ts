@@ -557,6 +557,42 @@ describe('sqlite auto-update check', () => {
 });
 
 describe('sqlite auto-update trigger safety', () => {
+  it.each([
+    { wingetId: 'Vendor.Bundle', saved: { reviewedBurnUninstallArguments: ['/injected'] }, legacy: false },
+    { wingetId: 'Okta.OktaVerify', saved: {}, legacy: false },
+    { wingetId: 'Okta.OktaVerify', saved: {}, legacy: true },
+  ])('queues only reviewed Burn arguments for $wingetId (legacy=$legacy)', async ({ wingetId, saved, legacy }) => {
+    const { db, triggerSqliteAutoUpdate } = await load();
+    const assignments = [{ type: 'allUsers', intent: 'updateOnly' }];
+    const config = {
+      ...deploymentConfig, installerType: 'burn', assignments,
+      updateOnlyCompanion: {
+        intuneDisplayName: 'Bundle (Update Only)', assignments,
+        currentIntuneAppId: 'previous-companion', uploadHistoryId: 'companion-upload', deployedVersion: '1.0.0',
+      },
+      ...(!legacy ? { psadtConfig: { ...DEFAULT_PSADT_CONFIG, ...saved } } : {}),
+    };
+    const policy = await db.updatePolicies.upsert({
+      user_id: 'u1', tenant_id: 't1', winget_id: wingetId, policy_type: 'auto_update',
+      deployment_config: config, original_upload_history_id: 'u1-history', is_enabled: true,
+    });
+    const result = await triggerSqliteAutoUpdate(db, policy, {
+      ...installerResolution().info, wingetId, installerType: 'burn',
+      currentVersion: '1.0.0', currentIntuneAppId: 'app-1',
+    });
+    expect(result.success).toBe(true);
+    expect((await db.updatePolicies.getById(policy.id, 'u1'))?.deployment_config).toEqual(config);
+    const jobs = await db.jobs.getByTenantId('t1');
+    expect(jobs).toHaveLength(2);
+    for (const job of jobs) {
+      if (wingetId === 'Okta.OktaVerify') {
+        expect(job.package_config).toHaveProperty('psadtConfig.reviewedBurnUninstallArguments', ['/uninstall', '/q']);
+      } else {
+        expect(job.package_config).not.toHaveProperty('psadtConfig.reviewedBurnUninstallArguments');
+      }
+    }
+  });
+
   it.each(['deployed', 'failed'])('leaves history and counters alone when a companion is %s', async status => {
     const { db, triggerSqliteAutoUpdate } = await load();
     const policy = await seedDeployment(db);

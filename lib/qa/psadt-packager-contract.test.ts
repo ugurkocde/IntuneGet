@@ -5707,6 +5707,8 @@ describe('reviewed Burn arguments', () => {
 
     testGenerator('validates and quotes replacement arguments in ' + kind, () => {
       const render = (args: unknown) => generate(kind, 'Test.Bundle', { reviewedBurnUninstallArguments: args });
+      expect(() => render([])).toThrow(/reviewedBurnUninstallArguments must be/);
+      expect(() => render('/q')).toThrow(/reviewedBurnUninstallArguments must be/);
       expect(() => render(['bad\nargument'])).toThrow(/single-line/);
       expect(render(["vendor's", '/a', '/a'])).toContain("$registeredUninstallArguments = @('vendor''s', '/a', '/a')");
     }, 30000);
