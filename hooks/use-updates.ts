@@ -126,7 +126,8 @@ export function useRefreshAvailableUpdates(options: { tenantId?: string } = {}) 
 
       return response.json();
     },
-    onSuccess: () => {
+    // A failed refresh can still save updates from a healthy catalog.
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['availableUpdates'] });
     },
   });

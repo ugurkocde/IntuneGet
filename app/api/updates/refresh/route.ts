@@ -63,6 +63,9 @@ export async function POST(request: NextRequest) {
     // mapping tables, which a self-hosted deployment does not have.
     if (isSqliteMode()) {
       const summary = await runSqliteUpdateCheck(getDatabase(), { userId: user.userId });
+      if (summary.catalogErrors?.length) {
+        return NextResponse.json({ success: false, error: summary.catalogErrors.join(' ') }, { status: 503 });
+      }
       return NextResponse.json({
         success: true,
         mode: 'sqlite',
