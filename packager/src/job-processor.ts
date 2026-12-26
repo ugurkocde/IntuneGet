@@ -2311,6 +2311,7 @@ ${this.usesShortEclipseRoot(job) ? `        if (-not (Test-Path -LiteralPath (Jo
     if ($capturedMsiProductCode) {
         ${capturedMsiUninstallBlock}
     } else {
+        $prepareVendorUninstall = {
         $hasQuietUninstall = -not [string]::IsNullOrWhiteSpace($registeredApplication.QuietUninstallStringFilePath)
         $registeredUninstallProperty = if ($hasQuietUninstall) { 'QuietUninstallString' } else { 'UninstallString' }
         $registeredUninstallFile = [string]$registeredApplication."$($registeredUninstallProperty)FilePath"
@@ -2482,6 +2483,19 @@ ${this.usesShortEclipseRoot(job) ? `        if (-not (Test-Path -LiteralPath (Jo
         if ($registeredUninstallArguments.Count -gt 0) {
             $uninstallProcessParameters.ArgumentList = $registeredUninstallArguments
         }
+        }
+        . $prepareVendorUninstall
+        # Chromium setup exits 60 when an updater owns the setup singleton.
+        $setupPattern = '\\A([A-Z]:\\\\.+)\\\\[0-9]+(?:\\.[0-9]+){3}\\\\Installer\\\\setup\\.exe\\z'
+        $setupRoot = $null
+        $setupRetries = 0
+        $setupRetryAt = $null
+        if (-not $isVivaldiUninstall -and
+            $registeredUninstallArguments -contains '--uninstall' -and
+            $registeredUninstallArguments -notcontains '--vivaldi' -and
+            $registeredUninstallFile -match $setupPattern) {
+            $setupRoot = $Matches[1]
+        }
         $uninstallDeadline = [DateTime]::UtcNow.AddMinutes(${uninstallCompletionTimeoutMinutes})
         $uninstallHandle = Start-ADTProcess @uninstallProcessParameters
         $uninstallProcessExitLogged = $false
@@ -2494,8 +2508,45 @@ ${this.usesShortEclipseRoot(job) ? `        if (-not (Test-Path -LiteralPath (Jo
             if ($uninstallProcessExited -and -not $uninstallProcessExitLogged) {
                 $uninstallProcessExitLogged = $true
                 Write-ADTLogEntry -Message "The vendor uninstall parent process exited; continuing to wait for exact registration [$registeredUninstallRegistryKey] because a child process may still be working." -Severity 'Warning' -Source 'Uninstall-ADTDeployment'
+                if ($setupRoot -and $setupRetries -lt 6) {
+                    try {
+                        if ($uninstallHandle.Task.GetAwaiter().GetResult().ExitCode -eq 60) {
+                            $setupRetryAt = [DateTime]::UtcNow.AddSeconds(15)
+                        }
+                    } catch { }
+                }
             }
             if ([DateTime]::UtcNow -ge $uninstallDeadline) { break }
+            if ($setupRetryAt -and [DateTime]::UtcNow -ge $setupRetryAt -and $remainingApplications.Count -eq 1) {
+                # Use this poll's exact, scope-filtered registration. Only the version may change.
+                $retryApplication = $remainingApplications[0]
+                $retryProperty = if ([string]::IsNullOrWhiteSpace($retryApplication.QuietUninstallStringFilePath)) { 'UninstallString' } else { 'QuietUninstallString' }
+                $retryFile = [string]$retryApplication."$($retryProperty)FilePath"
+                $retryArguments = @($retryApplication."$($retryProperty)ArgumentList")
+                if ($retryFile -match $setupPattern -and $setupRoot.Equals($Matches[1], [StringComparison]::OrdinalIgnoreCase) -and
+                    $retryArguments -contains '--uninstall' -and $retryArguments -notcontains '--vivaldi') {
+                    # Keep last-launch evidence intact if setup disappears during the update.
+                    $retry = @{}
+                    try {
+                        & {
+                            $registeredApplication = $retryApplication
+                            . $prepareVendorUninstall
+                            if (-not $isVivaldiUninstall) { $retry.Parameters = $uninstallProcessParameters }
+                        }
+                    } catch { }
+                    if ($retry.Parameters) {
+                        if ([DateTime]::UtcNow -ge $uninstallDeadline) { break }
+                        $setupRetries++
+                        Write-ADTLogEntry -Message "Retrying Chromium uninstall after setup contention (attempt $setupRetries of 6)." -Source 'Uninstall-ADTDeployment'
+                        $uninstallProcessParameters = $retry.Parameters
+                        $uninstallHandle = Start-ADTProcess @uninstallProcessParameters
+                        $registeredApplication = $retryApplication
+                        $registeredUninstallFile = $retryFile
+                        $uninstallProcessExitLogged = $false
+                        $setupRetryAt = $null
+                    }
+                }
+            }
             if ([DateTime]::UtcNow -ge $nextUninstallProgressLog) {
                 Write-ADTLogEntry -Message "Waiting for vendor uninstall registration [$registeredUninstallRegistryKey] to be removed." -Source 'Uninstall-ADTDeployment'
                 $nextUninstallProgressLog = [DateTime]::UtcNow.AddSeconds(15)
