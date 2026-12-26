@@ -8,6 +8,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@/lib/supabase';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { hasPermission, type MspRole } from '@/lib/msp-permissions';
+import { findCuratedApp } from '@/lib/curated-catalog/definitions';
 import { createAuditLog } from '@/lib/audit-logger';
 
 interface BatchDeploymentInput {
@@ -210,7 +211,7 @@ export async function POST(request: NextRequest) {
         winget_id: body.winget_id,
         display_name: body.display_name,
         version: body.version,
-        architecture: body.architecture || 'x64',
+        architecture: body.architecture || findCuratedApp(body.winget_id)?.architecture || 'x64',
         total_tenants: tenants.length,
         concurrency_limit: concurrencyLimit,
       })
