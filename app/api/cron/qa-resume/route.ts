@@ -40,7 +40,7 @@ import { UninstallDetectionError } from '@/lib/uninstall-detection';
 import { reconcileCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
 import { getPackageCompatibilityBlock, PACKAGE_VERSION_UNAVAILABLE_MESSAGE } from '@/lib/package-eligibility';
 import { enforceQaGate, describeQaGateError, QaGateError, QaGateNotPassedError, QaSecurityGateError, QaCompatibilityGateError } from '@/lib/qa/gate';
-import { CuratedCatalogError, CuratedEvidenceMismatchError } from '@/lib/curated-catalog/core.mjs';
+import { CuratedCatalogError, CuratedEvidenceMismatchError, isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import type { Win32CartItem } from '@/types/upload';
 import type { Json } from '@/types/database';
 import { holdCustomerUpstreamJob, reopenCustomerUpstreamJobs } from '@/lib/customer-upstream-recovery';
@@ -779,6 +779,8 @@ export async function GET(request: Request) {
         job.error_code === 'WORKFLOW_DISPATCH_UNCONFIRMED' ||
         Object.hasOwn(retryDetails, UNCONFIRMED_AT_KEY);
 
+      // Maintenance can defer candidate checks, but curated releases never allow an override.
+      const qaOverride = skipCustomerQa && !isCuratedPackageId(job.winget_id);
       // Keep reputation holds waiting before any claim. Local packaging has no
       // later workflow gate, and a hosted dispatch failure must not turn a
       // pending verdict into a terminal job failure.
@@ -794,7 +796,7 @@ export async function GET(request: Request) {
             : observedConfig?.installerSha256 || observed.installer_sha256 || '',
           packageProfileSha256: job.execution_profile_sha256 || '',
           resolvedPackageDependencies: customerResultDependencies,
-          qaOverride: skipCustomerQa,
+          qaOverride,
           securityHoldSkipped,
           sourceType: observedConfig?.sourceType,
           curatedReleaseId: observedConfig?.curatedReleaseId,
@@ -1098,7 +1100,7 @@ export async function GET(request: Request) {
           await rejectChangedRetry();
         }
         const workflowInputs = buildStoredJobWorkflowInputs(job, item, {
-          callbackUrl, qaOverride: skipCustomerQa, sanitizeAssignments: deferredClaim,
+          callbackUrl, qaOverride, sanitizeAssignments: deferredClaim,
         });
         const trigger = await triggerPackagingWorkflow(workflowInputs, undefined, deferredClaim ? {
           reconcileUnconfirmedDispatch: canReconcileUnconfirmedDispatch,

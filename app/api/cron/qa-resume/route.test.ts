@@ -2357,7 +2357,7 @@ describe('GET /api/cron/qa-resume', () => {
     }
   });
 
-  it('resumes existing customer uploads without querying or creating QA in maintenance', async () => {
+  it.each(['winget', 'curated'])('resumes %s uploads in maintenance with the appropriate QA override', async sourceType => {
     process.env.QA_MAINTENANCE_MODE = 'true';
     getFeatureFlagsMock.mockReturnValue({ localPackager: false });
     triggerPackagingWorkflowMock.mockResolvedValue({
@@ -2369,7 +2369,7 @@ describe('GET /api/cron/qa-resume', () => {
       tenant_id: 'tenant-1',
       qa_candidate_id: 'candidate-queued',
       created_at: '2026-09-01T12:00:00Z',
-      winget_id: 'Example.App',
+      winget_id: sourceType === 'curated' ? CURATED_APPS[0].packageId : 'Example.App',
       display_name: 'Example App',
       publisher: 'Example',
       version: '1.0.0',
@@ -2381,7 +2381,8 @@ describe('GET /api/cron/qa-resume', () => {
       uninstall_command: 'installer.exe /uninstall /silent',
       install_scope: 'machine',
       package_config: {
-        sourceType: 'winget',
+        sourceType,
+        ...(sourceType === 'curated' && { curatedReleaseId: 'approved' }),
         displayName: 'Example App',
         publisher: 'Example',
         architecture: 'x64',
@@ -2432,7 +2433,10 @@ describe('GET /api/cron/qa-resume', () => {
       status_message: 'Preparing deployment',
       qa_completed_at: null,
     }));
-    expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(expect.objectContaining({ qaOverride: true }), undefined, undefined);
+    const gate = { sourceType, qaOverride: sourceType !== 'curated',
+      ...(sourceType === 'curated' && { curatedReleaseId: 'approved' }) };
+    expect(enforceQaGateMock).toHaveBeenCalledWith(expect.objectContaining(gate));
+    expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(expect.objectContaining(gate), undefined, undefined);
     expect(ensureQaDemandMock).not.toHaveBeenCalled();
     expect(client.from).not.toHaveBeenCalledWith('qa_candidates');
   });
