@@ -1,0 +1,5 @@
+{
+  "title": "Deployments with large installers resume after testing",
+  "summary": "After an installation test passes, large installers now have more time to finish verification so packaging can start automatically.",
+  "type": "fixed"
+}

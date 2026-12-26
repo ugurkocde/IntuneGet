@@ -85,7 +85,8 @@ vi.mock('@/lib/auto-update/trigger', () => ({
   AutoUpdateTrigger: class { triggerAutoUpdate = manualMocks.trigger; }, getLatestInstallerInfo: manualMocks.installer,
 }));
 import { POST } from '@/app/api/updates/trigger/route';
-import { GET } from './route';
+import { DEFAULT_TOTAL_TIMEOUT_MS } from '@/lib/installer-download';
+import { GET, maxDuration } from './route';
 import { InstallerPreflightError } from '@/lib/installer-preflight';
 import { fetchAvailableVersionsLive, getLiveInstallers, GitHubUnavailableError } from '@/lib/manifest-api';
 vi.mock('@/lib/manifest-api', async original => ({
@@ -196,6 +197,10 @@ describe('GET /api/cron/qa-resume', () => {
       item,
       trustedInstallers: [],
     }));
+  });
+
+  it('allows a full installer check at the loop cutoff with time left for cleanup', () => {
+    expect(maxDuration * 1_000).toBeGreaterThanOrEqual(45_000 + DEFAULT_TOTAL_TIMEOUT_MS + 5_000);
   });
 
   describe('live installer retest', () => {
@@ -683,6 +688,18 @@ describe('GET /api/cron/qa-resume', () => {
     const BASE = Date.parse('2026-12-01T00:00:00Z');
     beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); });
     afterEach(() => { vi.useRealTimers(); });
+
+    it('defers failure recovery after a long installer check', async () => {
+      const job = passedJob('slow', 'tenant', 'Vendor.Slow');
+      getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+      createServerClientMock.mockReturnValue(client([job], [job]).client);
+      triggerPackagingWorkflowMock.mockImplementationOnce(async () => {
+        vi.setSystemTime(Date.now() + DEFAULT_TOTAL_TIMEOUT_MS);
+        return { runId: 123 };
+      });
+
+      expect(await (await GET(request())).json()).toMatchObject({ resumed: 1, recoveryDeferred: true });
+    });
 
     it('rotates a passed job that exhausts the full probe limit past the next slot so a later passed job advances', async () => {
       const heavy = passedJob('passed-21', 'tenant-heavy', 'Vendor.TwentyOne');
