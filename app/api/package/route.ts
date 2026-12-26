@@ -393,7 +393,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: `${item.displayName || item.wingetId}: Invalid uninstall registry detection setting` }, { status: 400 });
       }
       if (uninstallFlag === true && (isStoreCartItem(item) || !supportsUninstallDetection(item, item.psadtConfig))) {
-        return NextResponse.json({ error: `${item.displayName || item.wingetId}: ${unsupportedUninstallDetection}` }, { status: 400 });
+        return NextResponse.json({ error: `${item.displayName || item.wingetId}: ${unsupportedUninstallDetection(item.wingetId)}` }, { status: 400 });
       }
       const flag = (item as unknown as { psadtConfig?: { customDetection?: unknown } }).psadtConfig?.customDetection;
       if (flag !== undefined && typeof flag !== 'boolean') {

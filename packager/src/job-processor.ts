@@ -20,13 +20,15 @@ import {
 // The standalone packager cannot import the web adapters. Claims do not
 // refresh stored config, so protect jobs queued before these flags were saved.
 // New adapters use the job flag and do not need an entry here.
-const legacySharedInstallations = new Set([
+export const legacySharedInstallations: ReadonlySet<string> = new Set([
   'microsoft.windowsappruntime.1.3',
   'microsoft.windowsappruntime.1.8',
   'microsoft.windowsappruntime.2',
   'microsoft.windowsappruntime.2.0',
   'microsoft.edgewebview2runtime',
   'microsoft.dotnet.framework.runtime',
+  'microsoft.dotnet.framework.redistributable.1_1',
+  'microsoft.dotnet.framework.developerpack_4',
   'abbodi1406.vcredist',
 ]);
 
@@ -1593,6 +1595,14 @@ ${appxLookup}
             if ($key.GetValueKind('Release') -eq [Microsoft.Win32.RegistryValueKind]::DWord -and
                 [uint64]$key.GetValue('Release', $null) -ge 533320) { $runtimeVerified = $true }
         } catch { $runtimeVerified = $false }`;
+    } else if (runtimeId === 'microsoft.dotnet.framework.redistributable.1_1') {
+      if (job.install_scope === 'user') throw new Error('.NET Framework requires machine-scope verification.');
+      runtimeEvidence = `
+        $runtimeMatches = @(Get-ADTApplication -ErrorAction Stop | Where-Object {
+            [string]$_.DisplayName -eq 'Microsoft .NET Framework 1.1' -and
+                (${this.getApplicationScopeFilter(job)})
+        })
+        $runtimeVerified = $runtimeMatches.Count -gt 0`;
     } else if (runtimeId === 'abbodi1406.vcredist') {
       runtimeEvidence = `
         $runtimeMatches = @(Get-ADTApplication -ErrorAction Stop | Where-Object {

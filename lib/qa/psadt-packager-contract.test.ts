@@ -18,7 +18,7 @@ import { generateUninstallCommand } from '@/lib/detection-rules';
 import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
 import { buildCuratedCartItem, curatedWorkflowInput } from '@/lib/curated-catalog/package';
 import { releaseFixture } from '@/lib/curated-catalog/test-fixtures';
-import { JobProcessor } from '@/packager/src/job-processor';
+import { JobProcessor, legacySharedInstallations } from '@/packager/src/job-processor';
 import type { PackagingJob } from '@/packager/src/job-poller';
 import { buildQaPackageIdentity } from './package-profile';
 import { buildQaCatalogTestConfig } from './test-config';
@@ -833,7 +833,41 @@ describe('EXE bootstrapper AppX lifecycle', () => {
     }
   });
 
-  it.each(['Microsoft.EdgeWebView2Runtime', 'Microsoft.DotNet.Framework.Runtime', 'abbodi1406.vcredist'])(
+  const framework11 = 'Microsoft.DotNet.Framework.Redistributable.1_1';
+
+  it('keeps self-hosted retained IDs and runtime evidence aligned with the adapters', () => {
+    const retained = APPLICATION_PACKAGING_ADAPTERS.filter(adapter => adapter.preserveVendorInstallationOnUninstall);
+    expect(legacySharedInstallations).toEqual(new Set(retained.map(adapter => adapter.wingetId.toLowerCase())));
+    const evidence = (wingetId: string) => {
+      const job = { winget_id: wingetId, installer_type: 'exe', install_scope: 'machine' } as PackagingJob;
+      const block = JobProcessor.prototype['getPostInstallVerificationBlock'](job, displayName);
+      return { block, adapter: retained.find(adapter => adapter.wingetId === wingetId)! };
+    };
+    const runtime = evidence('Microsoft.DotNet.Framework.Runtime');
+    expect(Number(runtime.block.match(/GetValue\('Release', \$null\) -ge (\d+)/)?.[1]))
+      .toBe(runtime.adapter.reviewedRegistryInstallEvidence?.minimumDword);
+    const vc = evidence('abbodi1406.vcredist');
+    expect(Array.from(vc.block.matchAll(/StartsWith\('([^']+)'/g), match => match[1]))
+      .toEqual(vc.adapter.reviewedMultiProductInstallDisplayNamePrefixes);
+    expect(Number(vc.block.match(/\$runtimeMatches\.Count -ge (\d+)/)?.[1]))
+      .toBe(vc.adapter.reviewedMultiProductInstallMinimumCount);
+    const legacy = evidence(framework11);
+    expect(legacy.block.match(/DisplayName -eq '([^']+)'/)?.[1]).toBe(legacy.adapter.reviewedRegistryUninstallDisplayName);
+  });
+
+  it('refuses user scope for self-hosted .NET 1.1 and excludes custom uploads', () => {
+    const job = { winget_id: framework11, installer_type: 'exe', install_scope: 'user' } as PackagingJob;
+    const verify = () => JobProcessor.prototype['getPostInstallVerificationBlock'](job, displayName);
+    expect(verify).toThrow('machine-scope verification');
+    Object.assign(job, { package_config: { sourceType: 'custom' } });
+    expect(verify()).not.toContain('$runtimeVerified');
+    expect(selfHostedUninstall(framework11, undefined, 'custom')).toContain('remove.exe');
+  });
+
+  it.each([
+    'Microsoft.EdgeWebView2Runtime', 'Microsoft.DotNet.Framework.Runtime', 'abbodi1406.vcredist',
+    framework11, 'Microsoft.DotNet.Framework.DeveloperPack_4',
+  ])(
     'self-hosted retains %s ahead of a custom uninstall command', id => {
       const config = applyApplicationPackagingAdapter(id, DEFAULT_PSADT_CONFIG);
       for (const saved of [config, undefined, { preserveVendorInstallationOnUninstall: false }]) {
@@ -889,6 +923,22 @@ Test-Evidence $true
 $user.DisplayName = 'Microsoft Edge WebView2-Laufzeit'
 $entries = @($user)
 Test-Evidence $true`],
+    [framework11, 'machine', displayMarker, `
+$machine.DisplayName = 'Microsoft .NET Framework 1.1'
+$entries = @($machine)
+Test-Evidence $true
+$user.DisplayName = $machine.DisplayName
+$machine.DisplayName = 'Microsoft .NET Framework 1.1 Hotfix (KB123)'
+$entries = @($user, $machine)
+Test-Evidence $false
+$entries = @()
+Test-Evidence $false`],
+    ['Microsoft.DotNet.Framework.DeveloperPack_4', 'machine',
+      'REGISTRY_UNINSTALL_PRODUCT:{81EF376F-C9A1-42A3-8997-22A1DE4687F0}:Microsoft .NET Framework Developer Pack', `
+$machine.PSChildName = '{81EF376F-C9A1-42A3-8997-22A1DE4687F0}'
+Test-Evidence $true
+$entries = @()
+Test-Evidence $false`],
     ['Microsoft.DotNet.Framework.Runtime', 'machine', displayMarker, `
 $key = [pscustomobject]@{ Kind = 'DWord'; Release = 533320 }
 $key | Add-Member ScriptMethod GetValueKind { param($name) if ($name -eq 'Release') { $this.Kind } }
