@@ -870,6 +870,13 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
     reviewedUninstallArguments: ['/silent'],
   },
   {
+    // Azure Data Studio 1.52.0 enables runcode on silent installs. Its Inno
+    // AppMutex can then block removal while the editor is running. Deselect
+    // only that launch task, as in the VS Code package.
+    wingetId: 'Microsoft.Azure.DataStudio',
+    reviewedInstallArguments: ['/MERGETASKS=!runcode'],
+  },
+  {
     // TreeSize's dual-mode Inno installer defaults to the invoking account even
     // when the catalog declares machine scope. Under LocalSystem that places the
     // app and its uninstaller below the 32-bit system profile, where silent
