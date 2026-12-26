@@ -1069,13 +1069,17 @@ catch
 
   /**
    * Read the bounded, declarative arguments supplied by a reviewed application
-   * adapter. These are appended only to the exact captured vendor uninstaller.
+   * adapter. Exact Burn replacements preserve argument order and duplicates.
    */
-  private getReviewedUninstallArguments(job: PackagingJob): string[] {
-    const raw = this.getPsadtConfig(job)?.reviewedUninstallArguments;
+  private getReviewedUninstallArguments(
+    job: PackagingJob,
+    field: 'reviewedUninstallArguments' | 'reviewedBurnUninstallArguments' = 'reviewedUninstallArguments'
+  ): string[] {
+    const raw = this.getPsadtConfig(job)?.[field];
     if (raw === undefined || raw === null) return [];
-    if (!Array.isArray(raw) || raw.length > 20) {
-      throw new Error('PSADT reviewedUninstallArguments must be an array of at most 20 entries');
+    const exact = field === 'reviewedBurnUninstallArguments';
+    if (!Array.isArray(raw) || raw.length > 20 || (exact && !raw.length)) {
+      throw new Error(`PSADT ${field} must be ${exact ? 'a non-empty' : 'an'} array of at most 20 entries`);
     }
 
     const result: string[] = [];
@@ -1089,7 +1093,7 @@ catch
         throw new Error('Each reviewed uninstall argument must be non-empty, bounded, and single-line');
       }
       const key = argument.toLowerCase();
-      if (!seen.has(key)) {
+      if (exact || !seen.has(key)) {
         result.push(argument);
         seen.add(key);
       }
@@ -2191,6 +2195,14 @@ ${this.usesShortEclipseRoot(job) ? `        if (-not (Test-Path -LiteralPath (Jo
     $registeredUninstallRegistryKey = [string]$registeredApplication.PSChildName${legacyScope}`;
 
       if (registeredInstallerType === 'burn') {
+        const replacement = this.getReviewedUninstallArguments(job, 'reviewedBurnUninstallArguments');
+        const burnArgumentsBlock = replacement.length
+          ? `[string[]]$registeredUninstallArguments = @(${replacement.map(arg => `'${psSingleQuotedContent(arg)}'`).join(', ')})`
+          : `[string[]]$registeredUninstallArguments = @($registeredApplication."$($registeredUninstallProperty)ArgumentList" | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+    if ($registeredUninstallArguments.Count -eq 0) {
+        $registeredUninstallArguments = @('/uninstall', '/quiet', '/norestart')
+    }
+    ${reviewedUninstallArgumentsBlock}`;
         return `${selectionBlock}
     $registeredUninstallProperty = if (-not [string]::IsNullOrWhiteSpace($registeredApplication.QuietUninstallStringFilePath)) {
         'QuietUninstallString'
@@ -2219,11 +2231,7 @@ ${this.usesShortEclipseRoot(job) ? `        if (-not (Test-Path -LiteralPath (Jo
     if (-not $registeredUninstallProperty) {
         throw "The captured Burn bundle does not provide an uninstall command."
     }
-    [string[]]$registeredUninstallArguments = @($registeredApplication."$($registeredUninstallProperty)ArgumentList" | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
-    if ($registeredUninstallArguments.Count -eq 0) {
-        $registeredUninstallArguments = @('/uninstall', '/quiet', '/norestart')
-    }
-    ${reviewedUninstallArgumentsBlock}
+    ${burnArgumentsBlock}
     $bundledUninstaller = Join-Path $adtSession.DirFiles '${fileNameEscaped}'
     if (-not (Test-Path -LiteralPath $bundledUninstaller -PathType Leaf)) {
         throw "The packaged Burn uninstaller was not found: $bundledUninstaller"

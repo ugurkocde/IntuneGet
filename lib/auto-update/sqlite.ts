@@ -23,7 +23,8 @@ import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import type { Json } from '@/types/database';
 import type { DetectionRule } from '@/types/intune';
 import { reconcileManagedMarkerDetectionRules } from '@/lib/registry-marker';
-import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
+import { applyApplicationPackagingAdapter, resolveApplicationInstallScope } from '@/lib/packaging-adapters';
+import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { companionUpdatePackageConfig } from './update-only-companion';
@@ -332,7 +333,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
             updateInfo.productCode
           ),
           relationships,
-          psadtConfig: config.psadtConfig,
+          psadtConfig: applyApplicationPackagingAdapter(updateInfo.wingetId, config.psadtConfig ?? DEFAULT_PSADT_CONFIG),
           nestedInstallerType: updateInfo.nestedInstallerType,
           nestedInstallerPath: updateInfo.nestedInstallerPath,
           installerSuccessCodes: updateInfo.installerSuccessCodes,

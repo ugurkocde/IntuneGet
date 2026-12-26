@@ -17,6 +17,7 @@ interface ApplicationPackagingAdapter {
     expectedMsiFileName: string;
   }>;
   reviewedUninstallArguments?: readonly string[];
+  reviewedBurnUninstallArguments?: readonly string[];
   reviewedUninstallWindowAutomation?: Readonly<{
     processName: string;
     steps: readonly Readonly<{
@@ -1639,6 +1640,14 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
     },
   },
   {
+    // QA repeatedly found the bundle still registered after /uninstall /quiet /norestart.
+    // Use Okta's documented arguments with the installed version when available.
+    // https://support.okta.com/help/s/article/how-to-silently-uninstall-okta-verify-for-windows
+    wingetId: 'Okta.OktaVerify',
+    reviewedBurnUninstallArguments: ['/uninstall', '/q'],
+    uninstallCompletionTimeoutMinutes: 10,
+  },
+  {
     // Microsoft's FSLogix bundle documents /norestart for suppressing every
     // restart attempt. The registered Burn uninstall command contains only
     // /uninstall /quiet; production QA run 32622117211 confirmed that exact
@@ -2407,26 +2416,29 @@ function normalizeReviewedDisplayNamePrefix(
 }
 
 /**
- * Reviewed install arguments are trusted adapter data, never caller input. The
+ * Reviewed install and Burn arguments are trusted adapter data, never caller input. The
  * package API calls this on every submitted PSADT config before an adapter is
- * applied, so the only reviewed install fields that reach a stored job or a
+ * applied, so the only reviewed fields listed here that reach a stored job or a
  * hosted dispatch are the ones the adapter table writes afterwards. A custom
- * job has no adapter at all, so it ends up with neither field.
+ * job has no adapter at all, so it receives none of these fields.
  */
 export function stripCallerReviewedInstallFields<T extends object>(config: T): T {
   if (
     !('reviewedInstallArguments' in config) &&
-    !('reviewedInstallArgumentsOverride' in config)
+    !('reviewedInstallArgumentsOverride' in config) &&
+    !('reviewedBurnUninstallArguments' in config)
   ) {
     return config;
   }
   const {
     reviewedInstallArguments: _arguments,
     reviewedInstallArgumentsOverride: _override,
+    reviewedBurnUninstallArguments: _burnArguments,
     ...rest
   } = config as T & {
     reviewedInstallArguments?: unknown;
     reviewedInstallArgumentsOverride?: unknown;
+    reviewedBurnUninstallArguments?: unknown;
   };
   return rest as T;
 }
@@ -2475,6 +2487,7 @@ export function applyApplicationPackagingAdapter(
       !config.reviewedManagedInstallCompletionProcess &&
       !config.reviewedManagedInstallCompletionTimeoutMinutes &&
       !config.reviewedManagedUninstall &&
+      config.reviewedBurnUninstallArguments === undefined &&
       !config.reviewedExactUninstall &&
       !config.reviewedArchiveUninstall
     ) return config;
@@ -2500,6 +2513,7 @@ export function applyApplicationPackagingAdapter(
       reviewedManagedInstallCompletionProcess: undefined,
       reviewedManagedInstallCompletionTimeoutMinutes: undefined,
       reviewedManagedUninstall: undefined,
+      reviewedBurnUninstallArguments: undefined,
       reviewedExactUninstall: undefined,
       reviewedArchiveUninstall: undefined,
     };
@@ -2590,6 +2604,7 @@ export function applyApplicationPackagingAdapter(
       ? { ...adapter.reviewedInstallShieldAdministrativeImage }
       : undefined,
     reviewedUninstallArguments,
+    reviewedBurnUninstallArguments: adapter.reviewedBurnUninstallArguments?.slice(),
     reviewedUninstallWindowAutomation: adapter.reviewedUninstallWindowAutomation
       ? {
           processName: adapter.reviewedUninstallWindowAutomation.processName,

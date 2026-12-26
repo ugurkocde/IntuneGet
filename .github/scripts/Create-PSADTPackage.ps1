@@ -466,6 +466,24 @@ if ($psadtConfig.Contains('reviewedInstallShieldAdministrativeImage') -and
     $reviewedInstallShieldAdministrativeImageConfigured = $true
 }
 
+$reviewedBurnUninstallArgumentsLiteral = $null
+if ($psadtConfig.Contains('reviewedBurnUninstallArguments') -and
+    $null -ne $psadtConfig['reviewedBurnUninstallArguments']) {
+    $burnArguments = $psadtConfig['reviewedBurnUninstallArguments']
+    if ($burnArguments -isnot [array] -or $burnArguments.Count -lt 1 -or $burnArguments.Count -gt 20) {
+        throw 'PSADT reviewedBurnUninstallArguments must be an array of 1 to 20 entries.'
+    }
+    $reviewedBurnUninstallArgumentsLiteral = @(
+        foreach ($argument in $burnArguments) {
+            if ($argument -isnot [string] -or [string]::IsNullOrWhiteSpace($argument) -or
+                $argument.Trim().Length -gt 256 -or [regex]::IsMatch($argument.Trim(), '[\x00-\x1F\x7F]')) {
+                throw 'Every PSADT reviewed Burn uninstall argument must be a non-empty, bounded, single-line string.'
+            }
+            "'" + (ConvertTo-PSSingleQuotedContent $argument.Trim()) + "'"
+        }
+    ) -join ', '
+}
+
 $reviewedUninstallArguments = @()
 if ($psadtConfig.Contains('reviewedUninstallArguments') -and
     $null -ne $psadtConfig['reviewedUninstallArguments']) {
@@ -4482,23 +4500,27 @@ if ($useManagedDirectoryLifecycle) {
             '    if (-not $registeredUninstallProperty) {'
             '        throw "The captured Burn bundle does not provide an uninstall command."'
             '    }'
-            '    [string[]]$registeredUninstallArguments = @($registeredApplication."$($registeredUninstallProperty)ArgumentList" | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })'
-            '    # Registered Burn commands are not consistently complete. Always normalize the standard'
-            '    # unattended removal contract so a vendor helper cannot prompt or restart an Intune device.'
-            '    foreach ($requiredBurnArgument in @(''/uninstall'', ''/quiet'', ''/norestart'')) {'
-            '        $normalizedRequiredBurnArgument = $requiredBurnArgument -replace ''^[/-]+'', '''''
-            '        if (@($registeredUninstallArguments | Where-Object {'
-            '            (([string]$_) -replace ''^[/-]+'', '''') -ieq $normalizedRequiredBurnArgument'
-            '        }).Count -eq 0) {'
-            '            $registeredUninstallArguments += $requiredBurnArgument'
-            '        }'
-            '    }'
-            "    `$reviewedUninstallArguments = @($reviewedUninstallArgumentsLiteral)"
-            '    foreach ($reviewedArgument in $reviewedUninstallArguments) {'
-            '        if (@($registeredUninstallArguments | Where-Object { [string]$_ -ieq $reviewedArgument }).Count -eq 0) {'
-            '            $registeredUninstallArguments += $reviewedArgument'
-            '        }'
-            '    }'
+            if ($null -ne $reviewedBurnUninstallArgumentsLiteral) {
+                "    [string[]]`$registeredUninstallArguments = @($reviewedBurnUninstallArgumentsLiteral)"
+            } else {
+                '    [string[]]$registeredUninstallArguments = @($registeredApplication."$($registeredUninstallProperty)ArgumentList" | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })'
+                '    # Registered Burn commands are not consistently complete. Always normalize the standard'
+                '    # unattended removal contract so a vendor helper cannot prompt or restart an Intune device.'
+                '    foreach ($requiredBurnArgument in @(''/uninstall'', ''/quiet'', ''/norestart'')) {'
+                '        $normalizedRequiredBurnArgument = $requiredBurnArgument -replace ''^[/-]+'', '''''
+                '        if (@($registeredUninstallArguments | Where-Object {'
+                '            (([string]$_) -replace ''^[/-]+'', '''') -ieq $normalizedRequiredBurnArgument'
+                '        }).Count -eq 0) {'
+                '            $registeredUninstallArguments += $requiredBurnArgument'
+                '        }'
+                '    }'
+                "    `$reviewedUninstallArguments = @($reviewedUninstallArgumentsLiteral)"
+                '    foreach ($reviewedArgument in $reviewedUninstallArguments) {'
+                '        if (@($registeredUninstallArguments | Where-Object { [string]$_ -ieq $reviewedArgument }).Count -eq 0) {'
+                '            $registeredUninstallArguments += $reviewedArgument'
+                '        }'
+                '    }'
+            }
             "    `$bundledUninstaller = Join-Path `$adtSession.DirFiles '$installerFileNameSingleQuoteEscaped'"
             '    if (-not (Test-Path -LiteralPath $bundledUninstaller -PathType Leaf)) {'
             '        throw "The packaged Burn uninstaller was not found: $bundledUninstaller"'

@@ -3,6 +3,7 @@ import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { generateUninstallCommand } from '@/lib/detection-rules';
 import {
   applyApplicationPackagingAdapter,
+  stripCallerReviewedInstallFields,
   hasReviewedApplicationInstallContract,
   resolveApplicationInstallScope,
   resolveApplicationInstallerSuccessCodes,
@@ -2456,5 +2457,24 @@ describe('Orca vendor user scope', () => {
   );
   it('preserves other application scope', () => {
     expect(resolveApplicationInstallScope('StablyAI.Other', 'machine')).toBe('machine');
+  });
+});
+describe('reviewed Burn arguments', () => {
+  it.each(['Okta.OktaVerify', '  okta.OKTAVerify  '])('selects only the vendor switches for %s', id => {
+    const config = applyApplicationPackagingAdapter(id, {
+      ...DEFAULT_PSADT_CONFIG, reviewedBurnUninstallArguments: ['/injected'],
+    });
+    expect(config.reviewedBurnUninstallArguments).toEqual(['/uninstall', '/q']);
+    expect(config.uninstallCompletionTimeoutMinutes).toBe(10);
+  });
+
+  it.each(['Okta.OktaVerify.Beta', 'Other.OktaVerify', 'Microsoft.FSLogix'])('rejects caller overrides for %s', id => {
+    expect(applyApplicationPackagingAdapter(id, {
+      ...DEFAULT_PSADT_CONFIG, reviewedBurnUninstallArguments: ['/injected'],
+    }).reviewedBurnUninstallArguments).toBeUndefined();
+  });
+
+  it('strips the field from custom packages', () => {
+    expect(stripCallerReviewedInstallFields({ reviewedBurnUninstallArguments: ['/injected'] })).toEqual({});
   });
 });

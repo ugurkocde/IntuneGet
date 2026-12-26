@@ -250,6 +250,8 @@ export interface PSADTConfig {
   // uninstaller. Application adapters populate this field; it is intentionally
   // not exposed as a customer-facing free-form command surface.
   reviewedUninstallArguments?: string[];
+  /** Adapter-only replacement for all Burn bundle removal arguments. */
+  reviewedBurnUninstallArguments?: string[];
 
   // Internal window-control contract for a reviewed vendor uninstaller that
   // exposes no reliable silent command line. The generated package restricts
