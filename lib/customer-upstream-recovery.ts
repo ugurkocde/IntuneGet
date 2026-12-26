@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database, Json } from '@/types/database';
 import type { Win32CartItem } from '@/types/upload';
+import { UNCONFIRMED_AT_KEY } from '@/lib/workflow-dispatch-rate-limit';
 import { qaSourceKey } from '@/lib/qa/source-backoff';
 import { loadInstallerSecurityHolds } from '@/lib/qa/installer-security-holds';
 import { findNewerPassedVersion } from '@/lib/qa/newer-passed-version';
@@ -52,6 +53,8 @@ async function feedHead(client: SupabaseClient<Database>) {
 /** Only writes the observed customer job. Candidate, source and security rows
  * remain read only; a read failure must keep the caller waiting. */
 export async function holdCustomerUpstreamJob(client: SupabaseClient<Database>, job: Job): Promise<boolean> {
+  if (job.error_code === 'WORKFLOW_DISPATCH_UNCONFIRMED' || job.error_code === 'WORKFLOW_DISPATCH_UNRECONCILED' ||
+      details(job)[UNCONFIRMED_AT_KEY] != null) return false;
   const item = upstreamJobItem(job);
   if (job.status !== 'awaiting_qa' || !job.qa_candidate_id || job.github_run_id || job.intune_app_id ||
       job.cancelled_at || job.archived_at || !item || item.sourceType === 'custom' || item.sourceType === 'curated' ||
