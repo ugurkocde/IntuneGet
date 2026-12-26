@@ -36,15 +36,27 @@ describe.each([
   { name: 'global', area: 'root', load: async () => (await import('./global-error')).default },
   { name: 'dashboard', area: 'dashboard', load: async () => (await import('@/components/dashboard/DashboardRouteError')).DashboardRouteError },
 ])('$name error boundary', ({ area, load }) => {
-  async function render(error: Error) {
+  async function render(error: unknown) {
     const Boundary = await load();
-    renderToStaticMarkup(createElement(Boundary, {
-      error: Object.assign(error, { digest: '123' }),
+    return renderToStaticMarkup(createElement(Boundary, {
+      error: error instanceof Error ? Object.assign(error, { digest: '123' }) : error as Error,
       reset: vi.fn(),
       title: 'Dashboard',
       logLabel: 'Dashboard',
     }));
   }
+
+  it.each([null, undefined, 'private text', {}, { message: 429 }])(
+    'renders the fallback and reports non_error for %j',
+    async value => {
+      expect(await render(value)).toMatch(/try again/i);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(send.mock.calls[0][1].body)).toEqual({
+        event: 'page_error', area, kind: 'non_error',
+      });
+      expect(reload).not.toHaveBeenCalled();
+    },
+  );
 
   it('reports a ChunkLoadError before reloading', async () => {
     await render(Object.assign(new Error('Chunk unavailable'), { name: 'ChunkLoadError' }));

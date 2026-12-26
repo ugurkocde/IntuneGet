@@ -10,7 +10,7 @@ export default function GlobalError({ error, reset }: {
 }) {
   useEffect(() => {
     const kind = classifyPageError(error);
-    reportPageError('root', error.digest, kind);
+    reportPageError('root', error?.digest, kind);
   }, [error]);
   return (
     <html lang="en">

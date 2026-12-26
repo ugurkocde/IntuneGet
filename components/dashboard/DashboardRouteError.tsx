@@ -33,10 +33,10 @@ export function DashboardRouteError({
   useEffect(() => {
     console.error(`${logLabel} page error:`, error);
     const kind = classifyPageError(error);
-    reportPageError('dashboard', error.digest, kind);
+    reportPageError('dashboard', error?.digest, kind);
   }, [error, logLabel]);
 
-  const message = error.message || '';
+  const message = typeof error?.message === 'string' ? error.message : '';
   const isThrottling = message.includes('429') || message.toLowerCase().includes('throttl');
   const isTimeout = message.toLowerCase().includes('timed out') || message.toLowerCase().includes('timeout');
 
