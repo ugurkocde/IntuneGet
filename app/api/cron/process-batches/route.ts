@@ -33,7 +33,7 @@ export async function GET(request: Request) {
     const batchResult = await processPendingBatches();
 
     // Advance in-progress batches (recover stale items, check completion)
-    const recoveryResult = await advanceInProgressBatches();
+    const recoveryResult = await advanceInProgressBatches(batchResult.deferredBatchIds);
 
     let webhooks = 0;
     try {
@@ -48,7 +48,7 @@ export async function GET(request: Request) {
       success: allErrors.length === 0,
       webhooks,
       processed: batchResult.batchesProcessed,
-      started: batchResult.itemsStarted,
+      started: batchResult.itemsStarted + recoveryResult.itemsStarted,
       recovered: recoveryResult.staleItemsRecovered,
       completed: recoveryResult.batchesCompleted,
       errors: allErrors.length > 0 ? allErrors : undefined,
