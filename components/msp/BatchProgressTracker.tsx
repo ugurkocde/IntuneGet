@@ -242,7 +242,7 @@ function BatchProgress({ batchId }: BatchProgressTrackerProps) {
           {batch.items.map((item) => (
             <div
               key={item.id}
-              className="flex items-center justify-between p-3 hover:bg-overlay/5 transition-colors"
+              className="flex items-center justify-between gap-3 p-3 hover:bg-overlay/5 transition-colors"
             >
               <div className="flex items-center gap-3 min-w-0">
                 <ItemStatusIcon status={item.status} />

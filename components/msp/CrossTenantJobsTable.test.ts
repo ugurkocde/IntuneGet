@@ -34,6 +34,16 @@ const presentation = {
 } as const;
 
 describe('MSP job status presentation', () => {
+  it('wraps the full deployment error without requiring hover', () => {
+    const message = `Upload failed for package ${'a'.repeat(96)}. Retry the deployment.`;
+    const jobs = [{ ...job, status: 'failed', error_message: message }];
+    const html = renderToStaticMarkup(createElement(CrossTenantJobsTable, { jobs }));
+    const statusCell = html.split('<td')[3].split('</td>')[0];
+    expect(statusCell).toContain(`>${message}</p>`);
+    expect(statusCell).not.toContain('truncate');
+    expect(statusCell).toContain('break-words');
+    expect(statusCell).not.toContain('title=');
+  });
   it('shows a slow installer retry as on hold instead of active testing', () => {
     const jobs = [{ ...job, status: 'awaiting_qa', status_message: SLOW_INSTALLER_MESSAGE }];
     const html = renderToStaticMarkup(createElement(CrossTenantJobsTable, { jobs }));

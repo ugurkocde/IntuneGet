@@ -283,7 +283,7 @@ export function CrossTenantJobsTable({ jobs: initialJobs, isLoading: externalLoa
                       <p className="text-xs text-text-muted mt-1">{customerUpstreamStatus(job.error_code ?? null).message}</p>
                     )}
                     {job.status !== 'blocked_upstream' && job.error_message && (
-                      <p className="text-xs text-red-400 mt-1 truncate" title={job.error_message}>
+                      <p className="text-xs text-red-400 mt-1 break-words">
                         {job.error_message}
                       </p>
                     )}

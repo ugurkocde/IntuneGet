@@ -104,5 +104,6 @@ it('shows the full skipped item message beside the completion time', async () =>
     const detail = [...document.querySelectorAll('p')].find(p => p.textContent === message);
     expect(detail).toBeDefined();
     expect(detail!.classList.contains('truncate')).toBe(false);
+    expect(detail!.closest('.justify-between')?.classList.contains('gap-3')).toBe(true);
   } finally { await t.close(); }
 });
