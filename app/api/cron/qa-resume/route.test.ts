@@ -1108,7 +1108,9 @@ describe('GET /api/cron/qa-resume', () => {
         jobs.splice(0, 2);
         history.splice(0, 2);
         history[0].status = 'packaging';
+        jobs[0].package_config = { ...(jobs[0].package_config as Row), forceCreate: true };
         await Promise.all([run(), run()]);
+        expect(triggerPackagingWorkflowMock.mock.calls[0][0]).toMatchObject({ forceCreate: true });
         expect(triggerPackagingWorkflowMock).toHaveBeenCalledOnce();
         expect(jobs[0]).toMatchObject({ status: 'packaging', github_run_id: '123',
           infrastructure_retry_count: 1, infrastructure_retry_run_id: '42' });

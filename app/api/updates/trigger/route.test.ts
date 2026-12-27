@@ -924,7 +924,8 @@ describe('POST /api/updates/trigger', () => {
       auto_update_policy_id: 'policy-1', is_auto_update: true, status: queued ? 'queued' : 'awaiting_qa',
       package_config: mode.startsWith('custom ') ? { sourceType: 'custom' } : mode === 'sameApp'
         ? { wingetId: policy.winget_id, updateMode: 'sameApp', targetIntuneAppId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }
-        : { forceCreate: false, autoUpdateHistoryId: 'history' },
+        : { forceCreate: true, autoUpdateHistoryId: 'history' },
+      callback_run_id: null, progress_percent: 0,
       execution_profile_sha256: 'b'.repeat(64), infrastructure_retry_count: 0,
       qa_resume_due_at: '2026-01-01T00:00:00Z', qa_candidate_id: 'candidate', installer_sha256: 'a'.repeat(64), architecture: 'x64' };
     const { supabase } = createTriggerSupabaseMocks(policy, { storedJob: { ...row } });
@@ -1021,7 +1022,10 @@ describe('POST /api/updates/trigger', () => {
       } else {
         expect(row).toMatchObject({ status: 'packaging', packaging_started_at: '2026-11-20T10:00:00.000Z',
           github_run_id: '42', github_run_url: 'https://example.test/42' });
-        if (mode === 'queued') await expectRunnerLossRetry(row);
+        if (mode === 'queued') {
+          expect(triggerPackagingWorkflowMock.mock.calls[0][0]).toMatchObject({ forceCreate: true });
+          await expectRunnerLossRetry(row);
+        }
       }
       return;
     }
@@ -1062,8 +1066,10 @@ async function expectRunnerLossRetry(row: Record<string, unknown>) {
   const client = { from: () => {
     let patch: Record<string, unknown> | undefined;
     let matches = true;
+    let columns: string[] = [];
     const query = {
-      select: () => query, order: () => query, abortSignal: () => query, limit: () => query,
+      select: (fields: string) => { columns = fields.split(','); return query; },
+      order: () => query, abortSignal: () => query, limit: () => query,
       update: (value: Record<string, unknown>) => { patch = value; return query; },
       eq: (k: string, v: unknown) => { matches &&= row[k] === v; return query; },
       is: (k: string, v: unknown) => { matches &&= (row[k] ?? null) === v; return query; },
@@ -1072,7 +1078,8 @@ async function expectRunnerLossRetry(row: Record<string, unknown>) {
       lt: (k: string, v: string) => { matches &&= String(row[k]) < v; return query; },
       then: (resolve: (value: unknown) => unknown) => {
         if (matches && patch) Object.assign(row, patch);
-        return resolve({ data: matches ? [{ ...row }] : [], count: matches ? 1 : 0, error: null });
+        const selected = Object.fromEntries(columns.map(key => [key, row[key]]));
+        return resolve({ data: matches ? [selected] : [], count: matches ? 1 : 0, error: null });
       },
     };
     return query;
@@ -1080,6 +1087,7 @@ async function expectRunnerLossRetry(row: Record<string, unknown>) {
   expect(await reconcileRunnerLosses(client)).toMatchObject({ reconciled: 1 });
   expect(row).toMatchObject({ status: 'awaiting_qa', infrastructure_retry_count: 1,
     infrastructure_retry_run_id: '42', github_run_id: null, qa_resume_due_at: expect.any(String),
-    package_config: { autoUpdateHistoryId: 'history' } });
+    is_auto_update: true, package_config: { forceCreate: true, autoUpdateHistoryId: 'history' } });
+  expect(row).not.toHaveProperty('progress_message');
   expect(await reconcileRunnerLosses(client)).toMatchObject({ reconciled: 0 });
 }

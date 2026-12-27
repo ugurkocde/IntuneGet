@@ -562,6 +562,41 @@ describe('once-only runner recovery integration', () => {
     expect(await (await call()).json()).toMatchObject({ reconciled: 0 });
     expect(state.cleanup).not.toHaveBeenCalled();
   });
+  describe('forceCreate updates', () => {
+    beforeEach(() => {
+      Object.assign(state.recentJobs[0], { package_config: { forceCreate: true }, progress_percent: 0 });
+    });
+    it('lets the first callback win while scheduling the retry', async () => {
+      state.callbackOwnerAtWrite = '42';
+      expect(await (await call()).json()).toMatchObject({ reconciled: 0 });
+      const update = state.queries.find(q => q.kind === 'update')!;
+      expect(update.data).toMatchObject({ status: 'awaiting_qa' });
+      expect(update.filters).toContainEqual(['is', 'callback_run_id', null]);
+      expect(state.cleanup).not.toHaveBeenCalled();
+    });
+    it.each([
+      [{ callback_run_id: '42' }, 'No automatic retry was made.'],
+      [{ callback_run_id: undefined }, 'No automatic retry was made.'],
+      [{ progress_percent: 1 }, 'No automatic retry was made.'],
+      [{ progress_percent: undefined }, 'No automatic retry was made.'],
+      [{ progress_percent: null }, 'No automatic retry was made.'],
+      [{ infrastructure_retry_count: 1 }, 'after one automatic retry. Deploy again to retry.'],
+    ] as const)('keeps the terminal message for %j', async (change, message) => {
+      Object.assign(state.recentJobs[0], change);
+      expect(await (await call()).json()).toMatchObject({ reconciled: 1 });
+      expect(state.queries.find(q => q.kind === 'update')?.data).toMatchObject({
+        status: 'failed', error_message: expect.stringContaining(message),
+      });
+    });
+    it('warns about possible Intune changes after even one step', async () => {
+      state.getWorkflowRunAttemptJobs.mockResolvedValueOnce({ total_count: 1, jobs: [{ id: 101, run_id: 42,
+        run_attempt: 1, status: 'completed', conclusion: 'failure', steps: [{ name: 'Checkout' }] }] });
+      expect(await (await call()).json()).toMatchObject({ reconciled: 1 });
+      expect(state.queries.find(q => q.kind === 'update')?.data).toMatchObject({
+        status: 'failed', error_message: expect.stringContaining('Check Intune before deploying again.'),
+      });
+    });
+  });
   it('fails honestly after the once-only budget is exhausted', async () => {
     state.recentJobs[0].infrastructure_retry_count = 1;
     expect(await (await call()).json()).toMatchObject({ reconciled: 1 });
