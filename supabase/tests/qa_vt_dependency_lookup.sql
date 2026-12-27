@@ -54,7 +54,19 @@ begin
   if exists(select 1 from public.qa_vt_installed_dependency_entries(cid))
     then raise exception 'Failed dependency returned';end if;
   update public.qa_dependency_execution_receipts set receipt=r where candidate_id=cid;
+  insert into public.qa_installer_security_holds(sha256,malicious_verdicts) values(repeat('a',64),1);
   if public.admit_qa_vt_dependency_rechecks('local-fixture-only')<>1 then raise exception 'Installed current demand rejected';end if;
+  if not exists(select from public.qa_vt_dependency_rechecks where sha256=repeat('a',64) and state='pending')
+    then raise exception 'Held receipt was not queued';end if;
+  update public.qa_installer_security_holds set released_at=now() where sha256=repeat('a',64);
+  begin
+    claim:=public.claim_qa_vt_dependency_recheck('local-fixture-only');
+    if claim->>'sha256' is distinct from repeat('a',64) or claim->>'lease' is null
+      then raise exception 'Released receipt was not claimable';end if;
+    -- Roll back the reservation so the pacing tests below start clean.
+    raise sqlstate 'Z0001';
+  exception when sqlstate 'Z0001' then null;end;
+  delete from public.qa_installer_security_holds where sha256=repeat('a',64);
   if public.admit_qa_vt_dependency_rechecks('local-fixture-only')<>0 then raise exception 'Demand duplicated';end if;
   -- The linked fixture job has no payload columns. Only the receipt path can reopen it.
   update public.qa_candidates set status='passed',finished_at=now()-interval '16 days',
@@ -72,12 +84,9 @@ begin
     where package_profile_sha256=profile;
   insert into public.qa_installer_security_holds(sha256,malicious_verdicts) values(repeat('a',64),1);
   perform public.admit_qa_vt_dependency_rechecks('local-fixture-only');
-  if exists(select from public.qa_vt_dependency_rechecks where sha256=repeat('a',64) and state='pending')
-    then raise exception 'Held receipt reopened';end if;
-  delete from public.qa_installer_security_holds where sha256=repeat('a',64);
-  perform public.admit_qa_vt_dependency_rechecks('local-fixture-only');
   if not exists(select from public.qa_vt_dependency_rechecks where sha256=repeat('a',64) and state='pending')
-    then raise exception 'URL-only published receipt did not reopen';end if;
+    then raise exception 'Held published receipt did not reopen';end if;
+  delete from public.qa_installer_security_holds where sha256=repeat('a',64);
   delete from public.qa_package_results where package_profile_sha256=profile;
   update public.qa_candidates set status='error',finished_at=now()-interval '1 second',
     dispatched_at=now()-interval '1 hour' where id=cid;

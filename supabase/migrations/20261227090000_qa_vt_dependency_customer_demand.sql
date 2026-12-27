@@ -3,12 +3,13 @@ set local lock_timeout = '2s';
 
 -- A scripts pin change can leave waiting jobs without a linked candidate.
 -- Match the exact payload to its own published profile, then consider both
--- the tested dependencies and the latest passed build of each dependency.
+-- the tested dependencies and three recently tested distinct Passed hashes per dependency.
 create function public.qa_vt_customer_dependency_hashes() returns table(sha256 text)
 language sql stable security invoker set search_path='' as $$
   with waiting as materialized (
-    select distinct j.winget_id,j.version,j.architecture,upper(j.installer_sha256) as installer_sha256
-    from public.packaging_jobs j where j.status='awaiting_qa'
+    select distinct j.winget_id,j.version,lower(coalesce(nullif(j.architecture,''),'x64')) as architecture,
+      upper(j.installer_sha256) as installer_sha256
+    from public.packaging_jobs j where j.status='awaiting_qa' and j.archived_at is null
   ), dependencies as materialized (
     select distinct dep->>'packageIdentifier' as winget_id,dep->>'architecture' as architecture,
       dep->>'installerSha256' as installer_sha256
@@ -30,9 +31,10 @@ language sql stable security invoker set search_path='' as $$
     select latest.installer_sha256
     from (select distinct winget_id,architecture from dependencies) d
     cross join lateral (
-      select p.installer_sha256 from public.qa_package_results p
+      select lower(p.installer_sha256) as installer_sha256 from public.qa_package_results p
       where p.winget_id=d.winget_id and p.architecture=d.architecture and p.outcome='Passed'
-      order by p.tested_at_utc desc,p.package_profile_sha256 limit 1
+      group by lower(p.installer_sha256)
+      order by max(p.tested_at_utc) desc nulls last,lower(p.installer_sha256) limit 3
     ) latest
   )
   select distinct lower(h.installer_sha256) from hashes h
@@ -122,9 +124,7 @@ begin
     on conflict(candidate_id,run_id,run_attempt,sha256) do nothing returning sha256)
     select count(*)::integer,array_agg(distinct created.sha256) into written,new_hashes from created;
   insert into public.qa_vt_dependency_rechecks(sha256)
-    select h.sha256 from unnest(new_hashes) h(sha256)
-    where not exists(select 1 from public.qa_installer_security_holds s
-      where s.sha256=h.sha256 and s.released_at is null)
+    select unnest(new_hashes)
     on conflict(sha256) do update set state='pending',retry_at=clock_timestamp(),
       first_queued_at=clock_timestamp(),attempts=0,lease=null,lease_expires_at=null,reservation_id=null,last_http_status=null
     -- A new run/attempt's demand may start a new finite lookup cycle only
@@ -146,8 +146,6 @@ begin
         and r.total_engines between 1 and 9999 and r.malicious::bigint+r.suspicious::bigint<=r.total_engines
         and r.analyzed_at<=clock_timestamp() and r.checked_at>clock_timestamp()-interval '7 days'
         and r.checked_at<=clock_timestamp() and r.retry_after>clock_timestamp())
-      and not exists(select 1 from public.qa_installer_security_holds s
-        where s.sha256=q.sha256 and s.released_at is null)
       and exists(
         select 1 from public.qa_vt_dependency_demands d
         join public.qa_candidates c on c.id=d.candidate_id and c.github_run_id=d.run_id
@@ -170,7 +168,8 @@ begin
   insert into public.qa_vt_dependency_rechecks(sha256)
     select h.sha256 from public.qa_vt_customer_dependency_hashes() h
     left join public.qa_vt_dependency_rechecks q on q.sha256=h.sha256
-    where (q.sha256 is null or q.state='resolved') and not exists(
+    where (q.sha256 is null or q.state='resolved' or (q.state='escalated' and q.attempts=0))
+    and not exists(
       select 1 from public.catalog_file_reputation r where r.sha256=h.sha256 and r.status='found'
         and r.engine_count_version=2 and r.malicious between 0 and 9999 and r.suspicious between 0 and 9999
         and r.total_engines between 1 and 9999 and r.malicious::bigint+r.suspicious::bigint<=r.total_engines
@@ -179,7 +178,8 @@ begin
     order by h.sha256 limit 20
     on conflict(sha256) do update set state='pending',retry_at=clock_timestamp(),
       first_queued_at=clock_timestamp(),attempts=0,lease=null,lease_expires_at=null,reservation_id=null,last_http_status=null
-    where qa_vt_dependency_rechecks.state='resolved';
+    where qa_vt_dependency_rechecks.state='resolved'
+      or (qa_vt_dependency_rechecks.state='escalated' and qa_vt_dependency_rechecks.attempts=0);
   return written;
 end;
 $$;

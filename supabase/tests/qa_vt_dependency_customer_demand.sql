@@ -26,10 +26,27 @@ begin
   perform public.admit_qa_vt_dependency_rechecks(secret);
   if not exists(select from public.qa_vt_dependency_rechecks where sha256=dep and state='pending')
     then raise exception 'Unlinked expired dependency was not admitted';end if;
+  update public.packaging_jobs set archived_at=now() where winget_id='Fixture.Customer';
+  if exists(select from public.qa_vt_customer_dependency_hashes())
+    then raise exception 'Archived job counted as demand';end if;
+  update public.packaging_jobs set archived_at=null,architecture=null where winget_id='Fixture.Customer';
+  if not exists(select from public.qa_vt_customer_dependency_hashes() where sha256=dep)
+    then raise exception 'Null architecture did not default to x64';end if;
+  update public.packaging_jobs set architecture='X64' where winget_id='Fixture.Customer';
+  if not exists(select from public.qa_vt_customer_dependency_hashes() where sha256=dep)
+    then raise exception 'Uppercase architecture did not match';end if;
+  update public.packaging_jobs set architecture='x64' where winget_id='Fixture.Customer';
   update public.packaging_jobs set version='2' where winget_id='Fixture.Customer';
   if public.claim_qa_vt_dependency_recheck(secret)->>'stop' is distinct from 'no_eligible_work'
     then raise exception 'Claim ignored changed customer payload';end if;
+  update public.qa_vt_dependency_rechecks set first_queued_at=now()-interval '15 days' where sha256=dep;
+  perform public.claim_qa_vt_dependency_recheck(secret);
+  if not exists(select from public.qa_vt_dependency_rechecks where sha256=dep and state='escalated' and attempts=0)
+    then raise exception 'Unclaimed row did not age out';end if;
   update public.packaging_jobs set version='1' where winget_id='Fixture.Customer';
+  perform public.admit_qa_vt_dependency_rechecks(secret);
+  if not exists(select from public.qa_vt_dependency_rechecks where sha256=dep and state='pending'
+    and attempts=0 and first_queued_at>=now()) then raise exception 'Unclaimed escalation stranded';end if;
   claim:=public.claim_qa_vt_dependency_recheck(secret);
   if claim->>'sha256' is distinct from dep or claim->>'lease' is null then raise exception 'Missing customer lease';end if;
   perform public.complete_qa_vt_dependency_recheck(secret,(claim->>'lease')::uuid,200,null,0,0,70,now());
@@ -62,12 +79,15 @@ begin
     then raise exception 'Admission hid an existing detection';end if;
   insert into public.qa_package_results(winget_id,tested_version,architecture,installer_sha256,
     package_profile_sha256,outcome,tested_at_utc)
-  select 'Fixture.Runtime',n::text,'x64',repeat(n::text,64),repeat(n::text,64),
-    case when n=4 then 'Failed' else 'Passed' end,now()+n*interval '1 second' from generate_series(1,4) n;
+  select 'Fixture.Runtime',v::text,'x64',repeat(v::text,64),repeat(n::text,64),
+    case when v=5 then 'Failed' else 'Passed' end,now()+n*interval '1 second'
+  from (values (1,1),(2,2),(3,3),(4,4),(5,2),(6,2),(7,5)) tests(n,v);
   perform public.admit_qa_vt_dependency_rechecks(secret);
-  if not exists(select from public.qa_vt_dependency_rechecks where sha256=repeat('3',64) and state='pending')
-    or (select count(*) from public.qa_vt_dependency_rechecks)<>2 then raise exception 'Wrong runtime revision';end if;
-  update public.qa_vt_dependency_rechecks set state=case when sha256=dep then 'not_found' else 'escalated' end;
+  if (select array_agg(sha256 order by sha256) from public.qa_vt_dependency_rechecks where state='pending')
+    is distinct from array[repeat('2',64),repeat('3',64),repeat('4',64),dep]
+    then raise exception 'Older retest hid a recent distinct runtime';end if;
+  update public.qa_vt_dependency_rechecks set state=case when sha256=dep then 'not_found' else 'escalated' end,
+    attempts=1;
   perform public.admit_qa_vt_dependency_rechecks(secret);
   if exists(select from public.qa_vt_dependency_rechecks where state not in ('not_found','escalated'))
     then raise exception 'Terminal row reset';end if;
