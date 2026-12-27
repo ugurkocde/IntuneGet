@@ -30,6 +30,18 @@ it.each(cases)('keeps publisher metadata out of the execution profile for $id', 
   expect(sourceInstallerScope).toBe(label);
 });
 
+it('applies the unchanged migration to the repository reporter', async () => {
+  const { pg, read } = await historicalFixture({ replayReporter: true });
+  try {
+    const result = await pg.query(`select md5(prosrc) as digest from pg_proc
+      where oid = 'public.report_qa_candidate_result(text,uuid,text,text)'::regprocedure`);
+    expect(result.rows).toEqual([{ digest: 'ba497cf9f8d65cf8ec3a9bf21359e65c' }]);
+    await pg.exec(read('../../supabase/migrations/20261227120000_qa_publisher_scope.sql'));
+  } finally {
+    await pg.close();
+  }
+}, 30000);
+
 it('promotes both publisher labels and preserves queued candidates and reporter permissions', async () => {
   const { pg, read } = await historicalFixture();
   try {

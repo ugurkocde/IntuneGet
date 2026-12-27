@@ -6,6 +6,7 @@ import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
 import { useMspOptional } from '@/hooks/useMspOptional';
 import { useUserSettings } from '@/components/providers/UserSettingsProvider';
 import { useCartStore } from '@/stores/cart-store';
+import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { generateDetectionRules, generateInstallCommand, generateUninstallCommand } from '@/lib/detection-rules';
 import { buildCartItemRequirementRules } from '@/lib/requirement-rules';
 import { DEFAULT_PSADT_CONFIG, getDefaultProcessesToClose } from '@/types/psadt';
@@ -381,8 +382,9 @@ export function useUnmanagedApps(): UseUnmanagedAppsReturn {
         throw new Error('No compatible installer found for this package');
       }
 
+      const installScope = resolveApplicationInstallScope(app.matchedPackageId, recommendedInstaller.scope);
       const detectionRules = generateDetectionRules(
-        recommendedInstaller,
+        { ...recommendedInstaller, scope: installScope },
         manifest?.name || app.displayName,
         app.matchedPackageId,
         manifest?.version || app.version || ''
@@ -394,7 +396,7 @@ export function useUnmanagedApps(): UseUnmanagedAppsReturn {
       );
 
       let addedCartItem: (typeof cartItems)[number] | undefined;
-      if (!useCartStore.getState().isInCart(app.matchedPackageId, manifest?.version || app.version || '', recommendedInstaller.architecture, recommendedInstaller.scope || 'machine')) {
+      if (!useCartStore.getState().isInCart(app.matchedPackageId, manifest?.version || app.version || '', recommendedInstaller.architecture, installScope)) {
         addItem({
           appSource: 'win32',
           wingetId: app.matchedPackageId,
@@ -402,7 +404,7 @@ export function useUnmanagedApps(): UseUnmanagedAppsReturn {
           publisher: manifest?.publisher || app.publisher || '',
           version: manifest?.version || app.version || '',
           architecture: recommendedInstaller.architecture,
-          installScope: recommendedInstaller.scope || 'machine',
+          installScope,
           uninstallIdentity: installerUninstallIdentity(recommendedInstaller),
           installerType: recommendedInstaller.type,
           nestedInstallerType: recommendedInstaller.nestedInstallerType,
@@ -410,10 +412,7 @@ export function useUnmanagedApps(): UseUnmanagedAppsReturn {
           manifestDependencies: recommendedInstaller.packageDependencies,
           installerUrl: recommendedInstaller.url,
           installerSha256: recommendedInstaller.sha256,
-          installCommand: generateInstallCommand(
-            recommendedInstaller,
-            recommendedInstaller.scope || 'machine'
-          ),
+          installCommand: generateInstallCommand(recommendedInstaller, installScope),
           uninstallCommand: generateUninstallCommand(
             recommendedInstaller,
             manifest?.name || app.displayName
@@ -504,8 +503,9 @@ export function useUnmanagedApps(): UseUnmanagedAppsReturn {
         return { app, success: false };
       }
 
+      const installScope = resolveApplicationInstallScope(app.matchedPackageId!, recommendedInstaller.scope);
       const detectionRules = generateDetectionRules(
-        recommendedInstaller,
+        { ...recommendedInstaller, scope: installScope },
         manifest?.name || app.displayName,
         app.matchedPackageId!,
         manifest?.version || app.version || ''
@@ -517,7 +517,7 @@ export function useUnmanagedApps(): UseUnmanagedAppsReturn {
       );
 
       let addedCartItem: (typeof cartItems)[number] | undefined;
-      if (!useCartStore.getState().isInCart(app.matchedPackageId!, manifest?.version || app.version || '', recommendedInstaller.architecture, recommendedInstaller.scope || 'machine')) {
+      if (!useCartStore.getState().isInCart(app.matchedPackageId!, manifest?.version || app.version || '', recommendedInstaller.architecture, installScope)) {
         addItemSilent({
           appSource: 'win32',
           wingetId: app.matchedPackageId!,
@@ -525,7 +525,7 @@ export function useUnmanagedApps(): UseUnmanagedAppsReturn {
           publisher: manifest?.publisher || app.publisher || '',
           version: manifest?.version || app.version || '',
           architecture: recommendedInstaller.architecture,
-          installScope: recommendedInstaller.scope || 'machine',
+          installScope,
           uninstallIdentity: installerUninstallIdentity(recommendedInstaller),
           installerType: recommendedInstaller.type,
           nestedInstallerType: recommendedInstaller.nestedInstallerType,
@@ -533,10 +533,7 @@ export function useUnmanagedApps(): UseUnmanagedAppsReturn {
           manifestDependencies: recommendedInstaller.packageDependencies,
           installerUrl: recommendedInstaller.url,
           installerSha256: recommendedInstaller.sha256,
-          installCommand: generateInstallCommand(
-            recommendedInstaller,
-            recommendedInstaller.scope || 'machine'
-          ),
+          installCommand: generateInstallCommand(recommendedInstaller, installScope),
           uninstallCommand: generateUninstallCommand(
             recommendedInstaller,
             manifest?.name || app.displayName

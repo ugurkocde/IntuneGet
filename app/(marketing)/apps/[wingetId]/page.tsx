@@ -12,7 +12,7 @@ import { CatalogAppCard } from '@/components/catalog/CatalogAppCard';
 import { CatalogCta } from '@/components/catalog/CatalogCta';
 import { QaReportButton } from '@/components/qa/QaReportButton';
 import { getCatalogSource } from '@/lib/catalog';
-import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
+import { hasReviewedInstallerScope, resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { createCatalogStageTrace } from '@/lib/catalog/stage-trace';
 import {
   absoluteAppCatalogUrl,
@@ -173,9 +173,9 @@ export default async function AppDetailPage({ params }: PageProps) {
   const deploymentRows: { label: ReactNode; value: ReactNode; code?: boolean }[] = [];
   if (app.latest_version) deploymentRows.push({ label: <T>Latest version</T>, value: app.latest_version });
   if (installerType) deploymentRows.push({ label: <T>Installer type</T>, value: installerType });
-  if (installer?.installer_scope) {
-    const runScope = resolveApplicationInstallScope(app.winget_id, installer.installer_scope);
-    if (runScope !== installer.installer_scope.toLowerCase()) {
+  if (installer?.installer_scope || hasReviewedInstallerScope(app.winget_id)) {
+    const runScope = resolveApplicationInstallScope(app.winget_id, installer?.installer_scope);
+    if (installer?.installer_scope && runScope !== installer.installer_scope.toLowerCase()) {
       deploymentRows.push({ label: <T>Publisher scope</T>, value: installer.installer_scope });
     }
     deploymentRows.push({ label: <T>Install scope</T>, value: runScope });

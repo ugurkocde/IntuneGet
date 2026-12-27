@@ -51,6 +51,14 @@ async function renderPage(wingetId: string) {
 }
 
 describe('catalog QA result availability', () => {
+  it('shows a reviewed run scope without inventing a publisher label', async () => {
+    source.getQaResult.mockResolvedValue(null);
+    source.getVersionInstallerInfo.mockResolvedValue({ installer_scope: null });
+    const html = await renderPage('xAI.GrokBot');
+    expect(html.replace(/<[^>]*>/g, ' ')).toMatch(/Install scope\s+user/);
+    expect(html).not.toContain('Publisher scope');
+  });
+
   it('distinguishes the publisher label from the managed install scope', async () => {
     source.getQaResult.mockResolvedValue(null);
     const html = await renderPage('AppiumDevelopers.AppiumInspector');
