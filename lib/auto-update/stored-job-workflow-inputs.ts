@@ -5,6 +5,7 @@ import { buildIntuneAppDescription } from '@/lib/intune-description';
 import { sanitizeAssignmentsForDispatch } from '@/lib/assignment-intents';
 import { extractSilentSwitches, isExplicitInstallCommandOverride } from '@/lib/msp/silent-switches';
 import { withoutTenantCompanyMarker } from '@/lib/package-defaults';
+import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { parseX64OnlyFromRecord } from '@/lib/x64-only';
 
 type StoredPackagingJob = Database['public']['Tables']['packaging_jobs']['Row'];
@@ -27,7 +28,7 @@ export function storedJobItem(job: StoredPackagingJob): Win32CartItem {
 export function resolveStoredJobInstallCommand(
   job: StoredPackagingJob,
   item: Win32CartItem
-): { command: string; explicitOverride: boolean } {
+): { command: string; explicitOverride: boolean; installScope?: 'machine' } {
   const asText = (value: unknown) => (typeof value === 'string' ? value : '');
   if (item.sourceType === 'curated') {
     return { command: asText(item.installCommand) || asText(job.install_command), explicitOverride: false };
@@ -42,7 +43,19 @@ export function resolveStoredJobInstallCommand(
   const command = cartCommand.trim() ? cartCommand
     : overrideFallback.trim() ? overrideFallback
     : asText(job.install_command);
-  return { command, explicitOverride: isExplicitInstallCommandOverride(command, item.psadtConfig) };
+  const explicitOverride = isExplicitInstallCommandOverride(command, item.psadtConfig);
+  const installerType = (item.installerType || job.installer_type || '').toLowerCase();
+  if (item.sourceType !== 'custom' && (installerType === 'msi' || installerType === 'wix') &&
+      (job.install_scope || item.installScope) === 'user' &&
+      resolveApplicationInstallScope(job.winget_id, 'user') === 'machine') {
+    // appendMsiInstallScope adds the generated property last. Leave customer and vendor arguments intact.
+    return {
+      command: explicitOverride ? command : command.replace(/ ALLUSERS=""$/, ' ALLUSERS=1'),
+      explicitOverride,
+      installScope: 'machine',
+    };
+  }
+  return { command, explicitOverride };
 }
 
 export function buildStoredJobWorkflowInputs(
@@ -109,7 +122,7 @@ export function buildStoredJobWorkflowInputs(
     categories: !sameApp && item.categories ? JSON.stringify(item.categories) : undefined,
     espProfiles: !sameApp && item.espProfiles ? JSON.stringify(item.espProfiles) : undefined,
     relationships: !sameApp && item.relationships?.length ? JSON.stringify(item.relationships) : undefined,
-    installScope: (item.installScope || job.install_scope) === 'user' ? 'user' : 'machine',
+    installScope: installCommand.installScope ?? ((item.installScope || job.install_scope) === 'user' ? 'user' : 'machine'),
     allowAvailableUninstall: !sameApp && typeof item.allowAvailableUninstall === 'boolean'
       ? item.allowAvailableUninstall
       : undefined,
