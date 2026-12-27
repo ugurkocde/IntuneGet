@@ -1,0 +1,5 @@
+{
+  "title": "Safer updates for apps with a separate Update Only app",
+  "summary": "IntuneGet prevents Update Only assignments on the main app even if the second app is still packaging or failed. Hosted updates now explain when an unsupported uninstall setting delays an update.",
+  "type": "fixed"
+}

@@ -18,6 +18,14 @@ import type { Database } from '@/types/database';
 
 type AppUpdatePolicyUpdate = Database['public']['Tables']['app_update_policies']['Update'];
 
+function policyConflict() {
+  return NextResponse.json({ error: 'The policy changed. Refresh and try again.' }, { status: 409 });
+}
+
+function nextUpdateTime(previous: string) {
+  return new Date(Math.max(Date.now(), Date.parse(previous) + 1)).toISOString();
+}
+
 interface RouteParams {
   params: Promise<{ id: string }>;
 }
@@ -78,7 +86,7 @@ async function patchPolicySqlite(id: string, userId: string, body: PolicyPatchBo
     );
   }
 
-  const updateData: Partial<AppUpdatePolicy> = { updated_at: new Date().toISOString() };
+  const updateData: Partial<AppUpdatePolicy> = { updated_at: nextUpdateTime(existing.updated_at) };
   if (body.auto_update_scope !== undefined) updateData.auto_update_scope = body.auto_update_scope;
   if (body.policy_type !== undefined) updateData.policy_type = body.policy_type;
   if (body.pinned_version !== undefined) updateData.pinned_version = body.pinned_version;
@@ -91,10 +99,8 @@ async function patchPolicySqlite(id: string, userId: string, body: PolicyPatchBo
     updateData.consecutive_failures = 0;
   }
 
-  const policy = await database.updatePolicies.update(id, userId, updateData);
-  if (!policy) {
-    return NextResponse.json({ error: 'Policy not found' }, { status: 404 });
-  }
+  const policy = await database.updatePolicies.update(id, userId, updateData, existing.updated_at);
+  if (!policy) return policyConflict();
   return NextResponse.json({ policy });
 }
 
@@ -271,7 +277,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
 
     // Build update data
     const updateData: AppUpdatePolicyUpdate = {
-      updated_at: new Date().toISOString(),
+      updated_at: nextUpdateTime(existingPolicy.updated_at),
     };
 
     // Only include fields that are provided
@@ -294,8 +300,10 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       .from('app_update_policies')
       .update(updateData)
       .eq('id', id)
+      .eq('user_id', user.userId)
+      .eq('updated_at', existingPolicy.updated_at)
       .select()
-      .single();
+      .maybeSingle();
 
     if (error) {
       return NextResponse.json(
@@ -303,6 +311,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
         { status: 500 }
       );
     }
+    if (!policy) return policyConflict();
 
     return NextResponse.json({
       policy: policy as AppUpdatePolicy,

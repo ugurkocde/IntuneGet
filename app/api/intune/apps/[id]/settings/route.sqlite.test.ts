@@ -450,10 +450,12 @@ describe('settings after content replacement', () => {
     expect((await sqliteDb.jobs.getById(first.id))?.package_config).toMatchObject({ assignments, categories: [] });
   });
 
-  it('ignores a failed companion', async () => {
+  it.each(['failed', 'packaging'])('protects the standard half while the companion is %s', async status => {
     const base = await create({ package_config: { ...original, autoUpdateHistoryId: 'history' } });
-    await create({ status: 'failed', intune_app_id: 'other', package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: base.id } });
-    expect((await (await read()).json()).config.separateUpdateOnlyApp).toBeUndefined();
+    await create({ status, intune_app_id: 'other', package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: base.id } });
+    expect((await (await read()).json()).config.separateUpdateOnlyApp).toBe(true);
+    expect((await call({ wingetId: 'Fixture.App', assignments: [{ type: 'allDevices', intent: 'updateOnly' }] })).status).toBe(400);
+    expect(state.assign).not.toHaveBeenCalled();
   });
 
   it('inherits null fields while preserving explicit clears', async () => {

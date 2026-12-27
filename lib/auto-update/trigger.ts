@@ -224,6 +224,8 @@ function normalizeCategories(config: DeploymentConfig): IntuneAppCategorySelecti
 const RATE_LIMIT_PAGE_SIZE = 1000;
 const RATE_LIMIT_ID_CHUNK_SIZE = 100;
 
+class PolicyChangedError extends Error {}
+
 /**
  * Main service for triggering auto-updates
  */
@@ -532,6 +534,14 @@ export class AutoUpdateTrigger {
       }
       const hostedAllowAvailableUninstallSupported =
         getFeatureFlags().localPackager || isHostedAllowAvailableUninstallEnabled();
+      if (!hostedAllowAvailableUninstallSupported && deploymentConfig.updateOnlyCompanion?.allowAvailableUninstall) {
+        return {
+          success: false,
+          skipped: true,
+          code: 'INTUNE_SETTINGS_UNVERIFIED',
+          skipReason: 'The Update Only app has "Allow available uninstall" enabled. Hosted updates will retry automatically when this setting is supported.',
+        };
+      }
       if (allowAvailableUninstallResolution.value === true && !hostedAllowAvailableUninstallSupported) {
         return {
           success: false,
@@ -589,6 +599,9 @@ export class AutoUpdateTrigger {
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
 
+      if (error instanceof PolicyChangedError) {
+        return { success: false, skipped: true, skipReason: 'The policy changed. The update will retry automatically.' };
+      }
       if (!historyId && error instanceof CuratedCatalogError) {
         return { success: false, skipped: true, skipReason: error.message, code: error.code };
       }
@@ -846,6 +859,18 @@ export class AutoUpdateTrigger {
     };
   }
 
+  private async savePolicyConfig(policy: AppUpdatePolicy, config: DeploymentConfig) {
+    const updated_at = new Date(Math.max(Date.now(), Date.parse(policy.updated_at) + 1)).toISOString();
+    const { data, error } = await this.supabase.from('app_update_policies')
+      .update({ deployment_config: config, updated_at })
+      .eq('id', policy.id).eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
+      .eq('updated_at', policy.updated_at).select('updated_at').maybeSingle();
+    if (error) return error;
+    if (!data) throw new PolicyChangedError();
+    policy.updated_at = data.updated_at;
+    return null;
+  }
+
   /**
    * Ensure deployment_config carries the PSADT settings from the original
    * deployment. Policies created before psadtConfig was persisted lack it;
@@ -909,18 +934,17 @@ export class AutoUpdateTrigger {
 
       // The recovered settings already protect this run if persistence fails.
       try {
-        const { error: persistError } = await this.supabase
-          .from('app_update_policies')
-          .update({ deployment_config: policy.deployment_config })
-          .eq('id', policy.id);
+        const persistError = await this.savePolicyConfig(policy, config);
         if (persistError) {
           console.warn('Could not save recovered deployment settings; this update uses them and a later update retries saving.');
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof PolicyChangedError) throw error;
         console.warn('Could not save recovered deployment settings; this update uses them and a later update retries saving.');
       }
       return true;
-    } catch {
+    } catch (error) {
+      if (error instanceof PolicyChangedError) throw error;
       console.warn('Could not load saved deployment settings: backfill read failed.');
       return false;
     }
@@ -945,13 +969,7 @@ export class AutoUpdateTrigger {
     });
     if (!upgraded.changed) return;
 
-    const { error } = await this.supabase
-      .from('app_update_policies')
-      .update({
-        deployment_config: upgraded.config,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', policy.id);
+    const error = await this.savePolicyConfig(policy, upgraded.config);
     if (error) {
       throw new Error(`Could not persist corrected package defaults: ${error.message}`);
     }

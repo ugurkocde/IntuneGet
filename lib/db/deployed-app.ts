@@ -94,12 +94,13 @@ export async function readDeployedApp(
   if (copied) config.assignmentsSource = 'carryOver';
   else if (config.assignmentsSource === 'carryOver') delete config.assignmentsSource;
 
-  // Automatic updates mark only the companion with its standard job ID.
+  // The linked job identifies the standard half even before deployment
+  // or after a failure. The standard job itself must still be deployed.
   if (automatic && !config.separateUpdateOnlyApp && !config.updateOnlyCompanion) {
     const hasCompanion = supabase
       ? (await supabase.from('packaging_jobs').select('id')
         .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId)
-        .eq('status', 'deployed').eq('package_config->>updateOnlyCompanion', 'true')
+        .eq('package_config->>updateOnlyCompanion', 'true')
         .eq('package_config->>updateOnlyCompanionOf', sourceId).limit(1).maybeSingle().throwOnError()).data
       : (await import('@/lib/db/sqlite')).sqliteDeployedConfig.hasCompanion(userId, tenantId, wingetId, sourceId);
     if (hasCompanion) config.separateUpdateOnlyApp = true;

@@ -341,7 +341,7 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
     expect((insertedJobs[0].package_config as Record<string, unknown>).allowAvailableUninstallSource).toBe('inherited_graph');
   });
 
-  it('defers hosted auto-update fail-closed without incrementing consecutive_failures when allowAvailableUninstall=true and hosted workflow flag is disabled', async () => {
+  it.each([false, true])('defers unsupported hosted uninstall before job creation (companion: %s)', async companion => {
     delete process.env.HOSTED_ALLOW_AVAILABLE_UNINSTALL_ENABLED;
     delete process.env.NEXT_PUBLIC_HOSTED_ALLOW_AVAILABLE_UNINSTALL;
     const insertedJobs: Array<Record<string, unknown>> = [];
@@ -350,11 +350,18 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
 
     const trigger = new AutoUpdateTrigger('https://sb.test', 'key');
     const result = await trigger.triggerAutoUpdate(
-      makePolicy({ allowAvailableUninstall: true } as Partial<DeploymentConfig>),
+      makePolicy(companion ? {
+        allowAvailableUninstall: false,
+        updateOnlyCompanion: {
+          intuneDisplayName: 'App (Update Only)', assignments: [], currentIntuneAppId: 'second',
+          uploadHistoryId: 'upload', deployedVersion: '1', allowAvailableUninstall: true,
+        },
+      } : { allowAvailableUninstall: true }),
       makeUpdateInfo(),
       { skipRateLimits: true }
     );
 
+    if (companion) expect(result.skipReason).toMatch(/Update Only.*Allow available uninstall/);
     expect(result.success).toBe(false);
     expect(result.skipped).toBe(true);
     expect(result.code).toBe('INTUNE_SETTINGS_UNVERIFIED');
