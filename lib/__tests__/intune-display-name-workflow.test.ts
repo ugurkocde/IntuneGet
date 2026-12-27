@@ -8,6 +8,20 @@ const job = workflow.jobs['package-and-deploy'];
 const duplicateCheck = job.steps.find((step: { name?: string }) => step.name === 'Check for duplicate app');
 const upload = job.steps.find((step: { name?: string }) => step.name === 'Upload to Intune').run as string;
 
+describe('packaging workflow dispatch', () => {
+  it('names the run so the server can find it by job ID', () => {
+    expect(workflow['run-name']).toBe('Package ${{ github.event.client_payload.job.jobId }}');
+  });
+
+  it('routes same-app updates to the requested Intune app', () => {
+    expect(job.env.UPDATE_MODE).toBe('${{ github.event.client_payload.config.updateMode }}');
+    expect(job.env.TARGET_INTUNE_APP_ID).toBe('${{ github.event.client_payload.config.targetIntuneAppId }}');
+    expect(duplicateCheck.if).toContain("env.UPDATE_MODE != 'sameApp'");
+    expect(upload).toContain("$sameApp = $env:UPDATE_MODE -ceq 'sameApp'");
+    expect(upload).toContain('mobileApps/$env:TARGET_INTUNE_APP_ID');
+  });
+});
+
 describe('Win32 custom display names in the workflow reference', () => {
   it('passes the name as data for Graph duplicate matching and keeps catalog identity for detection', () => {
     expect(job.env.INTUNE_DISPLAY_NAME).toBe('${{ github.event.client_payload.app.intuneDisplayName }}');

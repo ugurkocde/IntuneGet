@@ -168,7 +168,7 @@ To test deployment UI without the pipeline:
 
 1. Set up all environment variables
 2. Create an Azure AD app registration (use localhost redirect)
-3. Fork the repo for GitHub Actions
+3. Follow the [GitHub Actions setup guide](GITHUB_ACTIONS_SETUP.md) to configure a private workflow repository.
 4. Test the complete flow
 
 ## Debugging

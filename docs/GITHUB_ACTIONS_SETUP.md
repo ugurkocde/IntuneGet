@@ -1,198 +1,57 @@
-# GitHub Actions Setup
+# GitHub Actions setup
 
-This guide covers setting up the GitHub Actions packaging pipeline for IntuneGet.
+IntuneGet sends packaging jobs to a private GitHub repository. A Windows runner downloads the installer, builds an IntuneWin package, uploads it to Intune and reports progress to your server.
 
-## Overview
+## Set up the private repository
 
-IntuneGet uses GitHub Actions to:
-1. Download applications from Winget
-2. Package them as `.intunewin` files using `IntuneWinAppUtil.exe`
-3. Upload the packaged app to Microsoft Intune
-4. Report status back to the web application
+1. Create a private repository, enable Actions and restrict write access to trusted maintainers. Runs may contain tenant and app details.
+2. Copy [the workflow template](../.github/workflows-reference/package-intunewin.yml) to `.github/workflows/package-intunewin.yml` on its default branch. The workflow includes the dependency policy and checks out the public packaging scripts at a pinned commit.
+3. In the Entra app registration with the required [Intune permissions](SELF_HOSTING.md), add a federated credential for GitHub Actions. Select your private repository and its default branch. Use the audience `api://AzureADTokenExchange`. The workflow requests an OIDC token and needs no Azure client secret.
+4. Under **Settings > Secrets and variables > Actions**, configure these repository settings.
 
-The workflow runs on a **Windows runner** because `IntuneWinAppUtil.exe` is a Windows-only tool.
+| Name | Where to set it | Value |
+| --- | --- | --- |
+| `CALLBACK_SECRET` | Secrets | Same secret as on the server. For a new installation, generate it with `openssl rand -hex 32`. |
+| `CALLBACK_ALLOWED_ORIGIN` | Variables | Exact HTTPS origin of the server callback URL, such as `https://apps.example.org`, without a path. |
+| `AZURE_CLIENT_ID` | Variables or Secrets | Application (client) ID from Entra. If both exist, the secret takes precedence. |
+| `RUNNER_WINDOWS` | Variables, optional | Leave unset for GitHub's `windows-2025` runner. Overrides must be JSON, such as `"windows-latest"` or `["self-hosted","Windows","X64"]`. |
 
-## Setup Options
+For your own runner, register a dedicated Windows machine under **Settings > Actions > Runners**. Install Git and PowerShell 7 (`pwsh`), match the labels above and allow outbound access to GitHub, installer sites, Microsoft services and your callback API. Keep other files out of the runner workspace because the workflow cleans it.
 
-### Option A: Fork the Repository (Recommended)
+## Connect the server
 
-Best for most self-hosters. Uses GitHub's hosted runners.
+Create a [fine-grained personal access token](https://github.com/settings/tokens) limited to the private repository. Grant **Contents** read and write for repository dispatch and **Actions** read and write to track and cancel runs. Store the token only on the server.
 
-1. Fork the IntuneGet repository
-2. Configure secrets in your fork
-3. Point your deployment to your fork
-
-### Option B: Self-Hosted Runner
-
-For enterprises wanting to use their own infrastructure.
-
-1. Set up a Windows machine as a self-hosted runner
-2. Register it with your repository
-3. Modify workflow to use `runs-on: self-hosted`
-
-## Fork Setup
-
-### Step 1: Fork the Repository
-
-1. Go to [github.com/ugurkocde/IntuneGet](https://github.com/ugurkocde/IntuneGet)
-2. Click **Fork** in the top right
-3. Select your account/organization
-4. Wait for the fork to complete
-
-### Step 2: Configure Workflow Repository Secrets
-
-Navigate to your private workflows repository (`GITHUB_WORKFLOWS_REPO`):
-**Settings** > **Secrets and variables** > **Actions** > **New repository secret**
-
-Add these secrets:
-
-| Secret Name | Description | How to Get |
-|-------------|-------------|------------|
-| `AZURE_CLIENT_ID` | Azure AD Application ID | From Azure AD app registration |
-| `AZURE_CLIENT_SECRET` | Azure AD Client Secret | From Azure AD app registration |
-| `CALLBACK_SECRET` | Webhook verification secret | Generate with `openssl rand -hex 16` |
-
-### Step 3: Enable Workflows
-
-GitHub disables workflows in forks by default:
-
-1. Go to the **Actions** tab in your private workflows repository
-2. Click **I understand my workflows, go ahead and enable them**
-
-### Step 4: Update Your Environment
-
-In your IntuneGet deployment, update these environment variables:
+Set these server environment variables and restart IntuneGet. If the private repository uses a default branch other than `main`, also set `GITHUB_REF` on the server to that branch name so IntuneGet can find the runs.
 
 ```env
-GITHUB_OWNER=your-github-username
-GITHUB_WORKFLOWS_REPO=IntuneGet-Workflows
-GITHUB_REPO=IntuneGet
-GITHUB_PAT=ghp_your-personal-access-token
-CALLBACK_SECRET=same-secret-as-in-github
+PACKAGER_MODE=github
+GITHUB_OWNER=your-account-or-organization
+GITHUB_WORKFLOWS_REPO=your-private-repository
+GITHUB_PAT=your-token
+CALLBACK_SECRET=same-value-as-the-actions-secret
 ```
 
-## Create Personal Access Token
+## Workflow inputs
 
-The PAT allows IntuneGet to trigger workflows in your repository.
+Start deployments in IntuneGet. There is no manual **Run workflow** form. The server sends a `repository_dispatch` event of type `package-app` with four groups in `client_payload`.
 
-1. Go to [github.com/settings/tokens](https://github.com/settings/tokens)
-2. Click **Generate new token (classic)**
-3. Set a descriptive name: `IntuneGet Pipeline`
-4. Select scopes:
-   - `repo` (Full control of private repositories)
-   - `workflow` (Update GitHub Action workflows)
-5. Click **Generate token**
-6. Copy the token immediately
+| Group | Fields |
+| --- | --- |
+| `job` | `jobId`, `tenantId`, `callbackUrl` |
+| `app` | `wingetId`, `displayName`, optional `intuneDisplayName`, `description`, `publisher`, `version`, `architecture` |
+| `installer` | `url`, `sha256`, `hashValidationMode`, `type`, `nestedInstallerType`, `nestedInstallerPath`, `silentSwitches`, `successCodes`, `packageDependencies`, `dependencyBundleSignature`, `uninstallCommand` |
+| `config` | `updateMode`, `targetIntuneAppId`, `psadtConfig`, `detectionRules`, `requirementRules`, `assignments`, `categories`, `espProfiles`, `relationships`, `installScope`, `x64Only`, `forceCreate`, `sourceIntuneAppId`, `carryOverAssignments`, `removeAssignmentsFromPreviousApp`, `autoSupersede`, `supersedenceType` |
 
-For fine-grained tokens:
-- Repository access: Select your fork
-- Permissions:
-  - Actions: Read and write
-  - Contents: Read
+The server defaults to `strict` hash validation, which requires a trusted SHA-256 hash. The `calculate` mode requires HTTPS. For content updates, `updateMode: sameApp` requires the existing Win32 app ID in `targetIntuneAppId`. The workflow does not apply the optional `config.allowAvailableUninstall` setting.
 
-## Workflow Configuration
+## Upgrade an existing copy
 
-Reference workflow template is located at `.github/workflows-reference/package-intunewin.yml`.
-In production, the real packaging workflow should run in your private `GITHUB_WORKFLOWS_REPO`.
-Copy that template into your private repo at `.github/workflows/package-intunewin.yml`.
+Pause new deployments and let active jobs finish. Compare your private workflow with the template from the server release you are installing. Replace the entire file at the same path on the default branch, review the script pin and reapply any necessary local changes. Keep the run name and dispatch mappings intact. Check the settings above before resuming deployments.
 
-### Workflow Inputs
+## Verify the pipeline
 
-When triggered, the workflow receives:
+1. Deploy a test app from IntuneGet to a test tenant. In Actions, find `Package <job ID>` and confirm the server receives progress and completion callbacks.
+2. Record the Intune app ID. Update the same app to a newer version and confirm the content version changes while the ID stays the same. Remove the test app afterwards.
 
-| Input | Description |
-|-------|-------------|
-| `app_id` | Winget package identifier |
-| `deployment_id` | Unique deployment tracking ID |
-| `tenant_id` | Target Microsoft 365 tenant |
-| `callback_url` | URL to report status back |
-
-### Workflow Secrets Used
-
-| Secret | Purpose |
-|--------|---------|
-| `AZURE_CLIENT_ID` | Authenticate to Intune |
-| `AZURE_CLIENT_SECRET` | Authenticate to Intune |
-| `CALLBACK_SECRET` | Sign webhook callbacks |
-
-## Self-Hosted Runner Setup
-
-If you prefer to use your own infrastructure:
-
-### Requirements
-
-- Windows 10/11 or Windows Server 2019+
-- PowerShell 5.1+
-- At least 4GB RAM
-- 20GB+ free disk space
-- Internet access
-
-### Installation
-
-1. In your repository, go to **Settings** > **Actions** > **Runners**
-2. Click **New self-hosted runner**
-3. Select **Windows** and follow the instructions
-
-### Modify Workflow
-
-Update the packaging workflow in your private workflows repository:
-
-```yaml
-jobs:
-  package:
-    runs-on: self-hosted  # Changed from windows-latest
-```
-
-## Testing the Pipeline
-
-To test the pipeline manually:
-
-1. Go to **Actions** in your fork
-2. Select the **Package Intunewin** workflow
-3. Click **Run workflow**
-4. Fill in test values:
-   - `app_id`: `Microsoft.VisualStudioCode`
-   - `deployment_id`: `test-123`
-   - `tenant_id`: Your test tenant
-   - `callback_url`: Your deployment URL + `/api/package/callback`
-5. Click **Run workflow**
-
-## Monitoring
-
-### View Workflow Runs
-
-1. Go to **Actions** tab
-2. Click on a workflow run to see details
-3. Expand steps to see logs
-
-### Common Issues
-
-**Workflow not triggering:**
-- Verify PAT has correct scopes
-- Check workflow is enabled
-- Verify environment variables are correct
-
-**IntuneWinAppUtil fails:**
-- Check app ID is valid
-- Verify the app has a supported installer type
-- Check runner has enough disk space
-
-**Callback fails:**
-- Verify `CALLBACK_SECRET` matches
-- Check `NEXT_PUBLIC_URL` is accessible from GitHub
-- Review callback endpoint logs
-
-## Cost Considerations
-
-GitHub Actions usage:
-- **Public repos**: Free
-- **Private repos**: 2,000 minutes/month free, then $0.008/minute for Windows
-
-Each packaging job typically takes 2-5 minutes.
-
-## Security Notes
-
-1. **PAT scope**: Use minimal necessary permissions
-2. **Secret rotation**: Rotate PAT and secrets periodically
-3. **Fork security**: Review PRs before merging (could modify workflows)
-4. **Runner security**: If self-hosting, keep runner machine updated
+If no run appears, check the default branch, repository name, Actions settings and token permissions. For authentication failures, compare the federated credential with the repository and branch. For callback failures, check HTTPS reachability, the allowed origin and the shared secret.
