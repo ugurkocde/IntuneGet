@@ -28,6 +28,16 @@ import type { PostgrestError } from '@supabase/supabase-js';
 import type { Json } from '@/types/database';
 import type { SavedCustomAppDefinition } from '@/lib/custom-app-definitions';
 
+// Match the stale cutoff used by /api/packager/health, which passes only the job ID to forceRelease.
+const PACKAGER_TIMEOUT_MS = 5 * 60 * 1000;
+const releasedClaim = {
+  status: 'queued',
+  packager_id: null,
+  packager_heartbeat_at: null,
+  claimed_at: null,
+  packaging_started_at: null,
+};
+
 /**
  * Type guard to check if a response is an error
  */
@@ -69,6 +79,7 @@ interface PackagingJobsSelectQuery {
 }
 
 interface PackagingJobsUpdateQuery {
+  lt(column: string, value: string): PackagingJobsUpdateQuery;
   eq(column: string, value: string): PackagingJobsUpdateQuery;
   is(column: string, value: null): PackagingJobsUpdateQuery;
   select(): {
@@ -477,13 +488,16 @@ export const supabaseDb: DatabaseAdapter = {
     /**
      * Claim a job atomically (only if status is 'queued')
      */
-    async claim(jobId: string, _packagerId: string): Promise<PackagingJob | null> {
+    async claim(jobId: string, packagerId: string): Promise<PackagingJob | null> {
       const now = new Date().toISOString();
 
       return this.update(
         jobId,
         {
           status: 'packaging',
+          packager_id: packagerId,
+          packager_heartbeat_at: now,
+          claimed_at: now,
           packaging_started_at: now,
         },
         { status: 'queued' }
@@ -493,43 +507,22 @@ export const supabaseDb: DatabaseAdapter = {
     /**
      * Release a job back to queued state
      */
-    async release(jobId: string, _packagerId: string): Promise<PackagingJob | null> {
-      const supabase = createServerClient();
-      const query = getPackagingJobsQuery(supabase);
-
-      const { data, error } = await query
-        .update({
-          status: 'queued',
-          packaging_started_at: null,
-        })
-        .eq('id', jobId)
-        .select()
-        .single();
-
-      if (isError(error)) {
-        if (error.code === 'PGRST116') {
-          return null;
-        }
-        console.error('Error releasing job:', error);
-        throw error;
-      }
-
-      return data;
+    async release(jobId: string, packagerId: string): Promise<PackagingJob | null> {
+      return this.update(jobId, releasedClaim, { packager_id: packagerId });
     },
 
     /**
-     * Force release a stale job back to queued state (no packager_id check)
+     * Recheck staleness in the write in case the worker progressed after the health check's read.
      */
     async forceRelease(jobId: string): Promise<PackagingJob | null> {
       const supabase = createServerClient();
       const query = getPackagingJobsQuery(supabase);
 
       const { data, error } = await query
-        .update({
-          status: 'queued',
-          packaging_started_at: null,
-        })
+        .update(releasedClaim)
         .eq('id', jobId)
+        .eq('status', 'packaging')
+        .lt('packager_heartbeat_at', new Date(Date.now() - PACKAGER_TIMEOUT_MS).toISOString())
         .select()
         .single();
 
@@ -554,7 +547,7 @@ export const supabaseDb: DatabaseAdapter = {
       const { data, error } = await query
         .select('*')
         .eq('status', 'packaging')
-        .lt('packaging_started_at', staleThreshold.toISOString());
+        .lt('packager_heartbeat_at', staleThreshold.toISOString());
 
       if (isError(error)) {
         console.error('Error fetching stale jobs:', error);
