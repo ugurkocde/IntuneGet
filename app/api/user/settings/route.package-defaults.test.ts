@@ -90,6 +90,12 @@ beforeEach(() => {
 });
 
 describe('package defaults in user settings', () => {
+  it.each([true, false])('round trips uninstall registry detection set to %s', async (uninstallRegistryDetection) => {
+    const packageDefaults = { uninstallRegistryDetection };
+    expect((await patch({ packageDefaults }, 'user-a')).status).toBe(200);
+    expect((await (await get('user-a')).json()).settings.packageDefaults).toEqual(packageDefaults);
+  });
+
   it('isolates GET and PATCH by authenticated user when selected tenants change', async () => {
     h.rows.set('user-a', { selectedTenantId: 'tenant-a', packageDefaults: { brandingCompanyName: 'Company A' } });
     h.rows.set('user-b', { selectedTenantId: 'tenant-b', packageDefaults: { brandingCompanyName: 'Company B' } });

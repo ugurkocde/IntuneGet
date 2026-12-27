@@ -44,6 +44,25 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); document.body.innerHTML = ''; vi.unstubAllGlobals(); });
 describe.each(['quick', 'bulk'] as const)('%s catalog selection', (lane) => {
   const add = () => lane === 'quick' ? select() : api.current!.bulk.bulkAdd([pkg]);
+  it.each([true, false])('resolves registry defaults when supported is %s', async (supported) => {
+    f.defaults = { uninstallRegistryDetection: true };
+    if (!supported) vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => ({
+      recommendedInstaller: { ...installer, appsAndFeaturesEntries: [] },
+    }) }));
+    await render();
+    await act(async () => { await add(); });
+    const item = useCartStore.getState().items[0] as Win32CartItem;
+    expect(item.psadtConfig.detectionRules).toEqual(item.detectionRules);
+    if (supported) {
+      expect(item.psadtConfig.uninstallRegistryDetection).toBe(true);
+      expect(item.uninstallIdentity).toMatchObject(identity);
+      expect(item.detectionRules[0]).toMatchObject({ type: 'script', scriptContent: expect.stringContaining("[version]'2.1.0.0'") });
+    } else {
+      expect(item.psadtConfig).not.toHaveProperty('uninstallRegistryDetection');
+      expect(item.uninstallIdentity).toMatchObject({ productCode: identity.productCode, appsAndFeaturesEntries: [] });
+      expect(item.detectionRules[0]).toMatchObject({ type: 'registry', detectionValue: pkg.version });
+    }
+  });
   it('stores the installer identity for later detection edits', async () => {
     await render();
     await act(async () => { await add(); });
@@ -84,4 +103,20 @@ it('leaves the Store payload and loading behavior unchanged', async () => {
   expect(fetch).not.toHaveBeenCalled();
   expect(useCartStore.getState().items[0]).toMatchObject({ appSource: 'store', wingetId: 'Fixture.Store', installExperience: 'user' });
   expect(useCartStore.getState().items[0]).not.toHaveProperty('psadtConfig');
+});
+
+it('resolves each app independently in a mixed batch', async () => {
+  f.defaults = { uninstallRegistryDetection: true };
+  vi.stubGlobal('fetch', async (url: string) => url.includes('Fixture.Other')
+    ? { ok: true, json: async () => ({ recommendedInstaller: { ...installer, type: 'portable' } }) }
+    : response());
+  await render();
+  await act(async () => {
+    const result = await api.current!.bulk.bulkAdd([pkg, { ...pkg, id: 'Fixture.Other' }]);
+    expect(result.failed).toEqual([]);
+  });
+  expect(useCartStore.getState().items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ wingetId: pkg.id, detectionRules: [expect.objectContaining({ type: 'script' })] }),
+    expect.objectContaining({ wingetId: 'Fixture.Other', detectionRules: [expect.objectContaining({ type: 'registry' })] }),
+  ]));
 });

@@ -1,6 +1,6 @@
 'use client';
 
-import { installerUninstallIdentity } from '@/lib/uninstall-detection';
+import { withUninstallDetection } from '@/lib/uninstall-detection';
 import { useState, useCallback } from 'react';
 import { useCartStore } from '@/stores/cart-store';
 import { generateDetectionRules, generateInstallCommand, generateUninstallCommand } from '@/lib/detection-rules';
@@ -98,7 +98,7 @@ export function useQuickAdd(
           const detectionRules = generateDetectionRules(installer, pkg.name, pkg.id, pkg.version);
           const processesToClose = getDefaultProcessesToClose(pkg.name, installer.type);
 
-          addItem({
+          addItem(withUninstallDetection({
             appSource: 'win32',
             wingetId: pkg.id,
             displayName: pkg.name,
@@ -107,7 +107,6 @@ export function useQuickAdd(
             version: pkg.version,
             architecture: installer.architecture,
             installScope: installer.scope || 'machine',
-            uninstallIdentity: installerUninstallIdentity(installer),
             installerType: installer.type,
             nestedInstallerType: installer.nestedInstallerType,
             nestedInstallerPath: installer.nestedInstallerPath,
@@ -116,7 +115,6 @@ export function useQuickAdd(
             installerSha256: installer.sha256,
             installCommand: generateInstallCommand(installer, installer.scope || 'machine'),
             uninstallCommand: generateUninstallCommand(installer, pkg.name),
-            detectionRules,
             requirementRules: buildCartItemRequirementRules(
               pkg.name,
               installer.type,
@@ -128,7 +126,7 @@ export function useQuickAdd(
               processesToClose,
               detectionRules,
             }, packageDefaults),
-          });
+          }, installer));
 
           toast.success(`${pkg.name} added`, {
             description: `v${pkg.version} -- ${installer.architecture}`,

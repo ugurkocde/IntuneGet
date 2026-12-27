@@ -6,7 +6,7 @@ import { ASSIGNMENT_GROUP_PATTERN_MAX_LENGTH, type AssignmentGroupPatterns } fro
 /**
  * Saved defaults for newly configured Win32 packages (#2085).
  *
- * Accepts bounded controls and personal company text. Commands, detection,
+ * Accepts bounded controls and personal company text. Commands, detection rules,
  * paths, process names, images and verifyInstall remain package specific.
  */
 const DEPLOY_MODES: readonly DeployMode[] = ['Silent', 'NonInteractive', 'Auto'];
@@ -24,6 +24,7 @@ const BOOLEAN_KEYS = [
   'allowDefer',
   'checkDiskSpace',
   'removeExistingInstall',
+  'uninstallRegistryDetection',
   'omitVendorWhenNamePrefixed',
 ] as const;
 
@@ -198,6 +199,7 @@ export function pickPackageDefaults(config: PSADTConfig): PackageDefaults | null
 /** Seeds a new package's starting config. Package specific fields are kept. */
 export function applyPackageDefaults(config: PSADTConfig, defaults: PackageDefaults | null): PSADTConfig {
   const { assignmentGroupPatterns: _patterns, ...clean } = sanitizePackageDefaults(defaults) ?? {};
+  if (!clean.uninstallRegistryDetection || config.customDetection) delete clean.uninstallRegistryDetection;
   if (Object.keys(clean).length === 0) return config;
   return {
     ...config,

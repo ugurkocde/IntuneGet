@@ -75,3 +75,12 @@ it('leaves untouched config keys absent and treats blank titles as cleared', () 
   expect(pickPackageDefaults({ ...config, installTitlePattern: ' ' })).not.toHaveProperty('installTitlePattern');
   expect(() => pickPackageDefaults({ ...config, installTitlePattern: '\u200b' })).toThrow('installTitlePattern');
 });
+
+it('only enables registry detection for new packages without custom rules', () => {
+  const enabled = { uninstallRegistryDetection: true };
+  expect(applyPackageDefaults(DEFAULT_PSADT_CONFIG, enabled)).toMatchObject(enabled);
+  expect(applyPackageDefaults(DEFAULT_PSADT_CONFIG, { uninstallRegistryDetection: false })).not.toHaveProperty('uninstallRegistryDetection');
+  const custom = { ...DEFAULT_PSADT_CONFIG, customDetection: true };
+  expect(applyPackageDefaults(custom, enabled)).toEqual(custom);
+  expect(sanitizePackageDefaults({ uninstallRegistryDetection: 'true' })).toBeNull();
+});

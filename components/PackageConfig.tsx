@@ -74,7 +74,7 @@ import type { ReactNode } from 'react';
 import { generateDetectionRules, generateInstallCommand, generateUninstallCommand } from '@/lib/detection-rules';
 import { getClientFeatureFlags } from '@/lib/features';
 import { INTUNE_APP_SOURCE_MARKER } from '@/lib/intune-description';
-import { installerUninstallIdentity, resolveUninstallDetection } from '@/lib/uninstall-detection';
+import { resolveUninstallDetection, withUninstallDetection } from '@/lib/uninstall-detection';
 import { buildCartItemRequirementRules } from '@/lib/requirement-rules';
 import { isX64Architecture } from '@/lib/x64-only';
 import { canUseCustomDetection, validateCustomDetectionRules } from '@/lib/custom-detection';
@@ -273,7 +273,11 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       const configToSave = isTenantCopiedCompanyName(config)
         ? { ...config, brandingCompanyName: savedPackageDefaults?.brandingCompanyName }
         : config;
-      const defaults = clear ? null : pickPackageDefaults(installOptionsForSave(configToSave, false));
+      const options = installOptionsForSave(configToSave, false);
+      if (!uninstallDetectionSupported || customDetectionActive || restoreUninstallDetection) {
+        options.uninstallRegistryDetection = savedPackageDefaults?.uninstallRegistryDetection;
+      }
+      const defaults = clear ? null : pickPackageDefaults(options);
       await savePackageDefaults(assignmentGroupPatterns ? { ...defaults, assignmentGroupPatterns } : defaults);
       setDefaultsStatus(clear
         ? { kind: 'cleared', message: 'Saved defaults cleared. New packages use the standard settings.' }
@@ -473,15 +477,17 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       nestedInstallerType: selectedInstaller.nestedInstallerType,
     });
   const customDetectionActive = config.customDetection === true && customDetectionSupported;
-  const [uninstallNotice, setUninstallNotice] = useState(false);
+  // Keep the user's choice while an unsupported installer needs marker rules.
+  const [restoreUninstallDetection, setRestoreUninstallDetection] = useState(false);
   const uninstallTarget = customDetectionSupported && selectedInstaller ? resolveUninstallDetection({
     architecture: selectedInstaller.architecture,
     wingetId: effectiveWingetId, displayName: pkg.name, installerType: selectedInstaller.type,
     nestedInstallerType: selectedInstaller.nestedInstallerType, uninstallCommand, installScope: selectedScope,
   }, config, selectedVersion, selectedInstaller) : undefined;
   const uninstallDetectionSupported = !!uninstallTarget?.rules;
-  const uninstallDetectionActive = uninstallDetectionSupported && !customDetectionActive &&
-    config.uninstallRegistryDetection === true;
+  const uninstallRequested = config.uninstallRegistryDetection === true || restoreUninstallDetection;
+  const uninstallDetectionActive = uninstallDetectionSupported && !customDetectionActive && uninstallRequested;
+  const uninstallNotice = restoreUninstallDetection && !!selectedInstaller && !customDetectionActive && !uninstallDetectionSupported;
   const lastCustomRulesRef = useRef<DetectionRule[] | null>(null);
   useEffect(() => {
     if (customDetectionActive) lastCustomRulesRef.current = config.detectionRules;
@@ -573,7 +579,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   // off (or selecting an installer that does not support it) restores generated rules.
   useEffect(() => {
     if (!selectedInstaller || customDetectionActive) return;
-    if (config.uninstallRegistryDetection === true && !uninstallDetectionSupported) setUninstallNotice(true);
+    setRestoreUninstallDetection(uninstallRequested && !uninstallDetectionSupported);
     const rules = uninstallDetectionActive ? uninstallTarget.rules : generateDetectionRules(
       selectedInstaller,
       pkg.name,
@@ -582,7 +588,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       config.registryMarkerPath
     );
     setConfig((prev) => {
-      if (!uninstallDetectionActive && prev.uninstallRegistryDetection) {
+      if (uninstallDetectionActive) return { ...prev, uninstallRegistryDetection: true, detectionRules: rules };
+      if (uninstallRequested && prev.uninstallRegistryDetection) {
         const { uninstallRegistryDetection: _uninstall, customDetection: _custom, ...rest } = prev;
         return { ...rest, detectionRules: rules };
       }
@@ -590,7 +597,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       const { customDetection: _customDetection, ...rest } = prev;
       return { ...rest, detectionRules: rules };
     });
-  }, [selectedInstaller, pkg.name, effectiveWingetId, selectedVersion, config.registryMarkerPath, customDetectionActive, uninstallDetectionActive, selectedScope, uninstallDetectionSupported, config.uninstallRegistryDetection]);
+  }, [selectedInstaller, pkg.name, effectiveWingetId, selectedVersion, config.registryMarkerPath, customDetectionActive, uninstallDetectionActive, selectedScope, uninstallDetectionSupported, uninstallRequested]);
 
   const setCustomDetection = (enabled: boolean) => {
     configEditedRef.current = true;
@@ -676,7 +683,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
           ? `${cleanPackageName(pkg.name)} (${selectedLocaleInfo.localeName})`
           : pkg.name;
 
-        addItem({
+        addItem(withUninstallDetection({
           appSource: 'win32',
           ...(deployedConfig && isWin32CartItem(deployedConfig) && deployedConfig.sourceType === 'curated' ? {
             sourceType: 'curated' as const,
@@ -689,7 +696,6 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
           version: selectedVersion,
           architecture: selectedInstaller!.architecture,
           installScope: selectedScope,
-          uninstallIdentity: installerUninstallIdentity(selectedInstaller!),
           installerType: selectedInstaller!.type,
           installerUrl: selectedInstaller!.url,
           installerSha256: selectedInstaller!.sha256,
@@ -699,7 +705,6 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
           manifestDependencies: selectedInstaller!.packageDependencies,
           installCommand: config.installCommand || generateInstallCommand(selectedInstaller!, selectedScope),
           uninstallCommand,
-          detectionRules: config.detectionRules,
           psadtConfig: installOptionsForSave(sanitizedProcesses
             ? { ...config, processesToClose: sanitizedProcesses.processes }
             : config, skipSupported),
@@ -728,7 +733,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
           x64OnlyTargetLocked: showX64OnlyToggle && x64OnlyLocked ? true : undefined,
           localeCode: selectedLocale || undefined,
           iconPath: pkg.iconPath,
-        });
+        }, selectedInstaller!, uninstallTarget));
       }
       setAddedToCartSuccess(true);
       onAddedToCart?.();
@@ -1218,7 +1223,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
               {!isStoreApp && configMode === 'advanced' && typeof savePackageDefaults === 'function' && (
                 <div className="rounded-lg border border-overlay/10 bg-bg-elevated px-3 py-2 text-xs text-text-secondary">
                   <p>
-                    Save install behavior, deferral, restart, disk space, install title and company name for new packages. These personal defaults apply across the tenants you select. Commands, detection, processes and images are never saved. Packages already in your cart keep their settings.
+                    Save install behavior, deferral, restart, disk space, uninstall registry detection, install title and company name for new packages. These personal defaults apply across the tenants you select. Commands, custom detection rules, processes and images are never saved. Packages already in your cart keep their settings.
                   </p>
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <button type="button" disabled={isDefaultsSaving || packageDefaultsStatus !== 'loaded'} onClick={() => void saveCurrentAsDefaults(false)} className="rounded-md border border-overlay/15 px-2 py-1 text-text-primary hover:bg-overlay/5 disabled:opacity-50">
@@ -2016,7 +2021,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                   onMarkerChange={(registryMarkerPath) => updateConfig({ registryMarkerPath })}
                   onUninstallChange={(enabled) => {
                     configEditedRef.current = true;
-                    setUninstallNotice(false);
+                    setRestoreUninstallDetection(false);
                     setConfig(({ uninstallRegistryDetection: _previous, ...rest }) =>
                       enabled ? { ...rest, uninstallRegistryDetection: true } : rest);
                   }}
