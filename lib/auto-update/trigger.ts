@@ -28,10 +28,7 @@ import { buildCuratedCartItem, curatedWorkflowInput } from '@/lib/curated-catalo
 import { testedCuratedSettings } from '@/lib/curated-catalog/settings';
 import { assertCuratedLicenceAccepted, CuratedLicenceError } from '@/lib/curated-catalog/licence';
 import type { CuratedLicenceAcceptanceSnapshot } from '@/lib/curated-catalog/types';
-import {
-  normalizeInstallerSha256,
-  selectWingetInstaller,
-} from '@/lib/qa/candidate';
+import { normalizeInstallerSha256 } from '@/lib/qa/candidate';
 import { ensureQaDemand, type QaDemandResult } from '@/lib/qa/demand';
 import { knownUnavailableDisposition } from '@/lib/unsupported-dependency';
 import { extractSilentSwitches } from '@/lib/msp/silent-switches';
@@ -42,6 +39,7 @@ import {
 } from '@/lib/detection-rules';
 import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import { resolveUninstallDetection } from '@/lib/uninstall-detection';
+import { incompatibleInstaller, resolveUpdateInstallerScopes } from './installer-scope';
 import { companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { normalizeInstaller } from '@/lib/manifest-api';
@@ -1468,36 +1466,25 @@ export async function getLatestInstallerInfo(
   let installerType = versionInfo.installer_type;
   let nestedInstallerType: string | undefined;
   let nestedInstallerPath: string | undefined;
-  let selectedManifestInstaller: WingetInstaller | null = null;
-  const requestedScope = installScope === undefined
-    ? undefined
-    : resolveApplicationInstallScope(wingetId, installScope);
+  const { runScope, selectionScope, scopeMismatch, selected: selectedManifestInstaller } = resolveUpdateInstallerScopes(
+    wingetId, versionInfo, architecture ?? 'x64', installScope
+  );
 
   // The installers JSONB uses PascalCase from WinGet manifests.
   if (Array.isArray(versionInfo.installers) && versionInfo.installers.length > 0) {
-    const selectedInstaller = selectWingetInstaller(
-      versionInfo.installers,
-      architecture,
-      requestedScope,
-      wingetId,
-    );
-    if (!selectedInstaller) {
+    if (!selectedManifestInstaller) {
       return {
         ok: false,
-        failure: {
-          reason: 'no_compatible_installer',
-          message: `No installer for ${wingetId} ${latestVersion} matches architecture ${architecture || 'x64'}${requestedScope ? ` and ${requestedScope} install scope` : ''}.`,
-        },
+        failure: incompatibleInstaller(wingetId, latestVersion, architecture, selectionScope),
       };
     }
-    installerUrl = selectedInstaller.InstallerUrl || installerUrl;
-    installerSha256 = selectedInstaller.InstallerSha256 || installerSha256;
-    installerType = selectedInstaller.InstallerType || installerType;
-    nestedInstallerType = selectedInstaller.NestedInstallerType || undefined;
-    nestedInstallerPath = Array.isArray(selectedInstaller.NestedInstallerFiles)
-      ? selectedInstaller.NestedInstallerFiles[0]?.RelativeFilePath
+    installerUrl = selectedManifestInstaller.InstallerUrl || installerUrl;
+    installerSha256 = selectedManifestInstaller.InstallerSha256 || installerSha256;
+    installerType = selectedManifestInstaller.InstallerType || installerType;
+    nestedInstallerType = selectedManifestInstaller.NestedInstallerType || undefined;
+    nestedInstallerPath = Array.isArray(selectedManifestInstaller.NestedInstallerFiles)
+      ? selectedManifestInstaller.NestedInstallerFiles[0]?.RelativeFilePath
       : undefined;
-    selectedManifestInstaller = selectedInstaller as WingetInstaller;
   } else if (architecture) {
     return {
       ok: false,
@@ -1506,6 +1493,8 @@ export async function getLatestInstallerInfo(
         message: `The catalog entry for ${wingetId} ${latestVersion} is missing per-architecture installer metadata.`,
       },
     };
+  } else if (scopeMismatch) {
+    return { ok: false, failure: incompatibleInstaller(wingetId, latestVersion, architecture, selectionScope) };
   }
 
   if (!installerUrl) {
@@ -1531,8 +1520,8 @@ export async function getLatestInstallerInfo(
 
   const rowType = versionInfo.installer_type?.trim().toLowerCase();
   const selectedType = selectedManifestInstaller?.InstallerType?.trim().toLowerCase();
-  const rowSwitchesApply = !selectedType || rowType === selectedType ||
-    (!!rowType && ['msi', 'wix'].includes(selectedType) && ['msi', 'wix'].includes(rowType));
+  const rowSwitchesApply = !scopeMismatch && (!selectedType || rowType === selectedType ||
+    (!!rowType && ['msi', 'wix'].includes(selectedType) && ['msi', 'wix'].includes(rowType)));
 
   const manifestInstaller = {
     ...(selectedManifestInstaller || {}),
@@ -1543,9 +1532,9 @@ export async function getLatestInstallerInfo(
     NestedInstallerType: selectedManifestInstaller?.NestedInstallerType || nestedInstallerType,
     NestedInstallerFiles: selectedManifestInstaller?.NestedInstallerFiles ||
       (nestedInstallerPath ? [{ RelativeFilePath: nestedInstallerPath }] : undefined),
-    Scope: selectedManifestInstaller?.Scope || versionInfo.installer_scope || undefined,
+    Scope: runScope || selectedManifestInstaller?.Scope || versionInfo.installer_scope || undefined,
     // The flattened row describes one installer, not manifest-wide defaults.
-    // Only inherit its silent switch within the selected installer's family;
+    // Only inherit its silent switch within the same family and any reviewed scope;
     // installer-specific switches remain authoritative.
     InstallerSwitches: {
       ...(versionInfo.silent_args && rowSwitchesApply ? { Silent: versionInfo.silent_args } : {}),

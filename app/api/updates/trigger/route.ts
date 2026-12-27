@@ -216,15 +216,15 @@ export async function POST(request: NextRequest) {
             // Distinguish missing installer data from a missing catalog
             // entry so the user knows whether waiting for the catalog
             // sync can help
-            const catalogRow = await getCatalogSource().appExists(req.winget_id);
+            const catalogRow = !built.failure && await getCatalogSource().appExists(req.winget_id);
             response.failed++;
             response.results.push({
               winget_id: req.winget_id,
               tenant_id: req.tenant_id,
               success: false,
-              error: catalogRow
+              error: built.failure?.message ?? (catalogRow
                 ? `No installer data is available for ${req.winget_id} ${updateResult.latest_version} yet - the catalog has not synced this version's manifest. Try again after the next catalog sync.`
-                : `${req.winget_id} is not in the app catalog, so a deployment configuration cannot be built for it.`,
+                : `${req.winget_id} is not in the app catalog, so a deployment configuration cannot be built for it.`),
             });
             continue;
           }

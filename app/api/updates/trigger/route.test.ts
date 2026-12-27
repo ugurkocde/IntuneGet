@@ -24,6 +24,16 @@ const {
   getFeatureFlagsMock: vi.fn(),
 }));
 
+vi.mock('@/lib/catalog', () => ({
+  getCatalogSource: () => ({
+    getAppNamePublisher: async () => ({ name: 'GrokBot', publisher: 'xAI' }),
+    getVersionInstallerInfo: async () => ({
+      installer_url: 'https://example.com/setup.exe',
+      installers: [{ Architecture: 'x64', Scope: 'machine' }],
+    }),
+  }),
+}));
+
 vi.mock('@/lib/auth-utils', () => ({
   parseAccessToken: parseAccessTokenMock,
 }));
@@ -83,7 +93,7 @@ interface TriggerSupabaseMocks {
 }
 
 function createTriggerSupabaseMocks(
-  policy: AppUpdatePolicy,
+  policy: AppUpdatePolicy | null,
   options?: {
     latestUploadIntuneAppId?: string;
     userSettings?: Record<string, unknown>;
@@ -116,7 +126,7 @@ function createTriggerSupabaseMocks(
           select: vi.fn(() =>
             createSingleResultChain({
               id: 'update-1',
-              current_version: '1.0.0',
+              current_version: '1.0.0', latest_version: '2.0.0',
             })
           ),
         };
@@ -124,7 +134,7 @@ function createTriggerSupabaseMocks(
 
       if (table === 'app_update_policies') {
         return {
-          select: vi.fn(() => createSingleResultChain({ ...policy })),
+          select: vi.fn(() => createSingleResultChain(policy && { ...policy })),
           update: vi.fn((payload: Record<string, unknown>) => {
             policyUpdatePayloads.push(payload);
             const query = { eq: vi.fn(() => query), then: (resolve: (v: unknown) => unknown) => Promise.resolve({ data: null, error: null }).then(resolve) };
@@ -138,6 +148,7 @@ function createTriggerSupabaseMocks(
           select: vi.fn(),
           eq: vi.fn(),
           filter: vi.fn(),
+          is: vi.fn(),
           not: vi.fn(),
           order: vi.fn(),
           limit: vi.fn(),
@@ -156,7 +167,7 @@ function createTriggerSupabaseMocks(
         return { select: uploadChain.select };
       }
 
-      if (table === 'packaging_jobs') {
+      if (table === 'packaging_jobs' && policy) {
         return { select: () => {
           const filters: Array<(row: Record<string, unknown>) => boolean> = [];
           const query = {
@@ -270,6 +281,18 @@ describe('POST /api/updates/trigger', () => {
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
     expect(resolveTargetTenantIdMock).toHaveBeenCalledWith(
       expect.objectContaining({ requestedTenantId: 'tenant-1', requiredPermission: 'deploy_apps', tokenTenantId: 'home-tenant' })
+    );
+  });
+
+  it('reports the searched scope when a manual update needs a catalog default', async () => {
+    createServerClientMock.mockReturnValue(createTriggerSupabaseMocks(null).supabase);
+    const response = await POST(new NextRequest('http://localhost:3000/api/updates/trigger', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ winget_id: 'xAI.GrokBot', tenant_id: 'tenant-1' }),
+    }));
+    expect((await response.json()).results[0].error).toBe(
+      'No installer for xAI.GrokBot 2.0.0 matches architecture x64 and user install scope.'
     );
   });
 

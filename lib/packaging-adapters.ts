@@ -2068,6 +2068,11 @@ export function hasReviewedInstallEvidence(wingetId: string): boolean {
     adapter?.reviewedRegistryInstallEvidence != null || adapter?.reviewedAppxInstallEvidence != null;
 }
 
+export function hasReviewedInstallerScope(wingetId: string): boolean {
+  const adapter = applicationPackagingAdapter(wingetId);
+  return !!(adapter?.requiredInstallScope || adapter?.reviewedInstallerSelectionScope);
+}
+
 export function resolveApplicationInstallScope(
   wingetId: string,
   requestedScope?: string | null

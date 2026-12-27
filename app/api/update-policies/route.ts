@@ -86,7 +86,7 @@ async function savePolicySqlite(userId: string, body: AppUpdatePolicyInput): Pro
             error:
               built.status === 'orphaned_job'
                 ? 'Could not retrieve the saved deployment configuration for this app.'
-                : 'Auto-update requires a prior deployment of this app, or the app must be in the catalog.',
+                : built.failure?.message ?? 'Auto-update requires a prior deployment of this app, or the app must be in the catalog.',
           },
           { status: 400 }
         );
@@ -347,7 +347,7 @@ export async function POST(request: NextRequest) {
               error:
                 built.status === 'orphaned_job'
                   ? 'Could not retrieve the saved deployment configuration for this app.'
-                  : 'Auto-update requires a prior deployment of this app, or the app must be in the catalog.',
+                  : built.failure?.message ?? 'Auto-update requires a prior deployment of this app, or the app must be in the catalog.',
             },
             { status: 400 }
           );
