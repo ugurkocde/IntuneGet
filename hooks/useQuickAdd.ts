@@ -1,5 +1,6 @@
 'use client';
 
+import { installerUninstallIdentity } from '@/lib/uninstall-detection';
 import { useState, useCallback } from 'react';
 import { useCartStore } from '@/stores/cart-store';
 import { generateDetectionRules, generateInstallCommand, generateUninstallCommand } from '@/lib/detection-rules';
@@ -106,6 +107,7 @@ export function useQuickAdd(
             version: pkg.version,
             architecture: installer.architecture,
             installScope: installer.scope || 'machine',
+            uninstallIdentity: installerUninstallIdentity(installer),
             installerType: installer.type,
             nestedInstallerType: installer.nestedInstallerType,
             nestedInstallerPath: installer.nestedInstallerPath,

@@ -1,5 +1,6 @@
 'use client';
 
+import { installerUninstallIdentity } from '@/lib/uninstall-detection';
 import { useState, useEffect, useMemo, useDeferredValue, useCallback, useRef } from 'react';
 import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
 import { useMspOptional } from '@/hooks/useMspOptional';
@@ -402,6 +403,7 @@ export function useUnmanagedApps(): UseUnmanagedAppsReturn {
           version: manifest?.version || app.version || '',
           architecture: recommendedInstaller.architecture,
           installScope: recommendedInstaller.scope || 'machine',
+          uninstallIdentity: installerUninstallIdentity(recommendedInstaller),
           installerType: recommendedInstaller.type,
           nestedInstallerType: recommendedInstaller.nestedInstallerType,
           nestedInstallerPath: recommendedInstaller.nestedInstallerPath,
@@ -524,6 +526,7 @@ export function useUnmanagedApps(): UseUnmanagedAppsReturn {
           version: manifest?.version || app.version || '',
           architecture: recommendedInstaller.architecture,
           installScope: recommendedInstaller.scope || 'machine',
+          uninstallIdentity: installerUninstallIdentity(recommendedInstaller),
           installerType: recommendedInstaller.type,
           nestedInstallerType: recommendedInstaller.nestedInstallerType,
           nestedInstallerPath: recommendedInstaller.nestedInstallerPath,
