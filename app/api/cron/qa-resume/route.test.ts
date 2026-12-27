@@ -185,6 +185,7 @@ function jobStore(initial: Record<string, unknown>, touchUpdatedAt = false) {
 describe('GET /api/cron/qa-resume', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    ensureQaDemandMock.mockReset();
     securityHoldsMock.mockReset().mockResolvedValue(new Map());
     findPendingApprovalBlocksMock.mockResolvedValue([]);
     delete process.env.QA_MAINTENANCE_MODE;
@@ -931,6 +932,120 @@ describe('GET /api/cron/qa-resume', () => {
       };
       return { jobsQuery, reads };
     }
+
+    describe('security hold scheduling', () => {
+      const hash = 'c'.repeat(64);
+      const at = (minutes: number) => new Date(BASE + minutes * 60_000).toISOString();
+      function setup(count = 1, status = 'queued') {
+        vi.setSystemTime(BASE);
+        const jobs = Array.from({ length: count }, (_, i) => ({
+          ...passedJob(String(i), 'tenant', 'Vendor.Held'), qa_resume_due_at: at(-1),
+        }));
+        const candidates = jobs.map(job => ({
+          id: job.qa_candidate_id, status, installer_sha256: hash, failure_summary: 'VirusTotal security hold',
+        }));
+        const rows: Row[] = [...jobs];
+        const { jobsQuery } = liveJobs(rows, candidates);
+        createServerClientMock.mockReturnValue({ from: (table: string) => {
+          if (table === 'packaging_jobs') return jobsQuery();
+          if (table === 'qa_candidates') return candidateQuery(candidates);
+          throw new Error(table);
+        } });
+        const holds = (nextCheckAt?: string, malicious?: number) => new Map([[hash, { nextCheckAt, malicious }]]);
+        securityHoldsMock.mockResolvedValue(holds(at(90)));
+        return { jobs, candidates, rows, holds };
+      }
+
+      it.each([['queued', 90, 90], ['queued', 0.5, 1], ['error', 90, 90]] as const)(
+        'rests a held %s job with a recheck in %i minutes until minute %i', async (status, next, due) => {
+          const { jobs, holds } = setup(1, status);
+          securityHoldsMock.mockResolvedValue(holds(at(next)));
+          await GET(request());
+          expect(jobs[0].qa_resume_due_at).toBe(at(due));
+          if (status === 'queued') expect(jobs[0]).not.toHaveProperty('status_message');
+        });
+
+      it.each(['queued', 'error'])('caps a held %s job based on detection count', async status => {
+        const { jobs, holds } = setup(1, status);
+        for (const [malicious, due] of [[0, 120], [1, 360], [undefined, 120]] as const) {
+          jobs[0].qa_resume_due_at = at(-1);
+          securityHoldsMock.mockResolvedValue(holds(at(720), malicious));
+          await GET(request());
+          expect(jobs[0].qa_resume_due_at).toBe(at(due));
+        }
+      });
+
+      it('keeps the short cycle when a relink changes the installer hash', async () => {
+        const { jobs, candidates } = setup(2);
+        jobs[0].installer_sha256 = jobs[0].package_config.installerSha256 = PROFILE;
+        candidates[0].status = 'superseded';
+        reconcileCatalogInstallerMock.mockImplementationOnce(async item => ({ item: { ...item, installerSha256: hash } }));
+        ensureQaDemandMock.mockResolvedValueOnce({ state: 'waiting', candidateId: candidates[1].id, identity: {} });
+        await GET(request());
+        expect(jobs[0]).toMatchObject({ qa_candidate_id: candidates[1].id, installer_sha256: hash, qa_resume_due_at: at(1) });
+        expect(jobs[1].qa_resume_due_at).toBe(at(90));
+      });
+
+      it.each(['absent', 'missing', 'past', 'invalid', 'read error', 'candidate mismatch', 'config mismatch', 'running', 'dispatched'])(
+        'keeps the short cycle for %s', async mode => {
+          const { jobs, candidates, holds } = setup(2);
+          if (mode === 'absent') securityHoldsMock.mockResolvedValue(new Map());
+          if (mode === 'missing') securityHoldsMock.mockResolvedValue(holds());
+          if (mode === 'past') securityHoldsMock.mockResolvedValue(holds(at(-2)));
+          if (mode === 'invalid') securityHoldsMock.mockResolvedValue(holds('invalid'));
+          if (mode === 'read error') securityHoldsMock.mockRejectedValue(new Error('offline'));
+          if (mode === 'candidate mismatch') candidates[0].installer_sha256 = PROFILE;
+          if (mode === 'config mismatch') jobs[0].package_config.installerSha256 = PROFILE;
+          if (mode === 'running' || mode === 'dispatched') candidates[0].status = mode;
+          expect(await (await GET(request())).json()).toMatchObject({ waiting: 2 });
+          expect(jobs[0].qa_resume_due_at).toBe(at(1));
+          if (mode === 'read error') expect(jobs[1].qa_resume_due_at).toBe(at(1));
+        });
+
+      it('excludes released holds from the scheduling read', async () => {
+        const { jobs } = setup();
+        const { loadInstallerSecurityHolds } = await vi.importActual<typeof import('@/lib/qa/installer-security-holds')>('@/lib/qa/installer-security-holds');
+        const is = vi.fn().mockResolvedValue({ data: [], error: null });
+        securityHoldsMock.mockImplementationOnce((_, hashes) => loadInstallerSecurityHolds({
+          from: () => ({ select: () => ({ in: () => ({ is }) }) }),
+        } as unknown as Parameters<typeof loadInstallerSecurityHolds>[0], hashes));
+        await GET(request());
+        expect(is).toHaveBeenCalledWith('released_at', null);
+        expect(jobs[0].qa_resume_due_at).toBe(at(1));
+      });
+
+      it('does not rest a replacement candidate', async () => {
+        const { jobs, holds } = setup();
+        securityHoldsMock.mockImplementationOnce(async () => {
+          jobs[0].qa_candidate_id = 'replacement';
+          return holds(at(90));
+        });
+        await GET(request());
+        expect(jobs[0].qa_resume_due_at).toBe(at(-1));
+      });
+
+      it('preserves a concurrent due time change', async () => {
+        const { jobs, holds } = setup();
+        securityHoldsMock.mockImplementationOnce(async () => {
+          jobs[0].qa_resume_due_at = at(3);
+          return holds(at(90));
+        });
+        await GET(request());
+        expect(jobs[0].qa_resume_due_at).toBe(at(3));
+      });
+
+      it('reaches an unlinked job on the next tick behind a full held batch', async () => {
+        const { rows } = setup(25);
+        const target = { ...passedJob('target', 'tenant', 'Vendor.New'), qa_candidate_id: null, qa_resume_due_at: at(2) };
+        rows.push(target);
+        await GET(request());
+        vi.setSystemTime(BASE + 300_000);
+        ensureQaDemandMock.mockResolvedValueOnce({ state: 'waiting', candidateId: 'new', identity: {} });
+        await GET(request());
+        expect(target.qa_candidate_id).toBe('new');
+        expect(securityHoldsMock).toHaveBeenCalledTimes(1);
+      });
+    });
 
     describe('repeated automatic updates', () => {
       function repeats(change: Row = {}, fault = '') {
@@ -3848,6 +3963,7 @@ describe('GET /api/cron/qa-resume', () => {
   });
   it.each([
     { malicious: 0, mode: 'hold' },
+    { malicious: 0, mode: 'concurrent-skip' },
     { malicious: 1, mode: 'hold' },
     { malicious: 1, mode: 'hold', newerPass: 'found' },
     { malicious: 1, mode: 'hold', newerPass: 'newest-blocked' },
@@ -3884,10 +4000,12 @@ describe('GET /api/cron/qa-resume', () => {
       architecture: job.architecture, installer_sha256: hash, package_profile_sha256: profile };
     if(mode === 'wrong-profile') candidate.package_profile_sha256 = 'C'.repeat(64);
     const store = jobStore(job); let calls = 0;
+    const skipDue = new Date().toISOString();
     const nextCheckAt = new Date(Date.now() + 3600_000).toISOString();
     securityHoldsMock.mockImplementationOnce(async () => {
+      if (mode === 'concurrent-skip') store.row.qa_resume_due_at = skipDue;
       if (mode === 'changed-identity') store.row.installer_sha256 = 'D'.repeat(64);
-      return new Map([[hash.toLowerCase(), { reason: malicious >= 2 ? 'VirusTotal refused execution for this installer hash.' : malicious ? 'VirusTotal: 1 engine flagged, rechecking daily' : 'VirusTotal: awaiting engine coverage, rechecking daily', nextCheckAt }]]);
+      return new Map([[hash.toLowerCase(), { malicious, reason: malicious >= 2 ? 'VirusTotal refused execution for this installer hash.' : malicious ? 'VirusTotal: 1 engine flagged, rechecking daily' : 'VirusTotal: awaiting engine coverage, rechecking daily', nextCheckAt }]]);
     });
     const older = { tested_version: '1.8', installer_sha256: 'C'.repeat(64), virustotal_malicious: 0, virustotal_suspicious: 0,
       tested_at_utc: '2026-11-10T00:00:00Z' };
@@ -3975,7 +4093,10 @@ describe('GET /api/cron/qa-resume', () => {
     createServerClientMock.mockReturnValue(client);
     const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
     const result = await response.json();
-    if (newerPass === 'lost-race') {
+    if (mode === 'concurrent-skip') {
+      expect(result).toMatchObject({ held: 0, failed: 0, resumed: 0 });
+      expect(store.row.qa_resume_due_at).toBe(skipDue);
+    } else if (newerPass === 'lost-race') {
       expect(result).toMatchObject({ failed: 0, resumed: 0, held: 0, waiting: 0 });
       expect(store.row).toMatchObject({ status: 'cancelled', cancelled_at: expect.any(String), error_code: null });
       expect(store.writes[0].update).toHaveBeenCalledWith(expect.objectContaining({ error_code: 'QA_SUPERSEDED_BY_NEWER_VERSION' }));
