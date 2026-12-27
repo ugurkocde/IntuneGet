@@ -1,0 +1,5 @@
+{
+  "title": "Shorter waits for deployment validation",
+  "summary": "Deployments waiting for a scheduled security check leave more room for other deployments to move forward.",
+  "type": "fixed"
+}
