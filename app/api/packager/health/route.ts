@@ -5,6 +5,7 @@
  */
 
 import { NextResponse } from 'next/server';
+import { PACKAGER_TIMEOUT_MS } from '@/lib/config';
 import { getDatabase, getDatabaseMode } from '@/lib/db';
 import { getFeatureFlags } from '@/lib/features';
 
@@ -16,9 +17,6 @@ interface PackagerStats {
   recentFailedJobs: number;
   staleJobsRecovered?: number;
 }
-
-// Stale job timeout: 5 minutes (should match packager config)
-const STALE_JOB_TIMEOUT_MS = 5 * 60 * 1000;
 
 /** Recover stale local jobs and report queue health and recently observed workers. */
 export async function GET() {
@@ -34,7 +32,7 @@ export async function GET() {
 
     const db = getDatabase();
     const now = new Date();
-    const staleThreshold = new Date(now.getTime() - STALE_JOB_TIMEOUT_MS);
+    const staleThreshold = new Date(now.getTime() - PACKAGER_TIMEOUT_MS);
 
     // Recover stale jobs during health check
     // This acts as a periodic cleanup since there's no background worker

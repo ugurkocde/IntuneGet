@@ -1,5 +1,5 @@
 {
   "title": "Local packagers save deployment progress with Supabase",
-  "summary": "The Uploads page now shows progress messages from local packagers. Supabase also records successful deployments when the packager sends a final message, so those jobs no longer appear to stall and fail.",
+  "summary": "The Uploads page now shows progress messages from local packagers. Supabase also records successful deployments when the packager sends a final message, so those jobs no longer appear to stall and fail. If your packager connects directly to Supabase, update the packager too.",
   "type": "fixed"
 }

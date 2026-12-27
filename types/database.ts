@@ -1047,7 +1047,6 @@ export interface Database {
           status: string;
           status_message: string | null;
           packager_id: string | null;
-          packager_heartbeat_at: string | null;
           claimed_at: string | null;
           progress_percent: number;
           error_stage: string | null;
@@ -1107,7 +1106,6 @@ export interface Database {
           status?: string;
           status_message?: string | null;
           packager_id?: string | null;
-          packager_heartbeat_at?: string | null;
           claimed_at?: string | null;
           progress_percent?: number;
           error_stage?: string | null;
@@ -1168,7 +1166,6 @@ export interface Database {
           status?: string;
           status_message?: string | null;
           packager_id?: string | null;
-          packager_heartbeat_at?: string | null;
           claimed_at?: string | null;
           progress_percent?: number;
           error_stage?: string | null;

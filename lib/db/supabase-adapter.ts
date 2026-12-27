@@ -3,6 +3,7 @@
  * Wraps the existing Supabase client to conform to the DatabaseAdapter interface
  */
 
+import { PACKAGER_TIMEOUT_MS } from '@/lib/config';
 import { createServerClient } from '@/lib/supabase';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { INTUNE_APPROVAL_CHECKPOINT_STATUSES } from '@/lib/intune-approval';
@@ -28,8 +29,6 @@ import type { PostgrestError } from '@supabase/supabase-js';
 import type { Json } from '@/types/database';
 import type { SavedCustomAppDefinition } from '@/lib/custom-app-definitions';
 
-// Match the stale cutoff used by /api/packager/health, which passes only the job ID to forceRelease.
-const PACKAGER_TIMEOUT_MS = 5 * 60 * 1000;
 const releasedClaim = {
   status: 'queued',
   packager_id: null,
