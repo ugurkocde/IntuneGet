@@ -1,5 +1,5 @@
 {
   "title": "Saved assignments and categories on automatic updates",
-  "summary": "Automatic updates now recover earlier changes made in Update Settings, including cleared lists and changes to a separate Update Only app.",
+  "summary": "Automatic updates can now recover earlier changes made in Update Settings when the saved deployment confirms they are newer, including cleared lists and changes to a separate Update Only app.",
   "type": "fixed"
 }
