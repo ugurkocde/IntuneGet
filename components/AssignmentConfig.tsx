@@ -239,10 +239,20 @@ export function AssignmentConfig({
     };
   }, [searchQuery, searchGroups]);
 
+  // A pair can have the same target on both apps. Remove the standard entry first.
+  const removeQuickTarget = (type: 'allUsers' | 'allDevices') => {
+    if (!separateUpdateOnlyApp) {
+      onChange(assignments.filter(a => a.type !== type));
+      return;
+    }
+    const standard = assignments.findIndex(a => a.type === type && a.intent !== 'updateOnly');
+    removeAssignment(standard >= 0 ? standard : assignments.findIndex(a => a.type === type));
+  };
+
   // Toggle all devices assignment
   const toggleAllDevices = () => {
     if (hasAllDevices) {
-      onChange(assignments.filter((a) => a.type !== 'allDevices'));
+      removeQuickTarget('allDevices');
     } else {
       onChange([...assignments, { type: 'allDevices', intent: 'required' }]);
     }
@@ -251,7 +261,7 @@ export function AssignmentConfig({
   // Toggle all users assignment
   const toggleAllUsers = () => {
     if (hasAllUsers) {
-      onChange(assignments.filter((a) => a.type !== 'allUsers'));
+      removeQuickTarget('allUsers');
     } else {
       onChange([...assignments, { type: 'allUsers', intent: 'available' }]);
     }
@@ -667,7 +677,7 @@ export function AssignmentConfig({
 
                   return (
                     <div
-                      key={`${assignment.type}-${assignment.groupId || index}`}
+                      key={`${assignment.type}-${assignment.groupId || index}-${separateUpdateOnlyApp ? index : ''}`}
                       className={cn(
                         'rounded-lg border',
                         isExclusion

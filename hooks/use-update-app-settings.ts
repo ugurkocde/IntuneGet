@@ -13,6 +13,7 @@ interface UpdateAppSettingsRequest {
   intuneAppId: string;
   wingetId: string;
   assignments?: PackageAssignment[];
+  retryAssignments?: (keyof DeploymentPair)[];
   baselineAssignments?: PackageAssignment[];
   categories?: IntuneAppCategorySelection[];
   relationships?: AppRelationship[];
@@ -31,33 +32,49 @@ export function useUpdateAppSettings() {
     standard?: { unchanged?: boolean };
     companion?: { unchanged?: boolean };
   }, Error, UpdateAppSettingsRequest>({
-    mutationFn: async ({ pair, intuneAppId, wingetId, assignments, baselineAssignments, categories, relationships, baselineRelationships, allowAvailableUninstall }) => {
+    mutationFn: async ({ pair, intuneAppId, wingetId, assignments, baselineAssignments, retryAssignments, categories, relationships, baselineRelationships, allowAvailableUninstall }) => {
       const token = await getAccessToken();
       if (!token) {
-        throw new Error('Not authenticated');
+        const error = new Error('Not authenticated');
+        throw pair ? Object.assign(error, { nothingWritten: true }) : error;
       }
 
-      const response = await fetch(
-        `/api/intune/apps/${encodeURIComponent(intuneAppId)}/${pair ? 'paired-settings' : 'settings'}`,
-        {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-            ...(isMspUser && selectedTenantId
-              ? { 'X-MSP-Tenant-Id': selectedTenantId }
-              : {}),
-          },
-          body: JSON.stringify({ pair, assignments, baselineAssignments, categories, wingetId, relationships, baselineRelationships, allowAvailableUninstall }),
-        }
-      );
-
-      if (!response.ok) {
-        const errorBody = await response.json().catch(() => ({}));
-        throw new Error(errorBody.error || 'Failed to update app settings');
+      let response: Response;
+      try {
+        response = await fetch(
+          `/api/intune/apps/${encodeURIComponent(intuneAppId)}/${pair ? 'paired-settings' : 'settings'}`,
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+              ...(isMspUser && selectedTenantId
+                ? { 'X-MSP-Tenant-Id': selectedTenantId }
+                : {}),
+            },
+            body: JSON.stringify({ pair, assignments, baselineAssignments, retryAssignments, categories, wingetId, relationships, baselineRelationships, allowAvailableUninstall }),
+          }
+        );
+        if (response.ok) return await response.json();
+      } catch (error) {
+        if (!pair || !assignments) throw error;
+        throw Object.assign(error instanceof Error ? error : new Error('Failed to update app settings'), {
+          retryAssignments: ['standard', 'companion'],
+        });
       }
 
-      return response.json();
+      const errorBody = (await response.json().catch(() => ({}))) ?? {};
+      const error = new Error(errorBody.error || 'Failed to update app settings');
+      if (pair && response.status < 500 && !errorBody.standard && !errorBody.companion) {
+        throw Object.assign(error, { nothingWritten: true });
+      }
+      if (pair && assignments && (response.status === 409 || response.status >= 500)) {
+        const failed = (['standard', 'companion'] as const).filter(role => errorBody[role]?.success === false);
+        // A partial save also returns 409. A conflict has no per-app failures.
+        if (failed.length) throw Object.assign(error, { retryAssignments: failed });
+        if (response.status >= 500) throw Object.assign(error, { retryAssignments: ['standard', 'companion'] });
+      }
+      throw error;
     },
     onError: (_error, variables) => {
       if (variables.pair) queryClient.invalidateQueries({
