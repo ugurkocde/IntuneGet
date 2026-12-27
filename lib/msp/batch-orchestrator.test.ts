@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { buildCuratedCartItem } from '@/lib/curated-catalog/package';
 import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
@@ -83,6 +83,12 @@ describe('lookupInstallerDetails', () => {
 });
 
 describe('batch deployments', () => {
+  let dispatch: typeof triggerPackagingWorkflow;
+  beforeAll(async () => {
+    const actions = await vi.importActual<typeof import('@/lib/github-actions')>('@/lib/github-actions');
+    dispatch = actions.triggerPackagingWorkflow;
+  }, 30_000);
+
   function setup(minutes = 5, size = 1) {
     const batch = { id: 'batch', winget_id: 'Vendor.App', version: '2', architecture: 'x64', display_name: 'Browser title', concurrency_limit: size,
       started_at: new Date(Date.now() - minutes * 60_000).toISOString(), created_at: new Date(0).toISOString() };
@@ -156,7 +162,6 @@ describe('batch deployments', () => {
       getLatestVersionInstallerInfo: async () => ({ installers: [installer] }),
     });
     vi.mocked(getLiveInstallers).mockResolvedValueOnce([normalizeInstaller(installer, wingetId)]);
-    const { triggerPackagingWorkflow: dispatch } = await vi.importActual<typeof import('@/lib/github-actions')>('@/lib/github-actions');
     vi.mocked(triggerPackagingWorkflow).mockImplementationOnce((inputs, _, options) => dispatch(inputs, {
       token: 'test', owner: 'example', repo: 'public', workflowsRepo: 'private', workflowFile: 'package.yml', ref: 'main',
     }, { ...options, skipRunCapture: true }));

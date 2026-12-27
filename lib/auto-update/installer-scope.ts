@@ -19,7 +19,7 @@ export function resolveUpdateInstallerScopes(
   if (!hasReviewedInstallerScope(wingetId)) {
     // A saved scope filters entries but does not override their metadata.
     const selectionScope = requestedScope === undefined ? undefined : resolveApplicationInstallScope(wingetId, requestedScope);
-    return { runScope: undefined, selectionScope, scopeMismatch: false, selected: select(selectionScope) };
+    return { runScope: undefined, selectionScope, scopeMismatch: false, rowSilentArgs: row.silent_args, selected: select(selectionScope) };
   }
 
   const runScope = resolveApplicationInstallScope(wingetId, requestedScope);
@@ -43,7 +43,12 @@ export function resolveUpdateInstallerScopes(
       scopeMismatch = !selected;
     }
   }
-  return { runScope, selectionScope, scopeMismatch, selected };
+  // Catalog sync may have added a machine default before the reviewed run scope was applied.
+  const rowSilentArgs = runScope === 'user' && selectionScope === 'machine' &&
+    ['msi', 'wix'].includes(row.installer_type?.trim().toLowerCase() ?? '')
+    ? row.silent_args?.replace(/(?:^|\s+)ALLUSERS\s*=\s*(?:1|"1")(?=\s|$)/gi, '').trim() || undefined
+    : row.silent_args;
+  return { runScope, selectionScope, scopeMismatch, selected, rowSilentArgs };
 }
 
 export function incompatibleInstaller(wingetId: string, version: string, architecture?: string, scope?: string) {
