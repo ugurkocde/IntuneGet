@@ -1187,11 +1187,11 @@ describe('POST /api/package (workflow dispatch)', () => {
         expect(createMock.mock.calls[0][0].package_config).toMatchObject(link);
       });
 
-      it('rechecks the target on a companion content retry instead of restoring the failed job link', async () => {
+      it.each(['failed', 'qa_failed'])('rechecks the target on a %s companion content retry', async status => {
         withPrevious({ updateOnlyCompanion: true, updateOnlyCompanionOf: 'current' });
         const item = sameApp({ updateOnlyCompanion: true, updateOnlyCompanionOf: 'old' });
         getDatabaseMock().jobs.getById = vi.fn(async () => ({
-          id: 'failed', user_id: 'user-1', tenant_id: 'tenant-1', status: 'failed',
+          id: 'failed', user_id: 'user-1', tenant_id: 'tenant-1', status,
           winget_id: item.wingetId, version: item.version, display_name: item.displayName,
           publisher: item.publisher, installer_url: item.installerUrl, installer_sha256: item.installerSha256,
           architecture: item.architecture, installer_type: item.installerType, install_scope: item.installScope,
@@ -1207,18 +1207,35 @@ describe('POST /api/package (workflow dispatch)', () => {
         });
       });
 
-      it.each(['job-1', 'different'])('only recovers a legacy link from the verified job (%s)', async id => {
+      it('still rejects a qa_failed companion create retry', async () => {
+        const item = makeWin32Item({ updateMode: 'create', updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard' });
+        getDatabaseMock().jobs.getById = vi.fn(async () => ({
+          id: 'failed', user_id: 'user-1', tenant_id: 'tenant-1', status: 'qa_failed', package_config: item,
+        }));
+        const response = await POST(new NextRequest('http://localhost/api/package', {
+          method: 'POST', headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items: [item], retryCompanionJobId: 'failed' }),
+        }));
+        expect(response.status).toBe(404);
+        expect(createMock).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        { id: 'job-1', archived_at: null },
+        { id: 'newer-dismissed', archived_at: '2026-01-02T00:00:00Z' },
+      ])('recovers the legacy link for the verified app from $id', async saved => {
         isSupabaseServerConfiguredMock.mockReturnValue(false);
         withPrevious({ updateMode: 'sameApp' });
         const deployments = await import('@/lib/db/deployed-app');
         const lookup = vi.spyOn(deployments, 'readDeployedApp').mockResolvedValue({
-          id, package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: 'original' },
+          ...saved, intune_app_id: target, package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: 'original' },
         } as Awaited<ReturnType<typeof deployments.readDeployedApp>>);
         try {
           expect((await post(sameApp())).status).toBe(200);
           expect(lookup).toHaveBeenCalledWith(null, 'user-1', 'tenant-1', 'Test.App', target);
-          expect(createMock.mock.calls[0][0].package_config.updateOnlyCompanionOf)
-            .toBe(id === 'job-1' ? 'original' : undefined);
+          expect(createMock.mock.calls[0][0].package_config).toMatchObject({
+            updateOnlyCompanion: true, updateOnlyCompanionOf: 'original',
+          });
         } finally {
           lookup.mockRestore();
         }

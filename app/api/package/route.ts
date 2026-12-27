@@ -254,7 +254,8 @@ export async function POST(request: NextRequest) {
         sourceIntuneAppId?: string; autoSupersede?: boolean;
       }) | null;
       if (!job || job.user_id !== userId || job.tenant_id !== tenantId ||
-          !['failed', 'duplicate_skipped'].includes(job.status) ||
+          (!['failed', 'duplicate_skipped'].includes(job.status) &&
+            !(job.status === 'qa_failed' && stored?.updateMode === 'sameApp')) ||
           stored?.updateOnlyCompanion !== true || (stored.updateMode !== 'sameApp' && !stored.updateOnlyCompanionOf)) {
         return NextResponse.json({ error: 'The Update Only deployment could not be found for retry.' }, { status: 404 });
       }
@@ -518,12 +519,12 @@ export async function POST(request: NextRequest) {
         const previous = deployed.package_config as (Partial<Win32CartItem> & {
           updateOnlyCompanion?: boolean; updateOnlyCompanionOf?: string;
         }) | null;
-        // Older content jobs omitted the link. Only inherit from the same verified deployment.
+        // Older content jobs omitted the link. The verified app history also includes dismissed jobs.
         let role = previous;
         if (previous?.updateMode === 'sameApp' && previous.updateOnlyCompanion !== true) {
           const saved = await readDeployedApp(supabaseServerConfigured ? createServerClient() : null,
             userId, tenantId, item.wingetId, target);
-          if (saved?.id === deployed.id) role = saved.package_config as typeof previous;
+          if (saved) role = saved.package_config as typeof previous;
         }
         if (role?.updateOnlyCompanion === true) {
           Object.assign(item, {
