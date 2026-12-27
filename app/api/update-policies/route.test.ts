@@ -376,6 +376,27 @@ describe('POST /api/update-policies', () => {
     expect(config.installCommand).not.toMatch(/(^|\s)\/S(\s|$)/i);
   });
 
+  it('reports the searched scope when a policy needs a catalog default', async () => {
+    const { supabase } = createSupabaseMock({
+      update_check_results: { current_version: '1.0.0', latest_version: '2.0.0' },
+    });
+    createServerClientMock.mockReturnValue(supabase);
+    getCatalogSourceMock.mockReturnValue({
+      getAppNamePublisher: async () => ({ name: 'GrokBot', publisher: 'xAI' }),
+      getVersionInstallerInfo: async () => ({
+        installer_url: 'https://example.com/setup.exe',
+        installers: [{ Architecture: 'x64', Scope: 'machine' }],
+      }),
+    });
+    const response = await POST(makeRequest({
+      winget_id: 'xAI.GrokBot', tenant_id: 'tenant-1', policy_type: 'auto_update',
+    }));
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toBe(
+      'No installer for xAI.GrokBot 2.0.0 matches architecture x64 and user install scope.'
+    );
+  });
+
   it('returns 400 for auto_update with no prior deployment and not in catalog', async () => {
     const { supabase } = createSupabaseMock({
       update_check_results: { current_version: '1.0.0', latest_version: '2.0.0' },

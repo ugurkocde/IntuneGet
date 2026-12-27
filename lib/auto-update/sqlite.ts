@@ -23,7 +23,7 @@ import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import type { Json } from '@/types/database';
 import type { DetectionRule } from '@/types/intune';
 import { reconcileManagedMarkerDetectionRules } from '@/lib/registry-marker';
-import { applyApplicationPackagingAdapter, resolveApplicationInstallScope } from '@/lib/packaging-adapters';
+import { applyApplicationPackagingAdapter, hasReviewedInstallerScope, resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import { resolveUninstallDetection } from '@/lib/uninstall-detection';
@@ -178,9 +178,8 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       return { success: false, skipped: true, skipReason: customDetectionUpdateHold(updateInfo.latestVersion) };
     }
     let resolvedScope = updateInfo.installScope || config.installScope;
-    // Refresh generated rules only when the saved settings establish that
-    // detection is not custom. Older policies without settings keep their
-    // original rules rather than silently replacing an administrator's rules.
+    // Older policies without settings keep administrator rules. Only a reviewed
+    // scope can move an existing managed marker to the correct hive.
     if (config.psadtConfig?.uninstallRegistryDetection === true) {
       resolvedScope = resolveApplicationInstallScope(updateInfo.wingetId, resolvedScope);
       const detection = resolveUninstallDetection({
@@ -204,6 +203,14 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       });
       config = { ...config, detectionRules,
         psadtConfig: { ...config.psadtConfig, detectionRules } };
+    } else if (!config.psadtConfig && config.detectionRules && hasReviewedInstallerScope(updateInfo.wingetId)) {
+      resolvedScope = resolveApplicationInstallScope(updateInfo.wingetId, resolvedScope);
+      config = { ...config, detectionRules: reconcileManagedMarkerDetectionRules({
+        detectionRules: config.detectionRules,
+        wingetId: updateInfo.wingetId,
+        version: updateInfo.latestVersion,
+        installScope: resolvedScope,
+      }) };
     }
     let curatedLicenceAcceptance: CuratedLicenceAcceptanceSnapshot | null = null;
     let approvalIds = [updateInfo.wingetId];
