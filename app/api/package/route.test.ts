@@ -1172,6 +1172,86 @@ describe('POST /api/package (workflow dispatch)', () => {
       };
       afterEach(() => { vi.unstubAllGlobals(); });
 
+      it('ignores forged companion markers on a standard content update', async () => {
+        withPrevious({ separateUpdateOnlyApp: true });
+        expect((await post(sameApp({ updateOnlyCompanion: true, updateOnlyCompanionOf: 'fake' }))).status).toBe(200);
+        const config = createMock.mock.calls[0][0].package_config;
+        expect(config).not.toHaveProperty('updateOnlyCompanion');
+        expect(config).not.toHaveProperty('updateOnlyCompanionOf');
+      });
+
+      it('keeps the verified companion link across content updates', async () => {
+        const link = { updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard' };
+        withPrevious({ updateMode: 'sameApp', ...link });
+        expect((await post(sameApp({ updateOnlyCompanion: false, updateOnlyCompanionOf: 'fake' }))).status).toBe(200);
+        expect(createMock.mock.calls[0][0].package_config).toMatchObject(link);
+      });
+
+      it('rechecks the target on a companion content retry instead of restoring the failed job link', async () => {
+        withPrevious({ updateOnlyCompanion: true, updateOnlyCompanionOf: 'current' });
+        const item = sameApp({ updateOnlyCompanion: true, updateOnlyCompanionOf: 'old' });
+        getDatabaseMock().jobs.getById = vi.fn(async () => ({
+          id: 'failed', user_id: 'user-1', tenant_id: 'tenant-1', status: 'failed',
+          winget_id: item.wingetId, version: item.version, display_name: item.displayName,
+          publisher: item.publisher, installer_url: item.installerUrl, installer_sha256: item.installerSha256,
+          architecture: item.architecture, installer_type: item.installerType, install_scope: item.installScope,
+          package_config: item,
+        }));
+        const response = await POST(new NextRequest('http://localhost/api/package', {
+          method: 'POST', headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items: [item], retryCompanionJobId: 'failed' }),
+        }));
+        expect(response.status).toBe(200);
+        expect(createMock.mock.calls[0][0].package_config).toMatchObject({
+          updateMode: 'sameApp', updateOnlyCompanion: true, updateOnlyCompanionOf: 'current',
+        });
+      });
+
+      it.each(['job-1', 'different'])('only recovers a legacy link from the verified job (%s)', async id => {
+        isSupabaseServerConfiguredMock.mockReturnValue(false);
+        withPrevious({ updateMode: 'sameApp' });
+        const deployments = await import('@/lib/db/deployed-app');
+        const lookup = vi.spyOn(deployments, 'readDeployedApp').mockResolvedValue({
+          id, package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: 'original' },
+        } as Awaited<ReturnType<typeof deployments.readDeployedApp>>);
+        try {
+          expect((await post(sameApp())).status).toBe(200);
+          expect(lookup).toHaveBeenCalledWith(null, 'user-1', 'tenant-1', 'Test.App', target);
+          expect(createMock.mock.calls[0][0].package_config.updateOnlyCompanionOf)
+            .toBe(id === 'job-1' ? 'original' : undefined);
+        } finally {
+          lookup.mockRestore();
+        }
+      });
+
+      it('excludes the newest companion content job from SQLite standard history', async () => {
+        withPrevious({ updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard' });
+        expect((await post(sameApp())).status).toBe(200);
+        const { sqliteDb, closeSqliteDb } = await import('@/lib/db/sqlite');
+        vi.stubEnv('DATABASE_PATH', ':memory:');
+        try {
+          const content = createMock.mock.calls[0][0].package_config;
+          for (const id of ['standard', 'content']) {
+            const standard = id === 'standard';
+            await sqliteDb.jobs.create({
+              id, user_id: 'u', tenant_id: 't', winget_id: 'Test.App', display_name: 'Test App',
+              version: '1', status: 'deployed', installer_type: 'exe', installer_url: 'https://example.test/a.exe',
+              package_config: standard ? { allowAvailableUninstall: false } : { ...content, allowAvailableUninstall: true },
+            });
+            await sqliteDb.uploadHistory.create({
+              id, user_id: 'u', intune_tenant_id: 't', winget_id: 'Test.App', display_name: 'Test App',
+              version: '1', intune_app_id: standard ? 'standard-app' : target, packaging_job_id: id,
+              deployed_at: standard ? '2026-01-01' : '2026-01-02',
+            });
+          }
+          expect((await sqliteDb.uploadHistory.getLatest('u', 't', 'Test.App'))?.packaging_job_id).toBe('standard');
+          expect(await sqliteDb.uploadHistory.listAll(1, true)).toMatchObject([{ packaging_job_id: 'standard' }]);
+        } finally {
+          closeSqliteDb();
+          vi.unstubAllEnvs();
+        }
+      });
+
       it('carries the previous opt-in into the stored record and the dispatch when the request is silent', async () => {
         withPrevious({ x64Only: true, architecture: 'x64' });
         expect((await post(sameApp())).status).toBe(200);
