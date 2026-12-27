@@ -73,7 +73,7 @@ export async function holdCustomerUpstreamJob(client: SupabaseClient<Database>, 
       !['queued', 'error'].includes(candidate.status)) return false;
   const [backoff, health, holds, security, lifecycle] = await Promise.all([
     client.from('qa_source_backoff').select('failure_count,next_retry_at').eq('source_key', qaSourceKey(candidate)).maybeSingle(),
-    client.from('installer_health').select('status,reason_code,actual_sha256,expires_at')
+    client.from('installer_health').select('status,reason_code,actual_sha256,checked_at,expires_at')
       .eq('cache_key', createInstallerHealthKey({ wingetId: job.winget_id, version: job.version,
         architecture: job.architecture || 'x64', installerUrl: job.installer_url,
         installerSha256: job.installer_sha256, installerType: item.installerType, installScope: item.installScope })).maybeSingle(),
@@ -94,7 +94,7 @@ export async function holdCustomerUpstreamJob(client: SupabaseClient<Database>, 
   // guards. An upstream hold must not make that tuple appear customer-free.
   if (lifecycle.data || security.data?.length) return false;
   const quarantined = health.data?.status === 'quarantined' ? health.data : null;
-  if (holds.size && (!quarantined || holds.get(job.installer_sha256.toLowerCase())?.malicious !== 0)) return false;
+  if (holds.size && holds.get(job.installer_sha256.toLowerCase())?.malicious !== 0) return false;
   const now = Date.now();
   let reason: CustomerUpstreamReason | null = null;
   let retryAt = now + 24 * 60 * minute;
@@ -102,14 +102,26 @@ export async function holdCustomerUpstreamJob(client: SupabaseClient<Database>, 
     const actual = quarantined.actual_sha256;
     if (quarantined.reason_code !== 'HASH_MISMATCH' || !actual || !hash.test(actual) || same(actual, job.installer_sha256)) return false;
     reason = 'UPSTREAM_INSTALLER_REPLACED';
-  } else if (health.data?.status === 'error' && health.data.reason_code === 'MANIFEST_CHANGED' &&
+  } else if (!holds.size && health.data?.status === 'error' && health.data.reason_code === 'MANIFEST_CHANGED' &&
       Date.parse(health.data.expires_at || '') > now) {
     reason = 'UPSTREAM_METADATA_MISMATCH'; retryAt = Date.parse(health.data.expires_at!);
-  } else if (backoff.data && backoff.data.failure_count >= 7 && Date.parse(backoff.data.next_retry_at) > now) {
+  } else if (!holds.size && backoff.data && backoff.data.failure_count >= 7 && Date.parse(backoff.data.next_retry_at) > now) {
     // The health cache can expire before the source cooldown ends.
     reason = health.data?.status === 'error' && health.data.reason_code === 'INSTALLER_NOT_FOUND'
       ? 'UPSTREAM_VERSION_REMOVED' : 'UPSTREAM_SOURCE_BACKOFF';
     retryAt = Date.parse(backoff.data.next_retry_at);
+  } else if (health.data?.status === 'healthy' && same(health.data.actual_sha256, job.installer_sha256) &&
+      health.data.checked_at && Number.isFinite(Date.parse(health.data.checked_at))) {
+    // Only infer replacement after this exact installer was served. Filter before
+    // limiting so a later restoration wins and unusable checks cannot hide it.
+    const latest = await client.from('installer_health').select('actual_sha256')
+      .eq('winget_id', job.winget_id).eq('installer_url', job.installer_url)
+      .gt('checked_at', health.data.checked_at)
+      .or('status.eq.healthy,and(status.eq.quarantined,reason_code.eq.HASH_MISMATCH)')
+      .filter('actual_sha256', 'match', '^[a-fA-F0-9]{64}$')
+      .order('checked_at', { ascending: false }).limit(1).maybeSingle();
+    if (latest.error) throw new Error('Upstream validation evidence is unavailable');
+    if (latest.data && !same(latest.data.actual_sha256, job.installer_sha256)) reason = 'UPSTREAM_INSTALLER_REPLACED';
   }
   if (!reason) return false;
   const head = await feedHead(client);

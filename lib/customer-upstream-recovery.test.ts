@@ -28,6 +28,11 @@ function client(): SupabaseClient<Database> {
     const descending = new Set<string>();
     const q = {
       select: () => q, order: (key: string, options?: { ascending: boolean }) => { order.push(key); if (options?.ascending === false) descending.add(key); return q; },
+      filter: (key: string, operator: string, pattern: string) => {
+        const regex = new RegExp(pattern);
+        filters.push(row => operator === 'match' && regex.test(String(row[key])));
+        return q;
+      },
       gt: (key: string, value: string) => { filters.push(row => Date.parse(String(row[key])) > Date.parse(value)); return q; },
       range: (start: number, end: number) => { limit = end - start + 1; return q; },
       ilike: (key: string, value: string) => { const literal = value.replace(/\\([\\%_])/g, '$1'); filters.push(row => String(row[key]).toLowerCase() === literal.toLowerCase()); return q; },
@@ -37,13 +42,14 @@ function client(): SupabaseClient<Database> {
       in: (key: string, values: unknown[]) => { filters.push(row => values.includes(row[key])); return q; },
       or: (filter: string) => {
         if (table === 'packaging_jobs') filters.push(row => filter.includes(`and(id.eq.${row.id},updated_at.eq.${row.updated_at})`));
+        else if (table === 'installer_health') filters.push(row => row.status === 'healthy' || (row.status === 'quarantined' && row.reason_code === 'HASH_MISMATCH'));
         else filters.push(row => Number(row.virustotal_malicious) > 0 || Number(row.virustotal_suspicious) > 0);
         return q;
       },
       limit: (value: number) => { limit = value; return q; },
       update: (value: Row) => { patch = value; return q; },
       run: () => {
-        if (errors.has(table)) return { data: null, error: { message: 'private failure' } };
+        if (errors.has(table) || (table === 'installer_health' && order.includes('checked_at') && errors.has('later_health'))) return { data: null, error: { message: 'private failure' } };
         if (patch && beforeWrite) { const hook = beforeWrite; beforeWrite = undefined; hook(); }
         const selected = (rows[table] || []).filter(row => filters.every(f => f(row)))
           .sort((a, b) => { for (const key of order) { const n = String(a[key]).localeCompare(String(b[key])); if (n) return descending.has(key) ? -n : n; } return 0; }).slice(0, limit);
@@ -131,6 +137,93 @@ it('keeps publication recovery ahead of an old source block', async () => {
 });
 const lifecycleBlock = () => ({ winget_id: item.wingetId, version: item.version, architecture: item.architecture, installer_sha256: digest, block_code: 'failed_managed_lifecycle' });
 const replaced = { cache_key: createInstallerHealthKey(item), status: 'quarantined', reason_code: 'HASH_MISMATCH', actual_sha256: 'b'.repeat(64), expires_at: null };
+const served = {
+  cache_key: createInstallerHealthKey(item), winget_id: item.wingetId, installer_url: item.installerUrl,
+  version: item.version, status: 'healthy', actual_sha256: digest.toLowerCase(),
+  checked_at: '2025-01-01T00:00:00Z', expires_at: '2025-01-02T00:00:00Z',
+};
+const later = { ...served, cache_key: 'another-version', version: '2.0', checked_at: '2025-02-01T00:00:00Z', actual_sha256: replaced.actual_sha256 };
+it.each([
+  { coverage: false, status: 'healthy' },
+  { coverage: true, status: 'healthy' },
+  { coverage: false, status: 'quarantined' },
+  { coverage: true, status: 'quarantined' },
+])('recognizes a later $status check of the same download with coverage hold: $coverage', async ({ coverage, status }) => {
+  rows.qa_source_backoff = [];
+  rows.installer_health = [served, { ...later, status, reason_code: status === 'healthy' ? null : 'HASH_MISMATCH' }];
+  if (coverage) holds.mockResolvedValue(new Map([[digest.toLowerCase(), { malicious: 0 }]]));
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(true);
+  expect(job()).toMatchObject({ status: 'blocked_upstream', error_code: 'UPSTREAM_INSTALLER_REPLACED' });
+  expect(calls.map(call => call.table)).toEqual(['packaging_jobs']);
+});
+it('allows only replacement evidence past a coverage hold during source backoff', async () => {
+  holds.mockResolvedValue(new Map([[digest.toLowerCase(), { malicious: 0 }]]));
+  rows.installer_health = [served];
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  rows.installer_health.push(later);
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(true);
+  expect(job().error_code).toBe('UPSTREAM_INSTALLER_REPLACED');
+});
+it('uses the full health key for later evidence on compact automatic updates', async () => {
+  compactJob();
+  rows.qa_source_backoff = [];
+  rows.installer_health = [{ ...served, cache_key: createInstallerHealthKey(zipItem) }, later];
+  await block();
+  expect(job().error_code).toBe('UPSTREAM_INSTALLER_REPLACED');
+  (job().error_details as Row).upstreamRetryAt = served.expires_at;
+  reconcile.mockResolvedValue({ item: zipItem });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+  expect(job().status).toBe('blocked_upstream');
+});
+it.each([
+  { checked_at: later.checked_at }, { checked_at: '2025-03-01T00:00:00Z' }, { checked_at: 'invalid' },
+  { checked_at: null }, { actual_sha256: later.actual_sha256 }, { status: 'error' }, { status: 'checking' },
+])('requires an earlier healthy check of the selected hash: %o', async override => {
+  rows.qa_source_backoff = [];
+  rows.installer_health = [{ ...served, ...override }, later];
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+});
+it.each([
+  { winget_id: 'Other.App' }, { installer_url: item.installerUrl + '?other' },
+  { actual_sha256: null }, { actual_sha256: 'x'.repeat(64) }, { actual_sha256: 'a'.repeat(63) },
+  { checked_at: 'invalid' }, { checked_at: null }, { status: 'error' }, { status: 'checking' },
+  { status: 'quarantined', reason_code: 'OTHER' },
+])('ignores unusable later evidence: %o', async override => {
+  rows.qa_source_backoff = [];
+  rows.installer_health = [served, { ...later, ...override }];
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+});
+it.each([true, false])('uses the newest usable check when the original hash returns: %s', async restored => {
+  rows.qa_source_backoff = [];
+  rows.installer_health = [served, later, { ...later, checked_at: '2025-03-01T00:00:00Z',
+    actual_sha256: restored ? digest.toLowerCase() : null }];
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(!restored);
+});
+it.each([1, 2, 'positive', 'lifecycle'])('keeps QA ownership despite later evidence: %s', async guard => {
+  rows.qa_source_backoff = [];
+  rows.installer_health = [served, later];
+  if (guard === 'positive') rows.qa_package_results = [{ ...lifecycleBlock(), tested_version: item.version, virustotal_malicious: 1 }];
+  else if (guard === 'lifecycle') rows.qa_package_blocks = [lifecycleBlock()];
+  else holds.mockResolvedValue(new Map([[digest.toLowerCase(), { malicious: guard }]]));
+  expect(await holdCustomerUpstreamJob(client(), job())).toBe(false);
+  expect(calls).toEqual([]);
+});
+it.each(['missing', 'quarantined', 'backoff'])('skips the later check for %s', async kind => {
+  if (kind !== 'backoff') rows.qa_source_backoff = [];
+  rows.installer_health = kind === 'missing' ? [later] : [kind === 'backoff' ? served : replaced, later];
+  const db = client();
+  const from = vi.spyOn(db, 'from');
+  expect(await holdCustomerUpstreamJob(db, job())).toBe(kind !== 'missing');
+  if (kind === 'backoff') expect(job().error_code).toBe('UPSTREAM_SOURCE_BACKOFF');
+  expect(from.mock.calls.filter(([table]) => table === 'installer_health')).toHaveLength(1);
+});
+it('fails closed when the later download check cannot be read', async () => {
+  rows.qa_source_backoff = [];
+  rows.installer_health = [served, later];
+  errors.add('later_health');
+  await expect(holdCustomerUpstreamJob(client(), job())).rejects.toThrow('Upstream validation evidence is unavailable');
+  expect(calls).toEqual([]);
+});
 it.each([
   { status: 'queued', coverage: false },
   { status: 'queued', coverage: true },
