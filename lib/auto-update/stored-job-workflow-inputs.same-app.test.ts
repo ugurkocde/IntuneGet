@@ -43,6 +43,17 @@ describe('same app stored dispatch binding', () => {
     expect(buildStoredJobWorkflowInputs(job(config), config, options).updateMode).toBeUndefined();
   });
 
+  it('keeps the same copy inputs on retry and QA resume', () => {
+    const config = { ...item, updateMode: undefined, targetIntuneAppId: undefined, sourceIntuneAppId: target, assignments: [] };
+    const marked = { ...config, assignmentsSource: 'carryOver' };
+    for (const sanitizeAssignments of [false, true]) {
+      const inputs = { ...options, sanitizeAssignments };
+      const result = buildStoredJobWorkflowInputs(job(marked), marked, inputs);
+      expect(result).toEqual(buildStoredJobWorkflowInputs(job(config), config, inputs));
+      expect(result).toMatchObject({ assignments: '[]', carryOverAssignments: true, sourceIntuneAppId: target });
+    }
+  });
+
   it('carries the saved name and source ID into a retried automatic update', () => {
     const config = {
       ...item, updateMode: undefined, targetIntuneAppId: undefined, sourceIntuneAppId: target,

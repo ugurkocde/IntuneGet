@@ -1,0 +1,5 @@
+{
+  "title": "Protect assignments copied during automatic updates",
+  "summary": "When IntuneGet does not have the list of assignments copied from a previous version, you can still edit other app settings without replacing those assignments. Change the assignments in the Intune portal.",
+  "type": "fixed"
+}

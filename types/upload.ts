@@ -153,6 +153,7 @@ interface CartItemBase {
 
   // Assignment configuration
   assignments?: PackageAssignment[];
+  assignmentsSource?: 'carryOver' | 'settings';
 
   // Intune category configuration
   categories?: IntuneAppCategorySelection[];

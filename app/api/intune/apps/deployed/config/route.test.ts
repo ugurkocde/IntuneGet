@@ -138,6 +138,32 @@ const patchTarget = (assignments: unknown[], extra: Record<string, unknown> = {}
   method: 'PATCH', body: JSON.stringify({ wingetId: 'Fixture.App', assignments, ...extra }),
 }), { params: Promise.resolve({ id: 'older' }) });
 
+it.each(['legacy', 'marked', 'missing', 'policy', 'disabled'])('resolves hosted assignment history: %s', async kind => {
+  const { assignToGroups } = await import('@/lib/intune-api');
+  const job = { id: 'job', is_auto_update: true, intune_app_id: 'older', package_config: {
+    sourceIntuneAppId: 'previous', assignmentMigration: { carryOverAssignments: kind !== 'disabled' },
+    assignments: kind === 'missing' ? undefined : kind === 'policy' ? [{ intent: 'available' }] : [],
+    assignmentsSource: kind === 'marked' ? 'carryOver' : undefined,
+  } };
+  fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/tenant_consent')) return Response.json({ id: 'consent' });
+    if (url.searchParams.has('package_config->>updateOnlyCompanionOf')) return Response.json(null);
+    if (init?.method === 'PATCH') job.package_config = JSON.parse(String(init.body)).package_config;
+    return Response.json(job);
+  });
+  const known = kind === 'policy' || kind === 'disabled';
+  const config = (await (await readTarget()).json()).config;
+  expect(config.assignmentsSource).toBe(known ? undefined : 'carryOver');
+  expect((await patchTarget([], { assignmentsSource: 'settings' })).status).toBe(known ? 200 : 409);
+  expect(assignToGroups).toHaveBeenCalledTimes(known ? 1 : 0);
+  if (known) {
+    const reopened = (await (await readTarget()).json()).config;
+    expect(reopened.assignments).toEqual([]);
+    expect(reopened.assignmentsSource).not.toBe('carryOver');
+  }
+});
+
 it('scopes the reverse lookup and fails before a write when only that lookup fails', async () => {
   const { assignToGroups } = await import('@/lib/intune-api');
   fetchMock.mockImplementation(async (input: string) => {

@@ -208,7 +208,7 @@ describe('IntuneUploader legacy automatic assignment copies', () => {
           ...({ is_auto_update: marker } as Partial<PackagingJob>),
           package_config: {
             sourceIntuneAppId: 'source-app',
-            ...(nested ? { assignmentMigration: {
+            ...(nested ? { assignments: [], assignmentsSource: 'carryOver', assignmentMigration: {
               carryOverAssignments: true, removeAssignmentsFromPreviousApp: true,
             } } : { carryOverAssignments: true, removeAssignmentsFromPreviousApp: true }),
           },
