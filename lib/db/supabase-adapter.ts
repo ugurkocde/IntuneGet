@@ -644,6 +644,13 @@ export const supabaseDb: DatabaseAdapter = {
   },
 
   uploadHistory: {
+    async hasForJob(jobId: string) {
+      const { data, error } = await getUploadHistoryQuery(createServerClient())
+        .select('id').eq('packaging_job_id', jobId).limit(1);
+      if (error) throw error;
+      return !!data?.length;
+    },
+
     /**
      * Create an upload history record
      */

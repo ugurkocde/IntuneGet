@@ -465,21 +465,6 @@ export class JobPoller {
   private async updateSupabaseStatus(
     jobId: string, status: string, additionalData?: Record<string, unknown>
   ): Promise<void> {
-    // Keep the original status even if the first write succeeds but its response is lost.
-    const { data: existingJob, error: existingJobError } = await this.supabase!
-      .from('packaging_jobs')
-      .select('status')
-      .eq('id', jobId)
-      .abortSignal(AbortSignal.timeout(resultTimeout))
-      .single();
-
-    if (existingJobError) {
-      this.logger.warn('Could not read existing job status before update', {
-        jobId,
-        error: existingJobError.message,
-      });
-    }
-
     const updateData: Record<string, unknown> = { status };
 
     if (status === 'uploading') {
@@ -511,6 +496,7 @@ export class JobPoller {
         .eq('id', jobId)
         .eq('packager_id', this.config.packagerId)
         .neq('status', 'cancelled')
+        .neq('status', 'queued')
         .select('id, user_id, winget_id, version, display_name, publisher, tenant_id, intune_app_id, intune_app_url')
         .abortSignal(AbortSignal.timeout(resultTimeout));
       let retryable = true;
@@ -528,31 +514,42 @@ export class JobPoller {
       }
     }
 
-    if (
-      status === 'deployed' &&
-      existingJob?.status !== 'deployed' &&
-      updatedJob?.intune_app_id
-    ) {
-      const { error: uploadHistoryError } = await this.supabase!
-        .from('upload_history')
-        .insert({
-          packaging_job_id: updatedJob.id,
-          user_id: updatedJob.user_id,
-          winget_id: updatedJob.winget_id,
-          version: updatedJob.version,
-          display_name: updatedJob.display_name,
-          publisher: updatedJob.publisher,
-          intune_app_id: updatedJob.intune_app_id,
-          intune_app_url: updatedJob.intune_app_url,
-          intune_tenant_id: updatedJob.tenant_id,
-        })
-        .abortSignal(AbortSignal.timeout(resultTimeout));
+    if (status === 'deployed' && updatedJob.intune_app_id) {
+      const record = {
+        id: updatedJob.id,
+        packaging_job_id: updatedJob.id,
+        user_id: updatedJob.user_id,
+        winget_id: updatedJob.winget_id,
+        version: updatedJob.version,
+        display_name: updatedJob.display_name,
+        publisher: updatedJob.publisher,
+        intune_app_id: updatedJob.intune_app_id,
+        intune_app_url: updatedJob.intune_app_url,
+        intune_tenant_id: updatedJob.tenant_id,
+      };
+      // Check for legacy random IDs and use the job ID to arbitrate concurrent inserts.
+      for (let attempt = 0; ; attempt++) {
+        let retryable = true;
+        try {
+          const history = await this.supabase!.from('upload_history')
+            .select('id').eq('packaging_job_id', jobId).limit(1)
+            .abortSignal(AbortSignal.timeout(resultTimeout));
+          if (history.error) {
+            retryable = isTransient(history.status);
+            throw new Error(history.error.message);
+          }
+          if (history.data?.length) break;
 
-      if (uploadHistoryError) {
-        this.logger.warn('Failed to write upload_history after deployment', {
-          jobId,
-          error: uploadHistoryError.message,
-        });
+          const result = await this.supabase!.from('upload_history')
+            .insert(record).abortSignal(AbortSignal.timeout(resultTimeout));
+          if (!result.error) break;
+          // Recheck the job reference after a primary key conflict.
+          retryable = result.error.code === '23505' || isTransient(result.status);
+          throw new Error(result.error.message);
+        } catch (error) {
+          if (!retryable || attempt >= resultRetryDelays.length) throw error;
+          await new Promise(resolve => setTimeout(resolve, resultRetryDelays[attempt]));
+        }
       }
     }
 

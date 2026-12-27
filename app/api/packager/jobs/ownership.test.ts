@@ -1,5 +1,7 @@
 import { NextRequest } from 'next/server';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { rewireParentsAfterDeployment } from '@/lib/auto-update/parent-dependency-rewire';
+import { ensureUpdatePolicy } from '@/lib/update-policies/ensure-policy';
 import { supabaseDb } from '@/lib/db/supabase-adapter';
 import { DELETE, PATCH, POST } from './route';
 
@@ -14,7 +16,9 @@ vi.mock('@/lib/qa/gate', () => ({ enforceQaGate: vi.fn() }));
 vi.mock('@/lib/curated-catalog/server', () => ({ validateCuratedPackagingJob: vi.fn() }));
 vi.mock('@/lib/curated-catalog/licence', () => ({ assertCuratedLicenceAccepted: vi.fn() }));
 vi.mock('@/lib/auto-update/parent-dependency-rewire', () => ({ rewireParentsAfterDeployment: vi.fn() }));
-vi.mock('@/lib/update-policies/ensure-policy', () => ({ parseCartUpdatePolicy: () => null }));
+vi.mock('@/lib/update-policies/ensure-policy', () => ({
+  parseCartUpdatePolicy: () => 'auto_update', ensureUpdatePolicy: vi.fn(async () => ({ status: 'saved' })),
+}));
 
 const unclaimed = {
   status: 'queued', packager_id: null, packager_heartbeat_at: null, claimed_at: null, packaging_started_at: null,
@@ -25,13 +29,32 @@ const queued = {
 };
 let row: Record<string, unknown>;
 const history = vi.fn();
+const cleanup = vi.fn();
+const conflict = vi.fn(() => ({ data: null, error: { code: '23505' } }));
+const records = new Map<string, Record<string, unknown>>();
+let beforeWrite: (() => void) | undefined;
 
 function from(table: string) {
+  if (table === 'update_check_results') {
+    const query = { eq: () => query };
+    return { delete: () => { cleanup(); return query; } };
+  }
   if (table === 'upload_history') {
-    return { insert(data: object) {
-      history(data);
-      return { select: () => ({ single: async () => ({ data, error: null }) }) };
-    } };
+    return {
+      select: () => ({
+        eq: (key: string, value: string) => ({
+          limit: async () => ({ data: [...records.values()].filter(r => r[key] === value), error: null }),
+        }),
+      }),
+      insert: (data: Record<string, unknown>) => ({
+        select: () => ({ single: async () => {
+          const id = String(data.id);
+          if (records.has(id)) return conflict();
+          records.set(id, data);
+          return { data, error: history(data) ?? null };
+        } }),
+      }),
+    };
   }
   if (table !== 'packaging_jobs') throw new Error('Unexpected table ' + table);
   const filters: Array<() => boolean> = [];
@@ -45,6 +68,8 @@ function from(table: string) {
       for (const column of Object.keys(data)) {
         if (!Object.hasOwn(queued, column)) throw new Error('Unknown packaging_jobs column ' + column);
       }
+      beforeWrite?.();
+      beforeWrite = undefined;
       patch = data;
       return query;
     },
@@ -84,7 +109,9 @@ const stale = { status: 'packaging', packager_id: 'A', packaging_started_at: old
 
 beforeEach(() => {
   row = { ...queued };
-  history.mockClear();
+  vi.clearAllMocks();
+  records.clear();
+  beforeWrite = undefined;
 });
 
 it('lets only the claiming packager report progress and deployment through HTTP', async () => {
@@ -142,4 +169,42 @@ it('creates history once for overlapping deployed reports and a later retry', as
   expect(reports.map(response => response.status)).toEqual([200, 200]);
   expect((await deploy()).status).toBe(200);
   expect(history).toHaveBeenCalledTimes(1);
+});
+
+it('accepts a deployment if stale cleanup fails the owned job during PATCH', async () => {
+  Object.assign(row, stale);
+  beforeWrite = () => { row.status = 'failed'; };
+  expect((await request('PATCH', 'A', { status: 'deployed', intuneAppId: 'app' })).status).toBe(200);
+  expect(row.status).toBe('deployed');
+  expect(history).toHaveBeenCalledTimes(1);
+});
+
+it.each(['failed', 'duplicate_skipped', 'skipped', 'duplicate'])('protects cancellation during %s', async status => {
+  Object.assign(row, stale);
+  beforeWrite = () => { row.status = 'cancelled'; };
+  expect((await request('PATCH', 'A', { status })).status).toBeGreaterThanOrEqual(400);
+  expect(row.status).toBe('cancelled');
+});
+
+it('finishes deployment once when the history insert response is lost', async () => {
+  Object.assign(row, stale, { tenant_id: 'tenant' });
+  history.mockReturnValueOnce({ code: '', message: 'Connection lost' });
+  const deploy = () => request('PATCH', 'A', { status: 'deployed', intuneAppId: 'app' });
+  expect((await deploy()).status).toBe(200);
+  expect((await deploy()).status).toBe(200);
+  expect(records.size).toBe(1);
+  expect(history).toHaveBeenCalledTimes(1);
+  expect(ensureUpdatePolicy).toHaveBeenCalledTimes(1);
+  expect(rewireParentsAfterDeployment).toHaveBeenCalledTimes(1);
+  expect(cleanup).toHaveBeenCalledTimes(1);
+});
+
+it('repairs missing history once for simultaneous retries of a stored deployment', async () => {
+  Object.assign(row, stale, { tenant_id: 'tenant', status: 'deployed', intune_app_id: 'app' });
+  const deploy = () => request('PATCH', 'A', { status: 'deployed', intuneAppId: 'app' });
+  expect((await Promise.all([deploy(), deploy()])).map(r => r.status)).toEqual([200, 200]);
+  expect(history).toHaveBeenCalledTimes(1);
+  expect(conflict).toHaveBeenCalledTimes(1);
+  expect(ensureUpdatePolicy).toHaveBeenCalledTimes(1);
+  expect(records.get('job')).toMatchObject({ packaging_job_id: 'job' });
 });

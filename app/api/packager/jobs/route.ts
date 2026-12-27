@@ -252,22 +252,25 @@ export async function PATCH(request: NextRequest) {
     const data = progressMessage && isSqliteMode()
       ? { ...updateData, progress_message: progressMessage }
       : updateData;
-    // Only the request that wins the transition may create deployment history.
-    if (status === 'deployed' && (!existingJob || existingJob.status === 'cancelled')) {
+    if (status && (!existingJob || ['cancelled', 'queued'].includes(existingJob.status))) {
       return NextResponse.json({ error: 'Job unavailable or cancelled' }, { status: 409 });
     }
-    const job = await db.jobs.update(jobId, data, {
+    let job = await db.jobs.update(jobId, data, {
       packager_id: packagerId,
-      ...(status === 'deployed' && existingJob ? { status: existingJob.status } : {}),
+      ...(status && existingJob ? { status: existingJob.status } : {}),
     });
 
-    if (!job) {
-      if (status === 'deployed' && intuneAppId) {
+    if (!job && updateData.completed_at) {
+      // Cleanup can fail the job between the read and write without releasing the claim.
+      job = await db.jobs.update(jobId, data, { packager_id: packagerId, status: 'failed' });
+      if (!job && status === 'deployed' && intuneAppId) {
         const current = await db.jobs.getById(jobId);
         if (current?.status === 'deployed' && current.packager_id === packagerId && current.intune_app_id === intuneAppId) {
-          return NextResponse.json({ updated: true, job: withoutTenantCompanyMarkerInJob(current) });
+          job = current;
         }
       }
+    }
+    if (!job) {
       return NextResponse.json(
         { error: 'Failed to update job or job not owned by this packager' },
         { status: 400 }
@@ -288,9 +291,11 @@ export async function PATCH(request: NextRequest) {
     }
 
     // Record deployments in upload_history so update checks can track versions.
-    if (status === 'deployed' && existingJob?.status !== 'deployed' && job.intune_app_id) {
+    if (status === 'deployed' && job.intune_app_id && !(await db.uploadHistory.hasForJob(job.id))) {
+      // Older reports used random IDs. New reports share a primary key even across concurrent retries.
       try {
         await db.uploadHistory.create({
+          id: job.id,
           packaging_job_id: job.id,
           user_id: job.user_id,
           winget_id: job.winget_id,
@@ -302,10 +307,12 @@ export async function PATCH(request: NextRequest) {
           intune_tenant_id: job.tenant_id,
         });
       } catch (historyError) {
-        console.error(
-          `[Packager Jobs API] Failed to write upload_history for job ${job.id}:`,
-          historyError
-        );
+        if (!(await db.uploadHistory.hasForJob(job.id))) throw historyError;
+        // Only a key conflict identifies another writer. A lost response still needs follow-up work.
+        const code = (historyError as { code?: string } | null)?.code;
+        if (code === '23505' || code === 'SQLITE_CONSTRAINT_PRIMARYKEY') {
+          return NextResponse.json({ updated: true, job: withoutTenantCompanyMarkerInJob(job) });
+        }
       }
 
       await rewireParentsAfterDeployment(db, job);

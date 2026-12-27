@@ -718,6 +718,10 @@ export const sqliteDb: DatabaseAdapter = {
   },
 
   uploadHistory: {
+    async hasForJob(jobId: string) {
+      return !!getDb().prepare('SELECT 1 FROM upload_history WHERE packaging_job_id = ? LIMIT 1').get(jobId);
+    },
+
     /**
      * Create an upload history record
      */
