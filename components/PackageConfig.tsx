@@ -50,6 +50,7 @@ import { CartUpdatePolicyPicker, type CartUpdatePolicyValue } from '@/components
 import { CategoryConfig } from '@/components/CategoryConfig';
 import { DependencyConfig } from '@/components/DependencyConfig';
 import { EspProfileSelector } from '@/components/EspProfileSelector';
+import { resolveApplicationInstallScope, resolveApplicationInstallerSelectionScope } from '@/lib/packaging-adapters';
 import type { NormalizedPackage, NormalizedInstaller, WingetScope, WingetArchitecture, StoreManifestResponse } from '@/types/winget';
 import type {
   PSADTConfig,
@@ -185,7 +186,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     if (canUpdateSettings && win32Config?.architecture) return preferred;
     return available.has(preferred) ? preferred : (firstSelectableArchitecture(installers, hostedQaArchGate) || 'x64');
   });
-  const [selectedScope, setSelectedScope] = useState<WingetScope>(() => {
+  const [requestedScope, setSelectedScope] = useState<WingetScope>(() => {
     const win32Config = deployedConfig && 'installScope' in deployedConfig ? deployedConfig : null;
     return win32Config?.installScope || 'machine';
   });
@@ -400,6 +401,9 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     };
   }, [assignments, copiedAssignments, deployedConfig]);
 
+  const selectedScope = resolveApplicationInstallScope(effectiveWingetId, requestedScope);
+  const selectionScope = resolveApplicationInstallerSelectionScope(effectiveWingetId, selectedScope);
+
   // Change detection: categorize modifications as Graph-patchable vs requires-redeploy
   const changeState = useMemo(() => {
     if (!isDeployed || !deployedConfig) {
@@ -463,17 +467,21 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const architectureInstallers = effectiveInstallers.filter(
     (installer) => installer.architecture === selectedArch
   );
+  // The package API also serves older QA rows with a single run-labelled installer.
+  const legacyInstaller = selectionScope !== selectedScope && effectiveInstallers.length === 1 &&
+    architectureInstallers[0]?.scope === selectedScope ? architectureInstallers[0] : undefined;
   const selectedInstaller =
-    architectureInstallers.find((installer) => installer.scope === selectedScope) ||
+    architectureInstallers.find((installer) => installer.scope === selectionScope) ||
     architectureInstallers.find((installer) => !installer.scope) ||
+    legacyInstaller ||
     (canUpdateSettings ? undefined : architectureInstallers[0] ||
       effectiveInstallers.find((installer) => installer.architecture === firstSelectableArchitecture(effectiveInstallers, hostedQaArchGate)));
   const uninstallCommand = config.uninstallCommand || (selectedInstaller ? generateUninstallCommand(selectedInstaller, pkg.name) : '');
   const skipSupported = supportsSkipCurrentInstall(config, selectedInstaller?.type, selectedInstaller?.nestedInstallerType, uninstallCommand);
   const scopeIsAvailable = (scope: WingetScope) =>
-    architectureInstallers.some(
-      (installer) => !installer.scope || installer.scope === scope
-    );
+    resolveApplicationInstallScope(effectiveWingetId, scope) === scope &&
+    (!!legacyInstaller || architectureInstallers.some((installer) => !installer.scope ||
+      installer.scope === resolveApplicationInstallerSelectionScope(effectiveWingetId, scope)));
   // Customer-authored detection rules are offered only for ordinary catalog
   // Win32 installers. Curated, MSIX/APPX (including nested) and custom-source
   // items keep their generated detection.
@@ -567,9 +575,9 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       return;
     }
     if (selectedInstaller?.scope) {
-      setSelectedScope(selectedInstaller.scope as WingetScope);
+      setSelectedScope(resolveApplicationInstallScope(effectiveWingetId, selectedInstaller.scope));
     }
-  }, [selectedInstaller]);
+  }, [selectedInstaller, effectiveWingetId]);
 
   // When the installer set changes (e.g. after switching to a different version),
   // only new apps can fall back to a different architecture automatically.
@@ -590,7 +598,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     if (!selectedInstaller || customDetectionActive) return;
     setRestoreUninstallDetection(uninstallRequested && !uninstallDetectionSupported);
     const rules = uninstallDetectionActive ? uninstallTarget.rules : generateDetectionRules(
-      selectedInstaller,
+      selectionScope !== selectedScope ? { ...selectedInstaller, scope: selectedScope } : selectedInstaller,
       pkg.name,
       effectiveWingetId,
       selectedVersion,
@@ -606,7 +614,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       const { customDetection: _customDetection, ...rest } = prev;
       return { ...rest, detectionRules: rules };
     });
-  }, [selectedInstaller, pkg.name, effectiveWingetId, selectedVersion, config.registryMarkerPath, customDetectionActive, uninstallDetectionActive, selectedScope, uninstallDetectionSupported, uninstallRequested]);
+  }, [selectedInstaller, pkg.name, effectiveWingetId, selectedVersion, config.registryMarkerPath, customDetectionActive, uninstallDetectionActive, selectionScope, selectedScope, uninstallDetectionSupported, uninstallRequested]);
 
   const setCustomDetection = (enabled: boolean) => {
     configEditedRef.current = true;
@@ -1199,9 +1207,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
               <label className="block text-sm font-medium text-text-muted mb-2">Install Scope</label>
               <div className="flex gap-2">
                 {(['machine', 'user'] as WingetScope[]).map((scope) => {
-                  // Show "(Recommended)" based on manifest scope, or default to machine if not specified
-                  const manifestScope = selectedInstaller?.scope;
-                  const isRecommended = manifestScope ? scope === manifestScope : scope === 'machine';
+                  const isRecommended = scope === resolveApplicationInstallScope(effectiveWingetId, selectedInstaller?.scope);
                   const label = scope === 'machine' ? 'Per-Machine' : 'Per-User';
                   const isAvailable = scopeIsAvailable(scope);
 

@@ -51,6 +51,12 @@ async function renderPage(wingetId: string) {
 }
 
 describe('catalog QA result availability', () => {
+  it('distinguishes the publisher label from the managed install scope', async () => {
+    source.getQaResult.mockResolvedValue(null);
+    const html = await renderPage('AppiumDevelopers.AppiumInspector');
+    expect(html.replace(/<[^>]*>/g, ' ')).toMatch(/Publisher scope\s+machine\s+Install scope\s+user/);
+  });
+
   it('shows a rejected lookup as unavailable rather than claiming no QA run', async () => {
     source.getQaResult.mockRejectedValue(new Error('PRIVATE_QA_FAILURE_SENTINEL'));
     const html = await renderPage('Fixture.Unavailable');
