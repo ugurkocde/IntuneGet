@@ -13,6 +13,8 @@ const state = vi.hoisted(() => ({
     updated_at: '2026-11-27T00:00:00.000Z',
     deployment_config: { displayName: 'Contoso', publisher: 'Contoso', architecture: 'x64', installerType: 'exe', installCommand: '/S', uninstallCommand: '/U', installScope: 'machine', detectionRules: [] } as Record<string, unknown>,
   },
+  source: '11111111-1111-4111-8111-111111111111',
+  conflictOnce: false,
   policyUpdateConflict: false,
   policyReadError: false,
   policyReadOrder: [] as string[],
@@ -54,13 +56,14 @@ vi.mock('@/lib/supabase', () => ({
           eqFilters.push([col, val]);
           return chain;
         },
-        is: () => chain,
+        is: () => chain, filter: () => chain, not: () => chain,
         single: async () => ({ data: table === 'tenant_consent', error: null }),
         update: (value: Record<string, unknown>) => {
           updatePayload = value;
           return chain;
         },
         maybeSingle: async () => {
+          if (table === 'upload_history') return { data: { intune_app_id: state.source }, error: null };
           if (table === 'packaging_jobs') {
             if (updatePayload) {
               state.policyReadOrder.push('job-update');
@@ -75,6 +78,12 @@ vi.mock('@/lib/supabase', () => ({
             if (updatePayload) {
               state.policyReadOrder.push('policy-update');
               state.policyUpdateEqFilters = [...eqFilters];
+              if (state.conflictOnce) {
+                state.conflictOnce = false;
+                state.policyRow.deployment_config.notes = 'concurrent';
+                state.policyRow.updated_at = '2026-11-28T00:00:00.000Z';
+                return { data: null, error: null };
+              }
               if (state.policyUpdateConflict) {
                 return { data: null, error: null };
               }
@@ -111,6 +120,8 @@ function call(body: Record<string, unknown>) {
 describe('PATCH /api/intune/apps/[id]/settings allowAvailableUninstall', () => {
   beforeEach(() => {
     state.appType = '#microsoft.graph.win32LobApp';
+    state.conflictOnce = false;
+    delete state.policyRow.deployment_config.notes;
     state.policyUpdateConflict = false;
     state.policyReadError = false;
     state.policyReadOrder = [];
@@ -119,6 +130,77 @@ describe('PATCH /api/intune/apps/[id]/settings allowAvailableUninstall', () => {
     state.savedJobConfig = null;
     state.savedPolicyConfig = null;
     state.updateAllowAvailableUninstall.mockClear();
+  });
+
+  const edit = { wingetId: 'Contoso.App', assignments: [{ type: 'allUsers', intent: 'available' }], categories: [] };
+  it('merges settings after a conflict with another policy edit', async () => {
+    state.conflictOnce = true;
+    expect((await call(edit)).status).toBe(200);
+    expect(state.savedPolicyConfig).toMatchObject({ assignments: edit.assignments, categories: [], notes: 'concurrent' });
+    expect(state.policyUpdateEqFilters).toContainEqual(['updated_at', state.policyRow.updated_at]);
+    expect(state.policyUpdateEqFilters).toContainEqual(['tenant_id', 'tenant-1']);
+  });
+
+  it('keeps Graph changes on failure and heals on retry', async () => {
+    state.policyUpdateConflict = true;
+    const result = await call(edit);
+    expect(result.status).toBe(409);
+    expect(await result.json()).toMatchObject({ policySyncStale: true });
+    expect(state.savedJobConfig).toMatchObject({ assignments: edit.assignments, categories: [] });
+    expect(state.policyReadOrder.filter(step => step === 'policy-update')).toHaveLength(3);
+    state.policyUpdateConflict = false;
+    expect((await call(edit)).status).toBe(200);
+    expect(state.savedPolicyConfig).toMatchObject({ assignments: edit.assignments, categories: [] });
+  });
+
+  it('reports a policy read error after the job save and accepts the same edit again', async () => {
+    state.policyReadError = true;
+    const result = await call(edit);
+    expect(result.status).toBe(409);
+    expect(await result.json()).toMatchObject({ policySyncStale: true, jobRolledBack: false });
+    expect(state.savedJobConfig).toMatchObject({ assignments: edit.assignments, categories: [] });
+    state.policyReadError = false;
+    expect((await call(edit)).status).toBe(200);
+    expect(state.savedPolicyConfig).toMatchObject({ assignments: edit.assignments, categories: [] });
+  });
+
+  it('leaves a different app alone', async () => {
+    const source = state.source;
+    try {
+      state.source = 'other';
+      expect((await call(edit)).status).toBe(200);
+      expect(state.savedPolicyConfig).toBeNull();
+    } finally { state.source = source; }
+  });
+
+  it('keeps the previous shared categories on the companion when only the standard app changes', async () => {
+    const config = state.policyRow.deployment_config;
+    const categories = [{ id: 'existing', displayName: 'Existing' }];
+    try {
+      state.policyRow.deployment_config = { categories, updateOnlyCompanion: { currentIntuneAppId: 'other', assignments: [] } };
+      expect((await call({ wingetId: edit.wingetId, categories: [] })).status).toBe(200);
+      expect(state.savedPolicyConfig).toMatchObject({ categories: [], updateOnlyCompanion: { categories, assignments: [] } });
+    } finally { state.policyRow.deployment_config = config; }
+  });
+
+  it('never applies an older companion edit to the standard app', async () => {
+    state.row.package_config.updateOnlyCompanion = true;
+    try {
+      expect((await call(edit)).status).toBe(200);
+      expect(state.savedPolicyConfig).toBeNull();
+    } finally { delete state.row.package_config.updateOnlyCompanion; }
+  });
+
+  it('edits the companion while the standard app is pending', async () => {
+    const config = state.policyRow.deployment_config;
+    try {
+      state.policyRow.deployment_config = { pendingStandard: true, updateOnlyCompanion: { currentIntuneAppId: state.source } };
+      const assignments = [{ type: 'allDevices', intent: 'updateOnly' }];
+      expect((await call({ ...edit, assignments })).status).toBe(200);
+      expect(state.savedPolicyConfig).toEqual({ pendingStandard: true, updateOnlyCompanion: {
+        currentIntuneAppId: state.source, assignments, categories: [], requirementRules: expect.any(Array),
+      } });
+    } finally { state.policyRow.deployment_config = config; }
   });
 
   it('rejects non-boolean allowAvailableUninstall with 400', async () => {
@@ -134,7 +216,7 @@ describe('PATCH /api/intune/apps/[id]/settings allowAvailableUninstall', () => {
     expect(state.updateAllowAvailableUninstall).not.toHaveBeenCalled();
   });
 
-  it('patches Graph and persists allowAvailableUninstall to packaging_jobs and app_update_policies with optimistic updated_at guard read before job save', async () => {
+  it('patches Graph and persists allowAvailableUninstall to packaging_jobs and app_update_policies with optimistic updated_at guard after job save', async () => {
     const res = await call({ wingetId: 'Contoso.App', allowAvailableUninstall: true });
     expect(res.status).toBe(200);
     expect(state.updateAllowAvailableUninstall).toHaveBeenCalledWith(
@@ -146,10 +228,10 @@ describe('PATCH /api/intune/apps/[id]/settings allowAvailableUninstall', () => {
     expect(state.savedJobConfig?.allowAvailableUninstallSource).toBe('explicit_settings_patch');
     expect(state.savedPolicyConfig?.allowAvailableUninstall).toBe(true);
     expect(state.policyUpdateEqFilters).toContainEqual(['updated_at', state.policyRow.updated_at]);
-    expect(state.policyReadOrder.indexOf('policy-read')).toBeLessThan(state.policyReadOrder.indexOf('job-update'));
+    expect(state.policyReadOrder.indexOf('policy-read')).toBeGreaterThan(state.policyReadOrder.indexOf('job-update'));
   });
 
-  it('rolls back only allowAvailableUninstall fields while preserving applied assignments and categories when policy update conflicts', async () => {
+  it('keeps all applied settings when policy update conflicts', async () => {
     state.policyUpdateConflict = true;
     const newAssignments = [{ type: 'allUsers', intent: 'available' }];
     const newCategories = [{ id: 'cat-1', displayName: 'Productivity' }];
@@ -163,13 +245,10 @@ describe('PATCH /api/intune/apps/[id]/settings allowAvailableUninstall', () => {
     const body = await res.json() as Record<string, unknown>;
     expect(String(body.error)).toMatch(/auto-update policy.*(stale|out of sync|previous value)/i);
     expect(body.policySyncStale).toBe(true);
-    // First update wrote the new config; second update rolled back ONLY allowAvailableUninstall fields while keeping assignments/categories
-    expect(state.jobUpdates).toHaveLength(2);
-    expect(state.jobUpdates[1].payload.package_config).toEqual({
-      description: 'Contoso',
-      assignments: newAssignments,
-      categories: newCategories,
+    expect(body.jobRolledBack).toBe(false);
+    expect(state.jobUpdates).toHaveLength(1);
+    expect(state.savedJobConfig).toMatchObject({
+      allowAvailableUninstall: true, assignments: newAssignments, categories: newCategories,
     });
-    expect(state.jobUpdates[1].filters).toContainEqual(['updated_at', '2026-11-27T00:01:00.000Z']);
   });
 });

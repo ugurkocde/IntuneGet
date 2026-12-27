@@ -20,6 +20,8 @@ export function companionUpdatePackageConfig(
     updateOnlyCompanionOf: standardJobId,
     intuneDisplayName: companion.intuneDisplayName,
     assignments: companion.assignments,
+    ...(companion.categories ? { categories: companion.categories } : {}),
+    ...(companion.allowAvailableUninstall !== undefined ? { allowAvailableUninstall: companion.allowAvailableUninstall } : {}),
     requirementRules: refreshUpdateOnlyRequirementRules(
       update.displayName, update.installerType, update.version, true, companion.requirementRules, update.productCode,
     ),

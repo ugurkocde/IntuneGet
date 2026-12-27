@@ -288,8 +288,9 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       const x64Only = parseX64OnlyFromRecord(config, architecture) ||
         (isX64Architecture(architecture) && sourceIntuneAppId &&
           await db.jobs.hasX64OnlyDeployment(policy.tenant_id, sourceIntuneAppId));
-      const migration = parseAssignmentMigration(config);
-      const requirementAssignments = config.assignments?.length
+      const cleared = config.assignmentsSource === 'settings' && config.assignments?.length === 0;
+      const migration = cleared ? undefined : parseAssignmentMigration(config);
+      const requirementAssignments = cleared ? [] : config.assignments?.length
         ? config.assignments
         : parsePackageAssignments({ assignedGroups: config.assignedGroups });
       const updateOnly = requirementAssignments.some((assignment) => assignment.intent === 'updateOnly');
@@ -332,7 +333,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
           ...(sourceIntuneAppId && migration?.carryOverAssignments && !assignments.length
             ? { assignmentsSource: 'carryOver' } : {}),
           categories: config.categories ?? [],
-          assignedGroups: companion ? undefined : config.assignedGroups,
+          assignedGroups: companion || cleared ? undefined : config.assignedGroups,
           requirementRules: companion ? removeUpdateOnlyRequirementRules(config.requirementRules, updateInfo.productCode)
             : refreshUpdateOnlyRequirementRules(
             config.displayName || updateInfo.displayName,

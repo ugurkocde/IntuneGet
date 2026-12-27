@@ -172,7 +172,7 @@ function buildCurrentVersionInstallCommand(installer: NormalizedInstaller): stri
 }
 
 function normalizeAssignments(config: DeploymentConfig): PackageAssignment[] {
-  if (Array.isArray(config.assignments) && config.assignments.length > 0) {
+  if (Array.isArray(config.assignments) && (config.assignments.length > 0 || config.assignmentsSource === 'settings')) {
     return config.assignments;
   }
 
@@ -1102,7 +1102,8 @@ export class AutoUpdateTrigger {
     // flow's App Updates checkbox) wins over the global value.
     const { carryOverAssignments: globalCarryOver, supersedePreviousApp } =
       await this.getUserUpdateSettings(policy.user_id);
-    const assignmentMigration = assignmentMigrationOverride ?? config.assignmentMigration ?? {
+    const cleared = config.assignmentsSource === 'settings' && config.assignments?.length === 0;
+    const assignmentMigration = cleared ? { carryOverAssignments: false } : assignmentMigrationOverride ?? config.assignmentMigration ?? {
       carryOverAssignments: globalCarryOver,
       removeAssignmentsFromPreviousApp: false,
     };
@@ -1150,7 +1151,7 @@ export class AutoUpdateTrigger {
         ...(sourceIntuneAppId && assignmentMigration.carryOverAssignments && !assignments.length
           ? { assignmentsSource: 'carryOver' } : {}),
         categories,
-        assignedGroups: companion ? undefined : config.assignedGroups,
+        assignedGroups: companion || cleared ? undefined : config.assignedGroups,
         requirementRules: companion ? removeUpdateOnlyRequirementRules(config.requirementRules, updateInfo.productCode)
           : refreshUpdateOnlyRequirementRules(
           config.displayName || updateInfo.displayName,

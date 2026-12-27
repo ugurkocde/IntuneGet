@@ -25,6 +25,8 @@ export type AutoUpdateScope = 'all' | 'minor' | 'major';
 export interface UpdateOnlyCompanionConfig {
   intuneDisplayName: string;
   assignments: PackageAssignment[];
+  categories?: IntuneAppCategorySelection[];
+  allowAvailableUninstall?: boolean;
   requirementRules?: RequirementRule[];
   currentIntuneAppId: string;
   uploadHistoryId: string;
@@ -61,6 +63,7 @@ export interface DeploymentConfig {
 
   // Normalized assignment shape used by packaging workflows
   assignments?: PackageAssignment[];
+  assignmentsSource?: 'carryOver' | 'settings';
 
   // Intune app categories (optional)
   categories?: IntuneAppCategorySelection[];

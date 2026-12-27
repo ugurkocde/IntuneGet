@@ -51,6 +51,43 @@ describe('deployed settings persistence with SQLite', () => {
   beforeEach(() => { closeSqliteDb(); vi.clearAllMocks(); state.authenticated = true; state.graphFails = false; });
 
 
+  it('saves both halves separately and leaves other tenants alone', async () => {
+    const job = await create();
+    await create({ intune_app_id: 'companion', package_config: { updateOnlyCompanion: true } });
+    await sqliteDb.uploadHistory.create({ user_id: 'fixture-owner', intune_tenant_id: 'fixture-tenant',
+      winget_id: 'Fixture.App', version: '1.0', display_name: 'Fixture app', intune_app_id: 'fixture-app', packaging_job_id: job.id });
+    const data = { user_id: 'fixture-owner', winget_id: 'Fixture.App', policy_type: 'auto_update' as const,
+      deployment_config: { assignedGroups: [{ groupId: 'legacy' }], updateOnlyCompanion: { currentIntuneAppId: 'companion', assignments } } as never };
+    const policy = await sqliteDb.updatePolicies.upsert({ ...data, tenant_id: 'fixture-tenant' });
+    const other = await sqliteDb.updatePolicies.upsert({ ...data, tenant_id: 'other' });
+    const categories = [{ id: 'cat', displayName: 'Category' }];
+    expect((await call({ wingetId: 'Fixture.App', assignments: [], categories })).status).toBe(200);
+    expect((await call({ wingetId: 'Fixture.App', assignments: [], categories: [] }, 'companion')).status).toBe(200);
+    const config = (await sqliteDb.updatePolicies.getById(policy.id, data.user_id))?.deployment_config;
+    expect(config).toMatchObject({ assignments: [], categories, assignmentsSource: 'settings',
+      updateOnlyCompanion: { currentIntuneAppId: 'companion', assignments: [], categories: [] } });
+    expect(config).not.toHaveProperty('assignedGroups');
+    expect(await sqliteDb.updatePolicies.getById(other.id, data.user_id)).toEqual(other);
+  });
+
+  it('keeps the saved job on a policy write error and heals on retry', async () => {
+    const job = await create();
+    const policy = await sqliteDb.updatePolicies.upsert({
+      user_id: 'fixture-owner', tenant_id: 'fixture-tenant', winget_id: 'Fixture.App', policy_type: 'notify',
+      deployment_config: { pendingStandard: true, updateOnlyCompanion: { currentIntuneAppId: 'fixture-app', assignments: [] } } as never,
+    });
+    const write = vi.spyOn(sqliteDb.updatePolicies, 'update').mockRejectedValueOnce(new Error('write failed'));
+    try {
+      const result = await call();
+      expect(result.status).toBe(409);
+      expect(await result.json()).toMatchObject({ policySyncStale: true });
+      expect((await sqliteDb.jobs.getById(job.id))?.package_config).toMatchObject({ assignments });
+      expect((await call()).status).toBe(200);
+      expect((await sqliteDb.updatePolicies.getById(policy.id, 'fixture-owner'))?.deployment_config)
+        .toMatchObject({ pendingStandard: true, updateOnlyCompanion: { assignments } });
+    } finally { write.mockRestore(); }
+  });
+
   it('persists the edited assignment intent and preserves other configuration', async () => {
     const job = await create();
     expect((await call()).status).toBe(200);

@@ -519,6 +519,22 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
     expect(job.package_config.psadtConfig.detectionRules).toEqual(job.detection_rules);
   });
 
+  it('dispatches an explicit clear without legacy groups or copying the previous app', async () => {
+    const insert = vi.fn();
+    const trigger = makeTrigger(createSupabaseMock({
+      packaging_jobs: { insertSpy: insert, singleResult: { data: { id: 'policy-job' }, error: null } },
+    }));
+    const policy = makePolicy({ assignments: [], assignmentsSource: 'settings',
+      assignedGroups: [{ groupId: 'legacy', groupName: 'Legacy', assignmentType: 'required' }],
+      assignmentMigration: { carryOverAssignments: true, removeAssignmentsFromPreviousApp: false } });
+    await trigger['createPackagingJob'](policy, { ...UPDATE_INFO, currentIntuneAppId: 'previous' }, 'history');
+    const config = insert.mock.calls[0][0].package_config;
+    expect(config.assignments).toEqual([]);
+    expect(config.assignedGroups).toBeUndefined();
+    expect(config.assignmentMigration.carryOverAssignments).toBe(false);
+    expect(config.assignmentsSource).not.toBe('carryOver');
+  });
+
   it('keeps explicit policy assignments with carry over enabled', async () => {
     const insert = vi.fn();
     const trigger = makeTrigger(createSupabaseMock({
