@@ -1,0 +1,5 @@
+{
+  "title": "The Add groups button stays visible in assignment search",
+  "summary": "When you select groups in the catalog or cart, the Add button stays below the search results as you scroll through the list.",
+  "type": "fixed"
+}
