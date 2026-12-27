@@ -327,7 +327,7 @@ export async function GET(request: Request) {
           ),
           installerSuccessCodes: item.installerSuccessCodes,
           uninstallCommand: item.uninstallCommand || job.uninstall_command || '',
-          installScope: item.installScope || job.install_scope || 'machine',
+          installScope: storedInstallCommand.installScope || item.installScope || job.install_scope || 'machine',
           psadtConfig: item.psadtConfig ? JSON.stringify(item.psadtConfig) : undefined,
           detectionRules: item.detectionRules ? JSON.stringify(item.detectionRules) : undefined,
           priority: customerPriority,

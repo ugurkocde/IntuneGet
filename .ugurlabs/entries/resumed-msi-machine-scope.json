@@ -1,0 +1,5 @@
+{
+  "title": "Resumed MSI and WiX deployments respect machine scope",
+  "summary": "When an app now requires installation for all users, resumed deployments use the same machine settings during validation and installation. Custom install commands stay unchanged.",
+  "type": "fixed"
+}
