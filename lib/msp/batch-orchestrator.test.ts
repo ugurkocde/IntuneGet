@@ -49,6 +49,34 @@ vi.mock('@/lib/qa/gate', async importOriginal => {
 vi.mock('@/lib/qa/maintenance', () => ({ isQaMaintenanceMode: vi.fn(() => false) }));
 
 describe('lookupInstallerDetails', () => {
+  it.each([
+    ['Logitech.Presentation', 'user', 'machine'],
+    ['AppiumDevelopers.AppiumInspector', 'machine', 'user'],
+  ])('uses the reviewed run scope for %s', async (id, label, run) => {
+    getCatalogSourceMock.mockReturnValue({
+      getLatestVersionInstallerInfo: async () => ({ installers: [{
+        Architecture: 'x64', InstallerUrl: 'https://example.com/setup.exe',
+        InstallerSha256: 'A'.repeat(64), InstallerType: 'exe', Scope: label,
+      }] }),
+    });
+    await expect(lookupInstallerDetails(id, '1', 'x64')).resolves.toMatchObject({ installer_scope: run });
+  });
+
+  it('still accepts the validated run label on an older QA row', async () => {
+    const url = 'https://example.com/setup.exe';
+    const hash = 'B'.repeat(64);
+    getCatalogSourceMock.mockReturnValue({
+      getLatestVersionInstallerInfo: async () => ({
+        installer_scope: 'machine', installer_url: url, installer_sha256: hash,
+        installers: [{ Architecture: 'x86', InstallerUrl: url, InstallerSha256: hash,
+          InstallerType: 'exe', Scope: 'machine' }],
+      }),
+    });
+    await expect(lookupInstallerDetails('Logitech.Presentation', '1', 'x86')).resolves.toMatchObject({
+      installer_scope: 'machine', installer_url: url,
+    });
+  });
+
   it('selects the requested architecture from PascalCase installer JSON', async () => {
     getCatalogSourceMock.mockReturnValue({
       getLatestVersionInstallerInfo: vi.fn().mockResolvedValue({

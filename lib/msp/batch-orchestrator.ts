@@ -20,7 +20,8 @@ import { assertCuratedLicenceAccepted, CuratedLicenceError } from '@/lib/curated
 import { getAppConfig } from '@/lib/config';
 import { buildStoredJobWorkflowInputs } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { DISPATCH_IDENTITY_KEY, dispatchRateLimitHold, WorkflowDispatchRateLimitError, WorkflowDispatchUnconfirmedError } from '@/lib/workflow-dispatch-rate-limit';
-import { applyApplicationPackagingAdapter } from '@/lib/packaging-adapters';
+import { applyApplicationPackagingAdapter, resolveApplicationInstallScope, resolveApplicationInstallerSelectionScope } from '@/lib/packaging-adapters';
+import { resolveUpdateInstallerScopes } from '@/lib/auto-update/installer-scope';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import type { Win32CartItem } from '@/types/upload';
 import type { Json } from '@/types/database';
@@ -777,11 +778,17 @@ export async function lookupInstallerDetails(
   if (data.installers && Array.isArray(data.installers) && data.installers.length > 0) {
     const installers = (data.installers as Array<Record<string, unknown>>)
       .map((value) => normalizeInstaller(value as unknown as WingetInstaller, wingetId));
+    const runScope = resolveApplicationInstallScope(wingetId);
+    const selectionScope = resolveApplicationInstallerSelectionScope(wingetId, runScope);
+    // Older single-installer QA rows can still carry the execution scope.
+    const legacy = selectionScope !== runScope && data.installer_scope === runScope
+      ? resolveUpdateInstallerScopes(wingetId, data, architecture).selected
+      : null;
     const preferred = selectTrustedCatalogInstaller(installers, {
       wingetId,
       version,
       architecture,
-      installScope: 'machine',
+      installScope: legacy?.Scope === runScope ? runScope : selectionScope,
     });
     if (preferred?.url) {
       const type = preferred.type || 'exe';
@@ -791,7 +798,7 @@ export async function lookupInstallerDetails(
         installer_sha256: preferred.sha256 || '',
         installer_type: type,
         silent_args: preferred.silentArgs || extractSilentSwitches('', type),
-        installer_scope: preferred.scope || 'machine',
+        installer_scope: runScope,
       };
     }
   }

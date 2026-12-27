@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 
-export async function historicalFixture() {
+export async function historicalFixture({ replayReporter = false } = {}) {
   const pg = new PGlite({ extensions: { pgcrypto } });
   const read = (path: string) => fs.readFileSync(new URL(path, import.meta.url), 'utf8');
   await pg.exec('create schema extensions; create extension pgcrypto with schema extensions; create role anon; create role authenticated; create role service_role bypassrls;');
@@ -16,7 +16,17 @@ export async function historicalFixture() {
   await pg.exec('create table public.catalog_file_reputation(sha256 text primary key,status text,malicious integer,suspicious integer,total_engines integer,analyzed_at timestamptz,checked_at timestamptz,retry_after timestamptz,engine_count_version integer); grant usage on schema public,extensions to service_role; grant all on all tables in schema public to service_role;');
   const baseline = JSON.parse(read('./fixtures/diagnostic-retest-functions.json'));
   await pg.exec(baseline.claimant);
-  await pg.exec(baseline.reporter.replace(/expected_secret_hash constant text := '[a-f0-9]{64}'/, `expected_secret_hash constant text := '${crypto.createHash('sha256').update('local-fixture-only').digest('hex')}'`));
+  if (replayReporter) {
+    for (const migration of [
+      '20261006142952_qa_publication_retry_fairness',
+      '20261006143000_qa_repair_requeue_same_candidate',
+      '20261007111629_qa_publication_terminal_reconciliation',
+    ]) {
+      await pg.exec(read(`../../supabase/migrations/${migration}.sql`).replace(/\r\n/g, '\n'));
+    }
+  } else {
+    await pg.exec(baseline.reporter.replace(/expected_secret_hash constant text := '[a-f0-9]{64}'/, `expected_secret_hash constant text := '${crypto.createHash('sha256').update('local-fixture-only').digest('hex')}'`));
+  }
   await pg.exec(read('../../supabase/migrations/20261011075101_qa_guarded_diagnostic_retests.sql').replace(/\r\n/g, '\n'));
   return { pg, read };
 }

@@ -6,7 +6,6 @@ const f = vi.hoisted(() => ({ token: vi.fn(), claim: vi.fn() }));
 vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ isAuthenticated: false, getAccessToken: f.token }) }));
 vi.mock('@/hooks/useMspOptional', () => ({ useMspOptional: () => ({ isMspUser: false, selectedTenantId: null }) }));
 vi.mock('@/components/providers/UserSettingsProvider', () => ({ useUserSettings: () => ({ settings: { viewMode: 'grid' }, setViewMode: vi.fn() }) }));
-vi.mock('@/lib/detection-rules', () => ({ generateDetectionRules: () => [], generateInstallCommand: () => 'install', generateUninstallCommand: () => 'uninstall' }));
 vi.mock('@/lib/requirement-rules', () => ({ buildCartItemRequirementRules: () => [] }));
 import { useUnmanagedApps } from './use-unmanaged-apps';
 import { useCartStore } from '@/stores/cart-store';
@@ -25,6 +24,24 @@ beforeEach(async () => {
  await act(async () => root.render(createElement(Fixture)));
 });
 afterEach(async () => { await act(async()=>root.unmount()); document.body.innerHTML=''; vi.unstubAllGlobals();vi.restoreAllMocks(); });
+it.each(['single', 'bulk'])('uses reviewed scope on a %s claim and retry', async mode => {
+  const target = { ...app, matchedPackageId: 'AppiumDevelopers.AppiumInspector' };
+  vi.stubGlobal('fetch', async (url: string) => url === '/api/intune/claim'
+    ? Response.json({ success: true })
+    : Response.json({ recommendedInstaller: { architecture: 'x64', type: 'msi', scope: 'machine',
+        url: 'https://example.test/app.msi', sha256: 'a'.repeat(64) } }));
+  const claim = async () => {
+    if (mode === 'single') await api.handleClaimApp(target);
+    else await api.processClaimAll([target]);
+  };
+  await act(claim);
+  await act(claim);
+  expect(useCartStore.getState().items).toMatchObject([{
+    installScope: 'user', installCommand: expect.stringContaining('ALLUSERS=""'),
+    detectionRules: [{ keyPath: expect.stringContaining('HKEY_CURRENT_USER') }],
+  }]);
+});
+
 it.each(['single', 'bulk'])('stores installer identity for a %s claim', async mode => {
   f.claim.mockImplementation(() => Response.json({ success: true }));
   await act(async () => {

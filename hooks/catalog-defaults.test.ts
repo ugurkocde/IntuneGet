@@ -25,8 +25,8 @@ const installer = { ...identity, architecture: 'x64', type: 'exe', scope: 'machi
 const response = () => ({ ok: true, json: async () => ({ recommendedInstaller: installer }) });
 let root: Root;
 const api = { current: null as null | { quick: ReturnType<typeof useQuickAdd>; bulk: ReturnType<typeof useBulkAdd> } };
-function Probe({ store = false }: { store?: boolean }) {
-  const quick = useQuickAdd(store ? { ...pkg, appSource: 'store', packageIdentifier: 'Fixture.Store' } : pkg);
+function Probe({ store = false, selection = pkg }: { store?: boolean; selection?: NormalizedPackage }) {
+  const quick = useQuickAdd(store ? { ...pkg, appSource: 'store', packageIdentifier: 'Fixture.Store' } : selection);
   const bulk = useBulkAdd();
   useEffect(() => { api.current = { quick, bulk }; });
   return null;
@@ -44,6 +44,18 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); document.body.innerHTML = ''; vi.unstubAllGlobals(); });
 describe.each(['quick', 'bulk'] as const)('%s catalog selection', (lane) => {
   const add = () => lane === 'quick' ? select() : api.current!.bulk.bulkAdd([pkg]);
+  it('uses the reviewed user scope for a machine-labelled installer', async () => {
+    const selection = { ...pkg, id: 'AppiumDevelopers.AppiumInspector' };
+    await act(async () => root.render(createElement(Probe, { selection })));
+    await act(async () => {
+      if (lane === 'quick') await select();
+      else await api.current!.bulk.bulkAdd([selection]);
+    });
+    expect(useCartStore.getState().items[0]).toMatchObject({
+      installScope: 'user',
+      detectionRules: [{ keyPath: expect.stringContaining('HKEY_CURRENT_USER') }],
+    });
+  });
   it.each([true, false])('resolves registry defaults when supported is %s', async (supported) => {
     f.defaults = { uninstallRegistryDetection: true };
     if (!supported) vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => ({

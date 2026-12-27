@@ -228,6 +228,28 @@ describe('update installer scopes', () => {
     const machineMsi = 'msiexec /i "setup.exe" /row ALLUSERS=1';
     const userMsi = 'msiexec /i "setup.exe" /row ALLUSERS=""';
 
+    it.each(['msi', 'wix'])('runs unlabelled promoted and synced %s entries in the requested user scope', async type => {
+      const row = catalog([], 'x64', type);
+      const silent = '/qn /norestart ALLUSERS=1';
+      for (const switches of [{ Silent: silent }, undefined]) {
+        getVersionInstallerInfoMock.mockResolvedValue({ ...row, installer_scope: null, silent_args: silent,
+          installers: [{ Architecture: 'x64', InstallerType: type, InstallerUrl: row.installer_url,
+            InstallerSha256: row.installer_sha256, InstallerSwitches: switches }] });
+        expect(await getLatestInstallerInfo({} as never, 'Example.App', 'x64', 'user')).toMatchObject({
+          ok: true, info: { installScope: 'user', silentSwitches: '/qn /norestart',
+            installCommand: 'msiexec /i "setup.exe" /qn /norestart ALLUSERS=""', detectionRules: userRules },
+        });
+        for (const scope of ['machine', undefined] as const) {
+          expect(await getLatestInstallerInfo({} as never, 'Example.App', 'x64', scope)).toMatchObject({
+            ok: true, info: { silentSwitches: silent, installCommand: 'msiexec /i "setup.exe" ' + silent },
+          });
+        }
+        expect(await buildDefaultDeploymentConfig({} as never, 'Example.App', '2.0')).toMatchObject({
+          installScope: 'machine', installCommand: 'msiexec /i "setup.exe" ' + silent,
+        });
+      }
+    });
+
     describe.each([
       ['machine', undefined, 'exe', exe, '/row', exe],
       ['user', undefined, 'exe', exe, '/row', exe],
@@ -249,9 +271,12 @@ describe('update installer scopes', () => {
         getVersionInstallerInfoMock.mockResolvedValue({ ...row, installers: hasEntry ? [entry] : [] });
         const result = await getLatestInstallerInfo({} as never, 'Example.App', hasEntry ? 'x64' : undefined, saved);
         if (!result.ok) throw new Error(result.failure.message);
+        const userMsiEntry = hasEntry && saved === 'user' && type !== 'exe';
         expect(result.info).toMatchObject({
-          installCommand: command, silentSwitches: switches, installScope: rowScope,
-          detectionRules: rowScope === 'user' ? userRules : machineRules,
+          installCommand: userMsiEntry ? userMsi : command,
+          silentSwitches: userMsiEntry ? '/row' : switches,
+          installScope: userMsiEntry ? 'user' : rowScope,
+          detectionRules: userMsiEntry || rowScope === 'user' ? userRules : machineRules,
         });
         // Defaults normalize the manifest entry alone, or use the row when there is no entry.
         expect(await buildDefaultDeploymentConfig({} as never, 'Example.App', '2.0')).toStrictEqual({
@@ -427,6 +452,18 @@ describe('update installer scopes', () => {
     }, { skipRateLimits: true, skipPriorDeploymentCheck: true, catalogDescriptions: new Map() });
     expect(create.mock.calls[0][0]).toMatchObject({ install_scope: 'machine', architecture: 'x86',
       detection_rules: result.info.detectionRules });
+  });
+
+  it('clears the machine default on an unlabelled MSI with a reviewed user scope', async () => {
+    const row = catalog([], 'x64', 'msi');
+    getVersionInstallerInfoMock.mockResolvedValue({
+      ...row, silent_args: '/qn ALLUSERS=1',
+      installers: [{ Architecture: 'x64', InstallerType: 'msi', InstallerUrl: row.installer_url,
+        InstallerSha256: row.installer_sha256 }],
+    });
+    expect(await getLatestInstallerInfo({} as never, 'xAI.GrokBot', 'x64', 'user')).toMatchObject({
+      ok: true, info: { installScope: 'user', installCommand: expect.stringContaining('ALLUSERS=""') },
+    });
   });
 
   it.each(['user', undefined])('runs the reviewed machine entry as user with scope %s', async scope => {

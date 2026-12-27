@@ -68,6 +68,15 @@ afterEach(async () => {
   document.body.innerHTML = '';
 });
 
+it.each([
+  ['Logitech.Presentation', 'user', 'machine'],
+  ['AppiumDevelopers.AppiumInspector', 'machine', 'user'],
+])('uses the reviewed execution scope in the cart for %s', async (id, label, run) => {
+  await render({ package: { ...pkg, id }, installers: [{ ...installer, type: 'exe', scope: label }] });
+  await act(async () => button('Add to Selection').click());
+  expect(useCartStore.getState().items[0]).toMatchObject({ installScope: run });
+});
+
 describe('saved package defaults', () => {
   it('hides Clear saved defaults with only saved patterns', async () => {
     settingsState.packageDefaults = { assignmentGroupPatterns: { required: '-Req' } };

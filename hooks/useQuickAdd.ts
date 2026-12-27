@@ -3,6 +3,7 @@
 import { withUninstallDetection } from '@/lib/uninstall-detection';
 import { useState, useCallback } from 'react';
 import { useCartStore } from '@/stores/cart-store';
+import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { generateDetectionRules, generateInstallCommand, generateUninstallCommand } from '@/lib/detection-rules';
 import { buildCartItemRequirementRules } from '@/lib/requirement-rules';
 import { DEFAULT_PSADT_CONFIG, getDefaultProcessesToClose } from '@/types/psadt';
@@ -95,7 +96,8 @@ export function useQuickAdd(
         const installer = data.recommendedInstaller;
 
         if (installer) {
-          const detectionRules = generateDetectionRules(installer, pkg.name, pkg.id, pkg.version);
+          const installScope = resolveApplicationInstallScope(pkg.id, installer.scope);
+          const detectionRules = generateDetectionRules({ ...installer, scope: installScope }, pkg.name, pkg.id, pkg.version);
           const processesToClose = getDefaultProcessesToClose(pkg.name, installer.type);
 
           addItem(withUninstallDetection({
@@ -106,14 +108,14 @@ export function useQuickAdd(
             description: pkg.description,
             version: pkg.version,
             architecture: installer.architecture,
-            installScope: installer.scope || 'machine',
+            installScope,
             installerType: installer.type,
             nestedInstallerType: installer.nestedInstallerType,
             nestedInstallerPath: installer.nestedInstallerPath,
             manifestDependencies: installer.packageDependencies,
             installerUrl: installer.url,
             installerSha256: installer.sha256,
-            installCommand: generateInstallCommand(installer, installer.scope || 'machine'),
+            installCommand: generateInstallCommand(installer, installScope),
             uninstallCommand: generateUninstallCommand(installer, pkg.name),
             requirementRules: buildCartItemRequirementRules(
               pkg.name,
