@@ -1,0 +1,5 @@
+{
+  "title": "Deployments recognize replaced downloads shared by several versions",
+  "summary": "When a publisher reuses a download link, a later check of another version can now explain why your selected installer is no longer available. This also applies to automatic updates.",
+  "type": "fixed"
+}
