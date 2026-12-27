@@ -395,9 +395,26 @@ export async function POST(request: NextRequest) {
                 ? query.is('qa_resume_due_at', null) : query.eq('qa_resume_due_at', job.qa_resume_due_at);
               return query.select('id').maybeSingle();
             };
+            const recordStart = async () => {
+              if (claimedAt || !dispatchAttemptAt) return;
+              // GitHub accepted the dispatch. Retry only the guarded database write.
+              for (let attempt = 0; attempt < 2; attempt++) {
+                try {
+                  const { data: won, error } = await ownedWrite({
+                    status: 'packaging', packaging_started_at: dispatchAttemptAt,
+                  });
+                  if (error) throw error;
+                  if (won) claimedAt = dispatchAttemptAt;
+                  return;
+                } catch {
+                  if (attempt === 1) console.error('[Updates] Could not record confirmed packaging dispatch.');
+                }
+              }
+            };
             try {
               const trigger = await triggerPackagingWorkflow(workflowInputs, undefined, {
                 skipRunCapture: isBatch,
+                beforeRunCapture: recordStart,
                 requireQaPass: true,
                 newJobAdmission: !customSource,
                 beforeDispatch: async identity => {
@@ -414,13 +431,12 @@ export async function POST(request: NextRequest) {
                 },
               });
 
-              // Match runs against the pre-POST time, before polling for the run ID.
-              if (dispatchAttemptAt && (!claimedAt || trigger.runId)) {
+              if (isBatch) await recordStart();
+              if (claimedAt && trigger.runId) {
                 try {
                   const { error } = await ownedWrite({
-                    ...(!claimedAt && { status: 'packaging', packaging_started_at: dispatchAttemptAt }),
-                    ...(trigger.runId && { github_run_id: String(trigger.runId), github_run_url: trigger.runUrl }),
-                  }, Boolean(claimedAt));
+                    github_run_id: String(trigger.runId), github_run_url: trigger.runUrl,
+                  }, true);
                   if (error) throw error;
                 } catch {
                   // GitHub already accepted this job. Never send it again on a tracking failure.

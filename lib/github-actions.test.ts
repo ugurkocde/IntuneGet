@@ -121,6 +121,22 @@ describe('packaging run identity capture', () => {
     await vi.runAllTimersAsync();
     return result;
   }
+  it('awaits the start write after dispatch and before looking up the run', async () => {
+    const order: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/dispatches')) {
+        order.push('dispatch');
+        return new Response(null, { status: 204 });
+      }
+      order.push('lookup');
+      return Response.json({ total_count: 1, workflow_runs: [run({ created_at: new Date().toISOString() })] });
+    }));
+    await triggerPackagingWorkflow(workflowInputs(), config, {
+      beforeRunCapture: async () => { await Promise.resolve(); order.push('start'); },
+    });
+    expect(order).toEqual(['dispatch', 'start', 'lookup']);
+  });
+
   it('captures this job instead of another concurrent newer dispatch', async () => {
     expect(await capture([run({ id: 43, display_title: 'Package 11111111-1111-4111-8111-111111111111' }), run()]))
       .toMatchObject({ success: true, runId: 42 });

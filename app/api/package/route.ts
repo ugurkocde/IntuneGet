@@ -1305,24 +1305,35 @@ export async function POST(request: NextRequest) {
               curatedReleaseId: item.curatedReleaseId,
             };
 
+            const guards = { github_run_id: null, callback_run_id: null, cancelled_at: null, archived_at: null };
+            let startedAt: string | undefined;
+            const recordStart = async () => {
+              const start = dispatchTimes.get(jobId);
+              if (!start) return;
+              const write = () => db.jobs.update(jobId, {
+                status: 'packaging', packaging_started_at: start,
+              }, { ...guards, status: 'queued' });
+              try {
+                if (await write().catch(write)) startedAt = start;
+              } catch {
+                console.error('[Package] Could not record confirmed packaging dispatch.');
+              }
+            };
             const triggerResult = await triggerPackagingWorkflow(
               workflowInputs,
               undefined,
-              { skipRunCapture: isBatch, newJobAdmission: item.sourceType !== 'custom',
+              { skipRunCapture: isBatch, beforeRunCapture: recordStart, newJobAdmission: item.sourceType !== 'custom',
                 beforeDispatch: async identity => { dispatchIdentities.set(jobId, identity); dispatchTimes.set(jobId, new Date().toISOString()); } }
             );
 
-            const updateData: Record<string, unknown> = {
-              status: 'packaging',
-              packaging_started_at: new Date().toISOString(),
-            };
-
-            if (triggerResult.runId) {
-              updateData.github_run_id = triggerResult.runId.toString();
-              updateData.github_run_url = triggerResult.runUrl;
+            if (isBatch) await recordStart();
+            if (startedAt && triggerResult.runId) {
+              await db.jobs.update(jobId, {
+                github_run_id: String(triggerResult.runId), github_run_url: triggerResult.runUrl,
+              }, { ...guards, status: 'packaging', packaging_started_at: startedAt }).catch(() => {
+                console.error('[Package] Could not record packaging run ID.');
+              });
             }
-
-            await db.jobs.update(jobId, updateData);
 
             return { item, jobId, createdAt, triggerResult };
           })
