@@ -134,3 +134,12 @@ it.each([{ status: 'deployed' }, { packager_id: 'B' }, { packager_heartbeat_at: 
     expect(row).toMatchObject({ ...stale, ...change });
   },
 );
+
+it('creates history once for overlapping deployed reports and a later retry', async () => {
+  Object.assign(row, stale, { status: 'uploading' });
+  const deploy = () => request('PATCH', 'A', { status: 'deployed', intuneAppId: 'app' });
+  const reports = await Promise.all([deploy(), deploy()]);
+  expect(reports.map(response => response.status)).toEqual([200, 200]);
+  expect((await deploy()).status).toBe(200);
+  expect(history).toHaveBeenCalledTimes(1);
+});

@@ -1,9 +1,11 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { PackagerConfig } from '../src/config';
 import { JobPoller } from '../src/job-poller';
 
 const logger = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() }));
 vi.mock('../src/logger.js', () => ({ createLogger: () => logger }));
+
+beforeEach(() => { vi.useFakeTimers(); });
 
 afterEach(() => {
   vi.useRealTimers();
@@ -11,24 +13,32 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function report(status: string, respond: () => Response) {
-  vi.useFakeTimers();
+async function report(status: string, respond: (signal: AbortSignal) => Response | Promise<Response>, minHeartbeats = 0) {
   const updates: Record<string, unknown>[] = [];
+  let claims = 0;
   const job = { id: 'job' };
   vi.stubGlobal('fetch', async (_url: string, options: RequestInit) => {
     if (options.method === 'GET') return Response.json({ jobs: [job] });
-    if (options.method === 'POST') return Response.json({ claimed: true, job });
-    updates.push(JSON.parse(String(options.body)));
-    return respond();
+    if (options.method === 'POST') {
+      claims++;
+      return Response.json({ claimed: true, job });
+    }
+    const body = JSON.parse(String(options.body));
+    if (!body.status) return Response.json({ updated: true });
+    updates.push(body);
+    return respond(options.signal!);
   });
   const poller = new JobPoller({
     mode: 'api', packagerId: 'worker', api: { url: 'http://localhost', key: 'test' },
-    polling: { interval: 60000, staleJobTimeout: 300000 },
+    polling: { interval: 1000, staleJobTimeout: 30000 },
   } as PackagerConfig);
   const done = poller.start(async () => poller.updateJobStatus(job.id, status, { intune_app_id: 'app' }));
-  await vi.advanceTimersByTimeAsync(5000);
-  await done;
-  poller.stop();
+  const heartbeat = vi.spyOn(poller, 'sendHeartbeat');
+  const stopped = done.then(() => poller.stop());
+  await vi.advanceTimersByTimeAsync(180000);
+  await stopped;
+  expect(claims).toBe(1);
+  expect(heartbeat.mock.calls.length).toBeGreaterThanOrEqual(minHeartbeats);
   return updates;
 }
 
@@ -42,7 +52,7 @@ it.each(['deployed', 'failed', 'duplicate_skipped'])('retries a lost %s result u
 
 it('logs exhausted retries without turning deployed into failed', async () => {
   const updates = await report('deployed', () => { throw new Error('Offline'); });
-  expect(updates.map(update => update.status)).toEqual(['deployed', 'deployed', 'deployed']);
+  expect(updates.map(update => update.status)).toEqual(Array(7).fill('deployed'));
   expect(logger.error).toHaveBeenCalledWith('Failed to update job status via API', expect.objectContaining({ status: 'deployed', error: 'Offline' }));
   expect(logger.info).not.toHaveBeenCalledWith('Job status updated via API', expect.anything());
 });
@@ -81,3 +91,97 @@ it.each([{}, { status: 'deployed' }, { packager_id: 'other' }, { packager_heartb
     else expect(row).toMatchObject({ status: 'queued', progress_percent: 0, status_message: null });
   },
 );
+
+it('keeps the claim alive through a 30 second web app restart', async () => {
+  const started = Date.now();
+  const stored: number[] = [];
+  await report('deployed', () => {
+    if (Date.now() - started < 30000) throw new Error('Connection refused');
+    stored.push(Date.now() - started);
+    return Response.json({ updated: true });
+  }, 3);
+  expect(stored).toEqual([38000]);
+});
+
+it('aborts a hung report after 15 seconds and retries', async () => {
+  const started = Date.now();
+  let elapsed = 0;
+  const updates = await report('deployed', signal => {
+    if (elapsed) return Response.json({ updated: true });
+    return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => {
+      elapsed = Date.now() - started;
+      reject(signal.reason);
+    }));
+  });
+  expect(elapsed).toBe(15000);
+  expect(updates).toHaveLength(2);
+});
+
+async function direct(mode: 'offline' | 'lost' | 'cancelled' | 'other' | 'failure') {
+  const poller = new JobPoller({
+    mode: 'supabase', packagerId: 'worker', polling: { interval: 1000, staleJobTimeout: 300000 },
+    supabase: { url: 'http://localhost:54321', serviceRoleKey: 'test' },
+  } as PackagerConfig);
+  const row: Record<string, unknown> = { id: 'job', status: 'uploading', packager_id: 'worker' };
+  const writes: string[] = [];
+  const insert = vi.fn(() => ({ abortSignal: async () => ({ error: null }) }));
+  const from = (table: string) => {
+    if (table === 'upload_history') return { insert };
+    const filters: (() => boolean)[] = [];
+    let patch: Record<string, unknown> | undefined;
+    const query = {
+      select: () => query, abortSignal: () => query,
+      eq(key: string, value: string) { filters.push(() => row[key] === value); return query; },
+      neq(key: string, value: string) { filters.push(() => row[key] !== value); return query; },
+      update(data: Record<string, unknown>) { patch = data; return query; },
+      async single() {
+        if (!patch) return { data: { status: row.status } };
+        writes.push(String(patch.status));
+        if (mode === 'cancelled') row.status = 'cancelled';
+        if (mode === 'other') row.packager_id = 'other';
+        if (!filters.every(matches => matches())) return { status: 406, error: { code: 'PGRST116', message: 'No rows' } };
+        if (mode === 'offline') return { status: 503, error: { message: 'Unavailable' } };
+        Object.assign(row, patch);
+        if (mode === 'lost' && writes.length === 1) throw new Error('Response lost');
+        return { data: { ...row }, error: null };
+      },
+    };
+    return query;
+  };
+  Object.assign(poller, { supabase: { from }, recoverStaleJobs: async () => {},
+    claimNextJob: async () => ({ claimed: true, job: { id: 'job' } }) });
+  const done = poller.start(async () => {
+    if (mode === 'failure') throw new Error('Installation failed');
+    await poller.updateJobStatus('job', 'deployed', { intune_app_id: 'app' });
+  }).then(() => poller.stop());
+  await vi.advanceTimersByTimeAsync(70000);
+  await done;
+  return { writes, row, insert };
+}
+
+it('retries direct deployment reports without sending failed on exhaustion', async () => {
+  const { writes, insert } = await direct('offline');
+  expect(writes).toEqual(Array(7).fill('deployed'));
+  expect(insert).not.toHaveBeenCalled();
+  expect(logger.error).toHaveBeenCalledWith('Failed to update job status', expect.objectContaining({ status: 'deployed' }));
+});
+
+it('records history once after a stored direct result loses its response', async () => {
+  const { writes, row, insert } = await direct('lost');
+  expect(writes).toEqual(['deployed', 'deployed']);
+  expect(row.status).toBe('deployed');
+  expect(insert).toHaveBeenCalledTimes(1);
+});
+
+it.each(['cancelled', 'other'] as const)('respects a concurrent %s claim change', async mode => {
+  const { writes, row, insert } = await direct(mode);
+  expect(writes).toEqual(['deployed']);
+  expect(row.status).toBe(mode === 'cancelled' ? 'cancelled' : 'uploading');
+  expect(insert).not.toHaveBeenCalled();
+});
+
+it('reports a genuine deployment failure directly', async () => {
+  const { writes, row } = await direct('failure');
+  expect(writes).toEqual(['failed']);
+  expect(row.error_message).toBe('Installation failed');
+});

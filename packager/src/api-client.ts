@@ -3,6 +3,7 @@
  * Used when running in API mode (instead of direct Supabase access)
  */
 
+import { isTerminal, isTransient, resultRetryDelays, resultTimeout } from './result-retry.js';
 import { PackagerConfig } from './config.js';
 import { createLogger, Logger } from './logger.js';
 
@@ -197,8 +198,7 @@ export class ApiClient {
     } catch (error) {
       return {
         updated: false,
-        retryable: !(error instanceof HttpError) || error.status >= 500 ||
-          [408, 425, 429].includes(error.status),
+        retryable: !(error instanceof HttpError) || isTransient(error.status),
         error: error instanceof Error ? error.message : String(error),
       };
     }
@@ -236,17 +236,17 @@ export class ApiClient {
       progressMessage?: string;
     }
   ): Promise<void> {
-    const terminal = ['deployed', 'failed', 'duplicate_skipped', 'cancelled'].includes(status);
-    const delays = [500, 1000];
+    const terminal = isTerminal(status);
     for (let attempt = 0; ; attempt++) {
-      const result = await this.updateJob(
-        jobId, { status, ...additionalData }, terminal ? AbortSignal.timeout(5000) : undefined
-      );
+      const controller = new AbortController();
+      const timeout = terminal ? setTimeout(() => controller.abort(), resultTimeout) : undefined;
+      const result = await this.updateJob(jobId, { status, ...additionalData }, controller.signal)
+        .finally(() => clearTimeout(timeout));
       if (result.updated) return;
-      if (!terminal || !result.retryable || attempt >= delays.length) {
+      if (!terminal || !result.retryable || attempt >= resultRetryDelays.length) {
         throw new Error(result.error || 'Job update refused');
       }
-      await new Promise(resolve => setTimeout(resolve, delays[attempt]));
+      await new Promise(resolve => setTimeout(resolve, resultRetryDelays[attempt]));
     }
   }
 

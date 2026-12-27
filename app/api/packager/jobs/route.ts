@@ -252,9 +252,22 @@ export async function PATCH(request: NextRequest) {
     const data = progressMessage && isSqliteMode()
       ? { ...updateData, progress_message: progressMessage }
       : updateData;
-    const job = await db.jobs.update(jobId, data, { packager_id: packagerId });
+    // Only the request that wins the transition may create deployment history.
+    if (status === 'deployed' && (!existingJob || existingJob.status === 'cancelled')) {
+      return NextResponse.json({ error: 'Job unavailable or cancelled' }, { status: 409 });
+    }
+    const job = await db.jobs.update(jobId, data, {
+      packager_id: packagerId,
+      ...(status === 'deployed' && existingJob ? { status: existingJob.status } : {}),
+    });
 
     if (!job) {
+      if (status === 'deployed' && intuneAppId) {
+        const current = await db.jobs.getById(jobId);
+        if (current?.status === 'deployed' && current.packager_id === packagerId && current.intune_app_id === intuneAppId) {
+          return NextResponse.json({ updated: true, job: withoutTenantCompanyMarkerInJob(current) });
+        }
+      }
       return NextResponse.json(
         { error: 'Failed to update job or job not owned by this packager' },
         { status: 400 }
