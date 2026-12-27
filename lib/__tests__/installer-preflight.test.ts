@@ -288,6 +288,25 @@ describe('installer dispatch preflight', () => {
     expect(hashRemoteInstallerMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['Rakuten.Viber', '29.11.0.0', 'wix', 'Viber.msi'],
+    ['Makeblock.xToolStudio', '1.12.9', 'nullsoft', 'xToolStudio.exe'],
+  ] as const)('accepts machine-labelled %s bytes for user execution', async (wingetId, version, installerType, file) => {
+    const installerUrl = `https://example.test/${file}`;
+    getLiveInstallersMock.mockResolvedValueOnce([{
+      architecture: 'x64',
+      url: installerUrl,
+      sha256: expectedSha256,
+      type: installerType,
+      scope: 'machine',
+    }]);
+
+    await expect(enforceInstallerPreflight({
+      ...request, wingetId, version, installerType, installerUrl, installScope: 'user',
+    })).resolves.toMatchObject({ status: 'healthy', source: 'live' });
+    expect(hashRemoteInstallerMock).toHaveBeenCalledTimes(1);
+  });
+
   it('accepts Logitech Presentation user manifest bytes for reviewed SYSTEM execution', async () => {
     const logitechRequest = {
       ...request,

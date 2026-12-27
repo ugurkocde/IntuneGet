@@ -5,6 +5,7 @@
  */
 
 import YAML from 'yaml';
+import { resolveApplicationInstallScope, resolveApplicationInstallerSelectionScope } from '@/lib/packaging-adapters';
 import { createClient } from '@supabase/supabase-js';
 import type {
   WingetManifest,
@@ -1014,7 +1015,7 @@ function appendMachineScopeMsiProperty(
 /**
  * Normalize installer to standard format
  */
-export function normalizeInstaller(installer: WingetInstaller): NormalizedInstaller {
+export function normalizeInstaller(installer: WingetInstaller, wingetId?: string): NormalizedInstaller {
   let silentArgs = '';
 
   // For zip installers the silent switches apply to the nested installer,
@@ -1033,7 +1034,14 @@ export function normalizeInstaller(installer: WingetInstaller): NormalizedInstal
   }
 
   silentArgs = appendCustomSwitch(silentArgs, installer.InstallerSwitches?.Custom);
-  silentArgs = appendMachineScopeMsiProperty(silentArgs, installer, effectiveType);
+  // A reviewed machine label can identify the download only. Match QA's
+  // user execution scope without changing the label or publisher switches.
+  const reviewedUserExecution = wingetId && installer.Scope === 'machine' &&
+    resolveApplicationInstallScope(wingetId, installer.Scope) === 'user' &&
+    resolveApplicationInstallerSelectionScope(wingetId, 'user') === 'machine';
+  if (!reviewedUserExecution) {
+    silentArgs = appendMachineScopeMsiProperty(silentArgs, installer, effectiveType);
+  }
   silentArgs = appendRequiredInstallLocation(silentArgs, installer);
 
   // Map manifest package dependencies (PascalCase) to the normalized shape
@@ -1102,7 +1110,7 @@ export async function getInstallers(
       // Preserve a rejected explicit code even when a retained entry has a valid GUID.
       ProductCode: manifest.Installers[index].ProductCode,
       MsixBootstrapperPackageFamilyName: manifest.Installers[index].MsixBootstrapperPackageFamilyName,
-    }));
+    }, wingetId));
 }
 
 /**
@@ -1130,7 +1138,7 @@ export async function getLiveInstallers(
     // A malformed response is not evidence that an exact version was removed.
     throw new GitHubUnavailableError(502);
   }
-  return normalizeManifestInstallers(installerManifest).map(normalizeInstaller);
+  return normalizeManifestInstallers(installerManifest).map((installer) => normalizeInstaller(installer, wingetId));
 }
 
 /**

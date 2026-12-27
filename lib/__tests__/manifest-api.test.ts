@@ -1044,6 +1044,16 @@ describe('getLiveInstallers trust semantics', () => {
     mockFetch.mockReset();
   });
 
+  it('retains the Viber machine label without forcing a machine MSI install', async () => {
+    mockFetch.mockResolvedValue(yamlResponse(
+      liveInstallerYaml('Rakuten.Viber', '29.11.0.0') + 'InstallerType: wix\nScope: machine\n'
+    ));
+
+    await expect(getLiveInstallers('Rakuten.Viber', '29.11.0.0')).resolves.toMatchObject([
+      { type: 'wix', scope: 'machine', silentArgs: '/qn /norestart' },
+    ]);
+  });
+
   it('uses the authenticated GitHub Contents API raw media endpoint', async () => {
     mockFetch.mockResolvedValue(
       yamlResponse(liveInstallerYaml('Foo.Bar', '1.0+build'))

@@ -17,7 +17,7 @@ import {
   selectTrustedCatalogInstaller,
 } from '@/lib/catalog-installer-reconciliation';
 import { InstallerPreflightError } from '@/lib/installer-preflight';
-import { GitHubUnavailableError } from '@/lib/manifest-api';
+import { GitHubUnavailableError, normalizeInstaller } from '@/lib/manifest-api';
 import type { Win32CartItem } from '@/types/upload';
 import type { NormalizedInstaller } from '@/types/winget';
 
@@ -341,6 +341,39 @@ describe('catalog installer reconciliation', () => {
     expect(reconciled.item.uninstallCommand).toBe(
       'REGISTRY_UNINSTALL_PRODUCT:{77B5BCDC-5496-48DA-8B16-5EE2AF08CA31}:BankID säkerhetsprogram'
     );
+  });
+
+  it.each([
+    ['Rakuten.Viber', '29.11.0.0', 'wix', 'Viber.msi'],
+    ['Makeblock.xToolStudio', '1.12.9', 'nullsoft', 'xToolStudio.exe'],
+  ] as const)('selects the only machine-labelled %s installer for user execution', async (wingetId, version, installerType, file) => {
+    const installerUrl = `https://example.test/${file}`;
+    const productCode = installerType === 'wix'
+      ? '{2115F4FF-3584-4365-8838-9111B9BB96A9}'
+      : '71997596-3f09-5674-8564-4abeb420e9d2';
+    const installer = normalizeInstaller({
+      Architecture: 'x64',
+      InstallerUrl: installerUrl,
+      InstallerSha256: sha256,
+      InstallerType: installerType,
+      Scope: 'machine',
+      ProductCode: productCode,
+    }, wingetId);
+    getLiveInstallersMock.mockResolvedValueOnce([installer]);
+
+    const { item } = await reconcileCatalogInstaller(operaItem({
+      wingetId, version, installerType, installerUrl, displayName: file.split('.')[0],
+      installCommand: '', uninstallCommand: '',
+    }));
+
+    expect(item).toMatchObject({ installerUrl, installerType, installerSha256: sha256, installScope: 'user' });
+    if (installerType === 'wix') {
+      expect(item.installCommand).toBe('msiexec /i "Viber.msi" /qn /norestart ALLUSERS=""');
+      expect(item.uninstallCommand).toBe(`msiexec /x "${productCode}" /qn /norestart`);
+    } else {
+      expect(item.installCommand).toBe('"xToolStudio.exe" /S');
+      expect(item.uninstallCommand).toBe(`REGISTRY_UNINSTALL_PRODUCT:{${productCode.toUpperCase()}}:xToolStudio`);
+    }
   });
 
   it('selects Logitech Presentation user bytes for reviewed LocalSystem execution', async () => {
