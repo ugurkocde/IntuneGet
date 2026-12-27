@@ -197,7 +197,7 @@ describe('IntuneUploader Win32 app payload', () => {
 
 describe('IntuneUploader legacy automatic assignment copies', () => {
   for (const marker of [true, 1, false, 0, undefined] as const) {
-    for (const nested of [true, false]) {
+    for (const nested of [true, false, 'marked'] as const) {
       it(`preserves source assignments only for automatic jobs marker=${marker} nested=${nested}`, async () => {
         const graph = graphMock();
         graph.get.mockResolvedValue({ value: [{ intent: 'available', target: {
@@ -208,7 +208,8 @@ describe('IntuneUploader legacy automatic assignment copies', () => {
           ...({ is_auto_update: marker } as Partial<PackagingJob>),
           package_config: {
             sourceIntuneAppId: 'source-app',
-            ...(nested ? { assignments: [], assignmentsSource: 'carryOver', assignmentMigration: {
+            ...(nested === 'marked' ? { assignments: [], assignmentsSource: 'carryOver' } : {}),
+            ...(nested ? { assignmentMigration: {
               carryOverAssignments: true, removeAssignmentsFromPreviousApp: true,
             } } : { carryOverAssignments: true, removeAssignmentsFromPreviousApp: true }),
           },

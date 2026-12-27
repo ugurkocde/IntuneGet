@@ -166,7 +166,7 @@ export const sqliteDeployedConfig = {
       SELECT id, package_config, is_auto_update, completed_at, intune_app_id, updated_at, packager_heartbeat_at, archived_at, version, architecture, install_scope, installer_type
       FROM packaging_jobs
       WHERE user_id = ? AND tenant_id = ? AND winget_id = ? AND status = 'deployed'
-        ${appId !== null ? 'AND intune_app_id = ?' : ''}
+        ${appId !== null ? 'AND intune_app_id = ?' : 'AND archived_at IS NULL'}
       ORDER BY completed_at DESC, created_at DESC, id DESC LIMIT ? OFFSET ?
     `).all(...values, limit, offset) as Record<string, unknown>[];
     return rows.map(parseJobRow);
@@ -178,6 +178,22 @@ export const sqliteDeployedConfig = {
         AND json_extract(package_config, '$.updateOnlyCompanion') = 1
         AND json_extract(package_config, '$.updateOnlyCompanionOf') = ? LIMIT 1
     `).get(userId, tenantId, wingetId, jobId));
+  },
+
+  standardAppId(userId: string, tenantId: string, wingetId: string, jobId: string) {
+    const row = getDb().prepare(`
+      SELECT intune_app_id FROM packaging_jobs WHERE user_id = ? AND tenant_id = ? AND winget_id = ?
+        AND status = 'deployed' AND id = ?
+    `).get(userId, tenantId, wingetId, jobId) as { intune_app_id: string | null } | undefined;
+    return row?.intune_app_id;
+  },
+
+  companions(userId: string, tenantId: string, wingetId: string, jobId: string) {
+    return getDb().prepare(`
+      SELECT id, intune_app_id FROM packaging_jobs WHERE user_id = ? AND tenant_id = ? AND winget_id = ?
+        AND status = 'deployed' AND json_extract(package_config, '$.updateOnlyCompanion') = 1
+        AND json_extract(package_config, '$.updateOnlyCompanionOf') = ? LIMIT 2
+    `).all(userId, tenantId, wingetId, jobId) as { id: string; intune_app_id: string | null }[];
   },
 
   /** Merge settings against the current row while holding the local write lock. */
@@ -324,18 +340,15 @@ export const sqliteDb: DatabaseAdapter = {
       return row ? parseJobRow(row) : null;
     },
 
-    /**
-     * Get jobs by user ID
-     * Auto-excludes terminal-state jobs older than 7 days
-     */
+    // Dismissed deployments still establish ownership of an exact Intune app.
     async getLatestDeployed(userId, tenantId, wingetId, intuneAppId) {
       const values: string[] = [userId, tenantId, wingetId];
-      const appFilter = intuneAppId === undefined ? '' : ' AND intune_app_id = ?';
+      const appFilter = intuneAppId === undefined ? ' AND archived_at IS NULL' : ' AND intune_app_id = ?';
       if (intuneAppId !== undefined) values.push(intuneAppId);
       const row = getDb().prepare(`
         SELECT * FROM packaging_jobs
         WHERE user_id = ? AND tenant_id = ? AND winget_id = ?
-          AND status = 'deployed' AND archived_at IS NULL${appFilter}
+          AND status = 'deployed'${appFilter}
         ORDER BY completed_at DESC, created_at DESC, id DESC LIMIT 1
       `).get(...values) as Record<string, unknown> | undefined;
       return row ? parseJobRow(row) : null;

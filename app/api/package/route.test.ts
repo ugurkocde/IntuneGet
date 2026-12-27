@@ -605,7 +605,7 @@ describe('POST /api/package (workflow dispatch)', () => {
     ['wrong app id', true, 200, 409, 'SAME_APP_TARGET_MISSING'],
     ['wrong user history', true, 200, 409, 'SAME_APP_TARGET_NOT_DEPLOYED'],
     ['wrong tenant history', true, 200, 409, 'SAME_APP_TARGET_NOT_DEPLOYED'],
-    ['archived history', true, 200, 409, 'SAME_APP_TARGET_NOT_DEPLOYED'],
+    ['archived history', true, 200, 200, undefined],
     ['Graph network error', true, 200, 503, 'SAME_APP_TARGET_UNAVAILABLE'],
     ['valid binding', true, 200, 200, undefined],
   ])('reauthorizes same-app admission and retry: %s', async (scenario, history, graphStatus, status, code) => {
@@ -620,9 +620,9 @@ describe('POST /api/package (workflow dispatch)', () => {
       expect(response.status).toBe(status);
       if (code) expect(await response.json()).toMatchObject({ code });
       expect(getLatestDeployedMock).toHaveBeenCalledWith('user-1', 'tenant-1', 'Test.App', target.toLowerCase());
-      if (!history || scenario.endsWith('history')) expect(graph).not.toHaveBeenCalled();
+      if (!history || scenario.startsWith('wrong') && scenario.endsWith('history')) expect(graph).not.toHaveBeenCalled();
       else expect(acquireGraphToken).toHaveBeenCalledWith('tenant-1');
-      if (scenario === 'valid binding') {
+      if (status === 200) {
         expect(createMock).toHaveBeenCalled();
         expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(expect.objectContaining({ updateMode: 'sameApp', targetIntuneAppId: target.toLowerCase(), assignments: undefined, categories: undefined, relationships: undefined }), undefined, expect.anything());
       } else {

@@ -500,7 +500,7 @@ export async function POST(request: NextRequest) {
         const deployed = await db.jobs.getLatestDeployed(userId, tenantId, item.wingetId, target);
         if (!deployed || deployed.user_id !== userId || deployed.tenant_id !== tenantId ||
             deployed.winget_id !== item.wingetId || deployed.status !== 'deployed' ||
-            deployed.archived_at != null || deployed.intune_app_id?.toLowerCase() !== target) {
+            deployed.intune_app_id?.toLowerCase() !== target) {
           return NextResponse.json({ error: 'Update target is not an active deployment for this user and tenant',
             code: 'SAME_APP_TARGET_NOT_DEPLOYED' }, { status: 409 });
         }

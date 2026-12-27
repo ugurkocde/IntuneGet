@@ -156,3 +156,11 @@ it('removes the old editor on a tenant switch while the exact app is resolving',
   state.config.isPending = false;
   await render(); expect(editor()).toBeNull(); expect(alert()?.textContent).toContain('No saved configuration');
 });
+
+it('only offers Close when deployment history is unavailable', async () => {
+  Object.assign(state.config, { historyUnavailable: true });
+  await select();
+  expect(alert()?.textContent).toContain('Close');
+  expect(alert()?.textContent).not.toContain('Retry');
+  expect(editor()).toBeNull();
+});

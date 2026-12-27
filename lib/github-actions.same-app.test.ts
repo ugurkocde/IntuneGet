@@ -58,7 +58,8 @@ describe('deferred same-app dispatch reauthorization', () => {
     await expect(triggerPackagingWorkflow(inputs, config)).rejects.toThrow(/target.*unavailable/i);
     expect(graph).toHaveBeenCalledTimes(1);
   });
-  it('dispatches the exact same app while preserving relationships and settings', async () => {
+  it.each([null, '2026-01-01'])('dispatches the exact same app with archived_at %s', async archived => {
+    history.archived_at = archived;
     graph.mockImplementation(async (url: string) => url.startsWith('https://api.github.com/') ? new Response(null, { status: 204 }) : new Response(JSON.stringify({ id: target, '@odata.type': '#microsoft.graph.win32LobApp' })));
     await expect(triggerPackagingWorkflow({ ...inputs, categories: '[{"id":"category"}]', relationships: '[]', assignments: '[]', espProfiles: '[]', autoSupersede: true, sourceIntuneAppId: target }, config, { skipRunCapture: true })).resolves.toEqual({ success: true });
     const call = graph.mock.calls.find(([url]) => String(url).startsWith('https://api.github.com/'))!;

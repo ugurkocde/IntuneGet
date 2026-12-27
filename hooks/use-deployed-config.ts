@@ -4,8 +4,11 @@ import { useQuery } from '@tanstack/react-query';
 import { useMicrosoftAuth } from './useMicrosoftAuth';
 import { useMspOptional } from './useMspOptional';
 import type { CartItem } from '@/types/upload';
+import type { DeploymentPair } from '@/lib/split-app';
 
 interface DeployedConfigResponse {
+  historyUnavailable?: boolean;
+  pair?: DeploymentPair;
   contentReplacementUnavailable?: boolean;
   config: CartItem | null;
   deployedAt: string | null;
@@ -42,6 +45,9 @@ export function useDeployedConfig(wingetId: string | null, intuneAppId?: string 
 
       if (!response.ok) {
         const errorBody = await response.json().catch(() => ({}));
+        if (errorBody.code === 'HISTORY_UNAVAILABLE') {
+          return { historyUnavailable: true, config: null, intuneAppId: null, deployedAt: null };
+        }
         throw new Error(errorBody.error || 'Failed to fetch deployed config');
       }
 
@@ -52,6 +58,8 @@ export function useDeployedConfig(wingetId: string | null, intuneAppId?: string 
   });
 
   return {
+    historyUnavailable: query.data?.historyUnavailable,
+    pair: query.data?.pair,
     contentReplacementUnavailable: query.data?.contentReplacementUnavailable,
     scopeKey: JSON.stringify(scope),
     deployedConfig: query.data?.config ?? null,
@@ -59,7 +67,7 @@ export function useDeployedConfig(wingetId: string | null, intuneAppId?: string 
     intuneAppId: query.data?.intuneAppId ?? null,
     isLoading: query.isLoading,
     isPending: query.isPending,
-    isError: query.isError,
+    isError: query.isError || !!query.data?.historyUnavailable,
     isFetching: query.isFetching,
     refetch: query.refetch,
     error: query.error,

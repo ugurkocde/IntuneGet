@@ -241,8 +241,8 @@ export const supabaseDb: DatabaseAdapter = {
     async getLatestDeployed(userId, tenantId, wingetId, intuneAppId) {
       let query = createServerClient().from('packaging_jobs').select('*')
         .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId)
-        .eq('status', 'deployed').is('archived_at', null);
-      if (intuneAppId !== undefined) query = query.eq('intune_app_id', intuneAppId);
+        .eq('status', 'deployed');
+      query = intuneAppId === undefined ? query.is('archived_at', null) : query.eq('intune_app_id', intuneAppId);
       const { data, error } = await query
         .order('completed_at', { ascending: false, nullsFirst: false })
         .order('created_at', { ascending: false }).order('id', { ascending: false })

@@ -106,11 +106,10 @@ describe('hosted deployed config selection', () => {
   });
 });
 
-it.each([['&intuneAppId=older', 500], ['', 200]] as const)('handles a failed saved config read %s', async (suffix, status) => {
+it.each([['&intuneAppId=older', 500], ['', 500]] as const)('handles a failed saved config read %s', async (suffix, status) => {
   fetchMock.mockImplementation(async () => Response.json({ message: 'denied' }, { status: 403 }));
   const result = await GET(new NextRequest('https://example.test/config?wingetId=Fixture.App' + suffix));
   expect(result.status).toBe(status);
-  if (!suffix) expect(await result.json()).toMatchObject({ config: null });
 });
 
 it.each([
@@ -271,4 +270,36 @@ it('stops after 200 hosted jobs without exposing empty settings', async () => {
   });
   expect((await (await readTarget()).json()).config).toBeNull();
   expect(pages).toEqual([0, 25, 50, 75, 100, 125, 150, 175]);
+});
+
+it.each([false, true])('verifies hosted links in both directions and surfaces lookup failures: %s', async fail => {
+  const standard = { id: 'base', intune_app_id: 'older', package_config: { separateUpdateOnlyApp: true, assignments: [{ intent: 'required' }] } };
+  const child = { id: 'child', intune_app_id: 'other', package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: 'base', assignments: [{ intent: 'updateOnly' }] } };
+  fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith('/tenant_consent')) return Response.json({ id: 'consent' });
+    const q = url.searchParams;
+    if (q.has('package_config->>updateOnlyCompanionOf')) return fail ? Response.json({}, { status: 403 }) : Response.json([child]);
+    const row = q.get('intune_app_id') === 'eq.other' ? child : standard;
+    if (init?.method === 'PATCH') row.package_config = JSON.parse(String(init.body)).package_config;
+    return Response.json(row);
+  });
+  const pair = { standard: 'older', companion: 'other' };
+  for (const id of Object.values(pair)) {
+    const response = await GET(new NextRequest('https://example.test/config?wingetId=Fixture.App&intuneAppId=' + id));
+    expect(response.status).toBe(fail ? 500 : 200);
+    if (!fail) expect(await response.json()).toMatchObject({ pair, config: { assignments: [{ intent: 'required' }, { intent: 'updateOnly' }] } });
+  }
+  const { PATCH: savePair } = await import('../../[id]/paired-settings/route');
+  const response = await savePair(new NextRequest('https://example.test/paired-settings', {
+    method: 'PATCH', body: JSON.stringify({ pair, wingetId: 'Fixture.App', assignments: [{ intent: 'available' }] }),
+  }), { params: Promise.resolve({ id: 'older' }) });
+  expect(response.status).toBe(fail ? 500 : 200);
+  expect(child.package_config.assignments).toEqual(fail ? [{ intent: 'updateOnly' }] : []);
+  for (const [input] of fetchMock.mock.calls) {
+    const url = new URL(input);
+    if (!url.pathname.endsWith('/packaging_jobs')) continue;
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({ status: 'eq.deployed', user_id: 'eq.fixture-owner', tenant_id: 'eq.fixture-tenant', winget_id: 'eq.Fixture.App' });
+    expect(url.searchParams.has('archived_at')).toBe(false);
+  }
 });

@@ -225,7 +225,7 @@ export interface DatabaseAdapter {
      */
     getById(id: string): Promise<PackagingJob | null>;
 
-    /** Most recently completed, unarchived deployment within an exact owner and tenant. */
+    /** Most recent visible deployment, including dismissed history when an exact app ID is supplied. */
     getLatestDeployed(userId: string, tenantId: string, wingetId: string, intuneAppId?: string): Promise<PackagingJob | null>;
 
     /** Latest relationship settings snapshot, skipping content-only updates that did not save relationships. */
