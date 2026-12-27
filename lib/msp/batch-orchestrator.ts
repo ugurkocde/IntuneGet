@@ -35,11 +35,12 @@ import {
   QaGateNotPassedError,
   type AnyQaGateError,
 } from '@/lib/qa/gate';
+import { ACTIVE_DEPLOYMENT_STATUSES } from '@/lib/deployment-status-groups';
 import { normalizeInstaller } from '@/lib/manifest-api';
 import { selectTrustedCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
 import type { WingetInstaller } from '@/types/winget';
 
-// Stale timeout: items in_progress longer than this are marked failed
+// Recover overdue items only when no active packaging job owns them.
 const STALE_TIMEOUT_MINUTES = 45;
 const CONSENT_RETRY_WINDOW_MS = 60 * 60_000;
 
@@ -172,21 +173,18 @@ export async function advanceInProgressBatches(deferredBatchIds: ReadonlySet<str
           continue;
         }
 
-        // Mark stale items as failed
+        // Dispatch time includes runner waits. Let the job lifecycle enforce its own timeouts.
         if (staleItems && staleItems.length > 0) {
           const linkedIds = staleItems.flatMap(item => item.packaging_job_id ? [item.packaging_job_id] : []);
           const linked = linkedIds.length ? await supabase.from('packaging_jobs')
-            .select('id, status, packaging_started_at').in('id', linkedIds) : { data: [], error: null };
+            .select('id, status').in('id', linkedIds) : { data: [], error: null };
           if (linked.error) {
             summary.errors.push(`Could not verify held batch jobs for ${batch.id}`);
             continue;
           }
           const staleIds = staleItems.filter(item => {
             const job = linked.data?.find(job => job.id === item.packaging_job_id);
-            // Resume owns held jobs and stale-job cleanup owns the local queue.
-            // Measure running jobs from their actual packaging start.
-            return !['queued', 'awaiting_qa', 'blocked_upstream'].includes(job?.status ?? '') && !(['packaging', 'uploading'].includes(job?.status ?? '')
-              && job?.packaging_started_at && job.packaging_started_at >= staleThreshold);
+            return !job || !ACTIVE_DEPLOYMENT_STATUSES.includes(job.status);
           }).map(item => item.id);
           if (staleIds.length) {
             await supabase

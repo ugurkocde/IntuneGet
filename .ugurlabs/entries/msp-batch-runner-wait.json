@@ -1,0 +1,5 @@
+{
+  "title": "Batch deployments stay in progress while packaging is busy",
+  "summary": "Batch deployments no longer show a failure after 45 minutes while an app is waiting for a packaging runner, being packaged or uploading to Intune.",
+  "type": "fixed"
+}

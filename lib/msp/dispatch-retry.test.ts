@@ -115,7 +115,10 @@ describe('MSP dispatch admission retries', () => {
     { status: 'packaging', old: false, fails: false },
     { status: 'failed', old: false, fails: true },
     { status: 'uploading', old: false, fails: false },
-    { status: 'uploading', old: true, fails: true },
+    { status: 'packaging', old: true, fails: false },
+    { status: 'uploading', old: true, fails: false },
+    { status: 'unlinked', old: true, fails: true },
+    { status: 'missing', old: true, fails: true },
     { status: 'blocked_upstream', old: false, fails: false },
     { status: 'queued', old: false, fails: false },
   ])('reconciles stale batch items against linked $status jobs with old=$old', async ({ status, old, fails }) => {
@@ -131,8 +134,8 @@ describe('MSP dispatch admission retries', () => {
         single: async () => ({ data: { id: 'batch', concurrency_limit: 1 }, error: null }),
         then: (resolve: (r: unknown) => unknown) => Promise.resolve({ error: null, count: 1,
           data: table === 'msp_batch_deployments' ? [{ id: 'batch' }]
-            : table === 'packaging_jobs' ? [{ id: 'job', status, packaging_started_at: status === 'queued' ? null : new Date(Date.now() - (old ? 60 * 60_000 : 0)).toISOString() }]
-              : stale ? [{ id: 'item', packaging_job_id: 'job' }] : [{ id: 'item', status: 'in_progress' }],
+            : table === 'packaging_jobs' ? status === 'missing' ? [] : [{ id: 'job', status, packaging_started_at: status === 'queued' ? null : new Date(Date.now() - (old ? 60 * 60_000 : 0)).toISOString() }]
+              : stale ? [{ id: 'item', packaging_job_id: status === 'unlinked' ? null : 'job' }] : [{ id: 'item', status: 'in_progress' }],
         }).then(resolve),
       };
       return builder;
