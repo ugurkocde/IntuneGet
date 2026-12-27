@@ -778,7 +778,7 @@ export async function lookupInstallerDetails(
 
   if (data.installers && Array.isArray(data.installers) && data.installers.length > 0) {
     const installers = (data.installers as Array<Record<string, unknown>>)
-      .map((value) => normalizeInstaller(value as unknown as WingetInstaller));
+      .map((value) => normalizeInstaller(value as unknown as WingetInstaller, wingetId));
     const preferred = selectTrustedCatalogInstaller(installers, {
       wingetId,
       version,

@@ -5,6 +5,7 @@ import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
 import { releaseFixture, signedFixture } from '@/lib/curated-catalog/test-fixtures';
 import { authorizeCuratedWorkflow, validateCuratedPackagingJob } from '@/lib/curated-catalog/server';
 import { triggerPackagingWorkflow } from '@/lib/github-actions';
+import { getLiveInstallers, normalizeInstaller } from '@/lib/manifest-api';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import { enforceQaGate, QaGateNotPassedError } from '@/lib/qa/gate';
 import { loadInstallerSecurityHolds } from '@/lib/qa/installer-security-holds';
@@ -23,6 +24,15 @@ import { getDatabase } from '@/lib/db';
 import { verifyTenantConsent } from './consent-verification';
 import { advanceInProgressBatches, lookupInstallerDetails, processPendingBatches } from './batch-orchestrator';
 
+vi.mock('@/lib/installer-preflight', async original => ({
+  ...await original<typeof import('@/lib/installer-preflight')>(), enforceInstallerPreflight: vi.fn(),
+}));
+vi.mock('@/lib/manifest-api', async original => ({
+  ...await original<typeof import('@/lib/manifest-api')>(), getLiveInstallers: vi.fn(),
+}));
+vi.mock('@/lib/winget-dependencies', async original => ({
+  ...await original<typeof import('@/lib/winget-dependencies')>(), resolveWingetPackageDependencies: async () => [],
+}));
 vi.mock('./consent-verification', () => ({ verifyTenantConsent: vi.fn() }));
 vi.mock('@/lib/github-actions', () => ({ isGitHubActionsConfigured: () => true, triggerPackagingWorkflow: vi.fn() }));
 vi.mock('@/lib/config', () => ({ getAppConfig: () => ({ app: { url: 'https://example.com' } }) }));
@@ -105,6 +115,7 @@ describe('batch deployments', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     vi.clearAllMocks();
     vi.mocked(isQaMaintenanceMode).mockReturnValue(false);
   });
@@ -128,6 +139,41 @@ describe('batch deployments', () => {
       version: release.candidate.version });
     return { ...state, app, release };
   }
+
+  it.each([
+    ['Rakuten.Viber', 'wix', 'user', '/qn /norestart'],
+    ['Vendor.App', 'msi', 'machine', '/qn /norestart ALLUSERS=1'],
+  ] as const)('dispatches the expected MSI scope and switches for %s', async (wingetId, installerType, scope, switches) => {
+    const { batch, create } = ready();
+    batch.winget_id = wingetId;
+    batch.version = '29.11.0.0';
+    const installer = {
+      Architecture: 'x64', InstallerType: installerType, Scope: 'machine',
+      InstallerUrl: 'https://example.com/setup.msi', InstallerSha256: 'A'.repeat(64),
+    } as const;
+    getCatalogSourceMock.mockReturnValue({
+      getAppDescription: async () => 'App',
+      getLatestVersionInstallerInfo: async () => ({ installers: [installer] }),
+    });
+    vi.mocked(getLiveInstallers).mockResolvedValueOnce([normalizeInstaller(installer, wingetId)]);
+    const { triggerPackagingWorkflow: dispatch } = await vi.importActual<typeof import('@/lib/github-actions')>('@/lib/github-actions');
+    vi.mocked(triggerPackagingWorkflow).mockImplementationOnce((inputs, _, options) => dispatch(inputs, {
+      token: 'test', owner: 'example', repo: 'public', workflowsRepo: 'private', workflowFile: 'package.yml', ref: 'main',
+    }, { ...options, skipRunCapture: true }));
+    const send = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', send);
+
+    expect(await processPendingBatches()).toMatchObject({ itemsStarted: 1, errors: [] });
+    expect(send).toHaveBeenCalledTimes(1);
+    const { client_payload: payload } = JSON.parse(String(send.mock.calls[0][1]?.body));
+    expect(payload.app.wingetId).toBe(wingetId);
+    expect(payload.config.installScope).toBe(scope);
+    expect(payload.installer.silentSwitches).toBe(switches);
+    expect(create.mock.calls[0][0].install_command).toBe(switches);
+    if (scope === 'user') {
+      expect(JSON.parse(payload.config.psadtConfig).installCommand || '').not.toContain('ALLUSERS=1');
+    }
+  });
 
   it('dispatches signed defaults that pass workflow and stored job authorization', async () => {
     const { app, release, batch, create } = curated();
