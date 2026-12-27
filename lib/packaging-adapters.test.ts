@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
-import { generateUninstallCommand } from '@/lib/detection-rules';
+import { selectTrustedCatalogInstaller } from './catalog-installer-reconciliation';
+import { generateInstallCommand, generateUninstallCommand } from '@/lib/detection-rules';
 import {
   applyApplicationPackagingAdapter,
   stripCallerReviewedInstallFields,
@@ -805,6 +806,31 @@ describe('application packaging adapters', () => {
       expect(applyApplicationPackagingAdapter(id, adapted)).toEqual(adapted);
       expect(resolveApplicationInstallerSelectionScope(id, 'user')).toBe('user');
     }
+  });
+
+  it.each([
+    ['Corel.WinZip.SelfExtractor', 'msi'],
+    ['Exclaimer.CloudSignatureUpdateAgent', 'wix'],
+  ] as const)('packages %s at machine scope even when the customer requests user scope', (wingetId, type) => {
+    const scope = resolveApplicationInstallScope(wingetId, 'user');
+    const binary = {
+      architecture: 'x86' as const, type, url: 'https://example.test/setup.msi', sha256: 'a'.repeat(64),
+    };
+    const expected = type === 'msi'
+      ? binary
+      : { ...binary, scope: 'machine' as const, silentArgs: '/qn ALLUSERS=1' };
+    const selected = selectTrustedCatalogInstaller(
+      type === 'msi' ? [binary] : [{ ...binary, scope: 'user' }, expected],
+      {
+        wingetId, version: '1', architecture: 'x86',
+        installScope: resolveApplicationInstallerSelectionScope(wingetId, scope),
+      },
+    );
+    expect(scope).toBe('machine');
+    expect(selected).toBe(expected);
+    const command = generateInstallCommand(selected!, scope);
+    expect(command).toContain('ALLUSERS=1');
+    expect(command).not.toContain('ALLUSERS=""');
   });
 
   it('keeps Numara assisted NSIS installations machine-wide', () => {
