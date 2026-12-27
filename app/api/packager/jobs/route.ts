@@ -5,10 +5,11 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { logValue } from '@/lib/server-log';
-import { getDatabase, verifyPackagerApiKey } from '@/lib/db';
+import { getDatabase, isSqliteMode, verifyPackagerApiKey } from '@/lib/db';
 import { rewireParentsAfterDeployment } from '@/lib/auto-update/parent-dependency-rewire';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { enforceQaGate, describeQaGateError, isQaGateError } from '@/lib/qa/gate';
+import type { Database } from '@/types/database';
 import type { Win32CartItem } from '@/types/upload';
 import { getFeatureFlags } from '@/lib/features';
 import { ensureUpdatePolicy, parseCartUpdatePolicy } from '@/lib/update-policies/ensure-policy';
@@ -209,7 +210,7 @@ export async function PATCH(request: NextRequest) {
     const now = new Date().toISOString();
 
     // Build update object
-    const updateData: Record<string, unknown> = {
+    const updateData: Database['public']['Tables']['packaging_jobs']['Update'] = {
       packager_heartbeat_at: now,
     };
 
@@ -222,7 +223,7 @@ export async function PATCH(request: NextRequest) {
     }
 
     if (progressMessage) {
-      updateData.progress_message = progressMessage;
+      updateData.status_message = progressMessage;
     }
 
     // Handle status transitions
@@ -247,7 +248,11 @@ export async function PATCH(request: NextRequest) {
     }
 
     // Update the job (only if owned by this packager)
-    const job = await db.jobs.update(jobId, updateData, { packager_id: packagerId });
+    // Preserve the legacy progress field for SQLite clients alongside the uploads message.
+    const data = progressMessage && isSqliteMode()
+      ? { ...updateData, progress_message: progressMessage }
+      : updateData;
+    const job = await db.jobs.update(jobId, data, { packager_id: packagerId });
 
     if (!job) {
       return NextResponse.json(

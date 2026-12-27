@@ -1,0 +1,5 @@
+{
+  "title": "Keep Update Only settings separate after content updates",
+  "summary": "Updating the installer for an Update Only app no longer makes the standard app use its settings. This keeps automatic updates running when only the Update Only app allows available uninstall.",
+  "type": "fixed"
+}

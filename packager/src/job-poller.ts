@@ -158,15 +158,10 @@ export class JobPoller {
           displayName: result.job.display_name,
         });
 
+        let heartbeatInterval: NodeJS.Timeout | undefined;
         try {
-          // Start heartbeat
-          const heartbeatInterval = this.startHeartbeat(result.job.id);
-
-          // Process the job
+          heartbeatInterval = this.startHeartbeat(result.job.id);
           await handler(result.job);
-
-          // Stop heartbeat
-          clearInterval(heartbeatInterval);
         } catch (error) {
           this.logger.error('Job processing failed', {
             jobId: result.job.id,
@@ -178,6 +173,7 @@ export class JobPoller {
             error_message: error instanceof Error ? error.message : String(error),
           });
         } finally {
+          clearInterval(heartbeatInterval);
           this.currentJobId = null;
         }
       }
@@ -378,7 +374,8 @@ export class JobPoller {
    * Start sending heartbeats for a job
    */
   private startHeartbeat(jobId: string): NodeJS.Timeout {
-    const heartbeatInterval = Math.floor(this.config.polling.staleJobTimeout / 3);
+    // The server recovers jobs after five minutes even if the local timeout is longer.
+    const heartbeatInterval = Math.min(60_000, Math.floor(this.config.polling.staleJobTimeout / 3));
 
     return setInterval(async () => {
       await this.sendHeartbeat(jobId);
@@ -474,8 +471,11 @@ export class JobPoller {
     if (additionalData) {
       // duplicate_info is carried in the jobs table's error_details column
       // (same place the hosted callback stores it for the uploads UI)
-      const { duplicate_info, ...rest } = additionalData;
+      const { duplicate_info, progress_message, ...rest } = additionalData;
       Object.assign(updateData, rest);
+      if (progress_message !== undefined) {
+        updateData.status_message = progress_message;
+      }
       if (duplicate_info !== undefined) {
         updateData.error_details = duplicate_info;
       }
@@ -555,7 +555,7 @@ export class JobPoller {
     };
 
     if (message) {
-      updateData.progress_message = message;
+      updateData.status_message = message;
     }
 
     const { error } = await this.supabase!

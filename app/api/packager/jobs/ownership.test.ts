@@ -1,0 +1,135 @@
+import { NextRequest } from 'next/server';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { supabaseDb } from '@/lib/db/supabase-adapter';
+import { DELETE, PATCH, POST } from './route';
+
+vi.mock('@/lib/db', () => ({
+  getDatabase: () => supabaseDb, isSqliteMode: () => false, verifyPackagerApiKey: () => true,
+}));
+vi.mock('@/lib/features', () => ({ getFeatureFlags: () => ({ localPackager: true }) }));
+vi.mock('@/lib/supabase', () => ({
+  createServerClient: () => ({ from }), isSupabaseServerConfigured: () => true,
+}));
+vi.mock('@/lib/qa/gate', () => ({ enforceQaGate: vi.fn() }));
+vi.mock('@/lib/curated-catalog/server', () => ({ validateCuratedPackagingJob: vi.fn() }));
+vi.mock('@/lib/curated-catalog/licence', () => ({ assertCuratedLicenceAccepted: vi.fn() }));
+vi.mock('@/lib/auto-update/parent-dependency-rewire', () => ({ rewireParentsAfterDeployment: vi.fn() }));
+vi.mock('@/lib/update-policies/ensure-policy', () => ({ parseCartUpdatePolicy: () => null }));
+
+const unclaimed = {
+  status: 'queued', packager_id: null, packager_heartbeat_at: null, claimed_at: null, packaging_started_at: null,
+};
+const queued = {
+  ...unclaimed, id: 'job', user_id: 'user', winget_id: 'Fixture.App', version: '1', display_name: 'Fixture',
+  status_message: null, progress_percent: 0, completed_at: null, intune_app_id: null, intune_app_url: null,
+};
+let row: Record<string, unknown>;
+const history = vi.fn();
+
+function from(table: string) {
+  if (table === 'upload_history') {
+    return { insert(data: object) {
+      history(data);
+      return { select: () => ({ single: async () => ({ data, error: null }) }) };
+    } };
+  }
+  if (table !== 'packaging_jobs') throw new Error('Unexpected table ' + table);
+  const filters: Array<() => boolean> = [];
+  let patch: Record<string, unknown> = {};
+  function execute() {
+    if (!filters.every(matches => matches())) return [];
+    return [{ ...Object.assign(row, patch) }];
+  }
+  const query = {
+    update(data: Record<string, unknown>) {
+      for (const column of Object.keys(data)) {
+        if (!Object.hasOwn(queued, column)) throw new Error('Unknown packaging_jobs column ' + column);
+      }
+      patch = data;
+      return query;
+    },
+    select: () => query,
+    eq(key: string, value: string) {
+      filters.push(() => row[key] === value);
+      return query;
+    },
+    lt(key: string, value: string) {
+      filters.push(() => typeof row[key] === 'string' && row[key] < value);
+      return query;
+    },
+    async single() {
+      const [data] = execute();
+      return data ? { data, error: null } : { data: null, error: { code: 'PGRST116' } };
+    },
+    then(resolve: (result: object) => void) {
+      resolve({ data: execute(), error: null });
+    },
+  };
+  return query;
+}
+
+function request(method: 'POST' | 'PATCH' | 'DELETE', packagerId: string, fields = {}) {
+  const params = { jobId: queued.id, packagerId };
+  const url = new URL('http://localhost/api/packager/jobs');
+  url.search = new URLSearchParams(params).toString();
+  return { POST, PATCH, DELETE }[method](new NextRequest(url, {
+    method, headers: { Authorization: 'Bearer test' },
+    body: method === 'DELETE' ? undefined : JSON.stringify({ ...params, ...fields }),
+  }));
+}
+
+const old = new Date(Date.now() - 600_000).toISOString();
+const cutoff = new Date(Date.now() - 300_000);
+const stale = { status: 'packaging', packager_id: 'A', packaging_started_at: old, claimed_at: old, packager_heartbeat_at: old };
+
+beforeEach(() => {
+  row = { ...queued };
+  history.mockClear();
+});
+
+it('lets only the claiming packager report progress and deployment through HTTP', async () => {
+  expect((await request('POST', 'A')).status).toBe(200);
+  expect((await request('POST', 'B')).status).toBe(409);
+  expect((await request('PATCH', 'B', { progressPercent: 99 })).status).toBe(400);
+  expect((await request('PATCH', 'A', { progressPercent: 45, progressMessage: 'Packaging' })).status).toBe(200);
+  expect(row).toMatchObject({ status_message: 'Packaging', progress_percent: 45, packager_id: 'A' });
+  expect((await request('PATCH', 'A', {
+    status: 'deployed', progressPercent: 100, progressMessage: 'Done', intuneAppId: 'app',
+  })).status).toBe(200);
+  expect(row).toMatchObject({ status: 'deployed', progress_percent: 100, status_message: 'Done', intune_app_id: 'app' });
+  expect(history).toHaveBeenCalledTimes(1);
+});
+
+it('initializes the claim and lets only the owner release it for another worker', async () => {
+  expect((await request('POST', 'A')).status).toBe(200);
+  expect((await request('DELETE', 'B')).status).toBe(400);
+  expect(row).toMatchObject({
+    status: 'packaging', packager_id: 'A', claimed_at: expect.any(String),
+    packager_heartbeat_at: row.claimed_at, packaging_started_at: row.claimed_at,
+  });
+  expect((await request('DELETE', 'A')).status).toBe(200);
+  expect(row).toMatchObject(unclaimed);
+  expect((await request('POST', 'B')).status).toBe(200);
+  expect(row.packager_id).toBe('B');
+});
+
+it.each([new Date().toISOString(), null])('skips long-running jobs with heartbeat %s', async heartbeat => {
+  Object.assign(row, stale, { packager_heartbeat_at: heartbeat });
+  expect(await supabaseDb.jobs.getStaleJobs(cutoff)).toEqual([]);
+});
+
+it('clears the claim when recovering a stale job', async () => {
+  Object.assign(row, stale);
+  expect(await supabaseDb.jobs.getStaleJobs(cutoff)).toHaveLength(1);
+  expect(await supabaseDb.jobs.forceRelease('job')).toMatchObject(unclaimed);
+});
+
+it.each([{ status: 'deployed' }, { packager_heartbeat_at: new Date().toISOString() }])(
+  'preserves a concurrent change after stale detection %o', async change => {
+    Object.assign(row, stale);
+    const [job] = await supabaseDb.jobs.getStaleJobs(cutoff);
+    Object.assign(row, change);
+    expect(await supabaseDb.jobs.forceRelease(job.id)).toBeNull();
+    expect(row).toMatchObject({ ...stale, ...change });
+  },
+);
