@@ -1,6 +1,6 @@
 'use client';
 
-import { installerUninstallIdentity } from '@/lib/uninstall-detection';
+import { withUninstallDetection } from '@/lib/uninstall-detection';
 import { useCallback } from 'react';
 import { useCartStore } from '@/stores/cart-store';
 import { generateDetectionRules, generateInstallCommand, generateUninstallCommand } from '@/lib/detection-rules';
@@ -87,7 +87,7 @@ export function useBulkAdd(): UseBulkAddReturn {
             const detectionRules = generateDetectionRules(installer, pkg.name, pkg.id, pkg.version);
             const processesToClose = getDefaultProcessesToClose(pkg.name, installer.type);
 
-            addItemSilent({
+            addItemSilent(withUninstallDetection({
               appSource: 'win32',
               wingetId: pkg.id,
               displayName: pkg.name,
@@ -96,7 +96,6 @@ export function useBulkAdd(): UseBulkAddReturn {
               version: pkg.version,
               architecture: installer.architecture,
               installScope: installer.scope || 'machine',
-              uninstallIdentity: installerUninstallIdentity(installer),
               installerType: installer.type,
               nestedInstallerType: installer.nestedInstallerType,
               nestedInstallerPath: installer.nestedInstallerPath,
@@ -105,14 +104,13 @@ export function useBulkAdd(): UseBulkAddReturn {
               installerSha256: installer.sha256,
               installCommand: generateInstallCommand(installer, installer.scope || 'machine'),
               uninstallCommand: generateUninstallCommand(installer, pkg.name),
-              detectionRules,
               iconPath: pkg.iconPath,
               psadtConfig: applyPackageDefaults({
                 ...DEFAULT_PSADT_CONFIG,
                 processesToClose,
                 detectionRules,
               }, packageDefaults),
-            });
+            }, installer));
 
             return pkg;
           })

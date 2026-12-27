@@ -159,3 +159,16 @@ it('saves and clears the title options while retaining unrelated defaults', asyn
   expect(mock.defaults).not.toHaveProperty('omitVendorWhenNamePrefixed');
   expect(mock.defaults.deployMode).toBe('Auto');
 });
+
+it('starts registry detection off and saves both choices', async () => {
+  mock.defaults = { deployMode: 'Auto' };
+  const toggle = () => input('Detect installed versions in the uninstall registry');
+  await render();
+  expect(toggle().checked).toBe(false);
+  for (const enabled of [true, false]) {
+    await act(async () => toggle().click());
+    await render();
+    expect(mock.defaults).toMatchObject({ deployMode: 'Auto', uninstallRegistryDetection: enabled });
+    expect(toggle().checked).toBe(enabled);
+  }
+});

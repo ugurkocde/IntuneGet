@@ -1530,6 +1530,8 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       });
 
       const config = policy.deployment_config as DeploymentConfig;
+      expect(config.psadtConfig).not.toHaveProperty('uninstallRegistryDetection');
+      expect(config.psadtConfig?.detectionRules).toEqual(config.detectionRules);
       expect(config.uninstallCommand).toBe('REGISTRY_UNINSTALL:Zoom VDI Workplace');
       expect(config.detectionRules[0]).toMatchObject({
         type: 'registry',

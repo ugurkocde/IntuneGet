@@ -11,6 +11,7 @@ vi.mock('@/components/CategoryConfig', () => ({ CategoryConfig: () => null }));
 vi.mock('@/components/DependencyConfig', () => ({ DependencyConfig: () => null }));
 vi.mock('@/components/EspProfileSelector', () => ({ EspProfileSelector: () => null }));
 vi.mock('@/components/updates/CartUpdatePolicyPicker', () => ({ CartUpdatePolicyPicker: () => null }));
+import { withUninstallDetection } from '@/lib/uninstall-detection';
 import { CartItemConfig } from './CartItemConfig';
 import { useCartStore } from '@/stores/cart-store';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
@@ -170,6 +171,21 @@ function savedItem() {
 }
 
 describe('cart detection', () => {
+  it.each([
+    { appsAndFeaturesEntries: [{ DisplayVersion: '1.0' }, { DisplayVersion: '2.0' }] },
+    { msixBootstrapperPackageFamilyName: 'Fixture_123' },
+  ])('keeps checked fallback identity without suggesting another add for %j', async identity => {
+    const cart = { ...item(), wingetId: 'Fixture.App', installerType: 'exe' as const };
+    cart.psadtConfig.uninstallRegistryDetection = true;
+    const fallback = withUninstallDetection(cart, identity);
+    await render({ ...cart, ...fallback });
+    expect(toggle(custom)).toBeDefined();
+    expect(toggle(uninstall)).toBeUndefined();
+    expect(document.body.textContent).not.toContain('Add the app again');
+    expect(fallback.uninstallIdentity).toMatchObject(identity);
+    expect(fallback.psadtConfig).not.toHaveProperty('uninstallRegistryDetection');
+  });
+
   it('starts in Quick and keeps detection available in Advanced', async () => {
     await render(fixture());
     for (const label of ['Detection Rules', 'Assignment Configuration', 'Category Configuration', 'Enrollment Status Page', 'App Updates', 'Dependencies & Supersedence']) {

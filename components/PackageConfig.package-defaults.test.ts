@@ -14,7 +14,7 @@ vi.hoisted(() => {
   } });
 });
 
-const manifestState = vi.hoisted(() => ({ data: undefined, isFetching: false, error: null as Error | null }));
+const manifestState = vi.hoisted(() => ({ data: undefined as unknown, isFetching: false, error: null as Error | null }));
 vi.mock('@/hooks/use-packages', () => ({
   useLocaleVariants: () => ({ data: { variants: [] }, isSuccess: true }),
   usePackageManifest: () => manifestState,
@@ -52,6 +52,7 @@ const render = (props: Record<string, unknown> = {}) => act(async () => root.ren
 } as never)));
 
 beforeEach(() => {
+  manifestState.data = undefined;
   settingsState.accountScope = 0;
   settingsState.packageDefaultsStatus = 'loaded';
   settingsState.packageDefaults = null;
@@ -151,11 +152,13 @@ describe('saved package defaults', () => {
   });
 
   it('ignores defaults for deployed configs and replaced cart items', async () => {
-    settingsState.packageDefaults = defaults;
+    settingsState.packageDefaults = { ...defaults, uninstallRegistryDetection: true };
     useCartStore.setState({ items: [structuredClone(oldItem)] });
     await render({ deployedConfig: oldItem, replaceCartItemId: oldItem.id });
     await act(async () => button('Update Selection').click());
-    expect((useCartStore.getState().items[0] as Win32CartItem).psadtConfig).toMatchObject({ deployMode: 'Silent', allowDefer: false });
+    const config = (useCartStore.getState().items[0] as Win32CartItem).psadtConfig;
+    expect(config).toMatchObject({ deployMode: 'Silent', allowDefer: false });
+    expect(config).not.toHaveProperty('uninstallRegistryDetection');
   });
 
   it('saves the current allowed settings as defaults', async () => {
@@ -496,4 +499,209 @@ it('retains skip when returning to EXE but omits it when submitting MSIX', async
   await act(async () => button('x86').click());
   await act(async () => button('Add to Selection').click());
   expect(useCartStore.getState().items[0].psadtConfig).not.toHaveProperty('skipInstallIfCurrentVersionPresent');
+});
+
+describe('uninstall registry defaults', () => {
+  const toggle = (label = 'Detect installed versions in the uninstall registry') =>
+    [...document.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find(element =>
+      document.getElementById(element.getAttribute('aria-labelledby') ?? '')?.textContent === label)!;
+  const enabled = { uninstallRegistryDetection: true };
+  const add = async () => {
+    await act(async () => button('Add to Selection').click());
+    return useCartStore.getState().items[0] as Win32CartItem;
+  };
+
+  it('applies a late default to both sets of rules', async () => {
+    settingsState.packageDefaultsStatus = 'loading';
+    await render();
+    settingsState.packageDefaultsStatus = 'loaded';
+    settingsState.packageDefaults = enabled;
+    await render();
+    expect(toggle().getAttribute('aria-checked')).toBe('true');
+    const item = await add();
+    expect(item.psadtConfig).toMatchObject(enabled);
+    expect(item.detectionRules[0].type).toBe('script');
+    expect(item.psadtConfig.detectionRules).toEqual(item.detectionRules);
+  });
+
+  it('keeps an explicit off when defaults arrive late', async () => {
+    settingsState.packageDefaultsStatus = 'loading';
+    await render({ deployedConfig: { ...oldItem, psadtConfig: { ...oldItem.psadtConfig, ...enabled } } });
+    expect(toggle().getAttribute('aria-checked')).toBe('true');
+    await render();
+    await act(async () => toggle().click());
+    settingsState.packageDefaultsStatus = 'loaded';
+    settingsState.packageDefaults = enabled;
+    await render();
+    expect((await add()).psadtConfig).not.toHaveProperty('uninstallRegistryDetection');
+  });
+
+  it.each([true, false])('can override a saved %s on one app', async (value) => {
+    settingsState.packageDefaults = { uninstallRegistryDetection: value };
+    await render();
+    expect(toggle().getAttribute('aria-checked')).toBe(String(value));
+    await act(async () => toggle().click());
+    expect((await add()).detectionRules[0].type).toBe(value ? 'registry' : 'script');
+  });
+
+  it('explains fallback and preserves the preference when saving an unsupported app', async () => {
+    settingsState.packageDefaults = enabled;
+    await render({ installers: [{ ...installer, type: 'portable' }] });
+    expect(document.body.textContent).toContain('Uninstall registry detection was turned off');
+    await act(async () => button('Advanced').click());
+    await act(async () => button('Save as my defaults').click());
+    expect(settingsState.save).toHaveBeenCalledWith(expect.objectContaining(enabled));
+    const item = await add();
+    expect(item.psadtConfig).not.toHaveProperty('uninstallRegistryDetection');
+    expect(item.detectionRules[0].type).toBe('registry');
+    expect(item.uninstallIdentity).toEqual({});
+  });
+
+  it('replaces stale cart identity when the new manifest has conflicting versions', async () => {
+    const existing = { ...oldItem, uninstallIdentity: { productCode: 'old' },
+      psadtConfig: { ...oldItem.psadtConfig, ...enabled } };
+    const appsAndFeaturesEntries = [{ DisplayVersion: '1.0' }, { DisplayVersion: '2.0' }];
+    useCartStore.setState({ items: [existing] });
+    await render({ deployedConfig: existing, replaceCartItemId: existing.id, installers: [{ ...installer, appsAndFeaturesEntries }] });
+    await act(async () => button('Update Selection').click());
+    const updated = useCartStore.getState().items[0] as Win32CartItem;
+    expect(updated.uninstallIdentity).toEqual({ appsAndFeaturesEntries });
+    expect(updated.psadtConfig).not.toHaveProperty('uninstallRegistryDetection');
+    expect(updated.detectionRules[0].type).toBe('registry');
+  });
+
+  const versions = ['1.0', '125', '126', '2.0'];
+  const notice = 'Uninstall registry detection was turned off';
+  const selectVersion = async (from: string, version: string) => {
+    await act(async () => button('v' + from).click());
+    manifestState.data = { manifest: { version }, installers: [installer] };
+    await act(async () => button('v' + version).click());
+  };
+
+  it.each(['manual', 'replacement', 'off then on', 'custom then off', 'deployed', 'two unsupported', 'late default'])(
+    'restores registry detection for the current version after %s', async scenario => {
+      const existing = { ...oldItem, psadtConfig: { ...oldItem.psadtConfig, ...enabled } };
+      const replacement = scenario === 'replacement';
+      if (replacement) useCartStore.setState({ items: [existing] });
+      if (scenario === 'late default') settingsState.packageDefaultsStatus = 'loading';
+      if (['off then on', 'custom then off', 'two unsupported'].includes(scenario)) settingsState.packageDefaults = enabled;
+      await render({
+        versions,
+        ...(replacement ? { deployedConfig: existing, replaceCartItemId: existing.id } : {}),
+        ...(scenario === 'deployed' ? { isDeployed: true, deployedConfig: existing } : {}),
+      });
+      if (scenario === 'off then on') await act(async () => toggle().click());
+      if (scenario === 'manual' || scenario === 'off then on') await act(async () => toggle().click());
+      await selectVersion('1.0', '125');
+      if (scenario === 'late default') {
+        settingsState.packageDefaults = enabled;
+        settingsState.packageDefaultsStatus = 'loaded';
+        await render({ versions });
+      }
+      expect(document.body.textContent).toContain(notice);
+      if (scenario === 'custom then off') {
+        const custom = () => toggle('Use my own detection rules');
+        await act(async () => custom().click());
+        expect(document.body.textContent).not.toContain(notice);
+        await act(async () => custom().click());
+      }
+      if (scenario === 'two unsupported') {
+        await selectVersion('125', '126');
+        expect(document.body.textContent).toContain(notice);
+      }
+      await selectVersion(scenario === 'two unsupported' ? '126' : '125', '2.0');
+      expect(toggle().getAttribute('aria-checked')).toBe('true');
+      expect(document.body.textContent).not.toContain(notice);
+      if (scenario === 'custom then off') {
+        await act(async () => button('Advanced').click());
+        await act(async () => button('Save as my defaults').click());
+        expect(settingsState.save).toHaveBeenCalledWith(expect.objectContaining(enabled));
+      }
+      await act(async () => button(replacement ? 'Update Selection' : 'Add to Selection').click());
+      const item = useCartStore.getState().items[0] as Win32CartItem;
+      expect(item.psadtConfig).toMatchObject(enabled);
+      expect(item.detectionRules[0]).toMatchObject({ type: 'script', scriptContent: expect.stringContaining("[version]'2.0.0.0'") });
+      expect(item.psadtConfig.detectionRules).toEqual(item.detectionRules);
+    }
+  );
+
+  it('waits for custom detection to end before restoring a pending choice', async () => {
+    settingsState.packageDefaults = enabled;
+    await render({ versions });
+    await selectVersion('1.0', '125');
+    const custom = () => toggle('Use my own detection rules');
+    await act(async () => custom().click());
+    await selectVersion('125', '2.0');
+    expect(custom().getAttribute('aria-checked')).toBe('true');
+    expect(toggle()).toBeUndefined();
+    expect(document.body.textContent).not.toContain(notice);
+    await act(async () => custom().click());
+    expect(toggle().getAttribute('aria-checked')).toBe('true');
+    expect((await add()).detectionRules[0].type).toBe('script');
+  });
+
+  it('respects explicit off after restoration across another unsupported version', async () => {
+    settingsState.packageDefaults = enabled;
+    await render({ versions });
+    await selectVersion('1.0', '125');
+    await selectVersion('125', '1.0');
+    await act(async () => toggle().click());
+    await selectVersion('1.0', '126');
+    await selectVersion('126', '2.0');
+    expect(toggle().getAttribute('aria-checked')).toBe('false');
+    expect(document.body.textContent).not.toContain(notice);
+    expect((await add()).detectionRules[0].type).toBe('registry');
+  });
+
+  it.each([false, true])('returns to a supported version with explicit off set to %s', async explicitOff => {
+    settingsState.packageDefaults = enabled;
+    await render({ versions });
+    if (explicitOff) await act(async () => toggle().click());
+    await selectVersion('1.0', '125');
+    expect(toggle()).toBeUndefined();
+    expect(document.body.textContent?.includes(notice)).toBe(!explicitOff);
+    await selectVersion('125', '1.0');
+    expect(toggle().getAttribute('aria-checked')).toBe(String(!explicitOff));
+    expect(document.body.textContent).not.toContain('Uninstall registry detection was turned off');
+    await act(async () => button('Advanced').click());
+    await act(async () => button('Save as my defaults').click());
+    expect(settingsState.save.mock.calls[0][0].uninstallRegistryDetection === true).toBe(!explicitOff);
+    expect((await add()).detectionRules[0].type).toBe(explicitOff ? 'registry' : 'script');
+  });
+
+  it('adds authored rules unchanged when the registry default is on', async () => {
+    settingsState.packageDefaults = enabled;
+    await render();
+    await act(async () => toggle().click());
+    await act(async () => toggle('Use my own detection rules').click());
+    const field = (label: string) => document.getElementById(
+      [...document.querySelectorAll('label')].find(el => el.textContent?.trim() === label)!.htmlFor
+    ) as HTMLInputElement;
+    await act(async () => {
+      const type = field('Rule 1 type');
+      type.value = 'msi';
+      type.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const productCode = '{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}';
+    await act(async () => {
+      const code = field('Rule 1 product code');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(code, productCode);
+      code.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const item = await add();
+    expect(item.psadtConfig.customDetection).toBe(true);
+    expect(item.psadtConfig).not.toHaveProperty('uninstallRegistryDetection');
+    expect(item.detectionRules).toEqual([{ type: 'msi', productCode }]);
+    expect(item.psadtConfig.detectionRules).toEqual(item.detectionRules);
+  });
+
+  it('preserves the preference when saving custom rules', async () => {
+    await render();
+    await act(async () => toggle('Use my own detection rules').click());
+    settingsState.packageDefaults = enabled;
+    await render();
+    await act(async () => button('Advanced').click());
+    await act(async () => button('Save as my defaults').click());
+    expect(settingsState.save).toHaveBeenCalledWith(expect.objectContaining(enabled));
+  });
 });

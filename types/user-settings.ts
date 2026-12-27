@@ -23,6 +23,7 @@ export interface PackageDefaults {
   allowDefer?: boolean;
   checkDiskSpace?: boolean;
   removeExistingInstall?: boolean;
+  uninstallRegistryDetection?: boolean;
   closeCountdown?: number;
   deferTimes?: number;
   deferDays?: number;

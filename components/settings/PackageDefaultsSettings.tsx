@@ -19,6 +19,7 @@ const BOOLEAN_FIELDS = [
   ['allowDefer', 'Allow deferral'],
   ['checkDiskSpace', 'Check disk space'],
   ['removeExistingInstall', 'Remove existing installation'],
+  ['uninstallRegistryDetection', 'Detect installed versions in the uninstall registry'],
 ] as const;
 const NUMBER_FIELDS = [
   ['closeCountdown', 'Close countdown in seconds', 10, 300],
@@ -72,7 +73,7 @@ function DefaultsCard({ signedIn }: { signedIn: boolean }) {
     <section className="glass-light rounded-xl p-6 border border-overlay/5" aria-labelledby="package-defaults-heading">
       <h2 id="package-defaults-heading" className="text-lg font-semibold text-text-primary">New package defaults</h2>
       <p className="mt-1 text-sm text-text-muted">Applies to new Win32 packages, including quick add and bulk add. Packages already in your cart keep their settings.</p>
-      <p className="mt-1 text-sm text-text-muted">Company name can be saved from the package configuration dialog. Defaults belong to your account across the tenants you select. Commands, detection, processes, images and installer verification are never saved. Saving requires hosted services.</p>
+      <p className="mt-1 text-sm text-text-muted">Company name can be saved from the package configuration dialog. Defaults belong to your account across the tenants you select. Unsupported apps keep their usual detection rules. Commands, custom detection rules, processes, images and installer verification are never saved. Saving requires hosted services.</p>
       <label className="mt-4 flex items-center gap-2 text-sm text-text-primary">
         <input type="checkbox" checked={hasSavedDefaults} disabled={disabled} onChange={(event) => {
           if (event.target.checked) {

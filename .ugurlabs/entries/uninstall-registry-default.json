@@ -1,0 +1,5 @@
+{
+  "title": "Set uninstall registry detection as a package default",
+  "summary": "Turn on uninstall registry detection in Settings for new Win32 packages, including quick add and bulk add. You can change it for each app. Unsupported apps keep their usual detection rules.",
+  "type": "new"
+}
