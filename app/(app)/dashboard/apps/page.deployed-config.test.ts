@@ -6,7 +6,7 @@ import type { NormalizedPackage } from '@/types/winget';
 import type { useDeployedConfig } from '@/hooks/use-deployed-config';
 const state = vi.hoisted(() => ({
   pkg: { id: 'Fixture.App', name: 'Fixture app', publisher: 'Fixture', version: '1.0' },
-  params: new URLSearchParams(), deployed: true, config: {} as ReturnType<typeof useDeployedConfig>, editor: vi.fn(), retry: vi.fn(),
+  loading: false, lookup: vi.fn(), params: new URLSearchParams(), deployed: true, config: {} as ReturnType<typeof useDeployedConfig>, editor: vi.fn(), retry: vi.fn(),
 }));
 vi.mock('next/navigation', () => ({ useSearchParams: () => state.params }));
 vi.mock('next/link', () => ({ default: ({ children }: { children: ReactNode }) => createElement('span', null, children) }));
@@ -22,14 +22,14 @@ vi.mock('@/components/providers/UserSettingsProvider', () => ({ useUserSettings:
 vi.mock('@/hooks/use-near-viewport', () => ({ useNearViewport: () => ({ ref: { current: null }, near: false }) }));
 vi.mock('@/hooks/use-deployed-packages', () => ({ useDeployedPackages: () => ({ deployedSet: new Set(state.deployed ? ['Fixture.App'] : []) }) }));
 vi.mock('@/hooks/use-tenant-deployments', () => ({ useTenantDeployments: () => ({ tenantDeployments: new Map() }) }));
-vi.mock('@/hooks/use-deployed-config', () => ({ useDeployedConfig: () => state.config }));
+vi.mock('@/hooks/use-deployed-config', () => ({ useDeployedConfig: (...args: unknown[]) => { state.lookup(...args); return state.config; } }));
 vi.mock('@/hooks/use-bulk-add', () => ({ useBulkAdd: () => ({ bulkAdd: vi.fn() }) }));
 vi.mock('@/hooks/use-qa', () => ({ useQaStatuses: () => ({ data: { statuses: {} } }) }));
 vi.mock('@/hooks/use-curated-releases', () => ({ useCuratedReleases: () => ({ data: null }) }));
 vi.mock('@/hooks/use-packages', () => ({
   useCategories: () => ({ data: { categories: [] } }), usePopularPackages: () => ({}),
   useSearchPackages: () => ({}), useInfinitePackages: () => ({ data: { pages: [{ packages: [state.pkg] }] } }),
-  useCatalogPackage: () => ({}), usePackageManifest: () => ({ data: { installers: [{}], versions: ['1.0'] } }), useStoreManifest: () => ({}),
+  useCatalogPackage: () => ({ isLoading: state.loading, data: { package: state.pkg } }), usePackageManifest: () => ({ data: { installers: [{}], versions: ['1.0'] } }), useStoreManifest: () => ({}),
   ManifestFetchError: class extends Error { suggestions = []; },
 }));
 vi.mock('@/components/FeaturedApps', () => ({ FeaturedApps: () => null }));
@@ -43,7 +43,7 @@ let root: Root; let host: HTMLDivElement;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
-  state.deployed = true; state.params = new URLSearchParams(); state.editor.mockClear(); state.retry.mockReset();
+  state.loading = false; state.deployed = true; state.params = new URLSearchParams(); state.editor.mockClear(); state.retry.mockReset();
   state.config = { scopeKey: 'fixture-self', deployedConfig: null, deployedAt: null, intuneAppId: null, isLoading: false, isFetching: false, isPending: false, isError: true, error: new Error('private config failure'), refetch: state.retry };
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
@@ -121,4 +121,38 @@ it('requires a successful read after a tenant round trip', async () => {
   expect(host.querySelector('[aria-label="Saved configuration unavailable"]')).not.toBeNull();
   Object.assign(state.config, { isError: false, error: null });
   await render(); expect(editor()).not.toBeNull();
+});
+
+it('opens the exact app before the deployment index loads and forgets the target on close', async () => {
+  state.params = new URLSearchParams('deploy=Fixture.App&intuneAppId=older');
+  state.deployed = false;
+  Object.assign(state.config, { isError: false, error: null, deployedConfig: { displayName: 'Older' }, intuneAppId: 'older' });
+  state.loading = true;
+  await render();
+  // Catalog URL persistence clears the initial query before the request resolves.
+  state.params = new URLSearchParams();
+  state.loading = false;
+  await render();
+  expect(state.lookup).toHaveBeenLastCalledWith('Fixture.App', 'older');
+  expect(state.editor.mock.calls.at(-1)![0]).toMatchObject({ isDeployed: true, exactDeployment: true, intuneAppId: 'older' });
+  await act(async () => editor()!.querySelector('button')!.click());
+  await select();
+  expect(state.editor.mock.calls.at(-1)![0].isDeployed).toBe(false);
+});
+it('never opens defaults for a missing exact deployment', async () => {
+  state.params = new URLSearchParams('deploy=Fixture.App&intuneAppId=missing');
+  Object.assign(state.config, { isError: false, error: null });
+  await render();
+  expect(editor()).toBeNull();
+  expect(alert()?.textContent).toContain('No saved configuration');
+});
+
+it('removes the old editor on a tenant switch while the exact app is resolving', async () => {
+  state.params = new URLSearchParams('deploy=Fixture.App&intuneAppId=older');
+  Object.assign(state.config, { scopeKey: 'tenant-a', isError: false, deployedConfig: { displayName: 'First' }, intuneAppId: 'older' });
+  await render(); expect(editor()).toBeTruthy();
+  Object.assign(state.config, { scopeKey: 'tenant-b', isPending: true, deployedConfig: null, intuneAppId: null });
+  await render(); expect(editor()).toBeNull();
+  state.config.isPending = false;
+  await render(); expect(editor()).toBeNull(); expect(alert()?.textContent).toContain('No saved configuration');
 });

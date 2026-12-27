@@ -45,9 +45,11 @@ const create = async (overrides: Record<string, unknown> = {}) => {
   return job;
 };
 
+afterAll(() => { closeSqliteDb(); vi.unstubAllEnvs(); });
+
 describe('deployed settings persistence with SQLite', () => {
   beforeEach(() => { closeSqliteDb(); vi.clearAllMocks(); state.authenticated = true; state.graphFails = false; });
-  afterAll(() => { closeSqliteDb(); vi.unstubAllEnvs(); });
+
 
   it('persists the edited assignment intent and preserves other configuration', async () => {
     const job = await create();
@@ -131,11 +133,11 @@ describe('deployed settings persistence with SQLite', () => {
     expect((await sqliteDb.jobs.getById(newer.id))?.package_config).toEqual(original);
   });
 
-  it('leaves another user, other applications, nondeployed and archived jobs unchanged', async () => {
+  it('leaves another user, other applications, nondeployed and older archived jobs unchanged', async () => {
     const target = await create({ created_at: '2026-01-01T00:00:00Z' });
     const others = await Promise.all([
       create({ user_id: 'other-owner' }), create({ winget_id: 'Other.App' }),
-      create({ status: 'failed' }), create({ archived_at: '2026-01-02T00:00:00Z' }),
+      create({ status: 'failed' }), create({ completed_at: '2025-12-01', archived_at: '2026-01-02T00:00:00Z' }),
     ]);
     expect((await call()).status).toBe(200);
     expect((await sqliteDb.jobs.getById(target.id))?.package_config).toEqual({ ...original, assignments });
@@ -226,7 +228,14 @@ describe('deployed settings persistence with SQLite', () => {
     expect((await sqliteDb.jobs.getById(job.id))?.package_config).toEqual(original);
   });
 
-  for (const change of [{ status: 'cancelled' }, { archived_at: '2026-04-01T00:00:00Z' }, { intune_app_id: 'replacement-app' }]) {
+  it('saves assignments when the card is dismissed during the Graph call', async () => {
+    const job = await create();
+    state.assign.mockImplementationOnce(() => sqliteDb.jobs.deleteById(job.id));
+    expect((await call()).status).toBe(200);
+    expect((await sqliteDb.jobs.getById(job.id))?.package_config).toEqual({ ...original, assignments });
+  });
+
+  for (const change of [{ status: 'cancelled' }, { intune_app_id: 'replacement-app' }]) {
     it(`refuses a local save after the deployment changes ${Object.keys(change)[0]}`, async () => {
       const job = await create();
       state.assign.mockImplementationOnce(() => { void sqliteDb.jobs.update(job.id, change); });
@@ -267,5 +276,98 @@ describe('same-app relationship settings', () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ applied: ['relationships'] });
     expect((await sqliteDb.jobs.getById(job.id))?.package_config).toEqual({ ...original, description: 'Concurrent edit' });
+  });
+});
+
+describe('mixed assignment protection', () => {
+  beforeEach(() => { closeSqliteDb(); vi.clearAllMocks(); state.authenticated = true; state.graphFails = false; });
+  it.each([
+    [{ separateUpdateOnlyApp: true }, 400],
+    [{ updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard' }, 400],
+    [{ autoUpdateHistoryId: 'history' }, 400],
+    [{}, 200],
+  ] as const)('checks stored role before writing %j', async (markers, status) => {
+    const job = await create({ package_config: { ...original, ...markers } });
+    if ('autoUpdateHistoryId' in markers) {
+      await create({ intune_app_id: 'other', package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: job.id } });
+      const result = await GET(new NextRequest('https://example.test/config?wingetId=Fixture.App&intuneAppId=fixture-app'));
+      expect((await result.json()).config.separateUpdateOnlyApp).toBe(true);
+    }
+    const result = await call({ wingetId: 'Fixture.App', assignments: [...assignments, { type: 'allDevices', intent: 'updateOnly' }] });
+    expect(result.status).toBe(status);
+    expect(state.assign).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  });
+});
+
+describe('settings after content replacement', () => {
+  beforeEach(() => { closeSqliteDb(); vi.clearAllMocks(); state.authenticated = true; state.graphFails = false; });
+  const read = (exact = true) => GET(new NextRequest('https://example.test/config?wingetId=Fixture.App' + (exact ? '&intuneAppId=fixture-app' : '')));
+  const content = { updateMode: 'sameApp', version: '2', description: 'Updated' };
+  it('restores the original settings and split role, including subsequent saves and clears', async () => {
+    const relationships = [{ targetId: 'dependency' }];
+    await create({ package_config: { ...original, relationships, separateUpdateOnlyApp: true, allowAvailableUninstall: true } });
+    await create({ intune_app_id: 'other', completed_at: '2026-01-02', package_config: { assignments: [] } });
+    await create({ completed_at: '2026-01-03', package_config: content });
+    for (const exact of [true, false]) expect((await (await read(exact)).json()).config).toMatchObject({
+      ...original, ...content, relationships, separateUpdateOnlyApp: true, allowAvailableUninstall: true,
+    });
+    expect((await call({ wingetId: 'Fixture.App', assignments: [...assignments, { intent: 'updateOnly' }] })).status).toBe(400);
+    expect(state.assign).not.toHaveBeenCalled();
+    expect((await call({ wingetId: 'Fixture.App', assignments, relationships: [], baselineRelationships: relationships })).status).toBe(200);
+    await create({ completed_at: '2026-01-04', package_config: { ...content, version: '3' } });
+    expect((await (await read()).json()).config).toMatchObject({ version: '3', assignments, relationships: [], separateUpdateOnlyApp: true });
+  });
+  it('keeps the original assignments after dismissing the only source of a content update', async () => {
+    const base = await create();
+    const latest = await create({ completed_at: '2026-01-02', package_config: content });
+    await sqliteDb.jobs.deleteById(base.id);
+    for (const exact of [true, false]) {
+      const result = await read(exact);
+      expect(result.status).toBe(200);
+      expect((await result.json()).config).toMatchObject({ ...original, ...content });
+    }
+    expect((await call()).status).toBe(200);
+    expect((await sqliteDb.jobs.getById(latest.id))?.package_config).toEqual({ ...content, assignments });
+  });
+
+  it.each(['original', 'intermediate', 'newest', 'all'])('keeps settings after dismissing %s', async which => {
+    const base = await create();
+    const first = await create({ completed_at: '2026-01-02', package_config: content });
+    expect((await call({ wingetId: 'Fixture.App', assignments, categories: [] })).status).toBe(200);
+    const latest = await create({ completed_at: '2026-01-03', package_config: { ...content, version: '3' } });
+    if (which === 'all') expect(await sqliteDb.jobs.deleteByUserIdAndStatuses('fixture-owner', ['deployed'])).toBe(3);
+    else await sqliteDb.jobs.deleteById(which === 'original' ? base.id : which === 'intermediate' ? first.id : latest.id);
+    for (const exact of [true, false]) {
+      const result = await read(exact);
+      expect(result.status).toBe(200);
+      expect((await result.json()).config).toMatchObject({ version: '3', assignments, categories: [] });
+    }
+    expect((await call({ wingetId: 'Fixture.App', assignments: [], relationships: [], baselineRelationships: [] })).status).toBe(200);
+    expect((await sqliteDb.jobs.getById(latest.id))?.package_config).toEqual({ ...content, version: '3', assignments: [], relationships: [] });
+    expect((await sqliteDb.jobs.getById(first.id))?.package_config).toMatchObject({ assignments, categories: [] });
+  });
+
+  it('ignores a failed companion', async () => {
+    const base = await create({ package_config: { ...original, autoUpdateHistoryId: 'history' } });
+    await create({ status: 'failed', intune_app_id: 'other', package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: base.id } });
+    expect((await (await read()).json()).config.separateUpdateOnlyApp).toBeUndefined();
+  });
+
+  it('inherits null fields while preserving explicit clears', async () => {
+    await create();
+    await create({ completed_at: '2026-01-02', package_config: { ...content, assignments: null, categories: [] } });
+    expect((await (await read()).json()).config).toMatchObject({ assignments: original.assignments, categories: [] });
+  });
+
+  it('refuses to open or save an orphaned replacement', async () => {
+    await create({ package_config: content });
+    expect((await (await read()).json()).config).toBeNull();
+    expect((await read(false)).ok).toBe(false);
+    expect((await call()).status).toBe(409);
+    expect(state.assign).not.toHaveBeenCalled();
+  });
+  it('fills missing automatic update fields from the deployment columns', async () => {
+    await create({ version: '4', architecture: 'x86', install_scope: 'user', installer_type: 'msi', package_config: { autoUpdateHistoryId: 'history' } });
+    expect((await (await read()).json()).config).toMatchObject({ version: '4', architecture: 'x86', installScope: 'user', installerType: 'msi' });
   });
 });

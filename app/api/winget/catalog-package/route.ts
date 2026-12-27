@@ -15,12 +15,19 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const details = await getCatalogSource().getAppByWingetId(packageId);
-    const app = details?.app;
+    const catalog = getCatalogSource();
+    const details = await catalog.getAppByWingetId(packageId);
+    const variant = request.nextUrl.searchParams.get('resolveVariant') === '1' &&
+      details?.app.winget_id === packageId && details.app.is_locale_variant && details.app.parent_winget_id
+      ? details.app : null;
+    const app = variant
+      ? (await catalog.getAppByWingetId(variant.parent_winget_id!))?.app
+      : details?.app;
 
     if (
-      !app ||
-      app.winget_id !== packageId ||
+      !details || !app ||
+      app.winget_id !== (variant?.parent_winget_id ?? packageId) ||
+      (variant && app.app_source === 'store') ||
       app.is_verified !== true ||
       app.is_locale_variant === true
     ) {
@@ -31,10 +38,10 @@ export async function GET(request: NextRequest) {
     }
 
     const pkg: NormalizedPackage = {
-      id: app.winget_id,
+      id: packageId,
       name: app.name,
       publisher: app.publisher,
-      version: app.latest_version || details.versions[0] || '',
+      version: (variant ?? app).latest_version || details.versions[0] || '',
       description: app.description,
       homepage: app.homepage,
       license: app.license,
@@ -46,7 +53,9 @@ export async function GET(request: NextRequest) {
       appSource: app.app_source === 'store' ? 'store' : 'win32',
       packageIdentifier: app.store_package_id || undefined,
       localeVariants: details.localeVariants,
-      isLocaleVariant: false,
+      isLocaleVariant: !!variant,
+      parentWingetId: variant?.parent_winget_id ?? undefined,
+      localeCode: variant?.locale_code ?? undefined,
     };
 
     return NextResponse.json(

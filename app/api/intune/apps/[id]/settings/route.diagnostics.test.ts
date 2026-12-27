@@ -75,7 +75,9 @@ describe('settings failure phase diagnostics', () => {
     expect(mocks.assign).not.toHaveBeenCalled();
   });
   it('distinguishes a config write exception after assignments succeeded', async () => {
-    mocks.job.mockResolvedValueOnce({ data: { id: 'fixture', package_config: {} }, error: null }).mockRejectedValueOnce(new Error('private-save-error'));
+    const read = { data: { id: 'fixture', package_config: {} }, error: null };
+    // Read before Graph, then re-read before merging the saved settings.
+    mocks.job.mockResolvedValueOnce(read).mockResolvedValueOnce(read).mockRejectedValueOnce(new Error('private-save-error'));
     const response = await call();
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: 'Failed to update app settings' });

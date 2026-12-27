@@ -71,3 +71,30 @@ it('creates a duplicate app only after confirmation, and cancellation sends noth
  expect(posts()).toHaveLength(1);expect(JSON.parse(posts()[0][1].body).forceCreate).toBe(true);
 });
 
+
+vi.mock('@/components/EspProfileSelector', () => ({ EspProfileSelector: () => null }));
+it.each([
+  [{}, true],
+  [{ user_id: 'other' }, false],
+  [{ tenant_id: 'other' }, false],
+  [{ tenant_id: null }, false],
+  [{ app_source: 'store' }, false],
+  [{ package_config: { appSource: 'store' } }, false],
+  [{ package_config: { sourceType: 'custom' } }, false],
+  [{ winget_id: 'Custom.Example.App' }, false],
+  [{ winget_id: 'IntuneGet.Curated.Firefox' }, false],
+  [{ status: 'completed' }, false],
+  [{ intune_app_id: null }, false],
+  [{ intune_app_url: null }, true],
+])('offers editing only for my deployed catalog app in the selected tenant (%j)', async (override, visible) => {
+  f.fetch.mockImplementation(async () => Response.json({ jobs: [{
+    id: 'job', user_id: 'owner', tenant_id: 'customer-b', display_name: 'Example app',
+    publisher: 'Example', winget_id: 'Example.App', version: '1', architecture: 'x64',
+    installer_type: 'msi', status: 'deployed', progress_percent: 100,
+    created_at: '2026-11-13T00:00:00Z', updated_at: '2026-11-13T00:00:00Z',
+    intune_app_id: 'older&app', intune_app_url: 'https://example.test/older', package_config: {}, ...override,
+  }] }));
+  await render();
+  const link = [...document.links].find(a => a.textContent?.includes('Edit app in IntuneGet'));
+  expect(link?.getAttribute('href')).toBe(visible ? '/dashboard/apps?deploy=Example.App&intuneAppId=older%26app' : undefined);
+});

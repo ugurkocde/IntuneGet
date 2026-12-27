@@ -1,0 +1,5 @@
+{
+  "title": "Edit deployed apps from Deployments",
+  "summary": "Open a catalog Win32 app from Deployments to change its saved settings or deploy it again. If Update only uses a separate app, you can edit each app individually.",
+  "type": "new"
+}

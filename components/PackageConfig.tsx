@@ -1,5 +1,7 @@
 'use client';
 
+import { T } from 'gt-next';
+import { mixesUpdateOnly, splitAppRole } from '@/lib/split-app';
 import { InstallTitleFields, installOptionsForSave, SkipCurrentInstall, supportsSkipCurrentInstall } from '@/components/InstallOptions';
 import { useState, useEffect, useRef, useMemo, useId } from 'react';
 import {
@@ -118,6 +120,8 @@ interface PackageConfigProps {
   isDeployed?: boolean;
   deployedConfig?: CartItem | null;
   intuneAppId?: string | null;
+  exactDeployment?: boolean;
+  contentReplacementUnavailable?: boolean;
   storeManifest?: StoreManifestResponse;
   configurationRefreshNotice?: ReactNode;
   /** Queued cart item opt-in that is not deployed yet. Starts the switch on without locking it. */
@@ -145,10 +149,15 @@ export function PackageConfig(props: PackageConfigProps) {
   return <AccountPackageConfig key={packageDefaultsAccountScope ?? 0} {...props} />;
 }
 
-function AccountPackageConfig({ package: pkg, installers, versions = [], onClose, replaceCartItemId, onAddedToCart, isDeployed = false, deployedConfig, intuneAppId, storeManifest, configurationRefreshNotice, pendingX64Only }: PackageConfigProps) {
+function AccountPackageConfig({ package: pkg, installers, versions = [], onClose, replaceCartItemId, onAddedToCart, isDeployed = false, deployedConfig, intuneAppId, exactDeployment, contentReplacementUnavailable, storeManifest, configurationRefreshNotice, pendingX64Only }: PackageConfigProps) {
   const isStoreApp = pkg.appSource === 'store';
-  const canReplaceContent = Boolean(isDeployed && intuneAppId && !isStoreApp && deployedConfig && isWin32CartItem(deployedConfig) && deployedConfig.sourceType !== 'custom');
-  const [updateMode, setUpdateMode] = useState<'create' | 'sameApp'>('create');
+  const canUpdateSettings = isDeployed && !!intuneAppId;
+  const role = canUpdateSettings ? splitAppRole(deployedConfig) : null;
+  const canReplaceContent = Boolean(!contentReplacementUnavailable && canUpdateSettings && !isStoreApp && deployedConfig && isWin32CartItem(deployedConfig) && deployedConfig.sourceType !== 'custom');
+  const [updateMode, setUpdateMode] = useState<'create' | 'sameApp' | 'settings'>(
+    exactDeployment && canReplaceContent ? 'sameApp' : role || exactDeployment ? 'settings' : 'create'
+  );
+  const settingsOnly = !!role || updateMode === 'settings';
   const retainedSameApp = Boolean(replaceCartItemId && deployedConfig && isWin32CartItem(deployedConfig) && deployedConfig.updateMode === 'sameApp' && deployedConfig.targetIntuneAppId);
   const sameApp = retainedSameApp || (canReplaceContent && updateMode === 'sameApp');
   const contentTarget = retainedSameApp && deployedConfig && isWin32CartItem(deployedConfig) ? deployedConfig.targetIntuneAppId : intuneAppId;
@@ -173,6 +182,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     const win32Config = deployedConfig && 'architecture' in deployedConfig ? deployedConfig : null;
     const preferred = win32Config?.architecture || 'x64';
     const available = new Set(installers.map((i) => i.architecture));
+    if (canUpdateSettings && win32Config?.architecture) return preferred;
     return available.has(preferred) ? preferred : (firstSelectableArchitecture(installers, hostedQaArchGate) || 'x64');
   });
   const [selectedScope, setSelectedScope] = useState<WingetScope>(() => {
@@ -184,7 +194,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   // Language variant state
   const [selectedLocale, setSelectedLocale] = useState<string | null>(() => {
     const win32Config = deployedConfig && 'localeCode' in deployedConfig ? deployedConfig : null;
-    return win32Config?.localeCode || null;
+    return pkg.localeCode || win32Config?.localeCode || null;
   }
   );
   const [showLocaleDropdown, setShowLocaleDropdown] = useState(false);
@@ -199,18 +209,18 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
 
   // Clear stale selectedLocale if it doesn't exist in the resolved variants
   useEffect(() => {
-    if (variantsLoaded && selectedLocale) {
+    if (!pkg.isLocaleVariant && variantsLoaded && selectedLocale) {
       const exists = localeVariants.some((v) => v.localeCode === selectedLocale);
       if (!exists) setSelectedLocale(null);
     }
-  }, [variantsLoaded, localeVariants, selectedLocale]);
+  }, [pkg.isLocaleVariant, variantsLoaded, localeVariants, selectedLocale]);
 
   // Derive the effective winget ID based on locale selection
   const effectiveWingetId = useMemo(() => {
-    if (!selectedLocale || localeVariants.length === 0) return pkg.id;
+    if (pkg.isLocaleVariant || !selectedLocale || localeVariants.length === 0) return pkg.id;
     const variant = localeVariants.find((v) => v.localeCode === selectedLocale);
     return variant?.wingetId || pkg.id;
-  }, [selectedLocale, localeVariants, pkg.id]);
+  }, [selectedLocale, localeVariants, pkg.id, pkg.isLocaleVariant]);
 
   // Close locale dropdown on outside click
   useEffect(() => {
@@ -369,7 +379,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const { updateSettings, isUpdating } = useUpdateAppSettings();
   const [settingsSuccess, setSettingsSuccess] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
-  const canUpdateSettings = isDeployed && !!intuneAppId;
+  const mixedSplitAssignments = !!role && !sameApp && mixesUpdateOnly(assignments);
   const canSetAllowAvailableUninstallOnCreate =
     process.env.NEXT_PUBLIC_HOSTED_ALLOW_AVAILABLE_UNINSTALL === 'true' ||
     !process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -396,15 +406,12 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     // Graph-patchable: assignments + categories
     const hasCategoryChanges =
       JSON.stringify(categories) !== JSON.stringify(deployedConfig.categories || []);
-    const hasEspChanges =
-      JSON.stringify(espProfiles) !== JSON.stringify(deployedConfig.espProfiles || []);
     const hasRelationshipChanges = JSON.stringify(relationships) !== JSON.stringify(baselineRelationships);
     const hasAllowAvailableUninstallChange =
       !isStoreApp && (allowAvailableUninstall === true) !== (deployedAllowAvailableUninstall === true);
     const hasGraphChanges =
       hasAssignmentChanges ||
       hasCategoryChanges ||
-      hasEspChanges ||
       hasRelationshipChanges ||
       hasAllowAvailableUninstallChange;
 
@@ -426,7 +433,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       hasVersionChange || hasArchChange || hasScopeChange || hasLocaleChange || hasPsadtChange || hasDescriptionChange || hasX64OnlyChange;
 
     return { hasGraphChanges, hasRedeployChanges };
-  }, [isDeployed, isStoreApp, deployedConfig, hasAssignmentChanges, categories, espProfiles, allowAvailableUninstall, deployedAllowAvailableUninstall,
+  }, [isDeployed, isStoreApp, deployedConfig, hasAssignmentChanges, categories, allowAvailableUninstall, deployedAllowAvailableUninstall,
       selectedVersion, selectedArch, selectedScope, selectedLocale, config, description, pkg.description, relationships, baselineRelationships,
       showX64OnlyToggle, x64OnlyLocked, x64Only, deployedX64Only]);
 
@@ -456,9 +463,9 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const selectedInstaller =
     architectureInstallers.find((installer) => installer.scope === selectedScope) ||
     architectureInstallers.find((installer) => !installer.scope) ||
-    architectureInstallers[0] ||
-    effectiveInstallers.find((installer) => installer.architecture === firstSelectableArchitecture(effectiveInstallers, hostedQaArchGate));
-  const uninstallCommand = config.uninstallCommand || (selectedInstaller && generateUninstallCommand(selectedInstaller, pkg.name));
+    (canUpdateSettings ? undefined : architectureInstallers[0] ||
+      effectiveInstallers.find((installer) => installer.architecture === firstSelectableArchitecture(effectiveInstallers, hostedQaArchGate)));
+  const uninstallCommand = config.uninstallCommand || (selectedInstaller ? generateUninstallCommand(selectedInstaller, pkg.name) : '');
   const skipSupported = supportsSkipCurrentInstall(config, selectedInstaller?.type, selectedInstaller?.nestedInstallerType, uninstallCommand);
   const scopeIsAvailable = (scope: WingetScope) =>
     architectureInstallers.some(
@@ -562,16 +569,15 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   }, [selectedInstaller]);
 
   // When the installer set changes (e.g. after switching to a different version),
-  // ensure the selected architecture still exists; otherwise fall back to the
-  // first available one so the selection and the deployed installer stay in sync.
+  // only new apps can fall back to a different architecture automatically.
   useEffect(() => {
     if (
-      effectiveInstallers.length > 0 &&
+      !canUpdateSettings && effectiveInstallers.length > 0 &&
       !effectiveInstallers.some((i) => i.architecture === selectedArch)
     ) {
       setSelectedArch(firstSelectableArchitecture(effectiveInstallers, hostedQaArchGate)!);
     }
-  }, [effectiveInstallers, selectedArch, hostedQaArchGate]);
+  }, [canUpdateSettings, effectiveInstallers, selectedArch, hostedQaArchGate]);
 
   // Generate detection rules when installer, version, locale, or marker path changes
   // Pass effectiveWingetId so locale variant packages get correct detection markers.
@@ -616,7 +622,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   };
 
   const handleAddToCart = async () => {
-    if (addedToCartSuccess || defaultsPending || archBlocked) return;
+    if ((!sameApp && settingsOnly) || mixedSplitAssignments || addedToCartSuccess || defaultsPending || archBlocked) return;
 
     // Store apps don't need an installer
     if (!isStoreApp && !selectedInstaller) return;
@@ -744,13 +750,13 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   };
 
   const handleUpdateSettings = async () => {
-    if (!intuneAppId) return;
+    if (!intuneAppId || mixedSplitAssignments) return;
     setSettingsError(null);
     setSettingsSuccess(false);
     try {
       await updateSettings({
         intuneAppId,
-        wingetId: effectiveWingetId,
+        wingetId: exactDeployment ? pkg.id : effectiveWingetId,
         assignments: hasAssignmentChanges ? assignments : undefined,
         categories: JSON.stringify(categories) !== JSON.stringify(deployedConfig?.categories || []) ? categories : undefined,
         relationships: JSON.stringify(relationships) !== JSON.stringify(baselineRelationships) ? relationships : undefined,
@@ -882,6 +888,9 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                 <RefreshCw className="w-5 h-5 text-accent-cyan flex-shrink-0 mt-0.5" />
                 <div className="text-sm">
                   <p className="text-accent-cyan font-medium">Editing deployed configuration</p>
+                  {role === 'standard' && <p><T>Standard app. Changes apply only to this app.</T></p>}
+                  {role === 'companion' && <p><T>Update only app. Changes apply only to this app.</T></p>}
+                  {role && !canReplaceContent && <p><T>Only settings can be changed here, so use the Updates page to update this split app.</T></p>}
                   <p className="text-accent-cyan/70 mt-1">
                     {!canUpdateSettings
                       ? 'Changes will be applied as a new deployment.'
@@ -1042,6 +1051,9 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                     );
                   })}
                 </div>
+                {canUpdateSettings && effectiveInstallers.length > 0 && !selectedInstaller && (
+                  <p className="mt-2 text-sm text-status-warning" role="status"><T>This version has no installer for the selected architecture and install scope. Choose a compatible combination before deploying.</T></p>
+                )}
                 {showArchitectureReason && (
                   <p className="mt-2 text-sm text-text-muted" role="status">{HOSTED_QA_ARCH_REASON}</p>
                 )}
@@ -1070,7 +1082,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
             </div>
 
             {/* Language Selector - only shown when locale variants exist */}
-            {localeVariants.length > 0 && (
+            {!pkg.isLocaleVariant && localeVariants.length > 0 && (
               <div>
                 <label className="block text-sm font-medium text-text-muted mb-2">
                   <Globe className="w-3.5 h-3.5 inline-block mr-1.5 -mt-0.5" />
@@ -2045,7 +2057,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                   onChange={setAssignments}
                   supportsAutoUpdateSuperseded={!isStoreApp}
                   separateUpdateOnlyApp={separateUpdateOnlyApp}
-                  onSeparateUpdateOnlyAppChange={!isStoreApp ? setSeparateUpdateOnlyApp : undefined}
+                  onSeparateUpdateOnlyAppChange={!isStoreApp && !role ? setSeparateUpdateOnlyApp : undefined}
                 />
                 {showAllowAvailableUninstallToggle && (
                   <div className="mt-4 pt-4 border-t border-overlay/10">
@@ -2079,12 +2091,16 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                 expanded={expandedSection === 'esp'}
                 onToggle={() => toggleSection('esp')}
               >
-                <EspProfileSelector
-                  espProfiles={espProfiles}
-                  onChange={setEspProfiles}
-                  mode="pre-deploy"
-                  hasRequiredAssignment={assignments.some((a) => a.intent === 'required')}
-                />
+                {canUpdateSettings ? (
+                  <p className="text-sm text-text-secondary"><T>Change Enrollment Status Page profiles on the Deployments page. Update Settings cannot change them.</T>{!settingsOnly && <T> Redeploy uses the saved profiles.</T>}</p>
+                ) : (
+                  <EspProfileSelector
+                    espProfiles={espProfiles}
+                    onChange={setEspProfiles}
+                    mode="pre-deploy"
+                    hasRequiredAssignment={assignments.some((a) => a.intent === 'required')}
+                  />
+                )}
               </ConfigSection>}
 
               {/* App Updates (quick + advanced, win32 only) */}
@@ -2410,7 +2426,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
         )}
         {(canReplaceContent || retainedSameApp) && <fieldset className="px-4 py-3 space-y-2 border-t border-overlay/10">
           <legend className="text-sm font-medium">Deployment method</legend>
-          <label className="block text-sm"><input disabled={retainedSameApp} type="radio" name="content-update-mode" value="create" checked={!sameApp} onChange={() => setUpdateMode('create')} /> Create a new app</label>
+          {(role || exactDeployment) && <label className="block text-sm"><input type="radio" name="content-update-mode" value="settings" checked={!sameApp && settingsOnly} onChange={() => setUpdateMode('settings')} /> <T>Update settings</T></label>}
+          {!role && <label className="block text-sm"><input disabled={retainedSameApp} type="radio" name="content-update-mode" value="create" checked={!sameApp && !settingsOnly} onChange={() => setUpdateMode('create')} /> Create a new app</label>}
           <label className="block text-sm"><input type="radio" name="content-update-mode" value="sameApp" checked={sameApp} onChange={() => setUpdateMode('sameApp')} /> Update this app's content</label>
           {sameApp && <div className="text-xs text-text-secondary space-y-2">
             <p>IntuneGet replaces the installer content of this app and keeps its app ID, assignments, categories, dependencies and supersedence. Change these with Update Settings.</p>
@@ -2433,6 +2450,9 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
           )}
           {canUpdateSettings && !sameApp ? (
             <div className="space-y-2">
+              {mixedSplitAssignments && (
+                <p role="alert" className="text-sm text-status-error"><T>You cannot mix Update only with other assignments on a split app. Edit each app separately.</T></p>
+              )}
               {!changeState.hasGraphChanges && !settingsSuccess && !isUpdating && (
                 <p className="text-text-muted text-xs text-center">
                   No assignment or category changes to apply
@@ -2441,7 +2461,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
               <div className="flex gap-3">
                 <Button
                   onClick={handleUpdateSettings}
-                  disabled={isUpdating || settingsSuccess || !changeState.hasGraphChanges}
+                  disabled={mixedSplitAssignments || isUpdating || settingsSuccess || !changeState.hasGraphChanges}
                   className={cn(
                     'flex-1 py-5 text-base font-medium',
                     !changeState.hasGraphChanges && !settingsSuccess
@@ -2466,9 +2486,9 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                     </>
                   )}
                 </Button>
-                <Button
+                {!settingsOnly && <Button
                   onClick={handleAddToCart}
-                  disabled={defaultsPending || archBlocked || (!isStoreApp && (!selectedInstaller || isFetchingVersionInstallers)) || inCart || isAddingToCart || addedToCartSuccess}
+                  disabled={mixedSplitAssignments || defaultsPending || archBlocked || (!isStoreApp && (!selectedInstaller || isFetchingVersionInstallers)) || inCart || isAddingToCart || addedToCartSuccess}
                   variant="outline"
                   className={cn(
                     'py-5 text-base font-medium',
@@ -2487,7 +2507,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                       Redeploy
                     </>
                   )}
-                </Button>
+                </Button>}
               </div>
             </div>
           ) : (
