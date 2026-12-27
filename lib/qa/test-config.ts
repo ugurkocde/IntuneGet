@@ -23,6 +23,7 @@ export interface QaCatalogTestConfig {
   displayName: string;
   publisher: string;
   sourceInstallerType: string;
+  sourceInstallerScope: string | null;
   silentArgs: string;
   successCodes: number[];
   productCode: string;
@@ -211,6 +212,8 @@ export function buildQaCatalogTestConfig({
     displayName: app.name,
     publisher: app.publisher,
     sourceInstallerType,
+    // Preserve an absent publisher label separately from the execution default.
+    sourceInstallerScope: rawScope || null,
     silentArgs: normalizedInstaller.silentArgs || '',
     successCodes: resolveApplicationInstallerSuccessCodes(
       app.wingetId,

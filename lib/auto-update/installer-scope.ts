@@ -7,6 +7,10 @@ import {
   resolveApplicationInstallScope,
 } from '@/lib/packaging-adapters';
 
+function withoutMachineDefault(args?: string | null) {
+  return args?.replace(/(?:^|\s+)ALLUSERS\s*=\s*(?:1|"1")(?=\s|$)/gi, '').trim() || undefined;
+}
+
 export function resolveUpdateInstallerScopes(
   wingetId: string,
   row: VersionInstallerInfo,
@@ -16,20 +20,18 @@ export function resolveUpdateInstallerScopes(
   const installers = Array.isArray(row.installers) ? row.installers as WingetInstaller[] : [];
   const select = (scope?: 'user' | 'machine', target = architecture) =>
     selectWingetInstaller(installers, target, scope, wingetId) as WingetInstaller | null;
-  if (!hasReviewedInstallerScope(wingetId)) {
-    // A saved scope filters entries but does not override their metadata.
-    const selectionScope = requestedScope === undefined ? undefined : resolveApplicationInstallScope(wingetId, requestedScope);
-    return { runScope: undefined, selectionScope, scopeMismatch: false, rowSilentArgs: row.silent_args, selected: select(selectionScope) };
-  }
-
-  const runScope = resolveApplicationInstallScope(wingetId, requestedScope);
-  const selectionScope = resolveApplicationInstallerSelectionScope(wingetId, runScope);
+  const reviewed = hasReviewedInstallerScope(wingetId);
+  const requested = resolveApplicationInstallScope(wingetId, requestedScope);
+  const selectionScope = reviewed
+    ? resolveApplicationInstallerSelectionScope(wingetId, requested)
+    : requestedScope === undefined ? undefined : requested;
   const scope = row.installer_scope?.trim().toLowerCase();
   let selected = select(selectionScope);
-  let scopeMismatch = !!scope && scope !== selectionScope;
+  let scopeMismatch = reviewed && !!scope && scope !== selectionScope;
+  let runScope = reviewed ? requested : undefined;
 
-  // QA promotion stores the run scope on both the row and its single validated installer.
-  if (!selected && runScope !== selectionScope && scope === runScope) {
+  // Older QA promotions stored the run scope on both the row and its single validated installer.
+  if (!selected && runScope && runScope !== selectionScope && scope === runScope) {
     const entry = installers[0];
     if (!installers.length) {
       scopeMismatch = false;
@@ -43,10 +45,21 @@ export function resolveUpdateInstallerScopes(
       scopeMismatch = !selected;
     }
   }
-  // Catalog sync may have added a machine default before the reviewed run scope was applied.
-  const rowSilentArgs = runScope === 'user' && selectionScope === 'machine' &&
-    ['msi', 'wix'].includes(row.installer_type?.trim().toLowerCase() ?? '')
-    ? row.silent_args?.replace(/(?:^|\s+)ALLUSERS\s*=\s*(?:1|"1")(?=\s|$)/gi, '').trim() || undefined
+  // Sync flattens the machine default into the row. QA promotion also copies
+  // it into the entry, whose switches take precedence during normalization.
+  const type = (selected?.InstallerType || row.installer_type)?.trim().toLowerCase();
+  const userMsi = requestedScope?.trim().toLowerCase() === 'user' && requested === 'user' &&
+    selected && !selected.Scope?.trim() && (type === 'msi' || type === 'wix');
+  if (userMsi && selected) {
+    runScope = 'user';
+    const switches = selected.InstallerSwitches;
+    if (switches?.Silent) {
+      selected = { ...selected, InstallerSwitches: { ...switches, Silent: withoutMachineDefault(switches.Silent) } };
+    }
+  }
+  const rowSilentArgs = userMsi || (runScope === 'user' && selectionScope === 'machine' &&
+    ['msi', 'wix'].includes(row.installer_type?.trim().toLowerCase() ?? ''))
+    ? withoutMachineDefault(row.silent_args)
     : row.silent_args;
   return { runScope, selectionScope, scopeMismatch, selected, rowSilentArgs };
 }
