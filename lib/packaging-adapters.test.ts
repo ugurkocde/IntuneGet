@@ -868,6 +868,14 @@ describe('application packaging adapters', () => {
     )).toBe('machine');
   });
 
+  it.each(['Rakuten.Viber', 'Makeblock.xToolStudio'])(
+    'selects the machine-labelled installer for %s and executes per user',
+    (wingetId) => {
+      expect(resolveApplicationInstallScope(wingetId, 'machine')).toBe('user');
+      expect(resolveApplicationInstallerSelectionScope(wingetId, 'user')).toBe('machine');
+    }
+  );
+
   it('keeps Negative Encoder on its machine-labelled manifest bytes while executing per-user', () => {
     expect(resolveApplicationInstallScope('TedZyzsdy.NegativeEncoder', 'machine')).toBe('user');
     expect(resolveApplicationInstallerSelectionScope('TedZyzsdy.NegativeEncoder', 'user')).toBe('machine');

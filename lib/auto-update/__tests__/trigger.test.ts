@@ -273,6 +273,29 @@ describe('update installer scopes', () => {
   });
 
 
+  it.each([
+    ['Rakuten.Viber', 'wix', null, true, '/qn /norestart ALLUSERS=1'],
+    ['Rakuten.Viber', 'wix', 'machine', true, '/qn /norestart ALLUSERS=1'],
+    ['Rakuten.Viber', 'wix', null, false, '/qn /norestart ALLUSERS=1'],
+    ['Rakuten.Viber', 'msi', 'machine', true, '/qn allusers="1" /norestart'],
+    ['Example.App', 'msi', 'machine', true, '/qn ALLUSERS=1 /norestart'],
+  ] as const)('handles stored MSI scope for %s (%s, row %s, entry %s)', async (id, type, scope, hasEntry, args) => {
+    const row = catalog(hasEntry ? ['machine'] : [], 'x64', type);
+    const url = 'https://example.com/setup.msi';
+    getVersionInstallerInfoMock.mockResolvedValue({
+      ...row, installer_url: url, installer_scope: scope, silent_args: args,
+      installers: row.installers.map(entry => ({ ...entry, InstallerUrl: url, InstallerSwitches: undefined })),
+    });
+    const expected = id === 'Rakuten.Viber'
+      ? { installScope: 'user', installCommand: 'msiexec /i "setup.msi" /qn /norestart ALLUSERS=""' }
+      : { installScope: 'machine', installCommand: 'msiexec /i "setup.msi" ' + args };
+    for (const saved of [undefined, 'machine']) {
+      const result = await getLatestInstallerInfo({} as never, id, hasEntry ? 'x64' : undefined, saved);
+      expect.soft(result).toMatchObject({ ok: true, info: expected });
+    }
+    expect(await buildDefaultDeploymentConfig({} as never, id, '2.0')).toMatchObject(expected);
+  });
+
   function promoted(scope: string, architecture = 'x64') {
     const row = catalog([scope], architecture, 'exe');
     const entry = { ...row.installers[0], InstallerSwitches: undefined, InstallerSha256: 'a'.repeat(64) };

@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   deletes: [] as Array<{ table: string; filters: Record<string, unknown> }>,
   historyError: null as { message: string } | null,
   appError: null as { message: string } | null,
+  normalizeInstaller: vi.fn(() => ({ silentArgs: '/quiet' })),
   rpc: vi.fn(),
   cacheRefresh: vi.fn(),
   client: {
@@ -44,7 +45,7 @@ vi.mock('@/lib/winget-sync-resolution.mjs', async (original) => ({
 }));
 vi.mock('@/lib/manifest-api', () => ({
   normalizeManifestInstallers: () => [{ Architecture: 'x64', InstallerUrl: 'https://example.test/app.exe', InstallerSha256: 'FAKE' }],
-  normalizeInstaller: () => ({ silentArgs: '/quiet' }),
+  normalizeInstaller: mocks.normalizeInstaller,
 }));
 
 const fetchedAt = '2026-10-18T12:00:00.000Z';
@@ -237,6 +238,7 @@ describe('conditional hourly package sync', () => {
     expect((await GET(request())).status).toBe(200);
     expect(mocks.client.fetchVersionsWithValidator).toHaveBeenCalledTimes(1);
     expect(mocks.client.fetchVersions).not.toHaveBeenCalled();
+    expect(mocks.normalizeInstaller).toHaveBeenCalledWith(expect.objectContaining({ Architecture: 'x64' }), 'Example.App');
     expect(mocks.client.fetchInstallerManifest).toHaveBeenCalledWith('Example.App', '2.0');
     expect(completion()?.metadata).toMatchObject({ upstream_etags: { 'Example.App': { etag: '"new"', fetchedAt: '2026-10-18T13:00:00.000Z', version: '2.0', deriv: 1 } } });
   });

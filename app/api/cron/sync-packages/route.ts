@@ -221,7 +221,7 @@ export async function GET(request: Request) {
                 (installerManifest.InstallerType as string) ||
                 null,
               silent_args: defaultInstaller.Architecture
-                ? normalizeInstaller(defaultInstaller).silentArgs || null
+                ? normalizeInstaller(defaultInstaller, winget_id).silentArgs || null
                 : null,
               installers: JSON.stringify(installers),
               manifest_fetched_at: new Date().toISOString(),
