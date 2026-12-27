@@ -198,7 +198,7 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
   },
   {
     // Grok Bot installs per user below LocalAppData. Its deployment guidance
-    // requires user context; WinGet omits Scope, so override the machine default.
+    // requires user context, so select WinGet's /currentuser entry.
     // https://docs.x.ai/grok-bot/deployment
     wingetId: 'xAI.GrokBot',
     requiredInstallScope: 'user',
