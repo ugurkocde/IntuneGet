@@ -1,4 +1,5 @@
 name: Create and Deploy IntuneWin Package
+run-name: Package ${{ github.event.client_payload.job.jobId }}
 
 on:
   repository_dispatch:
@@ -10,7 +11,7 @@ permissions:
 
 jobs:
   package-and-deploy:
-    runs-on: windows-2025
+    runs-on: ${{ fromJSON(vars.RUNNER_WINDOWS || '"windows-2025"') }}
     timeout-minutes: 60
     concurrency:
       group: package-${{ github.event.client_payload.job.tenantId }}
@@ -41,7 +42,6 @@ jobs:
       PACKAGE_DEPENDENCIES: ${{ github.event.client_payload.installer.packageDependencies }}
       PACKAGE_DEPENDENCY_SIGNATURE: ${{ github.event.client_payload.installer.dependencyBundleSignature }}
       UNINSTALL_COMMAND: ${{ github.event.client_payload.installer.uninstallCommand }}
-      PSADT_CONFIG: ${{ github.event.client_payload.config.psadtConfig }}
       DETECTION_RULES: ${{ github.event.client_payload.config.detectionRules }}
       REQUIREMENT_RULES: ${{ github.event.client_payload.config.requirementRules }}
       ASSIGNMENTS: ${{ github.event.client_payload.config.assignments }}
@@ -55,50 +55,101 @@ jobs:
       AUTO_SUPERSEDE: ${{ github.event.client_payload.config.autoSupersede }}
       SUPERSEDENCE_TYPE: ${{ github.event.client_payload.config.supersedenceType }}
       FORCE_CREATE: ${{ github.event.client_payload.config.forceCreate }}
+      UPDATE_MODE: ${{ github.event.client_payload.config.updateMode }}
+      TARGET_INTUNE_APP_ID: ${{ github.event.client_payload.config.targetIntuneAppId }}
       INTUNEWINAPPUTIL_URL: https://github.com/microsoft/Microsoft-Win32-Content-Prep-Tool/raw/master/IntuneWinAppUtil.exe
       INTUNEWINAPPUTIL_SHA256: C1BA45B5CB939E84AF064BB7FF4B38FB3DFE33C8DC1078FD9B157672EAE671F6
       PSADT_TEMPLATE_URL: https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip
       PSADT_TEMPLATE_SHA256: 50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283
 
     steps:
-      - name: Checkout private repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-
-      - name: Checkout public repository for scripts
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          repository: ugurkocde/IntuneGet
-          # Update only after reviewing the referenced scripts in this commit.
-          ref: 9214e4b5b71508bfba9aa1a2d4de5c3c771d3fea
-          path: intuneget
-          persist-credentials: false
-
-      - name: Capture IntuneGet ref
+      - name: Prepare callback helper
+        shell: pwsh
+        env:
+          CALLBACK_ALLOWED_ORIGIN: ${{ vars.CALLBACK_ALLOWED_ORIGIN }}
         run: |
-          $resolvedRef = (git -C "$env:GITHUB_WORKSPACE\intuneget" rev-parse HEAD).Trim()
-          if ([string]::IsNullOrWhiteSpace($resolvedRef)) {
-            throw "Could not resolve checked-out IntuneGet ref"
+          if ($env:RUNNER_TEMP -notmatch '\A[A-Za-z]:\\') { throw 'Invalid runner temporary directory' }
+          $trustedAuthority = ''
+          $allowed = $null
+          if ([Uri]::TryCreate([string]$env:CALLBACK_ALLOWED_ORIGIN, [UriKind]::Absolute, [ref]$allowed) -and
+              $allowed.Scheme -ceq 'https' -and $allowed.UserInfo -eq '' -and
+              $allowed.GetLeftPart([UriPartial]::Authority) -cmatch '\Ahttps://[A-Za-z0-9.-]+(:[0-9]{1,5})?\z') {
+            $trustedAuthority = $allowed.GetLeftPart([UriPartial]::Authority)
           }
-          Write-Host "Resolved IntuneGet ref: $resolvedRef"
-          echo "INTUNEGET_RESOLVED_REF=$resolvedRef" >> $env:GITHUB_ENV
-
-      - name: Setup callback helper function
-        run: |
-          # Define a reusable callback function with retry logic
+          $boundJobId = if ($env:JOB_ID -cmatch '\A[A-Za-z0-9_-]{8,128}\z') { $env:JOB_ID } else { '' }
           $callbackFunction = @'
+          function Get-PrivatePSADTConfig {
+            # Event data is read in-process so Actions never renders it in step env headers.
+            try {
+              $eventJson = [IO.File]::ReadAllText($env:GITHUB_EVENT_PATH, [Text.Encoding]::UTF8)
+              $eventDocument = [System.Text.Json.JsonDocument]::Parse($eventJson)
+              try {
+                $payload = [System.Text.Json.JsonElement]::new()
+                $config = [System.Text.Json.JsonElement]::new()
+                $value = [System.Text.Json.JsonElement]::new()
+                if (-not $eventDocument.RootElement.TryGetProperty('client_payload', [ref]$payload) -or
+                    -not $payload.TryGetProperty('config', [ref]$config) -or
+                    $config.ValueKind -eq [System.Text.Json.JsonValueKind]::Null -or
+                    -not $config.TryGetProperty('psadtConfig', [ref]$value) -or
+                    $value.ValueKind -eq [System.Text.Json.JsonValueKind]::Null) { return '' }
+                if ($value.ValueKind -ne [System.Text.Json.JsonValueKind]::String) { throw 'Invalid type' }
+                $raw = $value.GetString()
+                if ($raw.Contains([char]0)) { throw 'Invalid character' }
+                return $raw
+              } finally { $eventDocument.Dispose() }
+            } catch { throw [IO.InvalidDataException]::new('PSADT configuration is invalid.') }
+          }
+
+          function Initialize-PSADTConfigPrivacy {
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+            $raw = Get-PrivatePSADTConfig
+            $masks = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            function Add-PrivateConfigMask([string]$Value) {
+              foreach ($mask in @($Value) + @([regex]::Split($Value, '\r\n|\r|\n'))) {
+                if ([string]::IsNullOrWhiteSpace($mask) -or $mask.Trim() -in @('{}','{','}','[',']') -or -not $masks.Add($mask)) { continue }
+                # Workflow command data escaping: percent first; do not escape ':' or ','.
+                $escaped = $mask.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+                Write-Host "::add-mask::$escaped"
+              }
+            }
+            if ([string]::IsNullOrWhiteSpace($raw)) { return }
+            Add-PrivateConfigMask $raw
+            try {
+              $document = [System.Text.Json.JsonDocument]::Parse($raw)
+              try {
+                if ($document.RootElement.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) { throw 'Invalid type' }
+                foreach ($property in $document.RootElement.EnumerateObject()) {
+                  if ($property.Name -ieq 'brandingCompanyName' -and $property.Value.ValueKind -eq [System.Text.Json.JsonValueKind]::String) {
+                    Add-PrivateConfigMask $property.Value.GetString()
+                    $token = $property.Value.GetRawText()
+                    Add-PrivateConfigMask $token.Substring(1, $token.Length - 2)
+                  }
+                }
+              } finally { $document.Dispose() }
+            } catch { throw [IO.InvalidDataException]::new('PSADT configuration is invalid.') }
+          }
+
           function Send-Callback {
             param(
               [Parameter(Mandatory=$true)]
               [hashtable]$Body,
               [Parameter(Mandatory=$true)]
+              [AllowEmptyString()]
               [string]$CallbackUrl,
               [Parameter(Mandatory=$true)]
               [string]$CallbackSecret,
               [int]$MaxRetries = 3,
               [int]$InitialDelaySeconds = 2
             )
+
+            $callback = $null
+            if (-not [Uri]::TryCreate($CallbackUrl, [UriKind]::Absolute, [ref]$callback) -or
+                $callback.Scheme -cne 'https' -or $callback.UserInfo -ne '' -or
+                '__TRUSTED_AUTHORITY__' -eq '' -or
+                $callback.GetLeftPart([UriPartial]::Authority) -ne '__TRUSTED_AUTHORITY__' -or
+                '__BOUND_JOB_ID__' -eq '' -or [string]$Body.jobId -cne '__BOUND_JOB_ID__') {
+              throw 'Callback destination refused'
+            }
 
             if (-not $Body.ContainsKey("schemaVersion")) { $Body.schemaVersion = 2 }
             if (-not $Body.ContainsKey("eventId")) { $Body.eventId = [guid]::NewGuid().ToString() }
@@ -143,10 +194,273 @@ jobs:
               # Don't throw - allow workflow to continue even if callback fails
             }
           }
-          '@
 
-          # Save the function to a file that can be dot-sourced in subsequent steps
-          Set-Content -Path "$env:GITHUB_WORKSPACE\Send-Callback.ps1" -Value $callbackFunction
+          function Assert-ActivePackagingJob {
+            param(
+              [AllowNull()]$Response,
+              [Parameter(Mandatory=$true)][string]$ExpectedJobId
+            )
+
+            # Even an ignored stale callback returns the current job state.
+            # Require the same active job before starting this mutation stage.
+            # Keep this outside Send-Callback's retry handler so a refusal
+            # cannot be swallowed and followed by a Graph write.
+            if ($null -eq $Response -or $Response.success -isnot [bool] -or
+                -not $Response.success -or
+                [string]$Response.job.id -ne $ExpectedJobId -or
+                [string]$Response.job.status -notin @('queued', 'packaging', 'uploading')) {
+              throw 'The packaging job is no longer active or its status could not be confirmed. Stopping before Intune changes.'
+            }
+          }
+          '@
+          $callbackFunction = $callbackFunction.Replace('__TRUSTED_AUTHORITY__', $trustedAuthority.Replace("'", "''")).Replace('__BOUND_JOB_ID__', $boundJobId.Replace("'", "''"))
+          $helperPath = Join-Path $env:RUNNER_TEMP 'Send-Callback.ps1'
+          $existing = Get-Item -LiteralPath $helperPath -Force -ErrorAction SilentlyContinue
+          if ($existing -and ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Callback helper path refused' }
+          if ($existing) { Remove-Item -LiteralPath $helperPath -Force }
+          Set-Content -LiteralPath $helperPath -Value $callbackFunction
+          . $helperPath
+          Initialize-PSADTConfigPrivacy
+
+      - name: Reset workspace missing git metadata before checkout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workspace = $env:GITHUB_WORKSPACE
+          if ([string]::IsNullOrWhiteSpace($workspace)) { return }
+          $workspaceFull = [IO.Path]::GetFullPath($workspace)
+          $workspaceItem = Get-Item -LiteralPath $workspaceFull -Force -ErrorAction SilentlyContinue
+          if (-not $workspaceItem) { return }
+          if ($workspaceItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Refusing to inspect or modify workspace reparse point: $workspaceFull"
+          }
+          if (-not $workspaceItem.PSIsContainer) { return }
+          if (@($workspaceItem.EnumerateFileSystemInfos()).Count -eq 0) { return }
+
+          $driveRoot = [IO.Path]::GetPathRoot($workspaceFull)
+          $workspaceTrimmed = $workspaceFull.TrimEnd('\', '/')
+          $driveRootTrimmed = if ($driveRoot) { $driveRoot.TrimEnd('\', '/') } else { '' }
+          $isDriveRoot = [string]::IsNullOrEmpty($driveRootTrimmed) -or
+            $workspaceTrimmed.Equals($driveRootTrimmed, [StringComparison]::OrdinalIgnoreCase)
+          $parentDir = if ($isDriveRoot) { $null } else { [IO.Path]::GetDirectoryName($workspaceTrimmed) }
+
+          if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+            Write-Host "::warning::Skipping workspace reset for '$workspaceTrimmed' because git is not available on PATH."
+            $global:LASTEXITCODE = 0
+            return
+          }
+
+          $prevEap = $ErrorActionPreference
+          $prevCeiling = [Environment]::GetEnvironmentVariable('GIT_CEILING_DIRECTORIES')
+          try {
+            $ErrorActionPreference = 'Continue'
+            if (-not [string]::IsNullOrEmpty($parentDir)) {
+              $env:GIT_CEILING_DIRECTORIES = $parentDir
+            }
+            $gitProbeOutput = @(& git -C $workspaceFull rev-parse --git-dir 2>&1 | ForEach-Object { "$_" }) -join "`n"
+            $gitExit = $LASTEXITCODE
+            $global:LASTEXITCODE = 0
+          } finally {
+            [Environment]::SetEnvironmentVariable('GIT_CEILING_DIRECTORIES', $prevCeiling)
+            $ErrorActionPreference = $prevEap
+          }
+          if ($gitExit -eq 0) { return }
+          if ($gitExit -ne 128 -or $gitProbeOutput -match 'dubious ownership') {
+            $probeSummary = ($gitProbeOutput -replace '\r?\n', ' ').Trim()
+            $detail = if ($probeSummary) { ": $probeSummary" } else { '' }
+            Write-Host "::warning::Skipping workspace reset for '$workspaceTrimmed' because git metadata probe exited with code $gitExit$detail"
+            return
+          }
+
+          if ($isDriveRoot) {
+            throw "Refusing to empty drive root workspace: $workspaceFull"
+          }
+
+          $workRoot = $null
+          if (-not [string]::IsNullOrWhiteSpace($env:RUNNER_WORKSPACE)) {
+            $runnerFull = [IO.Path]::GetFullPath($env:RUNNER_WORKSPACE)
+            $runnerTrimmed = $runnerFull.TrimEnd('\', '/')
+            $runnerDriveRoot = [IO.Path]::GetPathRoot($runnerFull)
+            $runnerDriveTrimmed = if ($runnerDriveRoot) { $runnerDriveRoot.TrimEnd('\', '/') } else { '' }
+            if ([string]::IsNullOrEmpty($runnerDriveTrimmed) -or
+                $runnerTrimmed.Equals($runnerDriveTrimmed, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to use drive root as runner work root: $runnerFull"
+            }
+            $workRoot = $runnerTrimmed
+          } else {
+            $cursor = $parentDir
+            while (-not [string]::IsNullOrEmpty($cursor)) {
+              $trimmed = $cursor.TrimEnd('\', '/')
+              if ([IO.Path]::GetFileName($trimmed) -ieq '_work') {
+                $workRoot = $trimmed
+                break
+              }
+              $next = [IO.Path]::GetDirectoryName($trimmed)
+              if ($next -eq $cursor) { break }
+              $cursor = $next
+            }
+          }
+
+          if ([string]::IsNullOrEmpty($workRoot) -or
+              $workspaceTrimmed.Equals($workRoot, [StringComparison]::OrdinalIgnoreCase) -or
+              -not $workspaceTrimmed.StartsWith($workRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to empty workspace outside runner work root: $workspaceFull (root: $workRoot)"
+          }
+
+          $stack = [System.Collections.Generic.Stack[System.IO.DirectoryInfo]]::new()
+          $stack.Push($workspaceItem)
+          while ($stack.Count -gt 0) {
+            $dir = $stack.Pop()
+            foreach ($entry in $dir.EnumerateFileSystemInfos()) {
+              if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Refusing to empty workspace containing a reparse point: $($entry.FullName)"
+              }
+              if ($entry -is [System.IO.DirectoryInfo]) {
+                $stack.Push($entry)
+              }
+            }
+          }
+
+          foreach ($entry in @($workspaceItem.EnumerateFileSystemInfos())) {
+            Remove-Item -LiteralPath $entry.FullName -Recurse -Force
+          }
+          Write-Host "::warning::Runner workspace '$workspaceTrimmed' had no valid git metadata; emptied its contents before private checkout."
+
+      - name: Checkout private repository
+        id: private_checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          clean: false
+
+      - name: Clean workspace while retaining the public Git objects
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git clean -ffdx -e /intuneget/
+          if ($LASTEXITCODE -ne 0) { throw 'Private workspace cleanup failed' }
+          git reset --hard HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Private workspace reset failed' }
+          $privateIndex = @(git ls-files -v)
+          if ($LASTEXITCODE -ne 0 -or @($privateIndex | Where-Object { $_ -cmatch '^[a-zS] ' }).Count) {
+            throw 'Private index contains hidden worktree changes'
+          }
+          $publicPath = Join-Path $env:GITHUB_WORKSPACE 'intuneget'
+          if (Test-Path -LiteralPath $publicPath) {
+            # A retained object store must not introduce executable Git configuration.
+            # Never traverse a retained link or junction when inspecting or discarding it.
+            if ((Get-Item -LiteralPath $publicPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+              throw 'Retained public checkout root is a filesystem link'
+            }
+            $items = @(Get-ChildItem -LiteralPath $publicPath -Force -Recurse)
+            if (@($items | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count) {
+              throw 'Retained public checkout contains a filesystem link'
+            }
+            $gitPath = Join-Path $publicPath '.git'
+            $reuse = Test-Path -LiteralPath $gitPath -PathType Container
+            if ($reuse) {
+              foreach ($relative in @('info/attributes', 'info/grafts', 'objects/info/alternates', 'refs/replace', 'commondir')) {
+                if (Test-Path -LiteralPath (Join-Path $gitPath $relative)) { $reuse = $false }
+              }
+              # Checkout disables sparse mode but leaves these inert worktree settings.
+              $worktreeConfigPath = Join-Path $gitPath 'config.worktree'
+              if (Test-Path -LiteralPath $worktreeConfigPath) {
+                $worktreeConfig = @(git config --no-includes --file $worktreeConfigPath --list)
+                if ($LASTEXITCODE -ne 0 -or $worktreeConfig.Count -ne 3 -or
+                    @($worktreeConfig | Sort-Object -Unique).Count -ne 3 -or
+                    @($worktreeConfig | Where-Object { $_ -cnotmatch '^(core\.sparsecheckout|core\.sparsecheckoutcone|index\.sparse)=false$' }).Count) {
+                  $reuse = $false
+                }
+              }
+              $hooks = Join-Path $gitPath 'hooks'
+              if ((Test-Path -LiteralPath $hooks) -and @(Get-ChildItem -LiteralPath $hooks -Force | Where-Object { $_.PSIsContainer -or $_.Name -notlike '*.sample' }).Count) { $reuse = $false }
+              $packedRefs = Join-Path $gitPath 'packed-refs'
+              if ((Test-Path -LiteralPath $packedRefs) -and (Select-String -LiteralPath $packedRefs -Pattern ' refs/replace/')) { $reuse = $false }
+              # Checkout can leave Windows credential includes after its temporary file is removed.
+              # Remove only the two exact host keys with an absent, canonical temporary target.
+              $configPath = Join-Path $gitPath 'config'
+              if ($env:RUNNER_TEMP -cmatch '\A[A-Za-z]:\\') {
+                $tempRoot = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\', '/')
+                $credentialPattern = '\A' + [regex]::Escape($tempRoot + '\') + 'git-credentials-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.config\z'
+                $hostGitDir = $gitPath.Replace('\', '/')
+                foreach ($key in @("includeIf.gitdir:$hostGitDir.path", "includeIf.gitdir:$hostGitDir/worktrees/*.path")) {
+                  if (-not $reuse) { break }
+                  $values = @(git config --no-includes --file $configPath --get-all $key)
+                  $includeExit = $LASTEXITCODE
+                  if ($includeExit -eq 1) { continue }
+                  if ($includeExit -ne 0 -or $values.Count -ne 1 -or $values[0] -cnotmatch $credentialPattern) {
+                    $reuse = $false
+                    break
+                  }
+                  try {
+                    # Enumerate the exact name so dangling links also prevent reuse.
+                    if (@([IO.Directory]::EnumerateFileSystemEntries($tempRoot, [IO.Path]::GetFileName($values[0]))).Count) {
+                      $reuse = $false
+                      break
+                    }
+                  } catch { $reuse = $false; break }
+                  git config --no-includes --file $configPath --fixed-value --unset $key $values[0]
+                  if ($LASTEXITCODE -ne 0) { $reuse = $false }
+                }
+              }
+              $config = @(git config --no-includes --file (Join-Path $gitPath 'config') --list)
+              if ($LASTEXITCODE -ne 0 -or @($config | Where-Object { $_ -notmatch '^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|symlinks|ignorecase)|remote\.origin\.(url|fetch)|gc\.auto|safe\.directory)=' }).Count) { $reuse = $false }
+              if (@($config | Where-Object { $_ -ceq 'remote.origin.url=https://github.com/ugurkocde/IntuneGet' }).Count -ne 1) { $reuse = $false }
+              if ($reuse) {
+                $publicIndex = @(git -C $publicPath ls-files -v)
+                if ($LASTEXITCODE -ne 0 -or @($publicIndex | Where-Object { $_ -cmatch '^[a-zS] ' }).Count) { $reuse = $false }
+              }
+            }
+            if (-not $reuse) {
+              # This fixed child of GITHUB_WORKSPACE has been checked for links above.
+              Remove-Item -LiteralPath $publicPath -Recurse -Force
+              Write-Host 'Discarded public checkout with unsupported Git metadata'
+            } else {
+              Write-Host 'Retaining public Git objects for the pinned full checkout'
+            }
+          }
+          $privateStatus = @(git status --porcelain --ignored --untracked-files=all)
+          if ($LASTEXITCODE -ne 0 -or @($privateStatus | Where-Object { $_ -cne '?? intuneget/' }).Count) {
+            throw 'Unexpected private workspace content after cleanup'
+          }
+
+      - name: Checkout public repository for scripts
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ugurkocde/IntuneGet
+          # Update only after reviewing the referenced scripts in this commit.
+          ref: c527fd9f8831bf6d6e5e101912b39f4358342e3e
+          path: intuneget
+          persist-credentials: false
+
+      - name: Capture IntuneGet ref
+        run: |
+          $resolvedRef = (git -C "$env:GITHUB_WORKSPACE\intuneget" rev-parse HEAD).Trim()
+          if ([string]::IsNullOrWhiteSpace($resolvedRef)) {
+            throw "Could not resolve checked-out IntuneGet ref"
+          }
+          $publicStatus = @(git -C "$env:GITHUB_WORKSPACE\intuneget" status --porcelain --ignored)
+          if ($LASTEXITCODE -ne 0 -or $publicStatus.Count) {
+            throw 'Pinned public checkout is not clean'
+          }
+          # Advertise this local commit during the next shallow fetch's negotiation.
+          git -C "$env:GITHUB_WORKSPACE\intuneget" update-ref refs/tags/intuneget-reuse-pin $resolvedRef
+          if ($LASTEXITCODE -ne 0) { throw 'Could not retain the public checkout negotiation ref' }
+          Write-Host "Resolved IntuneGet ref: $resolvedRef"
+          echo "INTUNEGET_RESOLVED_REF=$resolvedRef" >> $env:GITHUB_ENV
+
+      - name: Setup callback helper function
+        run: |
+          # Pinned public scripts still load the workspace callback helper.
+          # Mirror the guarded bytes without regenerating callback functions.
+          $trustedHelper = Join-Path $env:RUNNER_TEMP 'Send-Callback.ps1'
+          $legacyHelper = Join-Path $env:GITHUB_WORKSPACE 'Send-Callback.ps1'
+          $source = Get-Item -LiteralPath $trustedHelper -Force -ErrorAction SilentlyContinue
+          if (-not $source -or $source.PSIsContainer -or ($source.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Callback helper unavailable' }
+          $existing = Get-Item -LiteralPath $legacyHelper -Force -ErrorAction SilentlyContinue
+          if ($existing -and ($existing.PSIsContainer -or ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint))) { throw 'Callback helper path refused' }
+          if ($existing) { Remove-Item -LiteralPath $legacyHelper -Force }
+          [IO.File]::WriteAllBytes($legacyHelper, [IO.File]::ReadAllBytes($trustedHelper))
 
           # Define error callback helper function with structured error fields
           $errorCallbackFunction = @'
@@ -156,16 +470,17 @@ jobs:
               [ValidateSet('download', 'package', 'upload', 'authenticate', 'finalize', 'unknown')]
               [string]$Stage,
               [Parameter(Mandatory=$true)]
-              [ValidateSet('network', 'validation', 'permission', 'installer', 'intune_api', 'system')]
+              [ValidateSet('network', 'validation', 'permission', 'approval', 'installer', 'intune_api', 'system')]
               [string]$Category,
               [Parameter(Mandatory=$true)]
               [string]$Code,
               [Parameter(Mandatory=$true)]
               [string]$Message,
-              [hashtable]$Details = @{}
+              [hashtable]$Details = @{},
+              [object]$Retryable = $null
             )
 
-            . "$env:GITHUB_WORKSPACE\Send-Callback.ps1"
+            . "$env:RUNNER_TEMP\Send-Callback.ps1"
 
             $body = @{
               jobId = $env:JOB_ID
@@ -179,6 +494,10 @@ jobs:
               runId = $env:GITHUB_RUN_ID
               runUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
             }
+
+            # Only set when the caller knows; omitting it preserves whatever the
+            # receiving API already defaults to for this error code.
+            if ($null -ne $Retryable) { $body.retryable = [bool]$Retryable }
 
             Send-Callback -Body $body -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET -MaxRetries 5 | Out-Null
             $env:ERROR_SENT = "true"
@@ -200,7 +519,8 @@ jobs:
               [hashtable]$Headers = @{},
               [int]$MaxRetries = 5,
               [int]$InitialDelaySeconds = 5,
-              [int]$TimeoutSec = 300
+              [int]$TimeoutSec = 300,
+              [int]$MaxRetryAfterSeconds = 300
             )
 
             $primaryUserAgent = if ($Headers.ContainsKey('User-Agent')) { [string]$Headers['User-Agent'] } else { 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' }
@@ -210,8 +530,10 @@ jobs:
               @{ Label = 'plain tool'; UserAgent = 'curl/8.4.0' }
             )
             $lastError = $null
+            $retryAfterSeconds = 0
             for ($attempt = 1; $attempt -le $MaxRetries; $attempt++) {
               foreach ($identity in $clientIdentities) {
+                $emptyBody = $false
                 $requestHeaders = @{}
                 foreach ($key in $Headers.Keys) {
                   if ($key -ne 'User-Agent') { $requestHeaders[$key] = $Headers[$key] }
@@ -219,14 +541,41 @@ jobs:
                 try {
                   Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
                   Invoke-WebRequest -Uri $Uri -OutFile $OutFile -Headers $requestHeaders -UserAgent $identity.UserAgent -UseBasicParsing -MaximumRedirection 10 -TimeoutSec $TimeoutSec -ErrorAction Stop
-                  if (-not (Test-Path -LiteralPath $OutFile)) {
-                    throw "Downloaded file not found after request: $OutFile"
+                  $downloadedFile = Get-Item -LiteralPath $OutFile -ErrorAction SilentlyContinue
+                  if (-not $downloadedFile -or $downloadedFile.Length -eq 0) {
+                    $emptyBody = $true
+                    throw "Download from $(([uri]$Uri).Host) returned an empty response body."
                   }
                   return
                 } catch {
                   $lastError = $_
                   $statusCode = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
                   Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+
+                  # A throttled origin tells us how long to wait. Ignoring it and
+                  # falling back to a 60s-capped exponential backoff meant the five
+                  # attempts were exhausted inside ~2 minutes against CDNs that ask
+                  # for considerably longer.
+                  if ($statusCode -in @(429, 503) -and $_.Exception.Response.Headers) {
+                    try {
+                      $raHeader = $_.Exception.Response.Headers | Where-Object { $_.Key -eq 'Retry-After' } | Select-Object -First 1
+                      if ($raHeader.Value) {
+                        $raValue = ($raHeader.Value | Select-Object -First 1)
+                        $parsedSeconds = 0
+                        $parsedDate = [DateTimeOffset]::MinValue
+                        if ([int]::TryParse($raValue, [ref]$parsedSeconds)) {
+                          $retryAfterSeconds = $parsedSeconds
+                        } elseif ([DateTimeOffset]::TryParse($raValue, [ref]$parsedDate)) {
+                          $retryAfterSeconds = [int][Math]::Ceiling(($parsedDate - [DateTimeOffset]::UtcNow).TotalSeconds)
+                        }
+                      }
+                    } catch {}
+                  }
+
+                  if ($emptyBody) {
+                    Write-Host "Download returned an empty body using the $($identity.Label) User-Agent; trying the next bounded identity."
+                    continue
+                  }
                   if ($statusCode -in @(403, 406)) {
                     Write-Host "Download refused with status $statusCode using the $($identity.Label) User-Agent; trying the next bounded identity."
                     continue
@@ -235,9 +584,25 @@ jobs:
                 }
               }
               if ($attempt -ge $MaxRetries) { break }
-              $baseDelay = [Math]::Min(60, $InitialDelaySeconds * [Math]::Pow(2, $attempt - 1))
+              $backoffMultiplier = [Math]::Pow(2, $attempt - 1)
+              $baseDelay = if ($emptyBody) {
+                [Math]::Min(120, 30 * $backoffMultiplier)
+              } else {
+                [Math]::Min(60, $InitialDelaySeconds * $backoffMultiplier)
+              }
               $jitter = Get-Random -Minimum 1 -Maximum 6
               $delay = $baseDelay + $jitter
+              if ($retryAfterSeconds -gt 0) {
+                # Bounded so a hostile or mistaken header cannot consume the job budget.
+                $honouredDelay = [Math]::Min($retryAfterSeconds, $MaxRetryAfterSeconds)
+                if ($honouredDelay -gt $delay) {
+                  if ($retryAfterSeconds -gt $MaxRetryAfterSeconds) {
+                    Write-Host "Origin asked for a ${retryAfterSeconds}s Retry-After; capping the wait at ${MaxRetryAfterSeconds}s."
+                  }
+                  $delay = $honouredDelay
+                }
+                $retryAfterSeconds = 0
+              }
               Write-Host "Download attempt $attempt/$MaxRetries failed; retrying in $delay seconds..."
               Start-Sleep -Seconds $delay
             }
@@ -321,10 +686,23 @@ jobs:
 
             $separator = if ($env:ACTIONS_ID_TOKEN_REQUEST_URL.Contains('?')) { '&' } else { '?' }
             $oidcUrl = "$env:ACTIONS_ID_TOKEN_REQUEST_URL${separator}audience=$([Uri]::EscapeDataString('api://AzureADTokenExchange'))"
-            try {
-              $oidcResponse = Invoke-RestMethod -Uri $oidcUrl -Headers @{ Authorization = "Bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" } -ErrorAction Stop
-            } catch {
-              throw "Get-GraphToken: Failed to obtain the GitHub OIDC assertion: $($_.Exception.Message)"
+            # The OIDC token service is occasionally slow or briefly unavailable at
+            # job start. A single-shot request here failed the whole run before the
+            # Entra token endpoint was ever reached.
+            $oidcResponse = $null
+            $oidcMaxAttempts = 3
+            for ($oidcAttempt = 1; $oidcAttempt -le $oidcMaxAttempts; $oidcAttempt++) {
+              try {
+                $oidcResponse = Invoke-RestMethod -Uri $oidcUrl -Headers @{ Authorization = "Bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" } -TimeoutSec 30 -ErrorAction Stop
+                break
+              } catch {
+                if ($oidcAttempt -ge $oidcMaxAttempts) {
+                  throw "Get-GraphToken: Failed to obtain the GitHub OIDC assertion after $oidcMaxAttempts attempts: $($_.Exception.Message)"
+                }
+                $oidcDelay = [Math]::Pow(2, $oidcAttempt)
+                Write-Host "GitHub OIDC assertion request failed (attempt ${oidcAttempt}/${oidcMaxAttempts}): $($_.Exception.Message); retrying in ${oidcDelay}s..."
+                Start-Sleep -Seconds $oidcDelay
+              }
             }
 
             if (-not $oidcResponse.value) {
@@ -364,7 +742,41 @@ jobs:
                 return $token
               } catch {
                 $lastError = $_
-                Write-Host "Token request failed (attempt ${attempt}/${maxRetries}): $($_.Exception.Message)"
+
+                # Entra returns the actionable reason in the response body, not in
+                # the HTTP status line. Without this the log only ever showed
+                # "401 (Unauthorized)" and the real cause (revoked consent, deleted
+                # app registration, federated-credential subject mismatch) was lost.
+                $aadError = $null
+                $aadDescription = $null
+                $aadCode = $null
+                if ($_.ErrorDetails.Message) {
+                  try {
+                    $parsedTokenError = $_.ErrorDetails.Message | ConvertFrom-Json
+                    $aadError = [string]$parsedTokenError.error
+                    $aadDescription = [string]$parsedTokenError.error_description
+                  } catch {
+                    $aadDescription = [string]$_.ErrorDetails.Message
+                  }
+                }
+                if ($aadDescription -and $aadDescription -match '(AADSTS[0-9]+)') {
+                  $aadCode = $Matches[1]
+                }
+
+                $reasonParts = @($aadError, $aadCode) | Where-Object { $_ }
+                $reason = if ($reasonParts.Count -gt 0) { $reasonParts -join ' ' } else { $_.Exception.Message }
+                Write-Host "Token request failed (attempt ${attempt}/${maxRetries}): $reason"
+                if ($aadDescription) {
+                  $trimmedDescription = if ($aadDescription.Length -gt 400) { $aadDescription.Substring(0, 400) + '...[truncated]' } else { $aadDescription }
+                  Write-Host "Entra error_description: $trimmedDescription"
+                }
+                # A rejected client-credentials grant is deterministic. Retrying it
+                # twice more cannot change the answer and only delays the callback.
+                $isDeterministicAuthFailure = $aadError -in @('invalid_client', 'unauthorized_client', 'invalid_scope', 'invalid_request', 'invalid_grant')
+                if ($isDeterministicAuthFailure) {
+                  throw "Get-GraphToken: Entra rejected the federated credential ($reason). This will not succeed on retry. $aadDescription"
+                }
+
                 if ($attempt -lt $maxRetries) {
                   $delay = [Math]::Pow(2, $attempt)
                   Write-Host "Retrying in ${delay}s..."
@@ -439,6 +851,31 @@ jobs:
                 $errMsg = $_.Exception.Message
                 $errDetail = $_.ErrorDetails.Message
                 $isSafeMethod = @("GET", "PUT", "PATCH", "DELETE") -contains $normalizedMethod
+
+                # Multi Admin Approval returns the request id an admin needs in the
+                # x-msft-approval-code response header (and echoes it in the body).
+                # Stash it so the failure callback can name the pending request.
+                if (@(400, 412) -contains $statusCode) {
+                  $capturedApprovalCode = $null
+                  try {
+                    if ($_.Exception.Response.Headers) {
+                      $acHeader = $_.Exception.Response.Headers | Where-Object { $_.Key -eq 'x-msft-approval-code' } | Select-Object -First 1
+                      if ($acHeader.Value) { $capturedApprovalCode = ($acHeader.Value | Select-Object -First 1) }
+                    }
+                  } catch {}
+                  if (-not $capturedApprovalCode -and $errDetail -match 'x-msft-approval-code:\s*([0-9a-fA-F-]{36})') {
+                    $capturedApprovalCode = $Matches[1]
+                  }
+                  if ($capturedApprovalCode) {
+                    $script:_intuneApprovalCode = $capturedApprovalCode
+                    $script:_intuneApprovalMethod = $normalizedMethod
+                    $script:_intuneApprovalResourcePath = ([uri]$Uri).AbsolutePath
+                    Write-Host "Intune Multi Admin Approval request id: $capturedApprovalCode"
+                    # A pending approval is not a transient write failure. Retrying
+                    # with a new justification would create another approval request.
+                    throw
+                  }
+                }
 
                 # The Intune backend sometimes returns HTTP 401 with an internal
                 # Forbidden response. A new token cannot fix that transient service error.
@@ -544,6 +981,49 @@ jobs:
           '@
 
           Set-Content -Path "$env:GITHUB_WORKSPACE\Invoke-GraphRequest.ps1" -Value $invokeGraphRequestFunction
+
+          $contentFileReconcileFunction = @'
+          function New-ContentFileWithReconciliation {
+            param([string]$Uri, [string]$Body)
+            try {
+              return (Invoke-GraphRequest -Uri $Uri -Method POST -Body $Body)
+            } catch {
+              $createError = $_
+              if ($script:_intuneApprovalCode -or -not $_.Exception.Response -or
+                  [int]$_.Exception.Response.StatusCode -ne 503) { throw }
+            }
+            $expected = $Body | ConvertFrom-Json
+            foreach ($delay in @(8, 8, 12, 15)) {
+              Start-Sleep -Seconds $delay
+              try {
+                $listing = Invoke-GraphRequest -Uri $Uri -MaxRetries 1
+                if ($null -eq $listing -or $null -eq $listing.value -or
+                    $listing.PSObject.Properties.Match('@odata.nextLink').Count -gt 0) { throw $createError }
+                $files = @($listing.value)
+                if ($files.Count -eq 0) { continue }
+                if ($files.Count -ne 1) { throw $createError }
+                $candidate = $files[0]
+                $parsedId = [guid]::Empty
+                $size = 0L; $encryptedSize = 0L
+                $matches = [guid]::TryParse([string]$candidate.id, [ref]$parsedId) -and
+                  $parsedId -ne [guid]::Empty -and $candidate.name -ceq $expected.name -and
+                  [long]::TryParse([string]$candidate.size, [ref]$size) -and $size -eq [long]$expected.size -and
+                  [long]::TryParse([string]$candidate.sizeEncrypted, [ref]$encryptedSize) -and
+                  $encryptedSize -eq [long]$expected.sizeEncrypted -and
+                  $candidate.isDependency -is [bool] -and -not $candidate.isDependency -and
+                  $candidate.isCommitted -is [bool] -and -not $candidate.isCommitted -and
+                  $candidate.uploadState -cin @('azureStorageUriRequestPending', 'azureStorageUriRequestSuccess')
+                if (-not $matches) { throw $createError }
+                Write-Host 'Recovered content file after uncertain 503'
+                return $candidate
+              } catch { throw $createError }
+            }
+            Write-Warning 'Content file reconciliation found no matching file within its bounded window'
+            throw $createError
+          }
+          '@
+          Set-Content -Path "$env:GITHUB_WORKSPACE\Resolve-ContentFile.ps1" -Value $contentFileReconcileFunction
+
           Write-Host "Callback helper function created"
 
       - name: Check disk space
@@ -602,6 +1082,9 @@ jobs:
           if ($env:JOB_ID -notmatch '^[A-Za-z0-9_-]{8,128}$') { throw 'Invalid job ID' }
           if ($env:TENANT_ID -notmatch '^[0-9a-fA-F-]{36}$') { throw 'Invalid tenant ID' }
           if ($env:WINGET_ID -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*\.[A-Za-z0-9][A-Za-z0-9._+-]*$') { throw 'Invalid WinGet ID' }
+          if ($env:UPDATE_MODE -and $env:UPDATE_MODE -cnotin @('create', 'sameApp')) { throw 'Invalid update mode' }
+          if ($env:UPDATE_MODE -ceq 'sameApp' -and $env:TARGET_INTUNE_APP_ID -notmatch '^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$') { throw 'Invalid same-app target' }
+          if ($env:UPDATE_MODE -cne 'sameApp' -and $env:TARGET_INTUNE_APP_ID) { throw 'Target requires same-app mode' }
           $hashValidationMode = "$env:HASH_VALIDATION_MODE".Trim().ToLowerInvariant()
           if ([string]::IsNullOrWhiteSpace($hashValidationMode)) {
             $hashValidationMode = if ($env:INSTALLER_SHA256 -match '^[A-Fa-f0-9]{64}$') { 'strict' } else { 'calculate' }
@@ -644,15 +1127,25 @@ jobs:
           Write-Host "Winget ID: $env:WINGET_ID"
           Write-Host "========================================"
 
-          . "$env:GITHUB_WORKSPACE\Send-Callback.ps1"
-          Send-Callback -Body @{
+          . "$env:RUNNER_TEMP\Send-Callback.ps1"
+          $initialResponse = Send-Callback -Body @{
             jobId = $env:JOB_ID
             status = "packaging"
             message = "Starting packaging pipeline..."
             progress = 5
             runId = "${{ github.run_id }}"
             runUrl = "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          } -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET | Out-Null
+          } -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET
+
+          # GitHub can leave a run queued for hours and refuse to cancel it, so
+          # IntuneGet may cancel or time out the job before this run starts.
+          # Stop before downloading or uploading anything for a finished job.
+          $terminalStatuses = @("cancelled", "failed", "completed", "deployed", "duplicate_skipped")
+          $currentStatus = [string]$initialResponse.job.status
+          if ($initialResponse.ignored -and $terminalStatuses -contains $currentStatus) {
+            Write-Host "::error::Job $env:JOB_ID is already $currentStatus in IntuneGet. Stopping without packaging or uploading."
+            exit 1
+          }
 
       - name: Cache packaging tools
         id: tools-cache
@@ -668,7 +1161,7 @@ jobs:
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
           TOOLS_CACHE_HIT: ${{ steps.tools-cache.outputs.cache-hit }}
         run: |
-          . "$env:GITHUB_WORKSPACE\Send-Callback.ps1"
+          . "$env:RUNNER_TEMP\Send-Callback.ps1"
           . "$env:GITHUB_WORKSPACE\Send-ErrorCallback.ps1"
           . "$env:GITHUB_WORKSPACE\Invoke-DownloadWithRetry.ps1"
           . "$env:GITHUB_WORKSPACE\Resolve-InstallerFileName.ps1"
@@ -751,11 +1244,153 @@ jobs:
         env:
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
         run: |
-          . "$env:GITHUB_WORKSPACE\Send-Callback.ps1"
+          . "$env:RUNNER_TEMP\Send-Callback.ps1"
           . "$env:GITHUB_WORKSPACE\Send-ErrorCallback.ps1"
           . "$env:GITHUB_WORKSPACE\Invoke-DownloadWithRetry.ps1"
           . "$env:GITHUB_WORKSPACE\Resolve-InstallerFileName.ps1"
-          . "$env:GITHUB_WORKSPACE\qa\host\IntuneQA.PackageDependencyPolicy.ps1"
+          # Keep the redistribution checks in this single-file template.
+          function Get-IntuneQADependencyProperty {
+              param(
+                  [AllowNull()]$Dependency,
+                  [Parameter(Mandatory)][string]$Name
+              )
+
+              if ($null -eq $Dependency) { return $null }
+              if ($Dependency -is [Collections.IDictionary]) { return $Dependency[$Name] }
+              $property = $Dependency.PSObject.Properties[$Name]
+              if ($property) { return $property.Value }
+              return $null
+          }
+
+          function Assert-IntuneQAPackageDependencyPolicy {
+              [CmdletBinding()]
+              param(
+                  [Parameter(Mandatory)]$Dependency,
+                  [string]$ErrorPrefix = 'Package dependency'
+              )
+
+              $dependencyId = [string](Get-IntuneQADependencyProperty -Dependency $Dependency -Name 'packageIdentifier')
+              $installerType = ([string](Get-IntuneQADependencyProperty -Dependency $Dependency -Name 'installerType')).ToLowerInvariant()
+              $installerUrl = [string](Get-IntuneQADependencyProperty -Dependency $Dependency -Name 'installerUrl')
+              $architecture = ([string](Get-IntuneQADependencyProperty -Dependency $Dependency -Name 'architecture')).ToLowerInvariant()
+              $nestedInstallerType = ([string](Get-IntuneQADependencyProperty -Dependency $Dependency -Name 'nestedInstallerType')).ToLowerInvariant()
+              $nestedInstallerPath = [string](Get-IntuneQADependencyProperty -Dependency $Dependency -Name 'nestedInstallerPath')
+              $packageFamilyName = [string](Get-IntuneQADependencyProperty -Dependency $Dependency -Name 'packageFamilyName')
+
+              $isVCRedist = $dependencyId -match '^Microsoft\.VCRedist\.[A-Za-z0-9+.-]+\.(x86|x64|arm64)$' -and $installerType -in @('exe', 'burn')
+              $isDotNetDesktopRuntime = $dependencyId -match '^Microsoft\.DotNet\.DesktopRuntime\.\d+$' -and $installerType -in @('exe', 'burn')
+              $isDotNetAspNetCoreRuntime = $dependencyId -match '^Microsoft\.DotNet\.AspNetCore\.\d+$' -and $installerType -in @('exe', 'burn')
+              $isEdgeWebView2Runtime = $dependencyId -eq 'Microsoft.EdgeWebView2Runtime' -and $installerType -eq 'exe'
+              $isPowerShell = $dependencyId -eq 'Microsoft.PowerShell' -and $installerType -in @('msi', 'wix')
+              $isVCLibsDesktop = $dependencyId -eq 'Microsoft.VCLibs.Desktop.14' -and $installerType -eq 'zip'
+              $isVCLibs = $isVCLibsDesktop -or ($dependencyId -eq 'Microsoft.VCLibs.14' -and $installerType -eq 'zip')
+              if (-not ($isVCRedist -or $isDotNetDesktopRuntime -or $isDotNetAspNetCoreRuntime -or $isEdgeWebView2Runtime -or $isPowerShell -or $isVCLibs)) {
+                  throw "$ErrorPrefix is outside the reviewed redistribution contract: $dependencyId"
+              }
+
+              $dependencyUri = $null
+              if (-not [Uri]::TryCreate($installerUrl, [UriKind]::Absolute, [ref]$dependencyUri) -or
+                  $dependencyUri.Scheme -ne 'https') {
+                  throw "$ErrorPrefix URL must use HTTPS: $dependencyId"
+              }
+
+              $allowedHosts = if ($isPowerShell -or $isVCLibs) {
+                  @('github.com')
+              }
+              else {
+                  @('aka.ms', 'download.visualstudio.microsoft.com', 'download.microsoft.com', 'go.microsoft.com')
+              }
+              $isDesktopBuildHost = $isDotNetDesktopRuntime -and $dependencyUri.Host -eq 'builds.dotnet.microsoft.com'
+              if ($isDesktopBuildHost) {
+                  $version = [string](Get-IntuneQADependencyProperty -Dependency $Dependency -Name 'version')
+                  if ($version -notmatch '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z' -or
+                      $dependencyId -cne "Microsoft.DotNet.DesktopRuntime.$($version.Split('.')[0])" -or
+                      $architecture -notin @('x64', 'x86', 'arm64')) {
+                      throw "$ErrorPrefix Desktop Runtime build identity is invalid: $dependencyId"
+                  }
+                  $expectedUrl = "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/$version/windowsdesktop-runtime-$version-win-$architecture.exe"
+                  # Compare the original URL, before Uri normalizes dot segments or escapes.
+                  # The exact shape also excludes userinfo, ports, queries and fragments.
+                  if ($installerUrl -cne $expectedUrl) {
+                      throw "$ErrorPrefix Desktop Runtime build URL is outside the reviewed release path: $dependencyId"
+                  }
+              }
+              elseif ($isEdgeWebView2Runtime) {
+                  if ($architecture -notin @('x64', 'x86', 'arm64')) {
+                      throw "$ErrorPrefix Edge WebView2 Runtime architecture is invalid: $dependencyId"
+                  }
+                  $archSuffix = $architecture.ToUpperInvariant()
+                  $expectedUrlPattern = "\Ahttps://msedge\.sf\.dl\.delivery\.mp\.microsoft\.com/filestreamingservice/files/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/MicrosoftEdgeWebView2RuntimeInstaller$archSuffix\.exe\z"
+                  # Compare the original URL, before Uri normalizes dot segments or escapes.
+                  # The exact shape also excludes userinfo, ports, queries and fragments.
+                  if ($installerUrl -cnotmatch $expectedUrlPattern) {
+                      throw "$ErrorPrefix Edge WebView2 Runtime URL is outside the reviewed release path: $dependencyId"
+                  }
+                  $installerSha256 = ([string](Get-IntuneQADependencyProperty -Dependency $Dependency -Name 'installerSha256')).Trim()
+                  if ($installerSha256 -notmatch '\A[A-Fa-f0-9]{64}\z') {
+                      throw "$ErrorPrefix Edge WebView2 Runtime SHA-256 is required: $dependencyId"
+                  }
+              }
+              elseif ($dependencyUri.Host.ToLowerInvariant() -notin $allowedHosts) {
+                  throw "$ErrorPrefix host is outside the Microsoft redistribution allowlist: $dependencyId"
+              }
+
+              if ($isPowerShell -and
+                  $dependencyUri.AbsolutePath -notmatch '^/PowerShell/PowerShell/releases/download/[^/]+/PowerShell-[^/]+-win-(x64|x86|arm64)\.msi$') {
+                  throw "$ErrorPrefix PowerShell URL is outside the reviewed release path: $dependencyId"
+              }
+
+              if ($isVCLibs) {
+                  $vcVersion = [string](Get-IntuneQADependencyProperty -Dependency $Dependency -Name 'version')
+                  $vcInstallerSha256 = [string](Get-IntuneQADependencyProperty -Dependency $Dependency -Name 'installerSha256')
+                  $vcName = if ($isVCLibsDesktop) { 'Microsoft.VCLibs.140.00.UWPDesktop' } else { 'Microsoft.VCLibs.140.00' }
+                  $reviewedRelease = if ($isVCLibsDesktop) {
+                      $installerUrl -cmatch '\Ahttps://github\.com/microsoft/winget-cli/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/DesktopAppInstaller_Dependencies\.zip\z' -and
+                      $vcInstallerSha256 -match '\A[a-f0-9]{64}\z'
+                  }
+                  else {
+                      $vcVersion -ceq '14.0.33519.0' -and
+                      $installerUrl -ceq 'https://github.com/microsoft/winget-cli/releases/download/v1.12.350/DesktopAppInstaller_Dependencies.zip' -and
+                      $vcInstallerSha256 -eq '906CAD3B2BE067D816B20EA4EB1DF541F8A23AC4A4AA9FED70CE675CD918E6A6'
+                  }
+                  if (-not $reviewedRelease -or $architecture -cnotin @('x64', 'x86', 'arm64') -or
+                      $vcVersion -notmatch '\A[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\z' -or
+                      $nestedInstallerType -ne 'appx' -or
+                      $nestedInstallerPath -cne "$architecture/$($vcName)_$($vcVersion)_$architecture.appx" -or
+                      $packageFamilyName -cne "$($vcName)_8wekyb3d8bbwe") {
+                      throw "$ErrorPrefix VCLibs metadata is outside the reviewed nested APPX contract: $dependencyId"
+                  }
+              }
+              elseif ($nestedInstallerType -or $nestedInstallerPath -or $packageFamilyName) {
+                  throw "$ErrorPrefix supplied unexpected nested installer metadata: $dependencyId"
+              }
+
+              return [pscustomobject]@{
+                  PackageIdentifier = $dependencyId
+                  InstallerType = $installerType
+                  Classification = if ($isVCRedist) {
+                      'vcredist'
+                  }
+                  elseif ($isDotNetDesktopRuntime) {
+                      'dotnet-desktop-runtime'
+                  }
+                  elseif ($isDotNetAspNetCoreRuntime) {
+                      'dotnet-aspnetcore-runtime'
+                  }
+                  elseif ($isEdgeWebView2Runtime) {
+                      'edge-webview2-runtime'
+                  }
+                  elseif ($isPowerShell) {
+                      'powershell'
+                  }
+                  elseif ($isVCLibsDesktop) {
+                      'vclibs-desktop'
+                  }
+                  else {
+                      'vclibs'
+                  }
+              }
+          }
 
           try {
           Send-Callback -Body @{
@@ -1129,6 +1764,17 @@ jobs:
 
           } catch {
             $errorMsg = $_.Exception.Message
+            $isDownloadTimeout = $false
+            $downloadStatusCode = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+            if ($downloadStatusCode -in @(408, 504)) { $isDownloadTimeout = $true }
+            $timeoutCandidate = $_.Exception
+            for ($depth = 0; -not $isDownloadTimeout -and $timeoutCandidate -and $depth -lt 8; $depth++) {
+              if ($timeoutCandidate -is [System.TimeoutException] -or
+                  ($timeoutCandidate -is [System.Net.WebException] -and $timeoutCandidate.Status -eq [System.Net.WebExceptionStatus]::Timeout)) {
+                $isDownloadTimeout = $true
+              }
+              $timeoutCandidate = $timeoutCandidate.InnerException
+            }
             # Only send error callback if not already sent by specific handlers above
             if ($env:ERROR_SENT -ne "true") {
               # Try to categorize the error
@@ -1136,7 +1782,7 @@ jobs:
                 Send-ErrorCallback -Stage 'download' -Category 'network' -Code 'DOWNLOAD_NOT_FOUND' `
                   -Message "Installer URL returned 404 - file not found" `
                   -Details @{ installerHost = $installerHost; error = $errorMsg }
-              } elseif ($errorMsg -match 'timeout|timed out') {
+              } elseif ($isDownloadTimeout) {
                 Send-ErrorCallback -Stage 'download' -Category 'network' -Code 'DOWNLOAD_TIMEOUT' `
                   -Message "Download timed out - server may be slow or unavailable" `
                   -Details @{ installerHost = $installerHost; error = $errorMsg }
@@ -1145,9 +1791,19 @@ jobs:
                   -Message "Rate limited by download server - try again later" `
                   -Details @{ installerHost = $installerHost; error = $errorMsg }
               } elseif ($errorMsg -match 'Package dependency|DEPENDENCIES_PATH') {
+                # The redistribution allowlist is a security control and stays
+                # fail-closed: an unreviewed dependency must never be packaged.
+                # Retrying cannot help until the contract is extended, so mark it
+                # non-retryable and raise an operator-visible annotation. Watch for
+                # DEPENDENCY_POLICY_REJECTED to catch a new runtime major (for
+                # example a new Microsoft.DotNet.DesktopRuntime.N) on the first
+                # deployment that needs it rather than on a customer report.
+                $rejectedDependencyId = if ($errorMsg -match ':\s*([A-Za-z0-9._+-]+)\s*$') { $Matches[1] } else { 'unknown' }
+                Write-Host "::error title=Unreviewed package dependency::$rejectedDependencyId is outside the reviewed redistribution contract. Review the dependency policy in this workflow before retrying."
                 Send-ErrorCallback -Stage 'download' -Category 'validation' -Code 'DEPENDENCY_POLICY_REJECTED' `
-                  -Message "Package dependency validation failed: $errorMsg" `
-                  -Details @{ installerHost = $installerHost; error = $errorMsg }
+                  -Message "This app needs a dependency that is not yet in the reviewed redistribution allowlist ($rejectedDependencyId). Contact your workflow administrator." `
+                  -Details @{ installerHost = $installerHost; dependencyId = $rejectedDependencyId; error = $errorMsg } `
+                  -Retryable $false
               } else {
                 Send-ErrorCallback -Stage 'download' -Category 'network' -Code 'DOWNLOAD_FAILED' `
                   -Message "Failed to download installer: $errorMsg" `
@@ -1158,6 +1814,7 @@ jobs:
           }
 
       - name: Create PSADT package
+        shell: pwsh
         env:
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
           INPUT_JOB_ID: ${{ github.event.client_payload.job.jobId }}
@@ -1176,13 +1833,15 @@ jobs:
           INPUT_INSTALL_SCOPE: ${{ github.event.client_payload.config.installScope }}
           INPUT_ARCHITECTURE: ${{ github.event.client_payload.app.architecture }}
         run: |
+          . "$env:RUNNER_TEMP\Send-Callback.ps1"
+          $env:PSADT_CONFIG = Get-PrivatePSADTConfig
           & "$env:GITHUB_WORKSPACE\intuneget\.github\scripts\Create-PSADTPackage.ps1"
 
       - name: Create IntuneWin package
         env:
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
         run: |
-          . "$env:GITHUB_WORKSPACE\Send-Callback.ps1"
+          . "$env:RUNNER_TEMP\Send-Callback.ps1"
           . "$env:GITHUB_WORKSPACE\Send-ErrorCallback.ps1"
 
           try {
@@ -1298,7 +1957,7 @@ jobs:
 
       - name: Authenticate to Microsoft Graph
         env:
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
         run: |
           . "$env:GITHUB_WORKSPACE\Send-ErrorCallback.ps1"
@@ -1316,26 +1975,57 @@ jobs:
             $errorCode = 'AUTH_FAILED'
             $errorMessage = "Failed to acquire authentication token"
 
+            # Get-GraphToken now raises the parsed Entra reason as the exception
+            # message, so classify across both the message and any raw body.
+            $authDiagnosticParts = @($errorMsg, $errorResponse) | Where-Object { $_ }
+            $authDiagnostic = $authDiagnosticParts -join ' '
+            $aadstsCode = $null
+            if ($authDiagnostic -match '(AADSTS[0-9]+)') { $aadstsCode = $Matches[1] }
+
             if ($errorResponse) {
               try {
                 $parsedError = $errorResponse | ConvertFrom-Json
-                if ($parsedError.error -eq 'invalid_client') {
-                  $errorCode = 'AUTH_INVALID_CREDENTIALS'
-                  $errorMessage = "Invalid service principal credentials"
-                } elseif ($parsedError.error_description -match 'AADSTS65001|consent') {
-                  $errorCode = 'AUTH_NO_CONSENT'
-                  $errorMessage = "Admin consent has not been granted for the required permissions"
-                } elseif ($parsedError.error_description) {
-                  $errorMessage = $parsedError.error_description
-                }
+                if ($parsedError.error_description) { $errorMessage = $parsedError.error_description }
               } catch {
                 # Ignore JSON parse errors
               }
             }
 
+            switch -Regex ($authDiagnostic) {
+              'AADSTS70021|AADSTS700211|AADSTS700213|No matching federated identity record' {
+                $errorCode = 'AUTH_FEDERATED_CREDENTIAL_MISMATCH'
+                $errorMessage = "No federated identity credential in this tenant matches the IntuneGet deployment workflow. Check the federated credential for your workflow repository and default branch."
+                break
+              }
+              'AADSTS65001|AADSTS900021|consent' {
+                $errorCode = 'AUTH_NO_CONSENT'
+                $errorMessage = "Admin consent has not been granted for the required permissions"
+                break
+              }
+              'AADSTS700016|AADSTS90002|was not found in the directory|Tenant .* not found' {
+                $errorCode = 'AUTH_APP_NOT_FOUND'
+                $errorMessage = "The IntuneGet application is no longer present in this tenant. Check the application ID and tenant consent in Entra."
+                break
+              }
+              'AADSTS7000112|AADSTS50177|Application is disabled' {
+                $errorCode = 'AUTH_APP_DISABLED'
+                $errorMessage = "The IntuneGet service principal is disabled in this tenant. Re-enable it in Entra ID, then retry."
+                break
+              }
+              'invalid_client' {
+                $errorCode = 'AUTH_INVALID_CREDENTIALS'
+                $errorMessage = "Invalid service principal credentials"
+                break
+              }
+            }
+
+            if ($aadstsCode) {
+              Write-Host "::error::Entra rejected the token request with $aadstsCode ($errorCode)"
+            }
+
             Send-ErrorCallback -Stage 'authenticate' -Category 'permission' -Code $errorCode `
               -Message $errorMessage `
-              -Details @{ tenantId = $env:TENANT_ID; errorMessage = $errorMsg; errorResponse = $errorResponse }
+              -Details @{ tenantId = $env:TENANT_ID; aadstsCode = $aadstsCode; errorMessage = $errorMsg; errorResponse = $errorResponse }
             throw
           }
 
@@ -1343,9 +2033,10 @@ jobs:
       # when the same app was already deployed to this tenant via IntuneGet by
       # anyone. Non-fatal on Graph errors; bypassed when forceCreate is set.
       - name: Check for duplicate app
+        if: env.UPDATE_MODE != 'sameApp'
         env:
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
           INPUT_DISPLAY_NAME: ${{ github.event.client_payload.app.intuneDisplayName || github.event.client_payload.app.displayName }}
           INPUT_WINGET_ID: ${{ github.event.client_payload.app.wingetId }}
           INPUT_FORCE_CREATE: ${{ github.event.client_payload.config.forceCreate }}
@@ -1359,9 +2050,9 @@ jobs:
       # exists before uploading. A source app deleted in Intune must not fail the
       # run: later steps skip carry-over/supersedence and surface a warning instead.
       - name: Verify source app still exists
-        if: env.DUPLICATE_FOUND != 'true' && env.SOURCE_INTUNE_APP_ID != ''
+        if: env.DUPLICATE_FOUND != 'true' && env.UPDATE_MODE != 'sameApp' && env.SOURCE_INTUNE_APP_ID != ''
         env:
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
         run: |
           . "$env:GITHUB_WORKSPACE\Get-GraphToken.ps1"
 
@@ -1391,30 +2082,39 @@ jobs:
           }
 
       - name: Upload to Intune
+        shell: pwsh
         if: env.DUPLICATE_FOUND != 'true'
         env:
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
         run: |
-          . "$env:GITHUB_WORKSPACE\Send-Callback.ps1"
+          . "$env:RUNNER_TEMP\Send-Callback.ps1"
           . "$env:GITHUB_WORKSPACE\Send-ErrorCallback.ps1"
           . "$env:GITHUB_WORKSPACE\Get-GraphToken.ps1"
           . "$env:GITHUB_WORKSPACE\Invoke-GraphRequest.ps1"
+          . "$env:GITHUB_WORKSPACE\Resolve-ContentFile.ps1"
 
+          $retainUncertainCommit = $false
+          $sameApp = $env:UPDATE_MODE -ceq 'sameApp'
+          $appId = $null
+          $commitSuccess = $false
+          $contentVersionId = $null
           try {
-          Send-Callback -Body @{
+          $jobResponse = Send-Callback -Body @{
             jobId = $env:JOB_ID
             status = "uploading"
             message = "Uploading to Microsoft Intune..."
             progress = 70
-          } -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET | Out-Null
+          } -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET
+          Assert-ActivePackagingJob -Response $jobResponse -ExpectedJobId $env:JOB_ID
 
           # Parse PSADT config for restart behavior and deploy mode
           $restartBehavior = "suppress"  # Default
           $deployModeFlag = " -DeployMode Silent"  # Default: Silent so PSADT v4 does not fall back to Auto mode and show UI
-          if ($env:PSADT_CONFIG -and $env:PSADT_CONFIG -ne '{}') {
+          $rawPSADTConfig = Get-PrivatePSADTConfig
+          if ($rawPSADTConfig -and $rawPSADTConfig -ne '{}') {
             try {
-              $psadtConfig = $env:PSADT_CONFIG | ConvertFrom-Json -AsHashtable
+              $psadtConfig = $rawPSADTConfig | ConvertFrom-Json -AsHashtable
               if ($psadtConfig.restartBehavior) {
                 # Map frontend values to Intune API values
                 $restartBehavior = switch ($psadtConfig.restartBehavior) {
@@ -1447,6 +2147,28 @@ jobs:
           $x64OnlyRequested = [string]::Equals($env:X64_ONLY_JSON, '"true"', [System.StringComparison]::Ordinal)
           # switch and -ne compare culture-aware, so Unicode near-matches of 'x64' reach the x64 case; the opt-in needs an ordinal match.
           $isCanonicalX64 = [string]::Equals($inputArchitecture, 'x64', [System.StringComparison]::Ordinal)
+
+          if ($sameApp) {
+            # The product server binds this ID to a deployed source in this tenant.
+            # Recheck existence and type; never fall back to app creation.
+            if ($env:TARGET_INTUNE_APP_ID -notmatch '^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$') {
+              throw 'Invalid same-app target'
+            }
+            $app = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$env:TARGET_INTUNE_APP_ID"
+            if ($app.id -ine $env:TARGET_INTUNE_APP_ID -or $app.'@odata.type' -cne '#microsoft.graph.win32LobApp') {
+              throw 'Same-app target is not the selected Win32 app'
+            }
+            if ([string]::Equals(([string]$app.allowedArchitectures).Trim(), 'x64', [System.StringComparison]::OrdinalIgnoreCase)) {
+              if (-not $isCanonicalX64) {
+                $message = 'This app is already limited to x64 devices, so a content update must use the x64 installer. Choose the x64 installer or create a new app.'
+                Send-ErrorCallback -Stage 'upload' -Category 'validation' -Code 'X64_ONLY_ARCHITECTURE_MISMATCH' `
+                  -Message $message
+                throw $message
+              }
+              $x64OnlyRequested = $true
+            }
+          }
+
           $mappedApplicableArchitecture = 'x64'
           $mappedAllowedArchitecture = $null
 
@@ -1569,30 +2291,17 @@ jobs:
             Write-Host "No detection rules provided, using default registry-based detection script"
             $displayName = $env:DISPLAY_NAME
             $wingetId = $env:WINGET_ID
-            function ConvertTo-IntuneGetAsciiStringExpression([AllowNull()][AllowEmptyString()][string]$Value) {
-              if ([string]$Value -cmatch '^[\x20-\x7E]*\z') {
-                return "'" + ([string]$Value -replace "'", "''") + "'"
-              }
-              $base64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes([string]$Value))
-              return "[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('$base64'))"
-            }
-            function ConvertTo-IntuneGetAsciiCommentContent([AllowNull()][AllowEmptyString()][string]$Value) {
-              $text = ([string]$Value -replace '[\x00-\x1F\x7F\u0085\u2028\u2029]+', ' ') -replace '<#', '<`#' -replace '#>', '#`>'
-              $builder = [System.Text.StringBuilder]::new()
-              foreach ($character in $text.ToCharArray()) {
-                if ([int]$character -ge 0x20 -and [int]$character -le 0x7E) {
-                  [void]$builder.Append($character)
-                } else {
-                  [void]$builder.AppendFormat('\u{0:X4}', [int]$character)
-                }
-              }
-              $builder.ToString()
-            }
+            if ($sameApp -and [string]::IsNullOrWhiteSpace($env:VERSION)) { throw 'Same-app detection requires a version' }
+            # Encode untrusted metadata as data, never as PowerShell source.
+            $encodedDisplayName = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$displayName))
+            $encodedWingetId = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$wingetId))
+            $encodedVersion = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$env:VERSION))
             $scriptLines = @(
-              "# Auto-generated detection script for $(ConvertTo-IntuneGetAsciiCommentContent $displayName)"
+              "# Auto-generated application detection script"
               "`$ErrorActionPreference = 'SilentlyContinue'"
-              "`$AppName = $(ConvertTo-IntuneGetAsciiStringExpression $displayName)"
-              "`$WingetId = $(ConvertTo-IntuneGetAsciiStringExpression $wingetId)"
+              "`$AppName = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$encodedDisplayName'))"
+              "`$WingetId = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$encodedWingetId'))"
+              $(if ($sameApp) { "`$RequestedVersion = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$encodedVersion'))" })
               "`$SanitizedWingetId = `$WingetId -replace '[\.\-]', '_'"
               ""
               "# Check 1: IntuneGet registry marker (HKLM for machine-scope, HKCU for user-scope)"
@@ -1603,7 +2312,7 @@ jobs:
               "foreach (`$intuneGetPath in `$intuneGetPaths) {"
               "    if (Test-Path `$intuneGetPath) {"
               "        `$marker = Get-ItemProperty `$intuneGetPath -ErrorAction SilentlyContinue"
-              "        if (`$marker.DisplayName) {"
+              $(if ($sameApp) { "        if (`$marker.DisplayName -and `$marker.Version -eq `$RequestedVersion) {" } else { "        if (`$marker.DisplayName) {" })
               "            Write-Output `"Detected via IntuneGet marker: `$(`$marker.DisplayName) v`$(`$marker.Version)`""
               "            exit 0"
               "        }"
@@ -1619,7 +2328,7 @@ jobs:
               ""
               "foreach (`$path in `$uninstallPaths) {"
               "    `$apps = Get-ItemProperty `$path -ErrorAction SilentlyContinue |"
-              "        Where-Object { `$_.DisplayName -like `"*`$AppName*`" }"
+              $(if ($sameApp) { "        Where-Object { `$_.DisplayName -like `"*`$AppName*`" -and `$_.DisplayVersion -eq `$RequestedVersion }" } else { "        Where-Object { `$_.DisplayName -like `"*`$AppName*`" }" })
               "    if (`$apps) {"
               "        Write-Output `"Detected: `$(`$apps[0].DisplayName)`""
               "        exit 0"
@@ -1629,9 +2338,6 @@ jobs:
               "exit 1"
             )
             $detectionScript = $scriptLines -join "`r`n"
-            if ($detectionScript -cnotmatch '^[\x00-\x7F]*\z') {
-              throw 'Fallback detection script must be ASCII.'
-            }
             $graphRules = @(
               @{
                 '@odata.type' = '#microsoft.graph.win32LobAppPowerShellScriptRule'
@@ -1735,94 +2441,145 @@ jobs:
 
           $appBody = $appBodyHash | ConvertTo-Json -Depth 10
 
-          # Reconcile app creation with a durable job marker. A timed-out POST may
-          # have succeeded in Intune, so retrying it blindly can create duplicates.
-          $jobMarker = "IntuneGet deployment job: $env:JOB_ID"
-          function Find-IntuneAppForJob {
-            try {
-              $escapedDisplayName = $intuneDisplayName.Replace("'", "''")
-              $filter = [System.Uri]::EscapeDataString("displayName eq '$escapedDisplayName'")
-              # The collection is typed as mobileApp, so selecting a property
-              # declared only on mobileLobApp/win32LobApp makes Graph reject the
-              # entire query. This reconciliation only needs the durable marker.
-              $lookupUri = "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps?`$filter=$filter&`$select=id,displayName,notes,createdDateTime&`$top=100"
-              $lookup = Invoke-GraphRequest -Uri $lookupUri -MaxRetries 3
-              return @($lookup.value) | Where-Object { $_.notes -eq $jobMarker } | Select-Object -First 1
-            } catch {
-              Write-Warning "Could not reconcile app creation for job $env:JOB_ID`: $($_.Exception.Message)"
-              return $null
-            }
-          }
+          function New-IntuneAppForJob {
+            param([string]$ExcludedAppId)
 
-          $app = Find-IntuneAppForJob
-          if ($app) {
-            Write-Host "Reusing Intune app created for this job: $($app.id)"
-          } else {
-            try {
-              $app = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps" -Method POST -Body $appBody
-            } catch {
-              $createError = $_
-              Write-Warning "App creation returned an uncertain result. Reconciling by job marker before failing."
-              for ($reconcileAttempt = 1; $reconcileAttempt -le 5 -and -not $app; $reconcileAttempt++) {
-                Start-Sleep -Seconds 8
-                $app = Find-IntuneAppForJob
+            # Reconcile uncertain creates with the durable job marker before retrying.
+            $jobMarker = "IntuneGet deployment job: $env:JOB_ID"
+            $mobileAppsUri = "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps"
+            function Find-IntuneAppForJob {
+              try {
+                $escapedDisplayName = $intuneDisplayName.Replace("'", "''")
+                $filter = [System.Uri]::EscapeDataString("displayName eq '$escapedDisplayName'")
+                # The collection is typed as mobileApp, so selecting a property
+                # declared only on mobileLobApp/win32LobApp makes Graph reject the
+                # entire query. This reconciliation only needs the durable marker.
+                $lookupUri = "${mobileAppsUri}?`$filter=$filter&`$select=id,displayName,notes,createdDateTime&`$top=100"
+                $lookup = Invoke-GraphRequest -Uri $lookupUri -MaxRetries 3
+              } catch {
+                Write-Warning "Could not reconcile app creation for job $env:JOB_ID`: $($_.Exception.Message)"
+                return @{ App = $null; ConfirmedAbsent = $false }
               }
-              if (-not $app) {
-                throw $createError
+
+              # Graph may still list the deleted app while deletion propagates.
+              $jobApps = @($lookup.value | Where-Object {
+                $_.notes -eq $jobMarker -and (-not $ExcludedAppId -or $_.id -ne $ExcludedAppId)
+              })
+              if ($jobApps.Count -gt 1) {
+                throw "Multiple Intune apps match the job marker for job $env:JOB_ID. Cannot select an app safely."
               }
-              Write-Host "Recovered Intune app after an uncertain create response: $($app.id)"
+              if ($lookup.value -isnot [array] -or $lookup.'@odata.nextLink' -or
+                  ($jobApps.Count -eq 1 -and -not $jobApps[0].id)) {
+                Write-Warning "Incomplete Intune app lookup for job $env:JOB_ID"
+                return @{ App = $null; ConfirmedAbsent = $false; Incomplete = $true }
+              }
+              return @{ App = $jobApps[0]; ConfirmedAbsent = ($jobApps.Count -eq 0) }
             }
+
+            $lookupResult = Find-IntuneAppForJob
+            if ($lookupResult.Incomplete) {
+              throw "Cannot verify existing Intune apps for job $env:JOB_ID because the lookup was incomplete."
+            }
+            $app = $lookupResult.App
+            if ($app) {
+              Write-Host "Reusing Intune app created for this job: $($app.id)"
+            } else {
+              $maxCreateAttempts = 6
+              $createDeadline = (Get-Date -AsUTC).AddSeconds(300)
+              for ($createAttempt = 1; $createAttempt -le $maxCreateAttempts; $createAttempt++) {
+                try {
+                  # The helper retries rejected 401 and 429 responses. Reconcile uncertain writes here.
+                  $app = Invoke-GraphRequest -Uri $mobileAppsUri -Method POST -Body $appBody
+                  break
+                } catch {
+                  $createError = $_
+                  $createResponse = $createError.Exception.Response
+                  Write-Warning "App creation returned an uncertain result. Reconciling by job marker."
+                  $confirmedAbsent = $true
+                  for ($reconcileAttempt = 1; $reconcileAttempt -le 5 -and -not $app; $reconcileAttempt++) {
+                    Start-Sleep -Seconds 8
+                    $lookupResult = Find-IntuneAppForJob
+                    $app = $lookupResult.App
+                    $confirmedAbsent = $confirmedAbsent -and $lookupResult.ConfirmedAbsent
+                  }
+                  if ($app) {
+                    Write-Host "Recovered Intune app after an uncertain create response: $($app.id)"
+                    break
+                  }
+                  if ($createAttempt -eq $maxCreateAttempts -or -not $confirmedAbsent -or
+                      [int]$createResponse.StatusCode -notin @(502, 503, 504)) {
+                    throw $createError
+                  }
+
+                  $delay = 15 * $createAttempt
+                  $retryAfter = $createResponse.Headers.RetryAfter
+                  if ($null -ne $retryAfter.Delta) {
+                    $delay = $retryAfter.Delta.TotalSeconds
+                  } elseif ($retryAfter.Date) {
+                    $delay = ($retryAfter.Date - [DateTimeOffset]::UtcNow).TotalSeconds
+                  }
+                  $delay = [Math]::Clamp([Math]::Ceiling([double]$delay), 0.0, 60.0)
+                  if ((Get-Date -AsUTC).AddSeconds($delay) -ge $createDeadline) {
+                    throw $createError
+                  }
+                  Write-Host "No app matched the job marker after reconciliation. Retrying create in ${delay}s."
+                  Start-Sleep -Seconds $delay
+                  if ((Get-Date -AsUTC) -ge $createDeadline) {
+                    throw $createError
+                  }
+                }
+              }
+            }
+            return $app
+          }
+          if (-not $sameApp) {
+            $app = New-IntuneAppForJob
           }
           $appId = $app.id
           Write-Host "Using Intune app: $appId"
           echo "INTUNE_APP_ID=$appId" >> $env:GITHUB_ENV
 
           # 2-4. Create content version, file entry, and wait for Azure Storage URI
-          # Wrapped in a retry loop: when URI request fails under concurrent load,
-          # we create a brand new content version + file entry on the next attempt.
           $encryptedFileSize = [long]$env:ENCRYPTED_FILE_SIZE
           $unencryptedSize = [long]$env:UNENCRYPTED_SIZE
           $encInfo = Get-Content -LiteralPath $env:ENCRYPTION_INFO_PATH -Raw | ConvertFrom-Json
 
-          # A terminal commitFileFailed state cannot be repaired by recommitting
-          # the same file. Retry the complete content flow with fresh objects.
-          $maxContentUploadAttempts = 2
-          $contentUploadAttempt = 0
-          $commitSuccess = $false
-          while (-not $commitSuccess -and $contentUploadAttempt -lt $maxContentUploadAttempts) {
-          $contentUploadAttempt++
-          Write-Host "Content upload attempt $contentUploadAttempt/$maxContentUploadAttempts"
+          $fileBody = @{
+            "@odata.type" = "#microsoft.graph.mobileAppContentFile"
+            name = "$env:PACKAGE_FILENAME"
+            size = $unencryptedSize
+            sizeEncrypted = $encryptedFileSize
+            manifest = $null
+            isDependency = $false
+          } | ConvertTo-Json
 
-          $maxContentRetries = 3
+          $maxContentRetries = if ($sameApp) { 1 } else { 2 }
           $contentRetry = 0
           $uriReady = $false
 
           while (-not $uriReady -and $contentRetry -lt $maxContentRetries) {
             $contentRetry++
-            Write-Host "Content version attempt $contentRetry/$maxContentRetries"
 
-            # 2. Create content version
+            # 2. Create content version (once per app)
+            # Intune rejects a second uncommitted version on an app. An abandoned
+            # file also blocks the version's commit. Use one version and file per attempt.
             $contentVersion = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId/microsoft.graph.win32LobApp/contentVersions" -Method POST -Body "{}"
             $contentVersionId = $contentVersion.id
             Write-Host "Created content version: $contentVersionId"
 
-            # 3. Create file entry
-            Write-Host "Creating file entry: size=$unencryptedSize, sizeEncrypted=$encryptedFileSize"
+            Write-Host "Content file attempt $contentRetry/$maxContentRetries"
 
-            $fileBody = @{
-              "@odata.type" = "#microsoft.graph.mobileAppContentFile"
-              name = "$env:PACKAGE_FILENAME"
-              size = $unencryptedSize
-              sizeEncrypted = $encryptedFileSize
-              manifest = $null
-              isDependency = $false
-            } | ConvertTo-Json
+            # 3. Create the file entry unless a usable one is already in hand
+            $fileId = $null
+            if (-not $fileId) {
+              Write-Host "Creating file entry: size=$unencryptedSize, sizeEncrypted=$encryptedFileSize"
+              $file = New-ContentFileWithReconciliation -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId/microsoft.graph.win32LobApp/contentVersions/$contentVersionId/files" -Body $fileBody
+              $fileId = $file.id
+            }
 
-            $file = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId/microsoft.graph.win32LobApp/contentVersions/$contentVersionId/files" -Method POST -Body $fileBody
-            $fileId = $file.id
-
-            # 4. Wait for Azure Storage URI
-            $maxWait = 60
+            # Renewal requires a previously successful SAS request. Wait on this
+            # file only; a failed request must not leave another file behind.
+            $maxWait = 300
             $waited = 0
             $pollCount = 0
             do {
@@ -1833,41 +2590,52 @@ jobs:
               Write-Host "Poll ${pollCount}: uploadState=$($fileStatus.uploadState)"
             } while ($fileStatus.uploadState -eq "azureStorageUriRequestPending" -and $waited -lt $maxWait)
 
-            if ($fileStatus.uploadState -eq "azureStorageUriRequestSuccess") {
-              $uriReady = $true
-            } else {
-              Write-Host "URI request failed with state: $($fileStatus.uploadState) (attempt $contentRetry/$maxContentRetries)"
-              if ($contentRetry -lt $maxContentRetries) {
-                # Remove the failed file/content version before retrying. Creating
-                # another version while the failed one is still active can return 400.
-                try {
-                  Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId/microsoft.graph.win32LobApp/contentVersions/$contentVersionId/files/$fileId" -Method DELETE -MaxRetries 1 | Out-Null
-                } catch {
-                  Write-Warning "Could not remove failed content file $fileId before retry: $($_.Exception.Message)"
-                }
-                try {
-                  Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId/microsoft.graph.win32LobApp/contentVersions/$contentVersionId" -Method DELETE -MaxRetries 1 | Out-Null
-                } catch {
-                  Write-Warning "Could not remove failed content version $contentVersionId before retry: $($_.Exception.Message)"
-                }
-                $backoffSeconds = $contentRetry * 5
-                Write-Host "Retrying with new content version in ${backoffSeconds}s..."
-                Start-Sleep -Seconds $backoffSeconds
-              }
+            $uriReady = $fileStatus.uploadState -eq "azureStorageUriRequestSuccess"
+            if ($contentRetry -ge $maxContentRetries -or $script:_intuneApprovalCode -or
+                $fileStatus.uploadState -cnotin @('azureStorageUriRequestFailed', 'azureStorageUriRequestTimedOut')) {
+              break
             }
+
+            try {
+              $failedAppUri = "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId"
+              $failedApp = Invoke-GraphRequest -Uri $failedAppUri -MaxRetries 2
+              if (-not [string]::IsNullOrWhiteSpace([string]$failedApp.committedContentVersion)) {
+                break
+              }
+              Invoke-GraphRequest -Uri $failedAppUri -Method DELETE -MaxRetries 2 | Out-Null
+            } catch {
+              Write-Warning "Could not safely reconcile or remove failed Intune app ${appId}: $($_.Exception.Message)"
+              break
+            }
+
+            $deletedAppId = $appId
+            $appId = $null
+            Write-Host "Removed uncommitted Intune app $deletedAppId after $($fileStatus.uploadState). Retrying with a fresh app in 15s."
+            Start-Sleep -Seconds 15
+            $app = New-IntuneAppForJob -ExcludedAppId $deletedAppId
+            $appId = $app.id
+            Write-Host "Using Intune app: $appId"
+            echo "INTUNE_APP_ID=$appId" >> $env:GITHUB_ENV
           }
 
           if (-not $uriReady) {
             Send-ErrorCallback -Stage 'upload' -Category 'intune_api' -Code 'AZURE_STORAGE_URI_FAILED' `
-              -Message "Failed to get Azure Storage URI after $maxContentRetries attempts" `
-              -Details @{ uploadState = $fileStatus.uploadState; appId = $appId; retries = $maxContentRetries }
-            throw "Failed to get Azure Storage URI after $maxContentRetries attempts. State: $($fileStatus.uploadState)"
+              -Message "Failed to get Azure Storage URI after $contentRetry attempts" `
+              -Details @{ uploadState = $fileStatus.uploadState; appId = $appId; retries = $contentRetry }
+            throw "Failed to get Azure Storage URI after $contentRetry attempts. State: $($fileStatus.uploadState)"
           }
 
           $azureStorageUri = $fileStatus.azureStorageUri
           $uriHost = ([System.Uri]$azureStorageUri).Host
           $uriPath = ([System.Uri]$azureStorageUri).AbsolutePath
           Write-Host "Got Azure Storage URI: ${uriHost}${uriPath} (attempt $contentRetry/$maxContentRetries)"
+
+          $maxContentUploadAttempts = 1
+          $contentUploadAttempt = 0
+          $commitSuccess = $false
+          while (-not $commitSuccess -and $contentUploadAttempt -lt $maxContentUploadAttempts) {
+          $contentUploadAttempt++
+          Write-Host "Content upload attempt $contentUploadAttempt/$maxContentUploadAttempts (contentVersion=$contentVersionId)"
 
           # Send progress update
           Send-Callback -Body @{
@@ -2050,15 +2818,25 @@ jobs:
               $blockListXml += '</BlockList>'
 
               $commitUri = "$azureStorageUri&comp=blocklist"
-              $commitContent = [System.Net.Http.StringContent]::new($blockListXml, [System.Text.Encoding]::UTF8, "text/plain")
-              $commitResp = $httpClient.PutAsync($commitUri, $commitContent).Result
-              $commitStatusCode = [int]$commitResp.StatusCode
-              if ($commitStatusCode -ge 300) {
-                $commitErr = $commitResp.Content.ReadAsStringAsync().Result
-                $commitResp.Dispose()
-                throw "Block list commit failed: HTTP $commitStatusCode - $commitErr"
+              # Put Block List replaces the same block list on the same URI.
+              # Retry transient storage responses without creating another file.
+              for ($blockCommitAttempt = 1; $blockCommitAttempt -le 3; $blockCommitAttempt++) {
+                $commitContent = [System.Net.Http.StringContent]::new($blockListXml, [System.Text.Encoding]::UTF8, "text/plain")
+                $commitResp = $null
+                try {
+                  $commitResp = $httpClient.PutAsync($commitUri, $commitContent).Result
+                  $commitStatusCode = [int]$commitResp.StatusCode
+                  if ($commitStatusCode -lt 300) { break }
+                  $commitErr = $commitResp.Content.ReadAsStringAsync().Result
+                  if ($commitStatusCode -notin @(500, 503) -or $blockCommitAttempt -eq 3) {
+                    throw "Block list commit failed: HTTP $commitStatusCode - $commitErr"
+                  }
+                } finally {
+                  if ($commitResp) { $commitResp.Dispose() }
+                  $commitContent.Dispose()
+                }
+                Start-Sleep -Seconds (5 * $blockCommitAttempt)
               }
-              $commitResp.Dispose()
               Write-Host "Block list committed to Azure Storage"
 
               $httpClient.Dispose(); $httpClient = $null
@@ -2131,12 +2909,28 @@ jobs:
             }
           } | ConvertTo-Json -Depth 5
 
-          # 8. Commit file and wait for completion (retry if timed out)
-          $maxCommitAttempts = 3
-          $terminalCommitFailure = $false
+          # 8. Submit once and reconcile. Pending, failed and timed out commits
+          # do not authorize another commit POST or a new content file.
+          $maxCommitAttempts = 1
+          $retainUncertainCommit = $false
           for ($commitAttempt = 1; $commitAttempt -le $maxCommitAttempts; $commitAttempt++) {
             Write-Host "Committing file to Intune (attempt $commitAttempt/$maxCommitAttempts)..."
-            Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId/microsoft.graph.win32LobApp/contentVersions/$contentVersionId/files/$fileId/commit" -Method POST -Body $commitBody -Idempotent
+            $retainUncertainCommit = $true
+            $commitPostUncertain = $false
+            $commitRepostUsed = $false
+            $commitObservedPending = $false
+            try {
+              Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId/microsoft.graph.win32LobApp/contentVersions/$contentVersionId/files/$fileId/commit" -Method POST -Body $commitBody
+            } catch {
+              $commitPostStatus = $null
+              if ($_.Exception.Response) { $commitPostStatus = [int]$_.Exception.Response.StatusCode }
+              if ($commitPostStatus -and ($commitPostStatus -lt 500 -or $commitPostStatus -ge 600)) {
+                $retainUncertainCommit = $false
+                throw
+              }
+              $commitPostUncertain = $true
+              Write-Warning 'Commit response is uncertain; reconciling before any further POST'
+            }
 
             $maxWait = 300
             $waited = 0
@@ -2155,19 +2949,50 @@ jobs:
                 }
                 throw
               }
-            } while ($fileStatus.uploadState -eq "commitFilePending" -and $waited -lt $maxWait)
+              # A real (not synthesized) pending read proves Intune accepted the commit.
+              if ($fileStatus -and $fileStatus.uploadState -ceq 'commitFilePending') {
+                $commitObservedPending = $true
+              }
+              # An uncertain (5xx or no response) commit POST that Intune never accepted
+              # leaves the file in azureStorageUriRequestSuccess instead of commitFilePending.
+              # Post it exactly once more, only while no pending state was ever observed.
+              # Pending, failed and timed out states still never authorize another POST.
+              if ($commitPostUncertain -and -not $commitRepostUsed -and -not $commitObservedPending -and $waited -ge 30 -and
+                  $fileStatus -and $fileStatus.uploadState -ceq 'azureStorageUriRequestSuccess') {
+                $commitRepostUsed = $true
+                Write-Warning "Intune did not accept the uncertain commit after ${waited}s (file still azureStorageUriRequestSuccess); posting the commit once more"
+                try {
+                  # One request only: helper retries would exceed the single extra POST.
+                  Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId/microsoft.graph.win32LobApp/contentVersions/$contentVersionId/files/$fileId/commit" -Method POST -Body $commitBody -MaxRetries 0
+                } catch {
+                  $repostStatus = $null
+                  if ($_.Exception.Response) { $repostStatus = [int]$_.Exception.Response.StatusCode }
+                  # Approval and permission answers keep their specific callbacks, as on the first POST.
+                  # The first commit is still unresolved, so $retainUncertainCommit stays set and
+                  # cleanup must not delete the app.
+                  if ($repostStatus -and ($repostStatus -lt 500 -or $repostStatus -ge 600) -and $repostStatus -notin @(409, 429)) {
+                    throw
+                  }
+                  Write-Warning "Commit re-post answered $(if ($repostStatus) { $repostStatus } else { 'without a response' }); continuing reconciliation"
+                }
+                # Give the re-posted commit its own bounded observation window.
+                if ($maxWait - $waited -lt 120) { $maxWait = $waited + 120 }
+              }
+            } while ($fileStatus.uploadState -notin @("commitFileSuccess", "commitFileFailed", "commitFileTimedOut") -and $waited -lt $maxWait)
 
             if ($fileStatus -and $fileStatus.uploadState -eq "commitFileSuccess") {
+              $retainUncertainCommit = $false
               $commitSuccess = $true
               break
             }
 
             # A successful commit can briefly make the file endpoint return 404.
-            # Reconcile against the parent app before retrying a non-idempotent flow.
+            # Reconcile against the parent app before reporting failure.
             try {
               $appStatus = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId" -MaxRetries 3
               if ([string]$appStatus.committedContentVersion -eq [string]$contentVersionId) {
                 Write-Host "Commit confirmed through mobile app committedContentVersion"
+                $retainUncertainCommit = $false
                 $commitSuccess = $true
                 break
               }
@@ -2176,52 +3001,40 @@ jobs:
             }
 
             $observedCommitState = if ($fileStatus) { $fileStatus.uploadState } else { "temporarily unavailable" }
+            if ($observedCommitState -in @('commitFileFailed', 'commitFileTimedOut')) {
+              $retainUncertainCommit = $false
+            }
             Write-Host "Commit attempt $commitAttempt ended with state: $observedCommitState"
-            if ($observedCommitState -eq "commitFileFailed") {
-              $terminalCommitFailure = $true
-              Write-Warning "Intune reported terminal commitFileFailed. The same file will not be recommitted."
-              break
-            }
-            if ($commitAttempt -lt $maxCommitAttempts) {
-              $backoff = 15 * $commitAttempt
-              Write-Host "Retrying commit in ${backoff}s..."
-              Start-Sleep -Seconds $backoff
-            }
           }
 
           if (-not $commitSuccess) {
-            if ($terminalCommitFailure -and $contentUploadAttempt -lt $maxContentUploadAttempts) {
-              Write-Host "Discarding terminal content objects before a fresh upload attempt"
-              try {
-                Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId/microsoft.graph.win32LobApp/contentVersions/$contentVersionId/files/$fileId" -Method DELETE -MaxRetries 1 | Out-Null
-              } catch {
-                Write-Warning "Could not remove terminal content file ${fileId}: $($_.Exception.Message)"
-              }
-              try {
-                Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId/microsoft.graph.win32LobApp/contentVersions/$contentVersionId" -Method DELETE -MaxRetries 1 | Out-Null
-              } catch {
-                Write-Warning "Could not remove terminal content version ${contentVersionId}: $($_.Exception.Message)"
-              }
-              Start-Sleep -Seconds (15 * $contentUploadAttempt)
-              continue
-            }
             break
           }
           }
 
           if (-not $commitSuccess) {
             $finalCommitState = if ($fileStatus) { $fileStatus.uploadState } else { "unknown" }
+            $commitFailureDetails = @{ commitState = $finalCommitState; appId = $appId; contentUploadAttempts = $contentUploadAttempt; commitAttempts = $maxCommitAttempts }
+            if ($retainUncertainCommit) { $commitFailureDetails.intuneResourceState = 'retained_commit_outcome_uncertain' }
             Send-ErrorCallback -Stage 'upload' -Category 'intune_api' -Code 'INTUNE_COMMIT_FAILED' `
               -Message "Failed to commit the uploaded file to Intune" `
-              -Details @{ commitState = $finalCommitState; appId = $appId; contentUploadAttempts = $contentUploadAttempt; commitAttempts = $maxCommitAttempts }
+              -Details $commitFailureDetails
             throw "File commit failed after $contentUploadAttempt content upload attempt(s). State: $finalCommitState"
           }
 
           # 9. Update app with committed content version
-          $updateBody = @{
-            "@odata.type" = "#microsoft.graph.win32LobApp"
-            committedContentVersion = $contentVersionId
-          } | ConvertTo-Json
+          # Existing metadata stays active until file commit succeeded above.
+          # Activation and changed package metadata share one app PATCH.
+          # Graph rejects applicableArchitectures on win32LobApp PATCH (must use enableApplicableArchitectures).
+          # Graph also rejects runAsAccount (installExperience) on win32LobApp PATCH.
+          $updateHash = if ($sameApp) { $appBodyHash.Clone() } else { @{ "@odata.type" = "#microsoft.graph.win32LobApp" } }
+          if ($sameApp) {
+            $updateHash.Remove('applicableArchitectures')
+            $updateHash.Remove('installExperience')
+            if (-not $largeIcon) { $updateHash.Remove('largeIcon') }
+          }
+          $updateHash.committedContentVersion = $contentVersionId
+          $updateBody = $updateHash | ConvertTo-Json -Depth 10
 
           Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId" -Method PATCH -Body $updateBody
 
@@ -2243,8 +3056,18 @@ jobs:
             if ($_.Exception.Response) {
               $statusCode = [int]$_.Exception.Response.StatusCode
             }
-            $isApprovalRequired = $errorDetail -match 'ApprovalRequired|x-msft-approval-justification|request approval|awaiting approval' -or
-              $errorMsg -match 'ApprovalRequired|x-msft-approval-justification|request approval|awaiting approval'
+            $isApprovalRequired = $errorDetail -match 'Approval Required|ApprovalRequired|x-msft-approval-justification|request approval|awaiting approval' -or
+              $errorMsg -match 'Approval Required|ApprovalRequired|x-msft-approval-justification|request approval|awaiting approval'
+
+            # Prefer the id captured from the response header in Invoke-GraphRequest,
+            # falling back to the copy Intune echoes into the error body.
+            $approvalRequestId = $script:_intuneApprovalCode
+            if (-not $approvalRequestId -and $errorDetail -match 'x-msft-approval-code:\s*([0-9a-fA-F-]{36})') {
+              $approvalRequestId = $Matches[1]
+            }
+            if ($approvalRequestId) {
+              $isApprovalRequired = $true
+            }
 
             # Log full error details for GitHub Actions visibility
             Write-Host "::error::Upload step failed"
@@ -2257,8 +3080,18 @@ jobs:
             # An MAA-protected mutation can still be executed after an admin
             # approves it, so deleting the resource here would race the pending
             # approval and corrupt a legitimate deployment request.
-            $orphanCleanupState = if ($isApprovalRequired) { "retained_pending_approval" } else { "not_applicable" }
-            if ($appId -and -not $isApprovalRequired) {
+            $orphanCleanupState = if ($sameApp) { "retained_existing_app" } elseif ($isApprovalRequired) { "retained_pending_approval" } elseif ($retainUncertainCommit) { "retained_commit_outcome_uncertain" } else { "not_applicable" }
+            if ($sameApp -and $appId -and $commitSuccess) {
+              try {
+                $retainedApp = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId" -MaxRetries 2
+                $orphanCleanupState = if ([string]$retainedApp.committedContentVersion -eq [string]$contentVersionId) { 'activated_new_content' } else { 'committed_not_activated' }
+              } catch {
+                $orphanCleanupState = 'reconciliation_failed'
+              }
+            } elseif ($sameApp -and $retainUncertainCommit) {
+              $orphanCleanupState = 'content_commit_unconfirmed'
+            }
+            if (-not $sameApp -and $appId -and -not $isApprovalRequired -and -not $retainUncertainCommit) {
               try {
                 $failedApp = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId" -MaxRetries 2
                 if ([string]::IsNullOrWhiteSpace([string]$failedApp.committedContentVersion)) {
@@ -2277,13 +3110,22 @@ jobs:
             # Only send error callback if not already sent
             if ($env:ERROR_SENT -ne "true") {
               if ($isApprovalRequired) {
+                $approvalMessage = if ($approvalRequestId) {
+                  "Intune requires administrator approval for request $approvalRequestId under Tenant administration > Multi Admin Approval. IntuneGet cannot yet resume the approved operation. Any existing app has been retained; starting a new deployment can create a duplicate."
+                } else {
+                  "Intune requires administrator approval under Tenant administration > Multi Admin Approval. IntuneGet cannot yet resume the approved operation. Any existing app has been retained; starting a new deployment can create a duplicate."
+                }
+                if ($approvalRequestId) {
+                  Write-Host "::error::Intune Multi Admin Approval is required. Request id: $approvalRequestId"
+                }
                 Send-ErrorCallback -Stage 'upload' -Category 'approval' -Code 'INTUNE_APPROVAL_REQUIRED' `
-                  -Message "This Intune tenant requires an administrator to approve the requested app change before deployment can continue." `
-                  -Details @{ statusCode = $statusCode; error = $errorMsg; errorDetail = $errorDetail; intuneResourceState = $orphanCleanupState }
+                  -Message $approvalMessage `
+                  -Retryable $false `
+                  -Details @{ statusCode = $statusCode; approvalRequestId = $approvalRequestId; intuneAppId = $appId; protectedMethod = $script:_intuneApprovalMethod; protectedResourcePath = $script:_intuneApprovalResourcePath; error = $errorMsg; errorDetail = $errorDetail; intuneResourceState = $orphanCleanupState }
               } elseif ($statusCode -eq 403 -or $errorMsg -match '403|Forbidden|Authorization_RequestDenied') {
                 Send-ErrorCallback -Stage 'upload' -Category 'permission' -Code 'INTUNE_FORBIDDEN' `
                   -Message "Access denied (403) - check that DeviceManagementApps.ReadWrite.All permission is granted" `
-                  -Details @{ statusCode = $statusCode; operation = 'createApp'; error = $errorMsg; errorDetail = $errorDetail; intuneResourceState = $orphanCleanupState }
+                  -Details @{ statusCode = $statusCode; operation = $(if ($sameApp) { 'updateApp' } else { 'createApp' }); error = $errorMsg; errorDetail = $errorDetail; intuneResourceState = $orphanCleanupState }
               } elseif ($statusCode -eq 401 -and ($errorDetail -match '"ErrorCode"\s*:\s*"Forbidden"' -or $errorDetail -match 'fef\.[\w-]+\.manage\.microsoft\.com')) {
                 # Intune backend returns 401 wrapping a Forbidden response from
                 # fef.<region>.manage.microsoft.com when the service is having transient
@@ -2299,6 +3141,10 @@ jobs:
                 Send-ErrorCallback -Stage 'upload' -Category 'intune_api' -Code 'INTUNE_BAD_REQUEST' `
                   -Message "Bad Request (400) - Intune rejected the request: $errorDetail" `
                   -Details @{ statusCode = $statusCode; error = $errorMsg; errorDetail = $errorDetail; intuneResourceState = $orphanCleanupState }
+              } elseif ($statusCode -in @(502, 503, 504)) {
+                Send-ErrorCallback -Stage 'upload' -Category 'intune_api' -Code 'INTUNE_SERVICE_TRANSIENT' `
+                  -Message "Intune service returned a transient backend error. Please retry the deployment shortly." `
+                  -Details @{ statusCode = $statusCode; error = $errorMsg; errorDetail = $errorDetail; intuneResourceState = $orphanCleanupState }
               } else {
                 Send-ErrorCallback -Stage 'upload' -Category 'intune_api' -Code 'INTUNE_API_ERROR' `
                   -Message "Intune API error: $errorMsg" `
@@ -2309,12 +3155,12 @@ jobs:
           }
 
       - name: Apply assignments
-        if: success() && env.DUPLICATE_FOUND != 'true'
+        if: success() && env.DUPLICATE_FOUND != 'true' && env.UPDATE_MODE != 'sameApp'
         env:
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
         run: |
-          . "$env:GITHUB_WORKSPACE\Send-Callback.ps1"
+          . "$env:RUNNER_TEMP\Send-Callback.ps1"
           . "$env:GITHUB_WORKSPACE\Send-ErrorCallback.ps1"
           . "$env:GITHUB_WORKSPACE\Get-GraphToken.ps1"
           . "$env:GITHUB_WORKSPACE\Invoke-GraphRequest.ps1"
@@ -2336,12 +3182,13 @@ jobs:
             exit 0
           }
 
-          Send-Callback -Body @{
+          $jobResponse = Send-Callback -Body @{
             jobId = $env:JOB_ID
             status = "uploading"
             message = "Applying assignments..."
             progress = 90
-          } -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET | Out-Null
+          } -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET
+          Assert-ActivePackagingJob -Response $jobResponse -ExpectedJobId $env:JOB_ID
 
           $graphAssignments = @()
 
@@ -2548,7 +3395,7 @@ jobs:
         if: success() && env.DUPLICATE_FOUND != 'true'
         env:
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
         run: |
           $categoriesJson = $env:CATEGORIES
           if (-not $categoriesJson -or $categoriesJson -eq '[]') {
@@ -2556,16 +3403,17 @@ jobs:
             exit 0
           }
 
-          . "$env:GITHUB_WORKSPACE\Send-Callback.ps1"
+          . "$env:RUNNER_TEMP\Send-Callback.ps1"
           . "$env:GITHUB_WORKSPACE\Send-ErrorCallback.ps1"
           . "$env:GITHUB_WORKSPACE\Get-GraphToken.ps1"
           . "$env:GITHUB_WORKSPACE\Invoke-GraphRequest.ps1"
-          Send-Callback -Body @{
+          $jobResponse = Send-Callback -Body @{
             jobId = $env:JOB_ID
             status = "uploading"
             message = "Applying categories..."
             progress = 92
-          } -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET | Out-Null
+          } -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET
+          Assert-ActivePackagingJob -Response $jobResponse -ExpectedJobId $env:JOB_ID
 
           $categories = $categoriesJson | ConvertFrom-Json
           $categoryIds = @($categories | ForEach-Object { $_.id } | Where-Object { $_ } | Sort-Object -Unique)
@@ -2602,10 +3450,10 @@ jobs:
           }
 
       - name: Apply ESP profiles
-        if: success() && env.DUPLICATE_FOUND != 'true'
+        if: success() && env.DUPLICATE_FOUND != 'true' && env.UPDATE_MODE != 'sameApp'
         env:
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
         run: |
           $espJson = $env:ESP_PROFILES
           if (-not $espJson -or $espJson -eq '[]') {
@@ -2613,15 +3461,16 @@ jobs:
             exit 0
           }
 
-          . "$env:GITHUB_WORKSPACE\Send-Callback.ps1"
+          . "$env:RUNNER_TEMP\Send-Callback.ps1"
           . "$env:GITHUB_WORKSPACE\Get-GraphToken.ps1"
           . "$env:GITHUB_WORKSPACE\Invoke-GraphRequest.ps1"
-          Send-Callback -Body @{
+          $jobResponse = Send-Callback -Body @{
             jobId = $env:JOB_ID
             status = "uploading"
             message = "Adding app to ESP profiles..."
             progress = 94
-          } -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET | Out-Null
+          } -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET
+          Assert-ActivePackagingJob -Response $jobResponse -ExpectedJobId $env:JOB_ID
 
           $espProfiles = $espJson | ConvertFrom-Json
           $failedProfiles = @()
@@ -2693,14 +3542,18 @@ jobs:
         if: success() && env.DUPLICATE_FOUND != 'true'
         env:
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
         run: |
           $relationshipsJson = $env:RELATIONSHIPS
-          $hasConfiguredRelationships = $relationshipsJson -and $relationshipsJson -ne '[]'
+          $sameAppRelationships = $env:UPDATE_MODE -ceq 'sameApp'
+          # Same-app payloads are the complete desired set, resolved from live
+          # relationships by the authorized product server. Missing preserves; [] clears.
+          $hasConfiguredRelationships = $relationshipsJson -and ($sameAppRelationships -or $relationshipsJson -ne '[]')
           $autoSupersede = $env:AUTO_SUPERSEDE -eq 'true'
           $sourceAppId = $env:SOURCE_INTUNE_APP_ID
           $hasSourceApp = $sourceAppId -and $sourceAppId.Length -gt 0
           $sourceAppMissing = $env:SOURCE_APP_MISSING -eq 'true'
+          if ($env:UPDATE_MODE -ceq 'sameApp') { $autoSupersede = $false; $hasSourceApp = $false }
           if ($hasSourceApp -and $sourceAppMissing) {
             Write-Host "Previous app $sourceAppId no longer exists - skipping auto-supersedence"
             $hasSourceApp = $false
@@ -2712,29 +3565,41 @@ jobs:
             exit 0
           }
 
-          . "$env:GITHUB_WORKSPACE\Send-Callback.ps1"
+          . "$env:RUNNER_TEMP\Send-Callback.ps1"
           . "$env:GITHUB_WORKSPACE\Send-ErrorCallback.ps1"
           . "$env:GITHUB_WORKSPACE\Get-GraphToken.ps1"
           . "$env:GITHUB_WORKSPACE\Invoke-GraphRequest.ps1"
 
-          Send-Callback -Body @{
+          $jobResponse = Send-Callback -Body @{
             jobId = $env:JOB_ID
             status = "uploading"
             message = "Applying app relationships..."
             progress = 96
-          } -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET | Out-Null
+          } -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET
+          Assert-ActivePackagingJob -Response $jobResponse -ExpectedJobId $env:JOB_ID
 
           $graphRelationships = @()
 
           if ($hasConfiguredRelationships) {
             $relationships = @()
             try {
-              $relationships = $relationshipsJson | ConvertFrom-Json
+              if ($sameAppRelationships) {
+                $relationships = ConvertFrom-Json -InputObject $relationshipsJson -NoEnumerate
+                if ($relationships -isnot [array]) { throw 'Same-app relationships must be a JSON array' }
+              } else {
+                $relationships = $relationshipsJson | ConvertFrom-Json
+              }
             } catch {
+              if ($sameAppRelationships) { throw }
               Write-Host "::warning::Could not parse relationships JSON: $($_.Exception.Message)"
             }
 
             foreach ($relationship in $relationships) {
+              if ($sameAppRelationships -and ($relationship.targetId -eq $env:INTUNE_APP_ID -or
+                  $relationship.targetId -notmatch '^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' -or
+                  $relationship.relationshipType -cnotin @('dependency', 'supersedence'))) {
+                throw 'Invalid same-app relationship target or type'
+              }
               if (-not $relationship.targetId) { continue }
               if ($sourceAppMissing -and $relationship.targetId -eq $sourceAppId) {
                 Write-Host "::warning::Skipping relationship targeting deleted previous app $sourceAppId"
@@ -2780,7 +3645,7 @@ jobs:
             }
           }
 
-          if ($graphRelationships.Count -eq 0) {
+          if ($graphRelationships.Count -eq 0 -and -not ($sameAppRelationships -and $hasConfiguredRelationships)) {
             Write-Host "No app relationships to apply"
             exit 0
           }
@@ -2809,7 +3674,7 @@ jobs:
         env:
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
         run: |
-          . "$env:GITHUB_WORKSPACE\Send-Callback.ps1"
+          . "$env:RUNNER_TEMP\Send-Callback.ps1"
           $callbackBody = @{
             jobId = $env:JOB_ID
             status = "deployed"
@@ -2874,22 +3739,35 @@ jobs:
       - name: Send failure callback (fallback)
         if: failure()
         env:
+          PRIVATE_CHECKOUT_OUTCOME: ${{ steps.private_checkout.outcome }}
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
         run: |
           # Only send fallback error if a specific error callback wasn't already sent
           if ($env:ERROR_SENT -ne "true") {
-            . "$env:GITHUB_WORKSPACE\Send-Callback.ps1"
-            Send-Callback -Body @{
-              jobId = $env:JOB_ID
-              status = "failed"
-              message = "An unexpected error occurred during packaging"
-              progress = 0
-              errorStage = "unknown"
-              errorCategory = "system"
-              errorCode = "UNEXPECTED_ERROR"
-              runId = "${{ github.run_id }}"
-              runUrl = "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-            } -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET -MaxRetries 5 | Out-Null
+            try {
+              . "$env:RUNNER_TEMP\Send-Callback.ps1"
+              $failureMessage = "An unexpected error occurred during packaging"
+              $failureStage = "unknown"
+              $failureCode = "UNEXPECTED_ERROR"
+              if ($env:PRIVATE_CHECKOUT_OUTCOME -eq "failure") {
+                $failureMessage = "Package preparation failed while checking out workflow files"
+                $failureStage = "package"
+                $failureCode = "CHECKOUT_FAILED"
+              }
+              Send-Callback -Body @{
+                jobId = $env:JOB_ID
+                status = "failed"
+                message = $failureMessage
+                progress = 0
+                errorStage = $failureStage
+                errorCategory = "system"
+                errorCode = $failureCode
+                runId = "${{ github.run_id }}"
+                runUrl = "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+              } -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET -MaxRetries 5 | Out-Null
+            } catch {
+              Write-Host '::error::Failure callback not sent: helper unavailable or callback refused'
+            }
           } else {
             Write-Host "Specific error callback already sent, skipping fallback"
           }

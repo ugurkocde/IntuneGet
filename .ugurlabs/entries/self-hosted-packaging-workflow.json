@@ -1,0 +1,5 @@
+{
+  "title": "Updated packaging workflow for self-hosted installations",
+  "summary": "Replace your private workflow with the template from this release to update content on an existing Intune app, track runs by job ID and use installation titles or skip installation when the current version is present.",
+  "type": "fixed"
+}
