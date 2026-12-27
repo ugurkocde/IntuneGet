@@ -14,7 +14,7 @@ const state = vi.hoisted(() => ({
   getWorkflowRunAttemptJobs: vi.fn(),
   getCheckRunAnnotations: vi.fn(),
   staleJobs: [] as Array<Record<string, unknown>>,
-  runnerJobs: [] as Array<{ tenant_id: string; callback_run_id: string | null }>,
+  runnerJobs: [] as Array<{ tenant_id: string; callback_run_id: string | null; status?: string; completed_at?: string }>,
   runnerError: false,
   executingJobs: [] as Array<Record<string, unknown>>,
   queries: [] as Array<{ kind: 'select' | 'update'; filters: Filter[]; data?: Record<string, unknown> }>,
@@ -44,7 +44,7 @@ vi.mock('@supabase/supabase-js', () => ({
         const entry = { kind, filters: [] as Filter[], data };
         state.queries.push(entry);
         const query: Record<string, unknown> = {};
-        for (const op of ['in', 'lt', 'gte', 'eq', 'is', 'not', 'order', 'limit', 'range', 'abortSignal']) {
+        for (const op of ['in', 'lt', 'gte', 'or', 'eq', 'is', 'not', 'order', 'limit', 'range', 'abortSignal']) {
           query[op] = (...args: unknown[]) => { entry.filters.push([op, ...args]); return query; };
         }
         query.select = () => query;
@@ -65,12 +65,18 @@ vi.mock('@supabase/supabase-js', () => ({
           if (entry.filters.some(([op, column]) => op === 'is' && column === 'github_run_id')) return resolve({ data: state.missingJobs, count: state.missingJobs.length, error: null });
           if (entry.filters.some(([op, column]) => op === 'eq' && column === 'github_run_id')) return resolve({ data: state.recentJobs.filter(j => j.github_run_id === entry.filters.find(([op, column]) => op === 'eq' && column === 'github_run_id')?.[2]).map(j => ({ id: j.id })), error: null });
           if (entry.filters.some(([op, column]) => op === 'not' && column === 'github_run_id')) return resolve({ data: state.recentJobs, error: null });
-          if (entry.filters.some(([op, column]) => op === 'gte' && column === 'updated_at') &&
+          if (entry.filters.some(([op, column]) => op === 'or' || (op === 'gte' && column === 'updated_at')) &&
               !entry.filters.some(([, column]) => column === 'tenant_id')) {
             if (state.runnerError) return resolve({ data: null, error: { message: 'runner lookup failed' } });
             const requiresCallback = entry.filters.some(([op, column, operator, value]) =>
               op === 'not' && column === 'callback_run_id' && operator === 'is' && value === null);
-            return resolve({ data: state.runnerJobs.filter(job => !requiresCallback || job.callback_run_id !== null), error: null });
+            const filter = String(entry.filters.find(([op]) => op === 'or')?.[1]);
+            const finished = filter.match(/status\.in\.\(([^)]+)\),completed_at\.gte\.([^)]+)/);
+            return resolve({ data: state.runnerJobs.filter(job => {
+              if (requiresCallback && job.callback_run_id === null) return false;
+              if (!job.completed_at) return true;
+              return finished && finished[1].split(',').includes(job.status!) && job.completed_at >= finished[2];
+            }), error: null });
           }
           const isExecutingLookup = entry.filters.some(([op, column]) => op === 'in' && column === 'tenant_id');
           return resolve({ data: isExecutingLookup ? state.executingJobs : state.staleJobs, error: null });
@@ -247,7 +253,7 @@ describe('cleanup stale jobs cron', () => {
       expect(new Set(state.findPackagingWorkflowRun.mock.calls.map(([id]) => id))).toEqual(new Set(jobs.map(job => job.id)));
       expect(writes).toEqual([{ github_run_id: '42', github_run_url: 'https://github.com/ugurkocde/IntuneGet-Workflows/actions/runs/42' }]);
       expect(jobs).toEqual(original);
-      expect(requests.filter(url => url.searchParams.has('order')).every(url => url.searchParams.get('order') === 'packaging_started_at.desc,id.asc' || url.searchParams.get('order') === 'updated_at.asc')).toBe(true);
+      expect(requests.filter(url => url.searchParams.has('order')).every(url => url.searchParams.get('order') === 'packaging_started_at.desc,id.asc' || url.searchParams.get('order') === 'updated_at.asc,id.asc')).toBe(true);
     } finally { now.mockRestore(); }
   });
 
@@ -450,10 +456,25 @@ describe('cleanup stale jobs cron', () => {
     const tenantLookup = state.queries.find(q => q.filters.some(([op, column]) => op === 'in' && column === 'tenant_id'));
     const cutoff = tenantLookup?.filters.find(([op, column]) => op === 'gte' && column === 'updated_at')?.[2];
     expect(lookup?.filters).toEqual(expect.arrayContaining([
-      ['in', 'status', ['packaging', 'uploading']], ['gte', 'updated_at', cutoff], ['limit', 1],
+      ['or', expect.stringContaining(`and(status.in.(packaging,uploading),updated_at.gte.${cutoff})`)], ['limit', 1],
     ]));
     expect(state.cancelWorkflowRun).not.toHaveBeenCalled();
     expect(state.queries.some(q => q.kind === 'update')).toBe(false);
+  });
+
+  it.each([
+    ['deployed', 15, '43', 0],
+    ['failed', 1, '43', 0],
+    ['duplicate_skipped', 16, '43', 1],
+    ['failed', 1, null, 1],
+  ] as const)('checks shared activity for %s %i minutes ago with callback %s', async (status, age, owner, cleaned) => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      state.runnerJobs = [{ tenant_id: 'tenant-b', callback_run_id: owner, status,
+        completed_at: new Date(Date.now() - age * 60_000).toISOString() }];
+      expect(await (await call()).json()).toMatchObject({ cleaned });
+      expect(state.cancelWorkflowRun).toHaveBeenCalledTimes(cleaned);
+    } finally { now.mockRestore(); }
   });
 
   it('does not count a dispatch for another tenant without a callback as runner activity', async () => {
@@ -586,6 +607,27 @@ describe('once-only runner recovery integration', () => {
     expect(await (await call()).json()).toMatchObject({ reconciled: 0 });
     expect(state.getWorkflowRun).not.toHaveBeenCalled();
   });
+  it.each([3, 5, 10, 12])('reaches a lost runner among %i candidates within one rotation', async count => {
+    const lost = state.recentJobs[0];
+    const failure = await state.getWorkflowRun();
+    state.getWorkflowRun.mockClear().mockImplementation(async id => id === 42 ? failure : { status: 'queued' });
+    state.recentJobs = [...Array.from({ length: count - 1 }, (_, i) => ({
+      ...lost, id: 'waiting-' + i, github_run_id: String(100 + i),
+      updated_at: new Date(Date.parse(String(lost.updated_at)) - (count - i) * 60_000).toISOString(),
+    })), lost];
+    const now = vi.spyOn(Date, 'now');
+    try {
+      for (let pass = 0; pass < Math.ceil(count / 5); pass++) {
+        now.mockReturnValue((6_000_000 + pass) * 300_000);
+        const before = state.getWorkflowRun.mock.calls.length;
+        await call();
+        expect(state.getWorkflowRun.mock.calls.length - before).toBe(Math.min(count, 5));
+      }
+      expect(new Set(state.getWorkflowRun.mock.calls.map(([id]) => id)).size).toBe(count);
+      expect(state.queries.find(q => q.kind === 'update')?.data).toMatchObject({ infrastructure_retry_run_id: '42' });
+    } finally { now.mockRestore(); }
+  });
+
   it('bounds each pass to five workflow lookups even if a backend returns excess rows', async () => {
     state.recentJobs = Array.from({ length: 7 }, (_, i) => ({ ...state.recentJobs[0], id: i ? 'other-' + i : state.recentJobs[0].id }));
     await call();
