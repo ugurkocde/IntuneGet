@@ -1,0 +1,5 @@
+{
+  "title": "App updates use the correct installer for each installation scope",
+  "summary": "Updates now select the right installer when a publisher lists separate versions for one user and all users. Apps that need a differently labeled installer keep their required installation scope.",
+  "type": "fixed"
+}

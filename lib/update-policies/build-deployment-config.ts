@@ -15,6 +15,7 @@ import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { getApprovedCuratedRelease } from '@/lib/curated-catalog/server';
 import { buildCuratedCartItem } from '@/lib/curated-catalog/package';
 import { normalizeInstaller } from '@/lib/manifest-api';
+import { incompatibleInstaller, resolveUpdateInstallerScopes } from '@/lib/auto-update/installer-scope';
 import { selectWingetInstaller } from '@/lib/qa/candidate';
 import {
   generateDetectionRules,
@@ -276,18 +277,23 @@ export async function buildDefaultDeploymentConfig(
   wingetId: string,
   latestVersion: string
 ): Promise<DeploymentConfig | null> {
+  const result = await buildCatalogConfig(wingetId, latestVersion);
+  return result.status === 'ok' ? result.deploymentConfig : null;
+}
+
+async function buildCatalogConfig(wingetId: string, latestVersion: string): Promise<BuildDeploymentConfigResult> {
   if (isCuratedPackageId(wingetId)) {
     try {
       const { app, release } = getApprovedCuratedRelease(wingetId, latestVersion);
       const item = buildCuratedCartItem(app, release);
-      return { ...item, forceCreateNewApp: true };
-    } catch { return null; }
+      return { status: 'ok', deploymentConfig: { ...item, forceCreateNewApp: true }, originalUploadHistoryId: null };
+    } catch { return { status: 'unavailable' }; }
   }
   // Get curated app info
   const curatedApp = await getCatalogSource().getAppNamePublisher(wingetId);
 
   if (!curatedApp) {
-    return null;
+    return { status: 'unavailable' };
   }
 
   // Get version history for installer metadata
@@ -297,7 +303,7 @@ export async function buildDefaultDeploymentConfig(
   );
 
   if (!versionInfo?.installer_url) {
-    return null;
+    return { status: 'unavailable' };
   }
 
   // Resolve architecture and scope together. WinGet can publish separate x64
@@ -306,19 +312,26 @@ export async function buildDefaultDeploymentConfig(
   const manifestInstallers = Array.isArray(versionInfo.installers)
     ? versionInfo.installers as WingetInstaller[]
     : [];
+  const { runScope, selectionScope } = resolveUpdateInstallerScopes(wingetId);
+  const rowScope = versionInfo.installer_scope?.trim().toLowerCase();
+  const scopeMismatch = selectionScope && rowScope && rowScope !== selectionScope;
   const selectedManifestInstaller = selectWingetInstaller(
     manifestInstallers,
     'x64',
-    undefined,
+    selectionScope,
     wingetId,
   ) as WingetInstaller | null;
+  if (!selectedManifestInstaller && ((selectionScope && manifestInstallers.length > 0) || scopeMismatch)) {
+    return { status: 'unavailable', failure: incompatibleInstaller(wingetId, latestVersion, 'x64', selectionScope) };
+  }
   const rowType = versionInfo.installer_type?.trim().toLowerCase();
   const selectedType = selectedManifestInstaller?.InstallerType?.trim().toLowerCase();
-  const rowSwitchesApply = !selectedType || rowType === selectedType ||
-    (!!rowType && ['msi', 'wix'].includes(selectedType) && ['msi', 'wix'].includes(rowType));
+  const rowSwitchesApply = !scopeMismatch && (!selectedType || rowType === selectedType ||
+    (!!rowType && ['msi', 'wix'].includes(selectedType) && ['msi', 'wix'].includes(rowType)));
   const normalizedInstaller: NormalizedInstaller = selectedManifestInstaller
     ? normalizeInstaller({
         ...selectedManifestInstaller,
+        Scope: runScope || selectedManifestInstaller.Scope,
         InstallerSwitches: {
           // The flattened row describes one installer, not every installer family.
           ...(versionInfo.silent_args && rowSwitchesApply ? { Silent: versionInfo.silent_args } : {}),
@@ -330,7 +343,7 @@ export async function buildDefaultDeploymentConfig(
         url: versionInfo.installer_url,
         sha256: versionInfo.installer_sha256 || '',
         type: (versionInfo.installer_type || 'exe') as NormalizedInstaller['type'],
-        scope: versionInfo.installer_scope === 'user' ? 'user' : 'machine',
+        scope: runScope || (versionInfo.installer_scope === 'user' ? 'user' : 'machine'),
         silentArgs: versionInfo.silent_args || undefined,
       };
   const architecture = normalizedInstaller.architecture;
@@ -346,7 +359,7 @@ export async function buildDefaultDeploymentConfig(
     latestVersion
   );
 
-  return {
+  const deploymentConfig: DeploymentConfig = {
     displayName: curatedApp.name,
     publisher: curatedApp.publisher || 'Unknown Publisher',
     architecture,
@@ -359,6 +372,7 @@ export async function buildDefaultDeploymentConfig(
     categories: [],
     forceCreateNewApp: true,
   };
+  return { status: 'ok', deploymentConfig, originalUploadHistoryId: null };
 }
 
 /**
@@ -372,7 +386,7 @@ export async function buildDefaultDeploymentConfig(
 export type BuildDeploymentConfigResult =
   | { status: 'ok'; deploymentConfig: DeploymentConfig; originalUploadHistoryId: string | null }
   | { status: 'orphaned_job' }
-  | { status: 'unavailable' };
+  | { status: 'unavailable'; failure?: ReturnType<typeof incompatibleInstaller> };
 
 const NON_EXPLICIT_ALLOW_AVAILABLE_UNINSTALL_SOURCES = new Set([
   'inherited_graph',
@@ -497,17 +511,7 @@ export async function buildDeploymentConfigForApp(
   if (packagingJobId) return { status: 'unavailable' };
 
   // No prior deployment: build config from curated catalog data
-  const defaultConfig = await buildDefaultDeploymentConfig(
-    supabase,
-    wingetId,
-    latestVersion
-  );
-
-  if (!defaultConfig) {
-    return { status: 'unavailable' };
-  }
-
-  return { status: 'ok', deploymentConfig: defaultConfig, originalUploadHistoryId: null };
+  return buildCatalogConfig(wingetId, latestVersion);
 }
 
 /**
@@ -546,15 +550,5 @@ export async function buildDeploymentConfigFromAdapter(
 
   if (packagingJobId) return { status: 'unavailable' };
 
-  const defaultConfig = await buildDefaultDeploymentConfig(
-    null as unknown as ReturnType<typeof createServerClient>,
-    wingetId,
-    latestVersion
-  );
-
-  if (!defaultConfig) {
-    return { status: 'unavailable' };
-  }
-
-  return { status: 'ok', deploymentConfig: defaultConfig, originalUploadHistoryId: null };
+  return buildCatalogConfig(wingetId, latestVersion);
 }

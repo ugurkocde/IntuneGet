@@ -4,6 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AutoUpdateTrigger, getLatestInstallerInfo } from '../trigger';
+import { buildDefaultDeploymentConfig, buildDeploymentConfigFromAdapter } from '@/lib/update-policies/build-deployment-config';
 import { triggerSqliteAutoUpdate } from '../sqlite';
 import { createClient } from '@supabase/supabase-js';
 import { handleAutoUpdateJobCompletion } from '../cleanup';
@@ -46,6 +47,7 @@ vi.mock('@/lib/notification-service', () => ({ notifyAutoUpdatePaused: notifyPau
 vi.mock('@/lib/catalog', () => ({
   getCatalogSource: () => ({
     getQaResult: getQaResultMock,
+    getAppNamePublisher: getAppForInstallerMock,
     getAppForInstaller: getAppForInstallerMock,
     getVersionInstallerInfo: getVersionInstallerInfoMock,
     getAppDescription: getAppDescriptionMock,
@@ -192,6 +194,110 @@ function makeTrigger(supabaseMock: ReturnType<typeof createSupabaseMock>): AutoU
   (trigger as unknown as { supabase: unknown }).supabase = supabaseMock;
   return trigger;
 }
+
+describe('update installer scopes', () => {
+  function catalog(scopes: string[], architecture = 'x64', type = 'nullsoft') {
+    const url = 'https://example.com/setup.exe';
+    getAppForInstallerMock.mockResolvedValue({ name: 'Example', publisher: 'Vendor', latest_version: '2.0' });
+    const row = {
+      installer_url: url, installer_type: type, installer_sha256: 'A'.repeat(64),
+      installers: scopes.map(Scope => ({
+        Scope, Architecture: architecture, InstallerType: type,
+        InstallerUrl: url, InstallerSha256: 'A'.repeat(64),
+        InstallerSwitches: { Silent: type === 'msi' ? '/qn' : scopes.length === 1 ? '/S'
+          : Scope === 'user' ? '/S /currentuser' : '/S /allusers' },
+      })),
+    };
+    getVersionInstallerInfoMock.mockResolvedValue(row);
+    return row;
+  }
+
+  it('queues the x86 user entry for Logitech as a machine installation on SQLite', async () => {
+    catalog(['user'], 'x86');
+    const wingetId = 'Logitech.Presentation';
+    const result = await getLatestInstallerInfo({} as never, wingetId, 'x86', 'machine');
+    if (!result.ok) throw new Error(result.failure.message);
+    expect(result.info).toMatchObject({
+      installScope: 'machine', installCommand: '"setup.exe" /S', silentSwitches: '/S',
+      uninstallCommand: 'REGISTRY_UNINSTALL:Example',
+      detectionRules: [{ keyPath: expect.stringMatching(/^HKEY_LOCAL_MACHINE\\/) }],
+    });
+    const create = vi.fn().mockResolvedValue({ id: 'job' });
+    const db = { jobs: { create, getApprovalFailures: getApprovalFailuresMock }, updatePolicies: { update: vi.fn() },
+      autoUpdateHistory: { create: vi.fn().mockResolvedValue({ id: 'history' }), update: vi.fn() } };
+    const policy = { ...makePolicy({ architecture: 'x86', installScope: 'machine', psadtConfig: DEFAULT_PSADT_CONFIG }),
+      winget_id: wingetId, consecutive_failures: 0 };
+    await triggerSqliteAutoUpdate(db as never, policy, {
+      ...result.info, currentVersion: '1.0', currentIntuneAppId: null,
+      installCommand: result.info.installCommand!, uninstallCommand: result.info.uninstallCommand!,
+      installScope: result.info.installScope!,
+    }, { skipRateLimits: true, skipPriorDeploymentCheck: true, catalogDescriptions: new Map() });
+    expect(create.mock.calls[0][0]).toMatchObject({ install_scope: 'machine', architecture: 'x86',
+      detection_rules: result.info.detectionRules });
+  });
+
+  it.each(['user', undefined])('runs the reviewed machine entry as user with scope %s', async scope => {
+    catalog(['machine'], 'x64', 'msi');
+    expect(await getLatestInstallerInfo({} as never, 'TedZyzsdy.NegativeEncoder', 'x64', scope)).toMatchObject({
+      ok: true, info: { installScope: 'user', silentSwitches: '/qn',
+        installCommand: expect.stringContaining('ALLUSERS=""'),
+        detectionRules: [{ keyPath: expect.stringMatching(/^HKEY_CURRENT_USER\\/) }] },
+    });
+  });
+
+  it('reports the searched manifest scope without falling back to machine', async () => {
+    catalog(['machine']);
+    expect(await getLatestInstallerInfo({} as never, 'Logitech.Presentation', 'x64', 'machine')).toMatchObject({
+      ok: false, failure: { reason: 'no_compatible_installer', message: expect.stringContaining('user install scope') },
+    });
+  });
+
+  it('builds user defaults from the current-user entry of the same file', async () => {
+    const row = catalog(['machine', 'user']);
+    getVersionInstallerInfoMock.mockResolvedValue({
+      ...row, installer_scope: 'machine', silent_args: '/S /allusers',
+      installers: [row.installers[0], { ...row.installers[1], InstallerSwitches: { Custom: '/currentuser' } }],
+    });
+    expect(await getLatestInstallerInfo({} as never, 'xAI.GrokBot', 'x64')).toMatchObject({
+      ok: true, info: { installScope: 'user', silentSwitches: '/S /currentuser' },
+    });
+    expect(await buildDefaultDeploymentConfig({} as never, 'xAI.GrokBot', '2.0')).toMatchObject({
+      installScope: 'user', installCommand: '"setup.exe" /S /currentuser',
+      detectionRules: [{ keyPath: expect.stringMatching(/^HKEY_CURRENT_USER\\/) }],
+    });
+  });
+
+  it('builds machine defaults from the reviewed user entry', async () => {
+    catalog(['user']);
+    expect(await buildDefaultDeploymentConfig({} as never, 'Logitech.Presentation', '2.0')).toMatchObject({
+      installScope: 'machine', installCommand: '"setup.exe" /S',
+      detectionRules: [{ keyPath: expect.stringMatching(/^HKEY_LOCAL_MACHINE\\/) }],
+    });
+  });
+
+  it('rejects a default from the wrong manifest scope', async () => {
+    catalog(['machine']);
+    expect(await buildDefaultDeploymentConfig({} as never, 'xAI.GrokBot', '2.0')).toBeNull();
+    const db = { uploadHistory: { getLatest: vi.fn().mockResolvedValue(null) } };
+    expect(await buildDeploymentConfigFromAdapter(db as never, {
+      userId: 'u1', tenantId: 't1', wingetId: 'xAI.GrokBot', latestVersion: '2.0',
+    })).toMatchObject({ status: 'unavailable', failure: {
+      reason: 'no_compatible_installer', message: expect.stringContaining('user install scope'),
+    } });
+  });
+
+  it('preserves all defaults for an app without a scope rule', async () => {
+    catalog(['user', 'machine']);
+    expect(await buildDefaultDeploymentConfig({} as never, 'Example.App', '2.0')).toEqual({
+      displayName: 'Example', publisher: 'Vendor', architecture: 'x64', installerType: 'nullsoft',
+      installScope: 'machine', installCommand: '"setup.exe" /S /allusers', uninstallCommand: 'REGISTRY_UNINSTALL:Example',
+      detectionRules: [{ type: 'registry', keyPath: 'HKEY_LOCAL_MACHINE\\SOFTWARE\\IntuneGet\\Apps\\Example_App',
+        valueName: 'Version', check32BitOn64System: false, detectionType: 'version',
+        operator: 'greaterThanOrEqual', detectionValue: '2.0' }],
+      assignments: [], categories: [], forceCreateNewApp: true,
+    });
+  });
+});
 
 describe('AutoUpdateTrigger psadtConfig handling', () => {
   it.each([{ latestVersion: '125' }, { latestVersion: '2024a' }, { nestedInstallerType: 'portable' }])(
@@ -492,6 +598,7 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       'user'
     );
 
+    expect(await getLatestInstallerInfo({} as never, 'Opera.Opera', 'x64')).toEqual(machine);
     expect(machine).toMatchObject({ ok: true });
     if (!machine.ok) throw new Error('Expected machine installer resolution to succeed');
     expect(machine.info).toMatchObject({
