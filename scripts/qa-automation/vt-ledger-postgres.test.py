@@ -599,6 +599,7 @@ def contracts():
     print('PASS shared 300-request recheck cutoff and 450-request candidate limit')
     terminal_admission_dispatch_lock_contract()
     sql(migration('20261218120818_qa_vt_recheck_unconfirmed_dependencies'))
+    sql(migration('20261227090000_qa_vt_dependency_customer_demand'))
     sql((ROOT/'supabase/tests/qa_vt_dependency_lookup.sql').read_text())
     print('PASS installed and unconfirmed dependency admission, shared hash lease, finite quota, 404 hold and covered verdict')
     print("LIMIT: CI cannot observe unmetered production callers; fresh live S3 caller-drain proof remains required.")

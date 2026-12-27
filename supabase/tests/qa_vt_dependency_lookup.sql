@@ -54,8 +54,43 @@ begin
   if exists(select 1 from public.qa_vt_installed_dependency_entries(cid))
     then raise exception 'Failed dependency returned';end if;
   update public.qa_dependency_execution_receipts set receipt=r where candidate_id=cid;
+  insert into public.qa_installer_security_holds(sha256,malicious_verdicts) values(repeat('a',64),1);
   if public.admit_qa_vt_dependency_rechecks('local-fixture-only')<>1 then raise exception 'Installed current demand rejected';end if;
+  if not exists(select from public.qa_vt_dependency_rechecks where sha256=repeat('a',64) and state='pending')
+    then raise exception 'Held receipt was not queued';end if;
+  update public.qa_installer_security_holds set released_at=now() where sha256=repeat('a',64);
+  begin
+    claim:=public.claim_qa_vt_dependency_recheck('local-fixture-only');
+    if claim->>'sha256' is distinct from repeat('a',64) or claim->>'lease' is null
+      then raise exception 'Released receipt was not claimable';end if;
+    -- Roll back the reservation so the pacing tests below start clean.
+    raise sqlstate 'Z0001';
+  exception when sqlstate 'Z0001' then null;end;
+  delete from public.qa_installer_security_holds where sha256=repeat('a',64);
   if public.admit_qa_vt_dependency_rechecks('local-fixture-only')<>0 then raise exception 'Demand duplicated';end if;
+  -- The linked fixture job has no payload columns. Only the receipt path can reopen it.
+  update public.qa_candidates set status='passed',finished_at=now()-interval '16 days',
+    dispatched_at=now()-interval '17 days' where id=cid;
+  update public.qa_dependency_execution_receipts set recorded_at=now()-interval '16 days 1 hour' where candidate_id=cid;
+  insert into public.qa_package_results(package_profile_sha256,winget_id,tested_version,architecture,
+    installer_sha256,outcome,github_run_url)
+  values(profile,'Fixture.DependencyLookup','1.0','x64',repeat('E',64),'Passed','https://github.com/owner/repo/actions/runs/1234');
+  update public.qa_vt_dependency_rechecks set state='resolved' where sha256=repeat('a',64);
+  perform public.admit_qa_vt_dependency_rechecks('local-fixture-only');
+  if exists(select from public.qa_vt_installed_dependency_entries(cid))
+    or exists(select from public.qa_vt_dependency_rechecks where sha256=repeat('a',64) and state='pending')
+    then raise exception 'Run 123 matched 1234';end if;
+  update public.qa_package_results set github_run_url='https://github.com/owner/repo/actions/runs/123'
+    where package_profile_sha256=profile;
+  insert into public.qa_installer_security_holds(sha256,malicious_verdicts) values(repeat('a',64),1);
+  perform public.admit_qa_vt_dependency_rechecks('local-fixture-only');
+  if not exists(select from public.qa_vt_dependency_rechecks where sha256=repeat('a',64) and state='pending')
+    then raise exception 'Held published receipt did not reopen';end if;
+  delete from public.qa_installer_security_holds where sha256=repeat('a',64);
+  delete from public.qa_package_results where package_profile_sha256=profile;
+  update public.qa_candidates set status='error',finished_at=now()-interval '1 second',
+    dispatched_at=now()-interval '1 hour' where id=cid;
+  update public.qa_dependency_execution_receipts set recorded_at=now()-interval '2 seconds' where candidate_id=cid;
   insert into public.qa_candidates(id,winget_id,version,architecture,status,test_level,github_run_id,installer_sha256,
     package_profile_sha256,test_config,dispatched_at,enqueued_at,attempts)
     select cid2,winget_id,version,architecture,'running',test_level,'456',installer_sha256,
