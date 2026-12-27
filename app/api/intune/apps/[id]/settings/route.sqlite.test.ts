@@ -5,10 +5,10 @@ import { randomUUID } from 'node:crypto';
 const state = vi.hoisted(() => {
   vi.stubEnv('DATABASE_PATH', ':memory:');
   vi.stubEnv('DATABASE_MODE', 'sqlite');
-  return { authenticated: true, assign: vi.fn(), uninstall: vi.fn(), categories: vi.fn(), graphFails: false, relationships: vi.fn() };
+  return { userId: 'fixture-owner', authenticated: true, assign: vi.fn(), uninstall: vi.fn(), categories: vi.fn(), graphFails: false, relationships: vi.fn() };
 });
 vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => state.authenticated
-  ? { userId: 'fixture-owner', tenantId: 'fixture-tenant' } : null }));
+  ? { userId: state.userId, tenantId: 'fixture-tenant' } : null }));
 vi.mock('@/lib/catalog', () => ({ getCatalogSource: () => ({ getAppForInstaller: async () => null }) }));
 vi.mock('@/lib/supabase', () => ({ getServerClientOrNull: () => null }));
 vi.mock('@/lib/intune/graph-client', () => ({ getServicePrincipalToken: async () => 'fixture-token' }));
@@ -523,9 +523,60 @@ describe('paired settings with SQLite', () => {
   const save = async (list: unknown[], claim = pair, extra = {}) => {
     const { PATCH: patchPair } = await import('../paired-settings/route');
     return patchPair(new NextRequest('https://example.test/paired-settings', {
-      method: 'PATCH', body: JSON.stringify({ wingetId: 'Fixture.App', pair: claim, assignments: list, categories: [], ...extra }),
+      method: 'PATCH', body: JSON.stringify({ wingetId: 'Fixture.App', pair: claim, baselineAssignments: [...original.assignments, ...updates], assignments: list, categories: [], ...extra }),
     }), { params: Promise.resolve({ id: 'child' }) });
   };
+
+  it.each([undefined, null, {}, [null], [{ intent: 'required' }], [{ type: 'group', intent: 'required' }],
+    [{ type: 'allUsers', intent: 'required', filterType: 'invalid' }]].map(baselineAssignments => ({ baselineAssignments })))('requires a valid baseline %j', async ({ baselineAssignments }) => {
+    await seed();
+    expect((await save([], pair, { baselineAssignments })).status).toBe(400);
+    expect(state.assign).not.toHaveBeenCalled();
+    expect(state.categories).not.toHaveBeenCalled();
+  });
+
+  it('rejects a second editor restoring a removed assignment before either Graph write', async () => {
+    await seed();
+    const first = await open(pair.standard);
+    const second = await open(pair.companion);
+    expect((await save(updates, pair, { baselineAssignments: first.config.assignments })).ok).toBe(true);
+    vi.clearAllMocks();
+    const stale = await save(second.config.assignments, pair, { baselineAssignments: second.config.assignments, allowAvailableUninstall: true });
+    expect(stale.status).toBe(409);
+    expect((await stale.json()).error).toContain('Reopen');
+    expect(state.assign).not.toHaveBeenCalled();
+    expect(state.categories).not.toHaveBeenCalled();
+    expect(state.uninstall).not.toHaveBeenCalled();
+  });
+
+  it('prevents another admin in the same tenant from reusing a pair and baseline from the owner', async () => {
+    await seed();
+    const owner = await open(pair.standard);
+    state.userId = 'second-admin';
+    try {
+      expect((await open(pair.companion)).config).toBeNull();
+      expect((await save([], owner.pair, { baselineAssignments: owner.config.assignments })).status).toBe(409);
+      expect(state.assign).not.toHaveBeenCalled();
+      expect(state.categories).not.toHaveBeenCalled();
+    } finally {
+      state.userId = 'fixture-owner';
+    }
+  });
+
+  it('ignores assignment and property order but checks filters and advanced settings', async () => {
+    const group = { type: 'group', intent: 'required', groupId: 'one', filterId: 'f', filterType: 'include', notifications: 'hideAll' };
+    await seed({ assignments: [...assignments, group] });
+    for (const change of [{ groupId: 'two' }, { filterType: 'exclude' }, { notifications: 'showAll' }]) {
+      expect((await save([], pair, { baselineAssignments: [...assignments, { ...group, ...change }, ...updates] })).status).toBe(409);
+    }
+    expect(state.assign).not.toHaveBeenCalled();
+    expect((await save([], pair, { baselineAssignments: [group, ...updates, { intent: 'available', type: 'allUsers' }] })).ok).toBe(true);
+  });
+
+  it('reports different shared settings from either app', async () => {
+    await seed({ allowAvailableUninstall: true });
+    for (const id of Object.values(pair)) expect((await open(id)).pairDifferences).toEqual({ categories: true, uninstall: true });
+  });
 
   it('opens both ways across archived originals and later content updates', async () => {
     await seed();
@@ -592,11 +643,11 @@ describe('paired settings with SQLite', () => {
     expect((await sqliteDb.jobs.getById(child.id))?.package_config).toMatchObject({ assignments: updates });
     expect((await save(assignments)).ok).toBe(true);
     expect((await sqliteDb.jobs.getById(child.id))?.package_config).toMatchObject({ assignments: [], categories: [] });
-    expect((await save(updates)).ok).toBe(true);
+    expect((await save(updates, pair, { baselineAssignments: assignments })).ok).toBe(true);
     expect((await sqliteDb.jobs.getById(base.id))?.package_config).toMatchObject({ assignments: [] });
     expect((await open('child')).config.assignments).toEqual(updates);
-    const standard = [...assignments, { intent: 'uninstall' }, ...original.assignments];
-    expect((await save([...updates, ...standard])).ok).toBe(true);
+    const standard = [...assignments, { type: 'allUsers', intent: 'uninstall' }, ...original.assignments];
+    expect((await save([...updates, ...standard], pair, { baselineAssignments: updates })).ok).toBe(true);
     expect(state.assign.mock.calls.slice(-2)).toEqual([['fixture-token', pair.standard, standard], ['fixture-token', pair.companion, updates]]);
   });
 });

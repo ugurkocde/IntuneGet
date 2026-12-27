@@ -13,6 +13,7 @@ interface UpdateAppSettingsRequest {
   intuneAppId: string;
   wingetId: string;
   assignments?: PackageAssignment[];
+  baselineAssignments?: PackageAssignment[];
   categories?: IntuneAppCategorySelection[];
   relationships?: AppRelationship[];
   baselineRelationships?: AppRelationship[];
@@ -30,7 +31,7 @@ export function useUpdateAppSettings() {
     standard?: { unchanged?: boolean };
     companion?: { unchanged?: boolean };
   }, Error, UpdateAppSettingsRequest>({
-    mutationFn: async ({ pair, intuneAppId, wingetId, assignments, categories, relationships, baselineRelationships, allowAvailableUninstall }) => {
+    mutationFn: async ({ pair, intuneAppId, wingetId, assignments, baselineAssignments, categories, relationships, baselineRelationships, allowAvailableUninstall }) => {
       const token = await getAccessToken();
       if (!token) {
         throw new Error('Not authenticated');
@@ -47,7 +48,7 @@ export function useUpdateAppSettings() {
               ? { 'X-MSP-Tenant-Id': selectedTenantId }
               : {}),
           },
-          body: JSON.stringify({ pair, assignments, categories, wingetId, relationships, baselineRelationships, allowAvailableUninstall }),
+          body: JSON.stringify({ pair, assignments, baselineAssignments, categories, wingetId, relationships, baselineRelationships, allowAvailableUninstall }),
         }
       );
 

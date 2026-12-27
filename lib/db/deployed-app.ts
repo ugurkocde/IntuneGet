@@ -148,6 +148,12 @@ function knownSettings(job: Deployment): (Record<string, Json | undefined> & { a
   return { ...config, assignments: config.assignments };
 }
 
+function categoryIds(categories: Json | undefined) {
+  return JSON.stringify(Array.isArray(categories) ? categories.map(category =>
+    category && typeof category === 'object' && !Array.isArray(category) ? category.id : category
+  ).sort() : []);
+}
+
 // The link names the original standard job, never the latest content replacement.
 // Require the current history of both apps to lead back to the same unique link.
 export async function readDeploymentPair(
@@ -187,5 +193,9 @@ export async function readDeploymentPair(
       splitAppRole(mainConfig) !== 'standard' || splitAppRole(childConfig) !== 'companion' ||
       childConfig.updateOnlyCompanionOf !== sourceId) return null;
   return { pair: { standard, companion }, main, child,
+    pairDifferences: {
+      categories: categoryIds(mainConfig.categories) !== categoryIds(childConfig.categories),
+      uninstall: (mainConfig.allowAvailableUninstall === true) !== (childConfig.allowAvailableUninstall === true),
+    },
     config: { ...settings, assignments: [...mainConfig.assignments, ...childConfig.assignments] } };
 }

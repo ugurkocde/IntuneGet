@@ -1,5 +1,7 @@
 import type { PackageAssignment } from '@/types/upload';
 
+export interface PairDifferences { categories: boolean; uninstall: boolean }
+
 export interface DeploymentPair { standard: string; companion: string }
 
 export function splitAppRole(config: unknown) {

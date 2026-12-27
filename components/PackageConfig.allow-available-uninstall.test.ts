@@ -344,7 +344,7 @@ it('sends mixed edits only with the verified pair and keeps content on the click
   await act(async () => button('Assignment Configuration')!.click());
   await act(async () => button('Mix assignments')!.click());
   await act(async () => button('Update Settings')!.click());
-  expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ pair, assignments: [{ intent: 'updateOnly' }, { intent: 'required' }] }));
+  expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ pair, baselineAssignments: [], assignments: [{ intent: 'updateOnly' }, { intent: 'required' }] }));
 });
 
 it('keeps the merged list out of the selected companion content update', async () => {
@@ -357,4 +357,14 @@ it('keeps the merged list out of the selected companion content update', async (
   expect(useCartStore.getState().items).toHaveLength(1);
   expect(useCartStore.getState().items[0]).toMatchObject({ updateMode: 'sameApp', targetIntuneAppId: 'target' });
   expect(useCartStore.getState().items[0].assignments).toBeUndefined();
+});
+
+it('warns when shared settings differ and identifies the other app to reopen', async () => {
+  await render({ isDeployed: true, exactDeployment: true, pair: { standard: 'main', companion: 'target' },
+    pairDifferences: { categories: true, uninstall: true }, intuneAppId: 'target',
+    deployedConfig: { ...deployedWin32, updateOnlyCompanion: true } });
+  expect(document.body.textContent).toContain('different categories');
+  expect(document.body.textContent).toContain('replaces both lists');
+  expect(document.body.textContent).toContain('different uninstall settings');
+  expect(document.body.textContent).toContain('reopen the standard app');
 });

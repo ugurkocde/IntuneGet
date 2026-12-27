@@ -272,15 +272,21 @@ it('stops after 200 hosted jobs without exposing empty settings', async () => {
   expect(pages).toEqual([0, 25, 50, 75, 100, 125, 150, 175]);
 });
 
-it.each([false, true])('verifies hosted links in both directions and surfaces lookup failures: %s', async fail => {
-  const standard = { id: 'base', intune_app_id: 'older', package_config: { separateUpdateOnlyApp: true, assignments: [{ intent: 'required' }] } };
-  const child = { id: 'child', intune_app_id: 'other', package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: 'base', assignments: [{ intent: 'updateOnly' }] } };
+it.each(['success', 'lookup', 'partial'])('verifies hosted links in both directions and surfaces lookup failures: %s', async scenario => {
+  const fail = scenario === 'lookup';
+  let rejectChild = scenario === 'partial';
+  const standard = { id: 'base', intune_app_id: 'older', package_config: { separateUpdateOnlyApp: true, assignments: [{ type: 'allUsers', intent: 'required' }] } };
+  const child = { id: 'child', intune_app_id: 'other', package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: 'base', assignments: [{ type: 'allDevices', intent: 'updateOnly' }] } };
   fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
     const url = new URL(input);
     if (url.pathname.endsWith('/tenant_consent')) return Response.json({ id: 'consent' });
     const q = url.searchParams;
     if (q.has('package_config->>updateOnlyCompanionOf')) return fail ? Response.json({}, { status: 403 }) : Response.json([child]);
     const row = q.get('intune_app_id') === 'eq.other' ? child : standard;
+    if (init?.method === 'PATCH' && row === child && rejectChild) {
+      rejectChild = false;
+      return Response.json({ message: 'Save failed' }, { status: 409 });
+    }
     if (init?.method === 'PATCH') row.package_config = JSON.parse(String(init.body)).package_config;
     return Response.json(row);
   });
@@ -288,14 +294,22 @@ it.each([false, true])('verifies hosted links in both directions and surfaces lo
   for (const id of Object.values(pair)) {
     const response = await GET(new NextRequest('https://example.test/config?wingetId=Fixture.App&intuneAppId=' + id));
     expect(response.status).toBe(fail ? 500 : 200);
-    if (!fail) expect(await response.json()).toMatchObject({ pair, config: { assignments: [{ intent: 'required' }, { intent: 'updateOnly' }] } });
+    if (!fail) expect(await response.json()).toMatchObject({ pair, config: { assignments: [{ type: 'allUsers', intent: 'required' }, { type: 'allDevices', intent: 'updateOnly' }] } });
   }
   const { PATCH: savePair } = await import('../../[id]/paired-settings/route');
-  const response = await savePair(new NextRequest('https://example.test/paired-settings', {
-    method: 'PATCH', body: JSON.stringify({ pair, wingetId: 'Fixture.App', assignments: [{ intent: 'available' }] }),
+  const baselineAssignments = [...standard.package_config.assignments, ...child.package_config.assignments];
+  const save = () => savePair(new NextRequest('https://example.test/paired-settings', {
+    method: 'PATCH', body: JSON.stringify({ pair, wingetId: 'Fixture.App', baselineAssignments, assignments: [{ type: 'allUsers', intent: 'available' }] }),
   }), { params: Promise.resolve({ id: 'older' }) });
-  expect(response.status).toBe(fail ? 500 : 200);
-  expect(child.package_config.assignments).toEqual(fail ? [{ intent: 'updateOnly' }] : []);
+  if (scenario === 'partial') {
+    const partial = await save();
+    expect(partial.status).toBe(409);
+    expect(await partial.json()).toMatchObject({ standard: { success: true }, companion: { success: false } });
+    expect(standard.package_config.assignments[0].intent).toBe('available');
+    expect(child.package_config.assignments[0].intent).toBe('updateOnly');
+  }
+  expect((await save()).status).toBe(fail ? 500 : 200);
+  expect(child.package_config.assignments).toEqual(fail ? [{ type: 'allDevices', intent: 'updateOnly' }] : []);
   for (const [input] of fetchMock.mock.calls) {
     const url = new URL(input);
     if (!url.pathname.endsWith('/packaging_jobs')) continue;

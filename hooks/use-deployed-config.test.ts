@@ -86,7 +86,10 @@ it('waits for startup, scopes the exact read and refetches it after a settings p
   expect(JSON.parse(latest.scopeKey)).toContain(target);
   await act(async () => { await update({ wingetId: 'Fixture.App', intuneAppId: target! }); });
   await settle();
-  expect(fetch.mock.calls[2]).toEqual(fetch.mock.calls[0]);
+  expect(fetch.mock.calls[2]).toEqual([fetch.mock.calls[0][0], {
+    headers: { Authorization: 'Bearer fixture-token' }, signal: expect.any(AbortSignal),
+  }]);
+  expect((fetch.mock.calls[2][1] as RequestInit).signal).not.toBe((fetch.mock.calls[0][1] as RequestInit).signal);
 });
 
 it('separates MSP tenants and multiple deployments of a package', async () => {

@@ -274,7 +274,7 @@ export default function AppCatalogPage() {
 
   const isSelectedDeployed = selectedPackage ? !!targetAppId || deployedSet.has(selectedPackage.id) : false;
   const {
-    deployedConfig, intuneAppId, pair, historyUnavailable, contentReplacementUnavailable, scopeKey: configScopeKey,
+    deployedConfig, intuneAppId, pair, pairDifferences, historyUnavailable, contentReplacementUnavailable, scopeKey: configScopeKey,
     isPending: isDeployedConfigPending, isError: isDeployedConfigError,
     isFetching: isFetchingDeployedConfig, refetch: refetchDeployedConfig,
   } = useDeployedConfig(
@@ -1095,6 +1095,7 @@ export default function AppCatalogPage() {
         <PackageConfig
           key={targetAppId ? JSON.stringify([configScopeKey, pair]) : undefined}
           pair={pair}
+          pairDifferences={pairDifferences}
           package={selectedPackage}
           installers={selectedInstallers}
           versions={selectedVersions}

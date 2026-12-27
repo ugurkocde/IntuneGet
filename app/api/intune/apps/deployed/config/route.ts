@@ -46,6 +46,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       ...(job && getAppConfig().packager.mode === 'local' ? { contentReplacementUnavailable: true } : {}),
       pair: combined?.pair,
+      pairDifferences: combined?.pairDifferences,
       config: combined?.config ?? job?.package_config ?? null,
       deployedAt: job?.completed_at ?? null,
       intuneAppId: job?.intune_app_id || null,

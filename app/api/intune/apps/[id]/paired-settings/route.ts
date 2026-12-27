@@ -1,9 +1,30 @@
+import { z } from 'zod';
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { withSettingsAccess } from '../settings/access';
 import { applyAppSettings } from '../settings/apply';
 import { readDeployedApp, readDeploymentPair } from '@/lib/db/deployed-app';
 import type { DeploymentPair } from '@/lib/split-app';
+
+const assignmentList = z.array(z.object({
+  type: z.enum(['allUsers', 'allDevices', 'group', 'exclusionGroup']),
+  intent: z.enum(['available', 'required', 'uninstall', 'updateOnly']),
+  groupId: z.string().trim().min(1).optional(),
+  groupName: z.string().optional(),
+  filterId: z.string().min(1).optional(),
+  filterName: z.string().optional(),
+  filterType: z.enum(['include', 'exclude']).optional(),
+  notifications: z.enum(['showAll', 'showReboot', 'hideAll']).optional(),
+  deliveryOptimizationPriority: z.enum(['notConfigured', 'foreground']).optional(),
+  autoUpdateSupersededApps: z.boolean().optional(),
+}).refine(a => (a.type !== 'group' && a.type !== 'exclusionGroup') || !!a.groupId));
+
+// Parse all lists through the same schema so field order is consistent.
+// Display labels can change without altering a target or filter.
+function assignmentKeys(list: z.infer<typeof assignmentList>, companion: boolean) {
+  return JSON.stringify(list.filter(a => (a.intent === 'updateOnly') === companion)
+    .map(({ groupName, filterName, ...settings }) => JSON.stringify(settings)).sort());
+}
 
 interface SaveResult {
   success: boolean;
@@ -19,17 +40,29 @@ export async function PATCH(
     resolveTargetTenantId({ ...scope, requiredPermission: 'deploy_apps' }), async (context, intuneAppId, body) => {
     const { supabase, user, tenantId } = context;
     const { wingetId, assignments, categories, allowAvailableUninstall, pair } = body;
+    const baseline = assignmentList.safeParse(body.baselineAssignments);
+    const requested = assignmentList.optional().safeParse(assignments);
     if (typeof wingetId !== 'string' || !wingetId || !pair ||
-        (assignments !== undefined && (!Array.isArray(assignments) ||
-          assignments.some(a => !a || !['available', 'required', 'uninstall', 'updateOnly'].includes(a.intent)))) ||
+        !baseline.success || !requested.success ||
         (categories !== undefined && !Array.isArray(categories)) ||
         (allowAvailableUninstall !== undefined && typeof allowAvailableUninstall !== 'boolean')) {
       return NextResponse.json({ error: 'Invalid paired settings.' }, { status: 400 });
     }
     const selected = await readDeployedApp(supabase, user.userId, tenantId, wingetId, intuneAppId);
     const verified = await readDeploymentPair(supabase, user.userId, tenantId, wingetId, selected);
-    if (!verified || verified.pair.standard !== pair.standard || verified.pair.companion !== pair.companion) {
+    const saved = assignmentList.safeParse(verified?.config.assignments);
+    if (!verified || !saved.success || verified.pair.standard !== pair.standard || verified.pair.companion !== pair.companion) {
       return NextResponse.json({ error: 'The app pair could not be verified. Reopen this deployment.' }, { status: 409 });
+    }
+
+    // Check both sides before the first write. A partial save can leave one
+    // side at the requested state and the other at the original baseline.
+    for (const companion of [false, true]) {
+      const current = assignmentKeys(saved.data, companion);
+      if (current !== assignmentKeys(baseline.data, companion) &&
+          (!requested.data || current !== assignmentKeys(requested.data, companion))) {
+        return NextResponse.json({ error: 'Assignments changed since you opened this app. Reopen it and review the current assignments.' }, { status: 409 });
+      }
     }
 
     const save = async (role: keyof DeploymentPair): Promise<SaveResult> => {

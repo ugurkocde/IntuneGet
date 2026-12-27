@@ -1,7 +1,7 @@
 'use client';
 
 import { T } from 'gt-next';
-import { mixesUpdateOnly, splitAppRole, type DeploymentPair } from '@/lib/split-app';
+import { mixesUpdateOnly, splitAppRole, type DeploymentPair, type PairDifferences } from '@/lib/split-app';
 import { InstallTitleFields, installOptionsForSave, SkipCurrentInstall, supportsSkipCurrentInstall } from '@/components/InstallOptions';
 import { useState, useEffect, useRef, useMemo, useId } from 'react';
 import {
@@ -120,6 +120,7 @@ interface PackageConfigProps {
   onAddedToCart?: () => void;
   isDeployed?: boolean;
   pair?: DeploymentPair;
+  pairDifferences?: PairDifferences;
   deployedConfig?: CartItem | null;
   intuneAppId?: string | null;
   exactDeployment?: boolean;
@@ -151,7 +152,7 @@ export function PackageConfig(props: PackageConfigProps) {
   return <AccountPackageConfig key={packageDefaultsAccountScope ?? 0} {...props} />;
 }
 
-function AccountPackageConfig({ package: pkg, installers, versions = [], onClose, replaceCartItemId, onAddedToCart, isDeployed = false, deployedConfig, pair, intuneAppId, exactDeployment, contentReplacementUnavailable, storeManifest, configurationRefreshNotice, pendingX64Only }: PackageConfigProps) {
+function AccountPackageConfig({ package: pkg, installers, versions = [], onClose, replaceCartItemId, onAddedToCart, isDeployed = false, deployedConfig, pair, pairDifferences, intuneAppId, exactDeployment, contentReplacementUnavailable, storeManifest, configurationRefreshNotice, pendingX64Only }: PackageConfigProps) {
   const isStoreApp = pkg.appSource === 'store';
   const canUpdateSettings = isDeployed && !!intuneAppId;
   const role = canUpdateSettings ? splitAppRole(deployedConfig) : null;
@@ -309,9 +310,10 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   );
 
   const copiedAssignments = deployedConfig?.assignmentsSource === 'carryOver';
-  // Assignment configuration state - pre-fill from deployed config
+  // A background refresh must never advance the baseline of an open draft.
+  const [baselineAssignments] = useState(() => deployedConfig?.assignments ?? []);
   const [assignments, setAssignments] = useState<PackageAssignment[]>(
-    deployedConfig?.assignments || []
+    baselineAssignments
   );
   const deployedAllowAvailableUninstall =
     deployedConfig && isWin32CartItem(deployedConfig)
@@ -396,12 +398,12 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
 
   const { comparableAssignments, hasAssignmentChanges } = useMemo(() => {
     const comparableAssignments = withoutAssignmentGroupNames(assignments);
-    const deployedAssignments = withoutAssignmentGroupNames(deployedConfig?.assignments);
+    const deployedAssignments = withoutAssignmentGroupNames(pair ? baselineAssignments : deployedConfig?.assignments);
     return {
       comparableAssignments,
       hasAssignmentChanges: !copiedAssignments && JSON.stringify(comparableAssignments) !== JSON.stringify(deployedAssignments),
     };
-  }, [assignments, copiedAssignments, deployedConfig]);
+  }, [assignments, copiedAssignments, deployedConfig, pair, baselineAssignments]);
 
   const selectedScope = resolveApplicationInstallScope(effectiveWingetId, requestedScope);
   const selectionScope = resolveApplicationInstallerSelectionScope(effectiveWingetId, selectedScope);
@@ -769,6 +771,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     try {
       const result = await updateSettings({
         pair,
+        baselineAssignments: pair ? baselineAssignments : undefined,
         intuneAppId,
         wingetId: exactDeployment ? pkg.id : effectiveWingetId,
         assignments: hasAssignmentChanges ? assignments : undefined,
@@ -904,6 +907,17 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                 <div className="text-sm">
                   <p className="text-accent-cyan font-medium">Editing deployed configuration</p>
                   {pair && !sameApp && <p><T>Update Only assignments go to the Update Only app. All other assignments go to the standard app. Category and uninstall setting changes apply to both. Relationships apply only to the app you opened.</T></p>}
+                  {pair && !sameApp && pairDifferences?.categories && (
+                    <p><T>These apps have different categories. Changing categories replaces both lists.</T></p>
+                  )}
+                  {pair && !sameApp && pairDifferences?.uninstall && (
+                    <p><T>These apps have different uninstall settings.</T></p>
+                  )}
+                  {pair && !sameApp && (pairDifferences?.categories || pairDifferences?.uninstall) && (
+                    <p>{role === 'companion'
+                      ? <T>To copy a setting shown here, reopen the standard app and change that setting to match.</T>
+                      : <T>To copy a setting shown here, reopen the Update Only app and change that setting to match.</T>}</p>
+                  )}
                   {(!pair || sameApp) && role === 'standard' && <p><T>Standard app. Changes apply only to this app.</T></p>}
                   {(!pair || sameApp) && role === 'companion' && <p><T>Update only app. Changes apply only to this app.</T></p>}
                   {role && !canReplaceContent && <p><T>Only settings can be changed here, so use the Updates page to update this split app.</T></p>}
