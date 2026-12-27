@@ -306,6 +306,8 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       });
 
       const companion = config.updateOnlyCompanion;
+      const assignments = companion ? requirementAssignments.filter(assignment => assignment.intent !== 'updateOnly')
+        : updateOnly ? requirementAssignments : config.assignments ?? [];
       const jobData = {
         user_id: policy.user_id,
         tenant_id: policy.tenant_id,
@@ -326,8 +328,9 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
           sourceType: updateInfo.sourceType || config.sourceType,
           curatedReleaseId: updateInfo.curatedReleaseId,
           curatedLicenceAcceptance: curatedLicenceAcceptance ?? undefined,
-          assignments: companion ? requirementAssignments.filter(assignment => assignment.intent !== 'updateOnly')
-            : updateOnly ? requirementAssignments : config.assignments ?? [],
+          assignments,
+          ...(sourceIntuneAppId && migration?.carryOverAssignments && !assignments.length
+            ? { assignmentsSource: 'carryOver' } : {}),
           categories: config.categories ?? [],
           assignedGroups: companion ? undefined : config.assignedGroups,
           requirementRules: companion ? removeUpdateOnlyRequirementRules(config.requirementRules, updateInfo.productCode)

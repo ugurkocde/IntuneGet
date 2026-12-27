@@ -505,7 +505,18 @@ describe('sqlite auto-update check', () => {
     expect((await runSqliteUpdateCheck(db)).triggered).toBe(1);
     const [job] = await db.jobs.getByTenantId('t1');
     expect(job.package_config).toMatchObject({ sourceIntuneAppId: 'app-1', autoSupersede: true, supersedenceType: 'update' });
-    const config = job.package_config as { assignmentMigration?: { carryOverAssignments?: boolean; removeAssignmentsFromPreviousApp?: boolean } };
+    const config = job.package_config as { assignmentsSource?: string; assignmentMigration?: { carryOverAssignments?: boolean; removeAssignmentsFromPreviousApp?: boolean } };
+    expect(job.package_config).toMatchObject({ assignments: [] });
+    expect(config.assignmentsSource).toBe(choice ? 'carryOver' : undefined);
+    await db.jobs.update(job.id, { status: 'deployed', intune_app_id: 'new-app' });
+    vi.stubEnv('DATABASE_MODE', 'sqlite');
+    try {
+      const { readDeployedApp } = await import('@/lib/db/deployed-app');
+      const deployed = await readDeployedApp(null, 'u1', 't1', 'Vendor.App', 'new-app');
+      expect(deployed?.package_config).toMatchObject({ assignments: [] });
+      if (choice) expect(deployed?.package_config).toHaveProperty('assignmentsSource', 'carryOver');
+      else expect(deployed?.package_config).not.toHaveProperty('assignmentsSource');
+    } finally { vi.unstubAllEnvs(); }
     expect(config.assignmentMigration?.carryOverAssignments ?? false).toBe(Boolean(choice));
     expect(config.assignmentMigration?.removeAssignmentsFromPreviousApp).toBe(false);
   });

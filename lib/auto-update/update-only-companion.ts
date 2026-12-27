@@ -12,7 +12,7 @@ export function companionUpdatePackageConfig(
   standardJobId: string,
   update: { displayName: string; installerType: string; version: string; productCode?: string; supersede: boolean }
 ) {
-  const { autoUpdateHistoryId: _historyId, ...packageConfig } = standard;
+  const { autoUpdateHistoryId: _historyId, assignmentsSource: _assignmentsSource, ...packageConfig } = standard;
   const autoSupersede = update.supersede && Boolean(companion.currentIntuneAppId);
   return {
     ...packageConfig,
