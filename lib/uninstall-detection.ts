@@ -1,4 +1,5 @@
 import type { PSADTConfig } from '@/types/psadt';
+import type { Win32CartItem } from '@/types/upload';
 import type { NormalizedInstaller } from '@/types/winget';
 import { canUseCustomDetection } from '@/lib/custom-detection';
 import { hasReviewedInstallEvidence, preservesVendorInstallationOnUninstall, resolveApplicationInstallScope } from '@/lib/packaging-adapters';
@@ -69,6 +70,26 @@ export function resolveUninstallDetection(
     target, resolveApplicationInstallScope(item.wingetId, item.installScope),
     values(matchingEntries, 'DisplayName'), values(matchingEntries, 'ProductCode')
   )] };
+}
+
+// Only new cart items can fall back to their generated rules. Deployment still
+// validates the selected installer against the current manifest.
+export function withUninstallDetection(
+  item: Omit<Win32CartItem, 'id' | 'addedAt' | 'uninstallIdentity' | 'detectionRules'>,
+  installer: Identity,
+  resolved?: ReturnType<typeof resolveUninstallDetection>,
+): Omit<Win32CartItem, 'id' | 'addedAt'> {
+  const { psadtConfig, version } = item;
+  const uninstallIdentity = installerUninstallIdentity(installer);
+  if (!psadtConfig.uninstallRegistryDetection || psadtConfig.customDetection) {
+    return { ...item, uninstallIdentity, detectionRules: psadtConfig.detectionRules };
+  }
+  const { rules } = resolved ?? resolveUninstallDetection(item, psadtConfig, version, uninstallIdentity);
+  if (rules) {
+    return { ...item, uninstallIdentity, detectionRules: rules, psadtConfig: { ...psadtConfig, detectionRules: rules } };
+  }
+  const { uninstallRegistryDetection: _flag, ...fallback } = psadtConfig;
+  return { ...item, uninstallIdentity, psadtConfig: fallback, detectionRules: fallback.detectionRules };
 }
 
 export class UninstallDetectionError extends Error {}
