@@ -91,7 +91,7 @@ export interface PackagingJob {
   status: string;
   status_message: string | null;
   progress_percent: number;
-  progress_message: string | null;
+  progress_message?: string | null; // Legacy SQLite column. Supabase only stores status_message.
   error_message: string | null;
   error_stage: string | null;
   error_category: string | null;
