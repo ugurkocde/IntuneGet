@@ -16,6 +16,9 @@ vi.mock('@/lib/intune-api', () => ({
   convertToGraphAssignments: (assignments: unknown) => assignments,
   assignToGroups: vi.fn(), syncAppCategories: vi.fn(), setAppRules: vi.fn(),
 }));
+vi.mock('@/lib/intune-relationships', () => ({
+  syncAppRelationships: async (...args: unknown[]) => args[3], RelationshipUpdateError: class extends Error {},
+}));
 vi.mock('@/lib/requirement-rules', () => ({ buildCartItemRequirementRules: () => undefined }));
 import { GET } from './route';
 import { PATCH } from '../../[id]/settings/route';
@@ -61,12 +64,13 @@ describe('hosted deployed config selection', () => {
 
   for (const failure of ['missing', 'raced', 'denied']) {
     it(`reports an unsaved hosted edit after Graph when storage is ${failure}`, async () => {
+      let reads = 0;
       fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
         const url = new URL(String(input));
         if (url.pathname.endsWith('/tenant_consent')) return Response.json({ id: 'fixture-consent' });
         if (init?.method === 'PATCH') return failure === 'denied'
           ? Response.json({ message: 'Fixture denied', code: '42501' }, { status: 403 }) : Response.json(null);
-        return Response.json(failure === 'missing' ? null : { id: 'fixture-job', package_config: { description: 'Keep this' } });
+        return Response.json(failure === 'missing' && ++reads > 1 ? null : { id: 'fixture-job', package_config: { description: 'Keep this' } });
       });
       const response = await PATCH(new NextRequest('https://website.example.test/api/intune/apps/older-app/settings', {
         method: 'PATCH', headers: { Authorization: 'Bearer fixture', 'Content-Type': 'application/json' },
@@ -100,4 +104,145 @@ describe('hosted deployed config selection', () => {
     expect(await response.json()).toEqual({ config: null, intuneAppId: null, deployedAt: null });
     expect(fetchMock).toHaveBeenCalledOnce();
   });
+});
+
+it.each([['&intuneAppId=older', 500], ['', 200]] as const)('handles a failed saved config read %s', async (suffix, status) => {
+  fetchMock.mockImplementation(async () => Response.json({ message: 'denied' }, { status: 403 }));
+  const result = await GET(new NextRequest('https://example.test/config?wingetId=Fixture.App' + suffix));
+  expect(result.status).toBe(status);
+  if (!suffix) expect(await result.json()).toMatchObject({ config: null });
+});
+
+it.each([
+  [{ separateUpdateOnlyApp: true }, 400],
+  [{ updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard' }, 400],
+  [{ autoUpdateHistoryId: 'history' }, 400],
+  [{}, 200],
+] as const)('checks the hosted deployment before applying mixed assignments %j', async (markers, status) => {
+  const { assignToGroups } = await import('@/lib/intune-api');
+  fetchMock.mockImplementation(async (input: string) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/tenant_consent')) return Response.json({ id: 'consent' });
+    if (url.searchParams.get('package_config->>updateOnlyCompanionOf') === 'eq.job') return Response.json({ id: 'child' });
+    return Response.json({ id: 'job', package_config: markers });
+  });
+  const result = await PATCH(new NextRequest('https://example.test/settings', {
+    method: 'PATCH', body: JSON.stringify({ wingetId: 'Fixture.App', assignments: [{ intent: 'updateOnly' }, { intent: 'available' }] }),
+  }), { params: Promise.resolve({ id: 'older' }) });
+  expect(result.status).toBe(status);
+  expect(assignToGroups).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+});
+
+const readTarget = () => GET(new NextRequest('https://example.test/config?wingetId=Fixture.App&intuneAppId=older'));
+const patchTarget = (assignments: unknown[], extra: Record<string, unknown> = {}) => PATCH(new NextRequest('https://example.test/settings', {
+  method: 'PATCH', body: JSON.stringify({ wingetId: 'Fixture.App', assignments, ...extra }),
+}), { params: Promise.resolve({ id: 'older' }) });
+
+it('scopes the reverse lookup and fails before a write when only that lookup fails', async () => {
+  const { assignToGroups } = await import('@/lib/intune-api');
+  fetchMock.mockImplementation(async (input: string) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/tenant_consent')) return Response.json({ id: 'consent' });
+    if (url.searchParams.has('package_config->>updateOnlyCompanionOf')) return Response.json({ message: 'denied' }, { status: 403 });
+    return Response.json({ id: 'job', intune_app_id: 'older', package_config: { autoUpdateHistoryId: 'history' } });
+  });
+  expect((await readTarget()).status).toBe(500);
+  expect((await patchTarget([{ intent: 'required' }])).status).toBe(500);
+  expect(assignToGroups).not.toHaveBeenCalled();
+  const reverse = fetchMock.mock.calls.map(([url]) => new URL(url).searchParams).filter(q => q.has('package_config->>updateOnlyCompanionOf'));
+  expect(reverse).toHaveLength(2);
+  for (const q of reverse) expect(Object.fromEntries(q)).toMatchObject({
+    user_id: 'eq.fixture-owner', tenant_id: 'eq.fixture-tenant', winget_id: 'eq.Fixture.App',
+    'package_config->>updateOnlyCompanionOf': 'eq.job',
+  });
+});
+
+it('restores an earlier hosted deployment and preserves subsequent settings on the content job', async () => {
+  const original = { id: 'base', package_config: { assignments: [{ intent: 'required' }], categories: [{ id: 'category' }], separateUpdateOnlyApp: true } };
+  const latest = { id: 'content', intune_app_id: 'older', architecture: 'x86', version: '4', install_scope: 'user', installer_type: 'msi', package_config: { updateMode: 'sameApp' } };
+  fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/tenant_consent')) return Response.json({ id: 'consent' });
+    if (init?.method === 'PATCH') {
+      latest.package_config = JSON.parse(String(init.body)).package_config;
+      return Response.json({ id: latest.id });
+    }
+    if (url.searchParams.has('offset')) return Response.json([latest, original]);
+    return Response.json(latest);
+  });
+  const expected = { ...original.package_config, architecture: 'x86', version: '4', installScope: 'user', installerType: 'msi' };
+  expect((await (await readTarget()).json()).config).toMatchObject(expected);
+  expect((await patchTarget([{ intent: 'available' }, { intent: 'updateOnly' }])).status).toBe(400);
+  expect((await patchTarget([])).status).toBe(200);
+  expect((await (await readTarget()).json()).config).toMatchObject({ ...expected, assignments: [] });
+  const history = fetchMock.mock.calls.map(([url]) => new URL(url).searchParams).find(q => q.has('offset'))!;
+  expect(Object.fromEntries(history)).toMatchObject({ intune_app_id: 'eq.older', winget_id: 'eq.Fixture.App', user_id: 'eq.fixture-owner', tenant_id: 'eq.fixture-tenant' });
+});
+
+it.each(['original', 'intermediate', 'newest', 'all'])('keeps hosted settings after dismissing %s', async which => {
+  const assignments = [{ intent: 'available' }];
+  const relationships = [{ targetId: 'dependency' }];
+  const rows: { id: string; intune_app_id: string; updated_at: string; package_config: Record<string, unknown> }[] = [
+    { id: 'intermediate', intune_app_id: 'older', updated_at: 'first', package_config: { updateMode: 'sameApp' } },
+    { id: 'original', intune_app_id: 'older', updated_at: 'base', package_config: {
+      assignments: [{ intent: 'required' }], categories: [{ id: 'old' }], relationships,
+    } },
+  ];
+  const hidden = new Set<string>();
+  const writes: Record<string, unknown>[] = [];
+  fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/tenant_consent')) return Response.json({ id: 'consent' });
+    const q = url.searchParams;
+    const visible = rows.filter(row => !q.has('archived_at') || !hidden.has(row.id));
+    if (init?.method === 'PATCH') {
+      const row = visible.find(item => q.get('id') === 'eq.' + item.id && q.get('updated_at') === 'eq.' + item.updated_at);
+      if (!row) return Response.json(null);
+      row.package_config = JSON.parse(String(init.body)).package_config;
+      row.updated_at += 'x';
+      writes.push(row.package_config);
+      return Response.json(row);
+    }
+    return Response.json(q.has('offset') ? visible : visible[0] ?? null);
+  });
+  if (which === 'original') {
+    hidden.add('original');
+    for (const response of [await readTarget(), await GET(new NextRequest('https://example.test/config?wingetId=Fixture.App'))]) {
+      expect((await response.json()).config).toMatchObject(rows[1].package_config);
+    }
+  }
+  expect((await patchTarget(assignments, { categories: [] })).status).toBe(200);
+  const content = { updateMode: 'sameApp', version: '3' };
+  rows.unshift({ id: 'newest', intune_app_id: 'older', updated_at: 'second', package_config: content });
+  for (const row of rows) if (which === 'all' || row.id === which) hidden.add(row.id);
+  for (const response of [await readTarget(), await GET(new NextRequest('https://example.test/config?wingetId=Fixture.App'))]) {
+    expect((await response.json()).config).toMatchObject({ version: '3', assignments, categories: [], relationships });
+  }
+  expect((await patchTarget([], { relationships: [], baselineRelationships: relationships })).status).toBe(200);
+  expect(writes[1]).toEqual({ ...content, relationships: [] });
+  expect(rows[0].package_config).toEqual({ ...content, assignments: [], relationships: [] });
+  expect((await (await readTarget()).json()).config).toMatchObject({ assignments: [], categories: [], relationships: [] });
+});
+
+it('ignores a failed hosted companion', async () => {
+  fetchMock.mockImplementation(async (input: string) => {
+    const q = new URL(String(input)).searchParams;
+    if (q.has('package_config->>updateOnlyCompanionOf')) return Response.json(q.get('status') === 'eq.deployed' ? null : { id: 'failed' });
+    return Response.json({ id: 'standard', package_config: { autoUpdateHistoryId: 'history' } });
+  });
+  expect((await (await readTarget()).json()).config.separateUpdateOnlyApp).toBeUndefined();
+});
+
+it('stops after 200 hosted jobs without exposing empty settings', async () => {
+  const row = { id: 'latest', intune_app_id: 'older', package_config: { updateMode: 'sameApp' } };
+  const pages: number[] = [];
+  fetchMock.mockImplementation(async (input: string) => {
+    const q = new URL(String(input)).searchParams;
+    if (!q.has('offset')) return Response.json(row);
+    const offset = Number(q.get('offset'));
+    pages.push(offset);
+    return Response.json(offset >= 200 ? [{ id: 'base', package_config: { assignments: [] } }] : Array(Number(q.get('limit'))).fill(row));
+  });
+  expect((await (await readTarget()).json()).config).toBeNull();
+  expect(pages).toEqual([0, 25, 50, 75, 100, 125, 150, 175]);
 });

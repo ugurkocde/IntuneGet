@@ -142,8 +142,31 @@ function buildSetClause(
   return { clause: assignments.join(', '), values };
 }
 
-/** Merge settings against the current row while holding the local write lock. */
 export const sqliteDeployedConfig = {
+  // Dismissing a card changes visibility only. Both the latest row and the
+  // settings inherited from earlier content updates use this same ordering.
+  history(userId: string, tenantId: string, wingetId: string, appId: string | null, offset: number, limit: number) {
+    const values = [userId, tenantId, wingetId];
+    if (appId !== null) values.push(appId);
+    const rows = getDb().prepare(`
+      SELECT id, package_config, completed_at, intune_app_id, updated_at, version, architecture, install_scope, installer_type
+      FROM packaging_jobs
+      WHERE user_id = ? AND tenant_id = ? AND winget_id = ? AND status = 'deployed'
+        ${appId !== null ? 'AND intune_app_id = ?' : ''}
+      ORDER BY completed_at DESC, created_at DESC, id DESC LIMIT ? OFFSET ?
+    `).all(...values, limit, offset) as Record<string, unknown>[];
+    return rows.map(parseJobRow);
+  },
+
+  hasCompanion(userId: string, tenantId: string, wingetId: string, jobId: string): boolean {
+    return Boolean(getDb().prepare(`
+      SELECT 1 FROM packaging_jobs WHERE user_id = ? AND tenant_id = ? AND winget_id = ?
+        AND status = 'deployed' AND json_extract(package_config, '$.updateOnlyCompanion') = 1
+        AND json_extract(package_config, '$.updateOnlyCompanionOf') = ? LIMIT 1
+    `).get(userId, tenantId, wingetId, jobId));
+  },
+
+  /** Merge settings against the current row while holding the local write lock. */
   mergeFields(
     id: string,
     identity: { userId: string; tenantId: string; wingetId: string; intuneAppId: string },
@@ -151,7 +174,7 @@ export const sqliteDeployedConfig = {
     expectedUpdatedAt?: string
   ): PackagingJob | null {
     const database = getDb();
-    const where = "id = ? AND user_id = ? AND tenant_id = ? AND winget_id = ? AND intune_app_id = ? AND status = 'deployed' AND archived_at IS NULL";
+    const where = "id = ? AND user_id = ? AND tenant_id = ? AND winget_id = ? AND intune_app_id = ? AND status = 'deployed'";
     const values = [id, identity.userId, identity.tenantId, identity.wingetId, identity.intuneAppId];
     return database.transaction(() => {
       const row = database.prepare(`SELECT * FROM packaging_jobs WHERE ${where}`).get(...values) as Record<string, unknown> | undefined;

@@ -35,10 +35,14 @@ vi.mock('@/hooks/use-update-app-settings', () => ({
   useUpdateAppSettings: () => ({ updateSettings: updateSettingsMock, isUpdating: false }),
 }));
 vi.mock('@/components/AppIcon', () => ({ AppIcon: () => null }));
-vi.mock('@/components/AssignmentConfig', () => ({ AssignmentConfig: () => null }));
+vi.mock('gt-next', () => ({ T: ({ children }: { children: string }) => children }));
+vi.mock('@/components/AssignmentConfig', () => ({
+  AssignmentConfig: ({ onChange }: { onChange: (value: unknown[]) => void }) =>
+    createElement('button', { onClick: () => onChange([{ intent: 'updateOnly' }, { intent: 'required' }]) }, 'Mix assignments'),
+}));
 vi.mock('@/components/CategoryConfig', () => ({ CategoryConfig: () => null }));
 vi.mock('@/components/DependencyConfig', () => ({ DependencyConfig: () => null }));
-vi.mock('@/components/EspProfileSelector', () => ({ EspProfileSelector: () => null }));
+vi.mock('@/components/EspProfileSelector', () => ({ EspProfileSelector: () => createElement('button', null, 'Choose ESP') }));
 vi.mock('@/components/updates/CartUpdatePolicyPicker', () => ({ CartUpdatePolicyPicker: () => null }));
 
 import { PackageConfig } from './PackageConfig';
@@ -234,4 +238,77 @@ describe('PackageConfig Allow available uninstall toggle', () => {
       else process.env.NEXT_PUBLIC_HOSTED_ALLOW_AVAILABLE_UNINSTALL = prevHostedFlag;
     }
   });
+});
+
+it.each([
+  [{ separateUpdateOnlyApp: true }, 'Standard app'],
+  [{ updateOnlyCompanion: true, updateOnlyCompanionOf: 'job' }, 'Update only app'],
+  [{}, ''],
+] as const)('shows the role and guards mixed assignments for %j', async (markers, role) => {
+  await render({ isDeployed: true, intuneAppId: 'app', deployedConfig: { ...deployedWin32, ...markers } });
+  if (role) expect(document.body.textContent).toContain(role);
+  await act(async () => button('Assignment Configuration')!.click());
+  await act(async () => button('Mix assignments')!.click());
+  expect(button('Update Settings')!.disabled).toBe(Boolean(role));
+  if (role) {
+    expect(document.body.textContent).toContain('cannot mix Update only');
+    expect(button('Redeploy')).toBeUndefined();
+    expect(document.body.textContent).not.toContain('Create a new app');
+  }
+});
+it('explains where to change ESP without presenting an unsavable selector', async () => {
+  await render({ isDeployed: true, intuneAppId: 'app', deployedConfig: deployedWin32 });
+  await act(async () => button('Enrollment Status Page')!.click());
+  expect(button('Choose ESP')).toBeUndefined();
+  expect(document.body.textContent).toContain('Change Enrollment Status Page profiles');
+  expect(document.body.textContent).toContain('Redeploy uses the saved profiles');
+});
+
+it.each([
+  { separateUpdateOnlyApp: true },
+  { updateOnlyCompanion: true, updateOnlyCompanionOf: 'job' },
+  {},
+])('defaults to the clicked app and offers settings without creating a split duplicate %j', async markers => {
+  await render({ isDeployed: true, exactDeployment: true, intuneAppId: 'target', deployedConfig: { ...deployedWin32, ...markers } });
+  expect(document.querySelector<HTMLInputElement>('input[value="sameApp"]')?.checked).toBe(true);
+  expect(button('Update Content')).toBeTruthy();
+  const split = Object.keys(markers).length > 0;
+  expect(Boolean(document.querySelector('input[value="create"]'))).toBe(!split);
+  await act(async () => document.querySelector<HTMLInputElement>('input[value="settings"]')!.click());
+  expect(button('Update Settings')).toBeTruthy();
+  expect(button('Redeploy')).toBeUndefined();
+});
+it('keeps the saved x86 user installer when updating content', async () => {
+  await render({ isDeployed: true, exactDeployment: true, intuneAppId: 'target',
+    installers: [installer, { ...installer, architecture: 'x86', scope: 'user' }],
+    deployedConfig: { ...deployedWin32, architecture: 'x86', installScope: 'user' } });
+  await act(async () => button('Update Content')!.click());
+  expect(useCartStore.getState().items[0]).toMatchObject({
+    version: '1.0', architecture: 'x86', installScope: 'user', updateMode: 'sameApp', targetIntuneAppId: 'target',
+  });
+});
+
+it('does not silently replace a saved x86 user app with an x64 machine installer', async () => {
+  await render({ isDeployed: true, exactDeployment: true, intuneAppId: 'target',
+    deployedConfig: { ...deployedWin32, architecture: 'x86', installScope: 'user' } });
+  expect(button('Update Content')!.disabled).toBe(true);
+  expect(button('x86')!.className).toContain('bg-accent-cyan');
+});
+it('keeps split deployments in settings mode when content updates are unavailable', async () => {
+  await render({ isDeployed: true, exactDeployment: true, contentReplacementUnavailable: true, intuneAppId: 'target',
+    deployedConfig: { ...deployedWin32, separateUpdateOnlyApp: true } });
+  expect(button('Update Settings')).toBeTruthy();
+  expect(button('Update Content')).toBeUndefined();
+  expect(document.body.textContent).toContain('Updates page');
+  expect(button('Redeploy')).toBeUndefined();
+});
+it('sends the variant package ID when editing the selected deployment', async () => {
+  await render({ isDeployed: true, exactDeployment: true, intuneAppId: 'target',
+    package: { ...pkg, id: 'Mozilla.Firefox.de', parentWingetId: 'Mozilla.Firefox', isLocaleVariant: true, localeCode: 'de' },
+    deployedConfig: { ...deployedWin32, wingetId: 'Mozilla.Firefox.de', localeCode: 'de' } });
+  await act(async () => document.querySelector<HTMLInputElement>('input[value="settings"]')!.click());
+  await act(async () => button('Assignment Configuration')!.click());
+  await act(async () => button('Mix assignments')!.click());
+  await act(async () => button('Update Settings')!.click());
+  expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ wingetId: 'Mozilla.Firefox.de', intuneAppId: 'target' }));
 });
