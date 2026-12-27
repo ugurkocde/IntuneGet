@@ -395,10 +395,11 @@ export async function POST(request: NextRequest) {
                 ? query.is('qa_resume_due_at', null) : query.eq('qa_resume_due_at', job.qa_resume_due_at);
               return query.select('id').maybeSingle();
             };
-            const recordStart = async () => {
+            const recordStart = async (afterLookup = false) => {
               if (claimedAt || !dispatchAttemptAt) return;
               // GitHub accepted the dispatch. Retry only the guarded database write.
-              for (let attempt = 0; attempt < 2; attempt++) {
+              const attempts = afterLookup ? 1 : 2;
+              for (let attempt = 0; attempt < attempts; attempt++) {
                 try {
                   const { data: won, error } = await ownedWrite({
                     status: 'packaging', packaging_started_at: dispatchAttemptAt,
@@ -407,7 +408,9 @@ export async function POST(request: NextRequest) {
                   if (won) claimedAt = dispatchAttemptAt;
                   return;
                 } catch {
-                  if (attempt === 1) console.error('[Updates] Could not record confirmed packaging dispatch.');
+                  if (attempt === attempts - 1 && (afterLookup || isBatch)) {
+                    console.error('[Updates] Could not record confirmed packaging dispatch.');
+                  }
                 }
               }
             };
@@ -431,7 +434,7 @@ export async function POST(request: NextRequest) {
                 },
               });
 
-              if (isBatch) await recordStart();
+              if (!claimedAt) await recordStart(!isBatch);
               if (claimedAt && trigger.runId) {
                 try {
                   const { error } = await ownedWrite({

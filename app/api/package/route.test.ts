@@ -1733,8 +1733,9 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(body.jobs).toEqual([expect.objectContaining({ status: 'awaiting_qa' })]);
     expect(body.errors).toBeUndefined();
   });
-  it('retries only the start write and binds the run to that start', async () => {
-    updateMock.mockRejectedValueOnce(new Error('temporary')).mockResolvedValueOnce({ id: 'job' });
+  it.each([1, 2])('binds the run after %i failed start writes without dispatching again', async failures => {
+    for (let i = 0; i < failures; i++) updateMock.mockRejectedValueOnce(new Error('temporary'));
+    updateMock.mockResolvedValueOnce({ id: 'job' });
     let writesBeforeLookup = 0;
     triggerPackagingWorkflowMock.mockImplementationOnce(async (_input, _config, options) => {
       await options.beforeDispatch('b'.repeat(64));
@@ -1745,8 +1746,10 @@ describe('POST /api/package (workflow dispatch)', () => {
     await postSingleItem();
     expect(triggerPackagingWorkflowMock).toHaveBeenCalledOnce();
     expect(writesBeforeLookup).toBe(2);
-    const [first, retry, binding] = updateMock.mock.calls;
-    expect(first).toEqual(retry);
+    expect(updateMock).toHaveBeenCalledTimes(failures + 2);
+    const [first] = updateMock.mock.calls;
+    for (const retry of updateMock.mock.calls.slice(1, -1)) expect(retry).toEqual(first);
+    const binding = updateMock.mock.calls.at(-1);
     expect(first[2]).toMatchObject({ status: 'queued', github_run_id: null, callback_run_id: null, cancelled_at: null, archived_at: null });
     expect(first[1]).toMatchObject({ status: 'packaging', packaging_started_at: expect.any(String) });
     expect(binding).toEqual([first[0], { github_run_id: '42', github_run_url: 'https://example.test/42' },

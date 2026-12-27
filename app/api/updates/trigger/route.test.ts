@@ -916,11 +916,11 @@ describe('POST /api/updates/trigger', () => {
   });
 
 
-  it.each(['lost', 'won', 'claim error', '503', 'custom 503', 'custom queued 503 delayed', '429', '429 no pin', '429 invalid pin', 'custom 429', '429 lost', '400', 'queued', 'lookup interrupted', 'first write fails', 'gate stale',
+  it.each(['lost', 'won', 'claim error', '503', 'custom 503', 'custom queued 503 delayed', '429', '429 no pin', '429 invalid pin', 'custom 429', '429 lost', '400', 'queued', 'lookup interrupted', 'first write fails', 'both early writes fail', 'gate stale',
     'callback', 'cancel', 'resume', 'write failure', 'write throws', 'local', 'custom success', 'sameApp'])('guards the manual dispatch claim: %s', async mode => {
     const policy = { id: 'policy-1', user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Microsoft.Edge',
       policy_type: 'auto_update', is_enabled: true, deployment_config: {} } as AppUpdatePolicy;
-    const queued = ['queued', 'lookup interrupted', 'first write fails', 'custom queued 503 delayed', 'callback', 'cancel', 'write failure', 'write throws', 'local', 'custom success', 'sameApp'].includes(mode);
+    const queued = ['queued', 'lookup interrupted', 'first write fails', 'both early writes fail', 'custom queued 503 delayed', 'callback', 'cancel', 'write failure', 'write throws', 'local', 'custom success', 'sameApp'].includes(mode);
     const row: Record<string, unknown> = { id: '11111111-2222-3333-4444-555555555555', user_id: 'user-1', tenant_id: 'tenant-1',
       auto_update_policy_id: 'policy-1', is_auto_update: true, status: queued ? 'queued' : 'awaiting_qa',
       package_config: mode.startsWith('custom ') ? { sourceType: 'custom' } : mode === 'sameApp'
@@ -944,6 +944,7 @@ describe('POST /api/updates/trigger', () => {
           in: (k: string, v: unknown[]) => { filters[k] = v; predicates.push(() => v.includes(row[k])); return query; },
           select: () => query,
           maybeSingle: async () => {
+            if (mode === 'both early writes fail' && ++attempts <= 2) return { data: null, error: { message: 'temporary' } };
             if (mode === 'first write fails' && ++attempts === 1) return { data: null, error: { message: 'temporary' } };
             if (mode === 'claim error') return { data: null, error: { message: 'synthetic claim error' } };
             if (mode === 'write throws') throw new Error('tenant-private');
@@ -990,6 +991,7 @@ describe('POST /api/updates/trigger', () => {
       if (mode === 'callback') row.callback_run_id = '99';
       if (mode === 'cancel') row.cancelled_at = 'cancelled';
       await options.beforeRunCapture?.();
+      if (mode === 'both early writes fail') expect(attempts).toBe(2);
       if (mode === 'lookup interrupted') { signalLookup(); return new Promise(() => {}); }
       if (mode === 'resume') row.packaging_started_at = 'new-owner';
       return { success: true, runId: 42, runUrl: 'https://example.test/42' };

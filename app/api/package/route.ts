@@ -1307,16 +1307,17 @@ export async function POST(request: NextRequest) {
 
             const guards = { github_run_id: null, callback_run_id: null, cancelled_at: null, archived_at: null };
             let startedAt: string | undefined;
-            const recordStart = async () => {
+            const recordStart = async (afterLookup = false) => {
               const start = dispatchTimes.get(jobId);
               if (!start) return;
               const write = () => db.jobs.update(jobId, {
                 status: 'packaging', packaging_started_at: start,
               }, { ...guards, status: 'queued' });
               try {
-                if (await write().catch(write)) startedAt = start;
+                const won = afterLookup ? await write() : await write().catch(write);
+                if (won) startedAt = start;
               } catch {
-                console.error('[Package] Could not record confirmed packaging dispatch.');
+                if (afterLookup || isBatch) console.error('[Package] Could not record confirmed packaging dispatch.');
               }
             };
             const triggerResult = await triggerPackagingWorkflow(
@@ -1326,7 +1327,7 @@ export async function POST(request: NextRequest) {
                 beforeDispatch: async identity => { dispatchIdentities.set(jobId, identity); dispatchTimes.set(jobId, new Date().toISOString()); } }
             );
 
-            if (isBatch) await recordStart();
+            if (!startedAt) await recordStart(!isBatch);
             if (startedAt && triggerResult.runId) {
               await db.jobs.update(jobId, {
                 github_run_id: String(triggerResult.runId), github_run_url: triggerResult.runUrl,
