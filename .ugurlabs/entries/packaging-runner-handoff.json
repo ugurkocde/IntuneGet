@@ -1,0 +1,5 @@
+{
+  "title": "Queued deployments stay safe between packaging jobs",
+  "summary": "Deployments stay queued during short pauses between packaging jobs. IntuneGet also detects lost runner connections sooner when the queue is busy.",
+  "type": "fixed"
+}

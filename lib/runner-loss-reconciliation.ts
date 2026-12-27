@@ -14,11 +14,17 @@ export async function reconcileRunnerLosses(supabase: SupabaseClient) {
     .select('id,status,github_run_id,callback_run_id,updated_at,packaging_started_at,infrastructure_retry_count,qa_candidate_id,execution_profile_sha256,package_config,intune_app_id,cancelled_at,archived_at,is_auto_update')
     .in('status', ['packaging', 'uploading']).not('github_run_id', 'is', null)
     .is('intune_app_id', null).is('cancelled_at', null).is('archived_at', null)
-    .lt('updated_at', cutoff).order('updated_at', { ascending: true }).limit(5);
+    .lt('updated_at', cutoff).order('updated_at', { ascending: true }).order('id', { ascending: true }).limit(100);
   // A deployment without the required migration keeps the existing stale path.
   if (error) return result;
   const expected = getGitHubActionsConfig();
-  for (const raw of (data ?? []).slice(0, 5)) {
+  const candidates = data ?? [];
+  const batchSize = 5;
+  // Advance five places each cron tick, wrapping the last partial batch.
+  const tick = Math.floor(started / (5 * 60_000));
+  const start = candidates.length > batchSize ? (tick * batchSize) % candidates.length : 0;
+  for (let i = 0; i < Math.min(batchSize, candidates.length); i++) {
+    const raw = candidates[(start + i) % candidates.length];
     if (Date.now() >= deadline) { result.deferred = true; break; }
     const job = raw as RunnerLossJob & { updated_at: string; callback_run_id?: string | null; is_auto_update?: boolean };
     if (!/^[1-9]\d*$/.test(job.github_run_id ?? '') || !Number.isSafeInteger(Number(job.github_run_id))) continue;

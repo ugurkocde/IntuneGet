@@ -5,6 +5,7 @@
  * jobs without progress for longer than STALE_JOB_TIMEOUT_MINUTES.
  */
 
+import { TERMINAL_DEPLOYMENT_STATUSES } from '@/lib/deployment-status-groups';
 import { NextResponse } from 'next/server';
 import { isAuthorizedCronRequest } from '@/lib/cron-auth';
 import { getFeatureFlags } from '@/lib/features';
@@ -18,6 +19,9 @@ import {
   keepActuallyStaleJobs,
   staleJobFailurePatch,
 } from '@/lib/stale-jobs';
+
+// Allow time for the next run to finish setup and send its first callback.
+const RUNNER_HANDOFF_MINUTES = 15;
 
 export async function GET(request: Request) {
   // Verify cron secret
@@ -98,14 +102,17 @@ async function runStaleCleanup(supabase: SupabaseClient) {
     );
 
     // All tenants share runners. Dispatch alone sets packaging, so require a callback.
+    const finishedCutoff = new Date(Date.now() - RUNNER_HANDOFF_MINUTES * 60_000).toISOString();
     const { data: busyRunners, error: runnerError } = !staleJobs?.length
       ? { data: [], error: null }
       : await supabase
         .from('packaging_jobs')
         .select('id')
-        .in('status', ['packaging', 'uploading'])
         .not('callback_run_id', 'is', null)
-        .gte('updated_at', cutoffTime)
+        .or(
+          `and(status.in.(packaging,uploading),updated_at.gte.${cutoffTime}),` +
+          `and(status.in.(${TERMINAL_DEPLOYMENT_STATUSES.join(',')}),completed_at.gte.${finishedCutoff})`
+        )
         .limit(1);
 
     if (runnerError) {
