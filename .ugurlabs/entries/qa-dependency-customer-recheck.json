@@ -1,0 +1,5 @@
+{
+  "title": "Refresh dependency security checks for waiting deployments",
+  "summary": "Deployments can resume when a dependency needs a new security check, even if the dependency version or packaging scripts have changed.",
+  "type": "fixed"
+}
