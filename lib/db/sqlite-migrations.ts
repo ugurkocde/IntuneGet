@@ -352,6 +352,14 @@ export const MIGRATIONS: SqliteMigration[] = [
       END;
     `),
   },
+  {
+    version: 11,
+    name: 'ensure pre-migration packaging jobs have both message columns',
+    up: db => {
+      addColumnIfMissing(db, 'packaging_jobs', 'status_message', 'TEXT');
+      addColumnIfMissing(db, 'packaging_jobs', 'progress_message', 'TEXT');
+    },
+  },
 ];
 
 export function getSqliteSchemaVersion(db: BetterSqlite3.Database): number {

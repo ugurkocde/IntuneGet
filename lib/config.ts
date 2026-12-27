@@ -3,6 +3,9 @@
  * Supports both hosted and self-hosted deployment modes
  */
 
+// Local jobs are eligible for recovery after five minutes without a heartbeat.
+export const PACKAGER_TIMEOUT_MS = 5 * 60 * 1000;
+
 export interface AppConfig {
   // Deployment mode
   mode: "hosted" | "self-hosted";

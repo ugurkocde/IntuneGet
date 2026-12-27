@@ -93,6 +93,7 @@ describe('sqlite migrations', () => {
     runSqliteMigrations(db);
 
     const columns = columnNames(db, 'packaging_jobs');
+    expect(columns).toEqual(expect.arrayContaining(['status_message', 'progress_message']));
     expect(columns).toEqual(expect.arrayContaining(['archived_at', 'is_auto_update', 'auto_update_policy_id']));
     expect(getSqliteSchemaVersion(db)).toBe(LATEST_VERSION);
     expect(tableNames(db)).toEqual(expect.arrayContaining(['app_update_policies', 'auto_update_history']));
