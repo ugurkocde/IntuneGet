@@ -103,6 +103,21 @@ afterEach(async () => {
 });
 
 describe('PackageConfig Allow available uninstall toggle', () => {
+  it('explains copied assignments and still saves other settings', async () => {
+    await render({ isDeployed: true, exactDeployment: true, intuneAppId: 'app',
+      deployedConfig: { ...deployedWin32, assignments: [], assignmentsSource: 'carryOver' } });
+    await act(async () => document.querySelector<HTMLInputElement>('input[value="settings"]')!.click());
+    await act(async () => button('Assignment Configuration')!.click());
+    expect(button('Mix assignments')).toBeFalsy();
+    expect(document.body.textContent).toContain('Intune portal');
+    await act(async () => switchByLabel('Allow available uninstall')!.click());
+    await act(async () => button('Update Settings')!.click());
+    expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ allowAvailableUninstall: true, assignments: undefined }));
+    await act(async () => document.querySelector<HTMLInputElement>('input[value="create"]')!.click());
+    expect(document.body.textContent).toContain('will not include');
+    expect(button('Mix assignments')).toBeFalsy();
+  });
+
   it('shows toggle for deployed Win32 app, classifies change as Graph-only, and sends allowAvailableUninstall via Update Settings', async () => {
     await render({
       isDeployed: true,

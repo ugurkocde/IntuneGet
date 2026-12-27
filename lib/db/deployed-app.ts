@@ -10,13 +10,24 @@ const retainedFields = [
   'separateUpdateOnlyApp', 'updateOnlyCompanion', 'updateOnlyCompanionOf', 'intuneDisplayName',
 ];
 
+// Legacy automatic jobs used [] to request a copy. A settings save on
+// that job can also be [], but records the origin of the replacement.
+function copiedAssignments(config: Record<string, Json | undefined>, automatic: boolean) {
+  if (!automatic || !config.sourceIntuneAppId || config.assignmentsSource === 'settings' ||
+      (Array.isArray(config.assignments) && config.assignments.length)) return false;
+  const migration = config.assignmentMigration;
+  const nested = migration && typeof migration === 'object' && !Array.isArray(migration)
+    ? migration.carryOverAssignments : undefined;
+  return (nested ?? config.carryOverAssignments) === true;
+}
+
 export async function readDeployedApp(
   supabase: ReturnType<typeof getServerClientOrNull>,
   userId: string, tenantId: string, wingetId: string, intuneAppId: string | null
 ) {
   let job;
   if (supabase) {
-    let query = supabase.from('packaging_jobs').select('id, package_config, completed_at, intune_app_id, updated_at, version, architecture, install_scope, installer_type')
+    let query = supabase.from('packaging_jobs').select('id, package_config, is_auto_update, completed_at, intune_app_id, updated_at, version, architecture, install_scope, installer_type')
       .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId).eq('status', 'deployed');
     if (intuneAppId !== null) query = query.eq('intune_app_id', intuneAppId);
     const { data, error } = await query
@@ -40,7 +51,8 @@ export async function readDeployedApp(
   config.installerType ??= job.installer_type ?? undefined;
 
   let sourceId = job.id;
-  let automatic = !!config.autoUpdateHistoryId;
+  let automatic = !!job.is_auto_update || !!config.autoUpdateHistoryId;
+  let copied = copiedAssignments(raw, automatic);
   if (config.updateMode === 'sameApp') {
     const appId = job.intune_app_id;
     const pageSize = 25;
@@ -48,7 +60,7 @@ export async function readDeployedApp(
     let found = false;
     history: for (let offset = 0; appId && !found && offset < maxRows; offset += pageSize) {
       const rows = supabase
-        ? (await supabase.from('packaging_jobs').select('id, package_config')
+        ? (await supabase.from('packaging_jobs').select('id, package_config, is_auto_update')
           .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId)
           .eq('intune_app_id', appId).eq('status', 'deployed')
           .order('completed_at', { ascending: false }).order('created_at', { ascending: false })
@@ -58,12 +70,15 @@ export async function readDeployedApp(
       for (const row of rows) {
         const prior = row.package_config;
         if (!prior || typeof prior !== 'object' || Array.isArray(prior)) break history;
+        // Only settings saves put a list on a content job, including [].
+        const hasSavedList = Array.isArray(config.assignments);
         for (const field of retainedFields) {
           if (config[field] == null && field in prior) config[field] = prior[field];
         }
         if (prior.updateMode !== 'sameApp') {
           sourceId = row.id;
-          automatic = !!prior.autoUpdateHistoryId;
+          automatic = !!row.is_auto_update || !!prior.autoUpdateHistoryId;
+          copied = !hasSavedList && copiedAssignments(prior, automatic);
           found = true;
           break;
         }
@@ -75,6 +90,9 @@ export async function readDeployedApp(
       return null;
     }
   }
+
+  if (copied) config.assignmentsSource = 'carryOver';
+  else if (config.assignmentsSource === 'carryOver') delete config.assignmentsSource;
 
   // Automatic updates mark only the companion with its standard job ID.
   if (automatic && !config.separateUpdateOnlyApp && !config.updateOnlyCompanion) {

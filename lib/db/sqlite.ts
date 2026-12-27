@@ -1,3 +1,4 @@
+import { saveAssignmentList } from '@/lib/intune/assignment-settings';
 import type { AppRelationship } from '@/types/intune';
 /**
  * SQLite Database Implementation for Self-Hosted Mode
@@ -149,7 +150,7 @@ export const sqliteDeployedConfig = {
     const values = [userId, tenantId, wingetId];
     if (appId !== null) values.push(appId);
     const rows = getDb().prepare(`
-      SELECT id, package_config, completed_at, intune_app_id, updated_at, version, architecture, install_scope, installer_type
+      SELECT id, package_config, is_auto_update, completed_at, intune_app_id, updated_at, version, architecture, install_scope, installer_type
       FROM packaging_jobs
       WHERE user_id = ? AND tenant_id = ? AND winget_id = ? AND status = 'deployed'
         ${appId !== null ? 'AND intune_app_id = ?' : ''}
@@ -184,7 +185,7 @@ export const sqliteDeployedConfig = {
       const config = job.package_config;
       if (!config || typeof config !== 'object' || Array.isArray(config)) return null;
       const merged = { ...config };
-      if (patch.assignments) merged.assignments = patch.assignments as unknown as Json;
+      if (patch.assignments) saveAssignmentList(merged, patch.assignments);
       if (patch.categories) merged.categories = patch.categories as unknown as Json;
       if (patch.relationships) merged.relationships = patch.relationships as unknown as Json;
       if (typeof patch.allowAvailableUninstall === 'boolean') {

@@ -157,9 +157,10 @@ describe('deployed settings persistence with SQLite', () => {
     expect((await sqliteDb.jobs.getById(job.id))?.package_config).toEqual({ ...original, categories });
   });
 
-  it('leaves local configuration unchanged without a package identity', async () => {
+  it('refuses assignment changes without a package identity', async () => {
     const job = await create();
-    expect((await call({ assignments })).status).toBe(200);
+    expect((await call({ assignments })).status).toBe(409);
+    expect(state.assign).not.toHaveBeenCalled();
     expect((await sqliteDb.jobs.getById(job.id))?.package_config).toEqual(original);
   });
 
@@ -303,6 +304,38 @@ describe('settings after content replacement', () => {
   beforeEach(() => { closeSqliteDb(); vi.clearAllMocks(); state.authenticated = true; state.graphFails = false; });
   const read = (exact = true) => GET(new NextRequest('https://example.test/config?wingetId=Fixture.App' + (exact ? '&intuneAppId=fixture-app' : '')));
   const content = { updateMode: 'sameApp', version: '2', description: 'Updated' };
+  const carried = { autoUpdateHistoryId: 'history', sourceIntuneAppId: 'previous',
+    assignmentMigration: { carryOverAssignments: true }, assignments: [] };
+  it.each([false, true])('protects legacy copied assignments after content replacement: %s', async replace => {
+    await create({ package_config: carried });
+    if (replace) await create({ completed_at: '2026-01-03', package_config: content });
+    expect((await (await read()).json()).config.assignmentsSource).toBe('carryOver');
+    expect((await call({ wingetId: 'Fixture.App', assignments, categories: [], relationships: [], baselineRelationships: [] })).status).toBe(409);
+    expect((await call({ assignments: [] })).status).toBe(409);
+    expect(state.assign).not.toHaveBeenCalled();
+    expect(state.categories).not.toHaveBeenCalled();
+    expect(state.relationships).not.toHaveBeenCalled();
+    expect((await call({ wingetId: 'Fixture.App', categories: [] })).status).toBe(200);
+    expect((await (await read(false)).json()).config.assignmentsSource).toBe('carryOver');
+  });
+
+  it('keeps a clear saved before a later content replacement', async () => {
+    await create({ package_config: { ...carried, assignments } });
+    expect((await call({ wingetId: 'Fixture.App', assignments: [] })).status).toBe(200);
+    await create({ completed_at: '2026-01-03', package_config: content });
+    expect((await call()).status).toBe(200);
+  });
+
+  it.each([false, true])('remembers an explicit clear of policy assignments after content replacement: %s', async replace => {
+    await create({ package_config: { ...carried, assignments } });
+    if (replace) await create({ completed_at: '2026-01-03', package_config: content });
+    expect((await call({ wingetId: 'Fixture.App', assignments: [] })).status).toBe(200);
+    const config = (await (await read()).json()).config;
+    expect(config.assignments).toEqual([]);
+    expect(config.assignmentsSource).not.toBe('carryOver');
+    expect((await call()).status).toBe(200);
+  });
+
   it('restores the original settings and split role, including subsequent saves and clears', async () => {
     const relationships = [{ targetId: 'dependency' }];
     await create({ package_config: { ...original, relationships, separateUpdateOnlyApp: true, allowAvailableUninstall: true } });

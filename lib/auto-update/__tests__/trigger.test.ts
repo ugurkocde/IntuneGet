@@ -519,6 +519,19 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
     expect(job.package_config.psadtConfig.detectionRules).toEqual(job.detection_rules);
   });
 
+  it('keeps explicit policy assignments with carry over enabled', async () => {
+    const insert = vi.fn();
+    const trigger = makeTrigger(createSupabaseMock({
+      packaging_jobs: { insertSpy: insert, singleResult: { data: { id: 'policy-job' }, error: null } },
+    }));
+    const policy = makePolicy({ assignments: [{ type: 'allUsers', intent: 'available' }],
+      assignmentMigration: { carryOverAssignments: true, removeAssignmentsFromPreviousApp: false } });
+    await trigger['createPackagingJob'](policy, { ...UPDATE_INFO, currentIntuneAppId: 'previous' }, 'history');
+    const config = insert.mock.calls[0][0].package_config;
+    expect(config.assignments).toEqual(policy.deployment_config.assignments);
+    expect(config).not.toHaveProperty('assignmentsSource');
+  });
+
   it.each([true, false])('persists the manual carry-over snapshot before dispatch: %s', async carryOverAssignments => {
     const insert = vi.fn();
     const trigger = makeTrigger(createSupabaseMock({
@@ -527,12 +540,15 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
     const policy = makePolicy({ assignmentMigration: {
       carryOverAssignments: !carryOverAssignments, removeAssignmentsFromPreviousApp: false,
     } });
-    await trigger['createPackagingJob'](policy, UPDATE_INFO, 'snapshot-history', undefined, false, {
+    await trigger['createPackagingJob'](policy, { ...UPDATE_INFO, currentIntuneAppId: 'previous' }, 'snapshot-history', undefined, false, {
       carryOverAssignments, removeAssignmentsFromPreviousApp: false,
     });
     expect(insert.mock.calls[0][0].package_config.assignmentMigration).toEqual({
       carryOverAssignments, removeAssignmentsFromPreviousApp: false,
     });
+    const config = insert.mock.calls[0][0].package_config;
+    expect(config.assignments).toEqual([]);
+    expect(config.assignmentsSource).toBe(carryOverAssignments ? 'carryOver' : undefined);
     expect(policy.deployment_config.assignmentMigration?.carryOverAssignments).toBe(!carryOverAssignments);
   });
   it.each([true, false])('routes passed cron work through QA resume while preserving the manual default: %s', async admitViaQaResume => {

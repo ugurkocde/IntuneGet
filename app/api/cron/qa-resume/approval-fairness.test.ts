@@ -108,7 +108,7 @@ afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks();
   delete process.env.QA_MAINTENANCE_MODE; delete process.env.QA_DEFERRED_CUSTOMER_UPLOADS_UNTIL; });
 
 describe('approval holds and fair QA release', () => {
-  it.each([false, true])('dispatches a cron-admitted auto-update once while preserving an explicit cart detection choice: %s', async explicitCartRules => {
+  it.each([[false, false], [true, false], [false, true]])('dispatches a cron-admitted auto-update once with explicit detection %s and copied assignments %s', async (explicitCartRules, copied) => {
     mocks.flags.mockReturnValue({ localPackager: false });
     const row = job(1, { id: '00000000-0000-4000-8000-000000001787', status: 'awaiting_qa', is_auto_update: true,
       updated_at: new Date(epoch - 60_000).toISOString(), qa_candidate_id: null, qa_completed_at: new Date(epoch - 60_000).toISOString(),
@@ -116,7 +116,8 @@ describe('approval holds and fair QA release', () => {
       architecture: 'x64', installer_type: 'exe', installer_url: 'https://example.test/installer.exe', installer_sha256: 'A'.repeat(64),
       install_command: '"installer.exe" /S', install_scope: 'machine',
       detection_rules: [{ type: 'registry', keyPath: 'HKEY_LOCAL_MACHINE\\Software\\Synthetic', valueName: 'Version', detectionValue: '1.0' }],
-      package_config: { sourceType: 'winget', psadtConfig: { verifyInstall: true }, assignments: [{ target: { groupId: 'synthetic-group' } }],
+      package_config: { sourceType: 'winget', psadtConfig: { verifyInstall: true },
+        ...(copied ? { assignments: [], assignmentsSource: 'carryOver' } : { assignments: [{ target: { groupId: 'synthetic-group' } }] }),
         ...(explicitCartRules ? { detectionRules: [] } : {}),
         sourceIntuneAppId: 'synthetic-previous-app', autoSupersede: true, supersedenceType: 'update',
         assignmentMigration: { carryOverAssignments: true, removeAssignmentsFromPreviousApp: true } },
@@ -130,7 +131,7 @@ describe('approval holds and fair QA release', () => {
     expect(results.reduce((n, result) => n + result.resumed, 0)).toBe(1);
     expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       jobId: row.id, wingetId: 'Vendor.App', version: '1.0', installerSha256: 'A'.repeat(64),
-      assignments: JSON.stringify([{ target: { groupId: 'synthetic-group' } }]),
+      assignments: copied ? '[]' : JSON.stringify([{ target: { groupId: 'synthetic-group' } }]),
       detectionRules: JSON.stringify(explicitCartRules ? [] : row.detection_rules), sourceIntuneAppId: 'synthetic-previous-app',
       autoSupersede: true, supersedenceType: 'update', carryOverAssignments: true, removeAssignmentsFromPreviousApp: false,
       silentSwitches: '/S',

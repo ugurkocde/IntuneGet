@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { syncAppRelationships, RelationshipUpdateError } from '@/lib/intune-relationships';
 import type { AppRelationship } from '@/types/intune';
 import { getServerClientOrNull } from '@/lib/supabase';
+import { saveAssignmentList } from '@/lib/intune/assignment-settings';
 import { readDeployedApp } from '@/lib/db/deployed-app';
 import { mixesUpdateOnly, splitAppRole } from '@/lib/split-app';
 import { getDatabase } from '@/lib/db';
@@ -144,14 +145,19 @@ export async function PATCH(
       return NextResponse.json({ error: 'A matching deployed package is required.' }, { status: 400 });
     }
     phase = 'config-read';
-    const source = wingetId
+    const source = typeof wingetId === 'string' && wingetId
       ? await readDeployedApp(supabase, user.userId, tenantId, wingetId, intuneAppId)
       : null;
-    if (wingetId && (!source?.package_config || typeof source.package_config !== 'object' || Array.isArray(source.package_config))) {
+    const config = source?.package_config;
+    const deployment = config && typeof config === 'object' && !Array.isArray(config) ? config : null;
+    if ((wingetId || assignments) && !deployment) {
       return NextResponse.json({
         error: supabase ? 'Refresh the matching deployment before changing settings.'
           : 'No matching local deployment configuration was found. Refresh before updating Intune settings.',
       }, { status: 409 });
+    }
+    if (assignments && deployment?.assignmentsSource === 'carryOver') {
+      return NextResponse.json({ error: 'IntuneGet does not have the assignment list. Change assignments in the Intune portal.' }, { status: 409 });
     }
     if (mixed && splitAppRole(source?.package_config)) {
       return NextResponse.json({ error: 'You cannot mix Update only with other assignments on a split app. Edit each app separately.' }, { status: 400 });
@@ -292,7 +298,7 @@ export async function PATCH(
             const partialConfig: Record<string, Json | undefined> = {
               ...(latestJob.package_config as Record<string, Json | undefined>),
             };
-            if (assignments) partialConfig.assignments = assignments as unknown as Json;
+            if (assignments) saveAssignmentList(partialConfig, assignments);
             if (categories) partialConfig.categories = categories as unknown as Json;
             await supabase
               .from('packaging_jobs')
@@ -325,7 +331,7 @@ export async function PATCH(
           ...priorConfig,
         };
         if (assignments) {
-          updatedConfig.assignments = assignments as unknown as Json;
+          saveAssignmentList(updatedConfig, assignments);
         }
         if (categories) {
           updatedConfig.categories = categories as unknown as Json;

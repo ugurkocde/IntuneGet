@@ -306,6 +306,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     () => stripSourceMarker(deployedConfig?.description ?? pkg.description ?? '')
   );
 
+  const copiedAssignments = deployedConfig?.assignmentsSource === 'carryOver';
   // Assignment configuration state - pre-fill from deployed config
   const [assignments, setAssignments] = useState<PackageAssignment[]>(
     deployedConfig?.assignments || []
@@ -393,9 +394,9 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     const deployedAssignments = withoutAssignmentGroupNames(deployedConfig?.assignments);
     return {
       comparableAssignments,
-      hasAssignmentChanges: JSON.stringify(comparableAssignments) !== JSON.stringify(deployedAssignments),
+      hasAssignmentChanges: !copiedAssignments && JSON.stringify(comparableAssignments) !== JSON.stringify(deployedAssignments),
     };
-  }, [assignments, deployedConfig]);
+  }, [assignments, copiedAssignments, deployedConfig]);
 
   // Change detection: categorize modifications as Graph-patchable vs requires-redeploy
   const changeState = useMemo(() => {
@@ -2052,13 +2053,15 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                 expanded={expandedSection === 'assignment'}
                 onToggle={() => toggleSection('assignment')}
               >
-                <AssignmentConfig
+                {copiedAssignments ? (
+                  <p className="text-sm text-text-secondary"><T>Assignments were copied from the previous version. IntuneGet does not have the list. You can change assignments in the Intune portal.</T></p>
+                ) : <AssignmentConfig
                   assignments={assignments}
                   onChange={setAssignments}
                   supportsAutoUpdateSuperseded={!isStoreApp}
                   separateUpdateOnlyApp={separateUpdateOnlyApp}
                   onSeparateUpdateOnlyAppChange={!isStoreApp && !role ? setSeparateUpdateOnlyApp : undefined}
-                />
+                />}
                 {showAllowAvailableUninstallToggle && (
                   <div className="mt-4 pt-4 border-t border-overlay/10">
                     <ToggleOption
@@ -2436,6 +2439,9 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
         </fieldset>}
         {/* Footer */}
         <div className="flex-shrink-0 border-t border-overlay/10 p-4 bg-bg-surface/95 space-y-2">
+          {copiedAssignments && !sameApp && !settingsOnly && (
+            <p className="text-sm text-text-secondary"><T>The new app will not include the assignments copied from the previous version. Add any assignments you need in the cart before deploying.</T></p>
+          )}
           {settingsSuccess && (
             <div className="flex items-center gap-2 p-2 bg-green-500/10 border border-green-500/20 rounded-lg text-sm text-green-400">
               <Check className="w-4 h-4" />

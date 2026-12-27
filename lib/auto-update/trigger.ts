@@ -1146,6 +1146,9 @@ export class AutoUpdateTrigger {
         curatedSettingsMode: config.curatedSettingsMode,
         curatedLicenceAcceptance: updateInfo.curatedLicenceAcceptance,
         assignments,
+        // Keep [] for dispatch. Omitting it enables the legacy assignedGroups fallback.
+        ...(sourceIntuneAppId && assignmentMigration.carryOverAssignments && !assignments.length
+          ? { assignmentsSource: 'carryOver' } : {}),
         categories,
         assignedGroups: companion ? undefined : config.assignedGroups,
         requirementRules: companion ? removeUpdateOnlyRequirementRules(config.requirementRules, updateInfo.productCode)
