@@ -80,6 +80,7 @@ vi.mock('@/catalog/curated/catalog.json', async (importOriginal) => {
 
 vi.mock('@/lib/db', () => ({
   getDatabase: getDatabaseMock,
+  isSqliteMode: () => !isSupabaseServerConfiguredMock(),
 }));
 vi.mock('@/lib/customer-qa-status', () => ({ enrichCustomerQaStatus: enrichQaMock }));
 
@@ -1281,6 +1282,34 @@ describe('POST /api/package (workflow dispatch)', () => {
           });
         } finally {
           lookup.mockRestore();
+        }
+      });
+
+      it('recovers the companion link through an archived newer SQLite content job', async () => {
+        isSupabaseServerConfiguredMock.mockReturnValue(false);
+        withPrevious({ updateMode: 'sameApp' });
+        const { sqliteDb, closeSqliteDb } = await import('@/lib/db/sqlite');
+        vi.stubEnv('DATABASE_PATH', ':memory:');
+        try {
+          const link = { updateOnlyCompanion: true, updateOnlyCompanionOf: 'original' };
+          for (const id of ['base', 'content']) {
+            await sqliteDb.jobs.create({
+              id, user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Test.App', display_name: 'Test App',
+              version: '1', status: 'deployed', installer_type: 'exe', installer_url: 'https://example.test/a.exe',
+              package_config: id === 'base' ? link : { updateMode: 'sameApp' },
+            });
+            await sqliteDb.jobs.update(id, { intune_app_id: target, completed_at: id === 'base' ? '2026-01-01' : '2026-01-02' });
+          }
+          expect(await sqliteDb.jobs.deleteById('content')).toBe(true);
+          const { readDeployedApp } = await import('@/lib/db/deployed-app');
+          expect(await readDeployedApp(null, 'user-1', 'tenant-1', 'Test.App', target)).toMatchObject({
+            id: 'content', archived_at: expect.any(String), sourceId: 'base', package_config: link,
+          });
+          expect((await post(sameApp())).status).toBe(200);
+          expect(createMock.mock.calls[0][0].package_config).toMatchObject(link);
+        } finally {
+          closeSqliteDb();
+          vi.unstubAllEnvs();
         }
       });
 

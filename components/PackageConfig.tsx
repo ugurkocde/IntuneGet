@@ -909,7 +909,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                   <p className="text-accent-cyan font-medium">Editing deployed configuration</p>
                   {pair && !sameApp && <p><T>Update Only assignments go to the Update Only app. Other included targets go to the standard app. Excluded groups apply to both apps unless an app includes that group or has no targets. Category and uninstall setting changes apply to both. Relationships apply only to the app you opened.</T></p>}
                   {pair && !sameApp && pairDifferences?.exclusions && (
-                    <p><T>These apps have different excluded groups. Select Update Settings to apply the listed exclusions to both apps where possible.</T></p>
+                    <p><T>These apps have different excluded groups. Remove any exclusion you no longer want first. Select Update Settings to apply the listed exclusions to both apps where possible.</T></p>
                   )}
                   {pair && !sameApp && pairDifferences?.categories && (
                     <p><T>These apps have different categories. Changing categories replaces both lists.</T></p>

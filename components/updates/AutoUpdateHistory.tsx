@@ -321,7 +321,7 @@ export function AutoUpdateHistory({
                                 <p className="mt-2.5 text-xs text-text-secondary leading-relaxed">
                                   {item.error_message}
                                 </p>
-                              ) : (
+                              ) : (item.status === 'failed' || item.status === 'cancelled') && (
                                 <div className="mt-2.5 p-3 bg-status-error/[0.06] border border-status-error/20 rounded-lg">
                                   <p className="text-xs text-status-error font-mono leading-relaxed">
                                     {item.error_message}

@@ -897,11 +897,31 @@ describe('saved settings on older deployments', () => {
     expect((await read()).deployment_config).toEqual(policy.deployment_config);
   });
 
+  it('logs only the fixed skip code when saved settings cannot be verified', async () => {
+    const { db } = await fixture({}, { assignments });
+    const { runSqliteUpdateCheck } = await import('../sqlite');
+    const { sqliteDeployedConfig } = await import('@/lib/db/sqlite');
+    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: '1.1.0' }]);
+    getLatestInstallerInfoMock.mockResolvedValue(installerResolution());
+    const write = vi.spyOn(sqliteDeployedConfig, 'savePolicySettings').mockReturnValueOnce(false);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect((await runSqliteUpdateCheck(db)).skipped).toBe(1);
+      expect(warn.mock.calls).toEqual([['[auto-update] Skipped update (SAVED_SETTINGS_UNVERIFIED)']]);
+    } finally {
+      warn.mockRestore();
+      write.mockRestore();
+    }
+  });
+
   it('skips a stale policy and retries without failures or duplicate jobs', async () => {
     const { db, policy, next } = await fixture({}, { assignments });
     await db.updatePolicies.update(policy.id, 'u1', { updated_at: '2026-12-28T12:00:00Z' });
     const { triggerSqliteAutoUpdate } = await import('../sqlite');
-    expect(await triggerSqliteAutoUpdate(db, policy, info)).toMatchObject({ skipped: true });
+    expect(await triggerSqliteAutoUpdate(db, policy, info)).toMatchObject({
+      skipped: true, code: 'SAVED_SETTINGS_UNVERIFIED',
+      skipReason: 'Saved app settings could not be verified. No update was started. Try again shortly.',
+    });
     expect(await db.jobs.getByTenantId('t1')).toHaveLength(1);
     expect(await next()).toMatchObject({ assignments });
     expect(await db.jobs.getByTenantId('t1')).toHaveLength(2);

@@ -556,6 +556,120 @@ describe('paired settings with SQLite', () => {
     expect((await open(pair.standard)).config.assignments).toEqual([excluded, group]);
   });
 
+  it('protects a targetless exclusion from a stale dialog before either write', async () => {
+    await seed({ assignments: [excluded] });
+    const group = { type: 'group', groupId: 'excluded', intent: 'updateOnly' };
+    const response = await save([group], pair, { baselineAssignments: updates });
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toContain('Reopen');
+    expect(state.assign).not.toHaveBeenCalled();
+    expect(state.categories).not.toHaveBeenCalled();
+  });
+
+  it('reports a stale dialog before an exclusion that neither app can keep', async () => {
+    await seed({ assignments: [{ type: 'allDevices', intent: 'required' }] });
+    const response = await save([excluded]);
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toContain('Reopen');
+    expect(state.assign).not.toHaveBeenCalled();
+  });
+
+  it('asks to reopen when a targetless exclusion was removed while the dialog was open', async () => {
+    await seed({ assignments: [] });
+    const group = { type: 'group', groupId: 'excluded', intent: 'updateOnly' };
+    expect((await call({ wingetId: 'Fixture.App', assignments: [group] }, pair.companion)).ok).toBe(true);
+    vi.clearAllMocks();
+    const baselineAssignments = [excluded, group];
+    const response = await save(baselineAssignments, pair, { baselineAssignments });
+    expect(response.status).toBe(409);
+    expect(state.assign).not.toHaveBeenCalled();
+  });
+
+  it.each(['standard', 'companion', 'both'])('rejects stale restoration after removing the only exclusion from %s', async placement => {
+    const { child, config } = await seed({ assignments: placement === 'companion' ? [] : [excluded] });
+    await sqliteDb.jobs.update(child.id, { package_config: { ...config, assignments: placement === 'standard' ? [] : [excluded] } });
+    const baselineAssignments = (await open(pair.standard)).config.assignments;
+    expect(baselineAssignments).toEqual([excluded]);
+    expect((await save([], pair, { baselineAssignments })).ok).toBe(true);
+    expect((await open(pair.companion)).config.assignments).toEqual([]);
+    vi.clearAllMocks();
+
+    const response = await save([...updates, excluded], pair, { baselineAssignments });
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toContain('Reopen');
+    expect(state.assign).not.toHaveBeenCalled();
+    expect(state.categories).not.toHaveBeenCalled();
+    expect((await open(pair.standard)).config.assignments).toEqual([]);
+  });
+
+  it.each(['standard', 'companion'])('rejects restoring a removed exclusion when %s already targeted the group', async role => {
+    const other = { ...excluded, groupId: 'other' };
+    const group = { type: 'group', groupId: excluded.groupId, intent: role === 'standard' ? 'required' : 'updateOnly' };
+    const targeted = [group, other];
+    const targetless = [excluded, other];
+    const { child, config } = await seed({ assignments: role === 'standard' ? targeted : targetless });
+    await sqliteDb.jobs.update(child.id, { package_config: { ...config, assignments: role === 'standard' ? targetless : targeted } });
+    const baselineAssignments = (await open(pair.standard)).config.assignments;
+    expect((await save([group], pair, { baselineAssignments })).ok).toBe(true);
+    expect((await open(pair.companion)).config.assignments).toEqual([group]);
+    vi.clearAllMocks();
+
+    const devices = { type: 'allDevices', intent: role === 'standard' ? 'updateOnly' : 'required' };
+    const response = await save([group, excluded, devices], pair, { baselineAssignments });
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toContain('Reopen');
+    expect(state.assign).not.toHaveBeenCalled();
+    expect(state.categories).not.toHaveBeenCalled();
+    expect((await open(pair.standard)).config.assignments).toEqual([group]);
+  });
+
+  it('retries a partial removal with an unchanged targetless side', async () => {
+    await seed({ assignments: [excluded] });
+    const baselineAssignments = (await open(pair.standard)).config.assignments;
+    const replacement = [{ type: 'allUsers', intent: 'updateOnly' }];
+    state.assign.mockRejectedValueOnce(new Error('Graph error'));
+    const partial = await save(replacement, pair, { baselineAssignments });
+    expect(await partial.json()).toMatchObject({ standard: { success: false }, companion: { success: true } });
+    expect((await save(replacement, pair, { baselineAssignments })).ok).toBe(true);
+  });
+
+  it.each(['none', 'before', 'after'])('retries an exclusion swap safely (concurrent addition: %s)', async addition => {
+    const included = { type: 'group', groupId: excluded.groupId, intent: 'required' };
+    const users = { type: 'allUsers', intent: 'updateOnly' };
+    const { child, config } = await seed({ assignments: [included] });
+    await sqliteDb.jobs.update(child.id, { package_config: { ...config, assignments: [users, excluded] } });
+    const baselineAssignments = (await open(pair.standard)).config.assignments;
+    const devices = { type: 'allDevices', intent: 'required' };
+    const updateGroup = { ...included, intent: 'updateOnly' };
+    const swap = () => save([devices, excluded, updateGroup], pair, { baselineAssignments });
+
+    if (addition !== 'before') {
+      state.assign.mockRejectedValueOnce(new Error('Graph error'));
+      const partial = await swap();
+      expect(partial.status).toBe(409);
+      expect(await partial.json()).toMatchObject({ standard: { success: false }, companion: { success: true } });
+      expect((await open(pair.standard)).config.assignments).toEqual([included, updateGroup]);
+    }
+
+    if (addition !== 'none') {
+      const other = { ...excluded, groupId: 'other' };
+      expect((await call({ wingetId: 'Fixture.App', assignments: [included, other] }, pair.standard)).ok).toBe(true);
+      vi.clearAllMocks();
+      expect((await swap()).status).toBe(409);
+      expect(state.assign).not.toHaveBeenCalled();
+      expect((await open(pair.standard)).config.assignments).toContainEqual(other);
+      return;
+    }
+
+    vi.clearAllMocks();
+    expect((await swap()).status).toBe(200);
+    expect(state.assign.mock.calls).toEqual([
+      ['fixture-token', pair.standard, [devices, excluded]],
+      ['fixture-token', pair.companion, [updateGroup]],
+    ]);
+    expect((await open(pair.standard)).config.assignments).toEqual([devices, excluded, updateGroup]);
+  });
+
   it('rejects a new exclusion if neither app can keep it', async () => {
     await seed();
     const group = { type: 'group', groupId: 'EXCLUDED', intent: 'updateOnly' };

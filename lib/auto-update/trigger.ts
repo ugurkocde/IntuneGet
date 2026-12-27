@@ -3,7 +3,7 @@
  * Handles automated app update deployments based on configured policies
  */
 
-import { repairSavedSettings } from './repair-saved-settings';
+import { repairSavedSettings, savedSettingsUnverified } from './repair-saved-settings';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { ACTIVE_DEPLOYMENT_STATUSES } from '@/lib/deployment-status-groups';
 import { notifyAutoUpdatePaused } from '@/lib/notification-service';
@@ -80,6 +80,7 @@ interface TriggerResult {
   skipReason?: string;
   code?:
     | 'POLICY_CHANGED'
+    | 'SAVED_SETTINGS_UNVERIFIED'
     | 'UNINSTALL_DETECTION_INVALID'
     | 'ARCHITECTURE_UNAVAILABLE'
     | 'VERSION_UNAVAILABLE'
@@ -365,7 +366,7 @@ export class AutoUpdateTrigger {
       }
 
       if (!(await repairSavedSettings(this.supabase, policy, updateInfo.currentIntuneAppId))) {
-        return { success: false, skipped: true, skipReason: 'Saved app settings could not be verified. The update will retry automatically.' };
+        return savedSettingsUnverified;
       }
       // Backfill PSADT settings from the original deployment for policies
       // created before psadtConfig was stored on deployment_config

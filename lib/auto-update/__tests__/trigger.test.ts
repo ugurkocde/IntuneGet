@@ -2545,7 +2545,10 @@ describe('hosted saved settings repair', () => {
     ensureQaDemandMock.mockResolvedValue({ state: 'passed', identity: { executionProfileSha256: 'A'.repeat(64) } });
     const run = () => trigger.triggerAutoUpdate(policy, { ...UPDATE_INFO, currentIntuneAppId: 'app' }, { skipRateLimits: true });
     if (scenario === 'read error' || scenario === 'conflict') {
-      expect(await run()).toMatchObject({ skipped: true });
+      expect(await run()).toMatchObject({
+        skipped: true, code: 'SAVED_SETTINGS_UNVERIFIED',
+        skipReason: 'Saved app settings could not be verified. No update was started. Try again shortly.',
+      });
       expect(backfill).not.toHaveBeenCalled();
       expect(failure).not.toHaveBeenCalled();
       expect(insertSpy).not.toHaveBeenCalled();

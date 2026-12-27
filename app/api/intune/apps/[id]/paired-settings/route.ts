@@ -26,6 +26,10 @@ function assignmentKeys(list: z.infer<typeof assignmentList>) {
     .map(({ groupName, filterName, ...settings }) => JSON.stringify({ ...settings, groupId: settings.groupId?.toLowerCase() })).sort());
 }
 
+function exclusionIds(list: z.infer<typeof assignmentList>) {
+  return new Set(list.filter(a => a.type === 'exclusionGroup').map(a => a.groupId?.toLowerCase()));
+}
+
 interface SaveResult {
   success: boolean;
   unchanged?: boolean;
@@ -61,29 +65,46 @@ export async function PATCH(
     // side at the requested state and the other at the original baseline.
     const opening = splitAssignments(baseline.data);
     const desired = requested.data && splitAssignments(requested.data);
+    let unsavableExclusion = false;
     if (desired && requested.data) {
       const exclusions = requested.data.filter(a => a.type === 'exclusionGroup');
       const retained = new Set<string | undefined>();
       for (const role of ['standard', 'companion'] as const) {
         // A targetless app can keep its own exclusions, but cannot acquire new ones.
         if (desired[role].every(a => a.type === 'exclusionGroup')) {
-          const existing = new Set(saved.data[role].filter(a => a.type === 'exclusionGroup').map(a => a.groupId?.toLowerCase()));
+          const existing = exclusionIds(saved.data[role]);
           desired[role] = exclusions.filter(a => existing.has(a.groupId?.toLowerCase()));
         }
         for (const a of desired[role]) if (a.type === 'exclusionGroup') retained.add(a.groupId?.toLowerCase());
       }
-      if (exclusions.some(a => !retained.has(a.groupId?.toLowerCase()))) {
-        return NextResponse.json({ error: 'An excluded group cannot be saved on either app. Check the included groups and targets.' }, { status: 400 });
-      }
+      unsavableExclusion = exclusions.some(a => !retained.has(a.groupId?.toLowerCase()));
     }
     const displayed = splitAssignments(combined.data);
+    // Splitting hides exclusions on a side without targets. Check its saved
+    // groups against the full list the admin saw, including one-sided groups.
+    const openedExclusions = exclusionIds(baseline.data);
+    const savedExclusions = exclusionIds(combined.data);
+    // Only a newly added target can displace an exclusion during a partial swap.
+    const restoringRemoved = [...exclusionIds(requested.data ?? [])].some(id =>
+      openedExclusions.has(id) && !savedExclusions.has(id) &&
+      !(desired && (['standard', 'companion'] as const).some(role => {
+        const current = assignmentKeys(saved.data[role]);
+        return current === assignmentKeys(desired[role]) && current !== assignmentKeys(opening[role]) &&
+          desired[role].some(a => a.type === 'group' && a.groupId?.toLowerCase() === id) &&
+          !opening[role].some(a => a.type === 'group' && a.groupId?.toLowerCase() === id);
+      })));
     for (const role of ['standard', 'companion'] as const) {
       const current = assignmentKeys(saved.data[role]);
       const original = assignmentKeys(opening[role]);
-      if (assignmentKeys(displayed[role]) !== original && current !== original &&
-          (!desired || current !== assignmentKeys(desired[role]))) {
+      const newExclusion = [...exclusionIds(saved.data[role])].some(id => !openedExclusions.has(id));
+      const changed = newExclusion || (assignmentKeys(displayed[role]) !== original && current !== original);
+      if (restoringRemoved || (changed && (!desired || current !== assignmentKeys(desired[role])))) {
         return NextResponse.json({ error: 'Assignments changed since you opened this app. Reopen it and review the current assignments.' }, { status: 409 });
       }
+    }
+
+    if (unsavableExclusion) {
+      return NextResponse.json({ error: 'An excluded group cannot be saved on either app. Check the included groups and targets.' }, { status: 400 });
     }
 
     const save = async (role: keyof DeploymentPair): Promise<SaveResult> => {
