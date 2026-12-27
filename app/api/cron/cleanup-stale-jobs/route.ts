@@ -1,9 +1,8 @@
 /**
  * Cleanup Stale Jobs Cron Job
  * Runs every 5 minutes via Vercel Cron to mark stuck packaging jobs as failed.
- * Jobs in intermediate states (queued/packaging/uploading) without progress for
- * longer than STALE_JOB_TIMEOUT_MINUTES are marked as failed with a timeout
- * error.
+ * Check for active workflows and legitimate queue waits before failing
+ * jobs without progress for longer than STALE_JOB_TIMEOUT_MINUTES.
  */
 
 import { NextResponse } from 'next/server';
@@ -69,12 +68,8 @@ async function runStaleCleanup(supabase: SupabaseClient) {
       );
     }
 
-    // A queued run only waits legitimately while its tenant has an executing
-    // job, because the workflow runs one job per tenant at a time. A running
-    // workflow reports progress well inside the timeout, so only jobs updated
-    // since the cutoff count. That also keeps a stuck job, which may already be
-    // marked packaging, from counting as the job it waits behind. Only the
-    // candidate tenants are queried so the result stays far below row limits.
+    // Each tenant runs one workflow at a time. Only look up candidate tenants
+    // and exclude stale rows so a stuck job cannot count as its own activity.
     const candidateTenantIds = [...new Set(
       (staleJobs || [])
         .filter((job) => job.tenant_id)
@@ -102,7 +97,28 @@ async function runStaleCleanup(supabase: SupabaseClient) {
         .filter((tenantId): tenantId is string => typeof tenantId === 'string' && tenantId.length > 0)
     );
 
-    const confirmedStaleJobs = await keepActuallyStaleJobs(staleJobs || [], { tenantsWithExecutingJobs });
+    // All tenants share runners. Dispatch alone sets packaging, so require a callback.
+    const { data: busyRunners, error: runnerError } = !staleJobs?.length
+      ? { data: [], error: null }
+      : await supabase
+        .from('packaging_jobs')
+        .select('id')
+        .in('status', ['packaging', 'uploading'])
+        .not('callback_run_id', 'is', null)
+        .gte('updated_at', cutoffTime)
+        .limit(1);
+
+    if (runnerError) {
+      return NextResponse.json(
+        { error: 'Failed to fetch shared runner activity', details: runnerError.message },
+        { status: 500 }
+      );
+    }
+
+    const confirmedStaleJobs = await keepActuallyStaleJobs(staleJobs || [], {
+      tenantsWithExecutingJobs,
+      sharedRunnerBusy: Boolean(busyRunners?.length),
+    });
 
     if (confirmedStaleJobs.length === 0) {
       return NextResponse.json({
