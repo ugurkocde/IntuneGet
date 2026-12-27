@@ -1466,7 +1466,7 @@ export async function getLatestInstallerInfo(
   let installerType = versionInfo.installer_type;
   let nestedInstallerType: string | undefined;
   let nestedInstallerPath: string | undefined;
-  const { runScope, selectionScope, scopeMismatch, selected: selectedManifestInstaller } = resolveUpdateInstallerScopes(
+  const { runScope, selectionScope, scopeMismatch, rowSilentArgs, selected: selectedManifestInstaller } = resolveUpdateInstallerScopes(
     wingetId, versionInfo, architecture ?? 'x64', installScope
   );
 
@@ -1537,7 +1537,7 @@ export async function getLatestInstallerInfo(
     // Only inherit its silent switch within the same family and any reviewed scope;
     // installer-specific switches remain authoritative.
     InstallerSwitches: {
-      ...(versionInfo.silent_args && rowSwitchesApply ? { Silent: versionInfo.silent_args } : {}),
+      ...(rowSilentArgs && rowSwitchesApply ? { Silent: rowSilentArgs } : {}),
       ...(selectedManifestInstaller?.InstallerSwitches || {}),
     },
   } as WingetInstaller;

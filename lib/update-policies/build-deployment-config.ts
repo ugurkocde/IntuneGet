@@ -308,7 +308,7 @@ async function buildCatalogConfig(wingetId: string, latestVersion: string): Prom
   // Resolve architecture and scope together. WinGet can publish separate x64
   // user and machine entries whose URLs and hashes are identical but whose
   // vendor switches differ.
-  const { runScope, selectionScope, scopeMismatch, selected: selectedManifestInstaller } =
+  const { runScope, selectionScope, scopeMismatch, rowSilentArgs, selected: selectedManifestInstaller } =
     resolveUpdateInstallerScopes(wingetId, versionInfo);
   const hasEntries = Array.isArray(versionInfo.installers) && versionInfo.installers.length > 0;
   if (!selectedManifestInstaller && ((selectionScope && hasEntries) || scopeMismatch)) {
@@ -324,7 +324,7 @@ async function buildCatalogConfig(wingetId: string, latestVersion: string): Prom
         Scope: runScope || selectedManifestInstaller.Scope,
         InstallerSwitches: {
           // The flattened row describes one installer, not every installer family.
-          ...(versionInfo.silent_args && rowSwitchesApply ? { Silent: versionInfo.silent_args } : {}),
+          ...(rowSilentArgs && rowSwitchesApply ? { Silent: rowSilentArgs } : {}),
           ...(selectedManifestInstaller.InstallerSwitches || {}),
         },
       })
@@ -334,7 +334,7 @@ async function buildCatalogConfig(wingetId: string, latestVersion: string): Prom
         sha256: versionInfo.installer_sha256 || '',
         type: (versionInfo.installer_type || 'exe') as NormalizedInstaller['type'],
         scope: runScope || (versionInfo.installer_scope === 'user' ? 'user' : 'machine'),
-        silentArgs: versionInfo.silent_args || undefined,
+        silentArgs: rowSilentArgs || undefined,
       };
   const architecture = normalizedInstaller.architecture;
   const installerType = normalizedInstaller.type;

@@ -441,6 +441,8 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
     // systemprofile that is unavailable for the later Intune removal cycle.
     wingetId: 'Makeblock.xToolStudio',
     requiredInstallScope: 'user',
+    // Select and attest the machine-labelled Nullsoft installer for per-user execution.
+    reviewedInstallerSelectionScope: 'machine',
   },
   {
     // Appium Inspector's own Electron Builder configuration uses assisted NSIS
@@ -545,6 +547,8 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
     // belong to the intended user instead of the disposable system profile.
     wingetId: 'Rakuten.Viber',
     requiredInstallScope: 'user',
+    // Select and attest the machine-labelled MSI for per-user execution.
+    reviewedInstallerSelectionScope: 'machine',
   },
   {
     // Tor Browser's official Windows package is a user-scope NSIS extractor,
