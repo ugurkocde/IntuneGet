@@ -36,12 +36,12 @@ This document consolidates environment variables across web app and packager mod
 
 | Variable | Required in `PACKAGER_MODE=github` | Notes |
 |---|---|---|
-| `GITHUB_PAT` | Yes | PAT to dispatch/check workflow runs |
+| `GITHUB_PAT` | Yes | [Fine-grained token](GITHUB_ACTIONS_SETUP.md#connect-the-server) for the private workflow repository |
 | `GITHUB_OWNER` | Yes | User/org owner |
 | `GITHUB_WORKFLOWS_REPO` | Yes | Private workflow repository |
 | `GITHUB_REPO` | Optional | Public repo reference |
 | `GITHUB_WORKFLOW_FILE` | Optional | Default `package-intunewin.yml` |
-| `GITHUB_REF` | Optional | Default `main` |
+| `GITHUB_REF` | If the default branch differs from `main` | Private repository’s default branch name |
 | `CALLBACK_SECRET` | Recommended | HMAC verification for callback endpoint |
 
 ### Optional Integrations
@@ -125,7 +125,7 @@ The web app supports both:
 - `AZURE_AD_CLIENT_SECRET`
 - `AZURE_CLIENT_SECRET`
 
-For consistency, prefer `AZURE_AD_CLIENT_SECRET` in web app config and `AZURE_CLIENT_SECRET` where integrations expect that name (for example workflow secrets and packager).
+Use `AZURE_AD_CLIENT_SECRET` for the web app and `AZURE_CLIENT_SECRET` for the local packager. The [GitHub Actions workflow](GITHUB_ACTIONS_SETUP.md) uses OIDC.
 
 ## Docker Runtime Injection
 

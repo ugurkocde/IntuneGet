@@ -22,7 +22,7 @@ For your own runner, register a dedicated Windows machine under **Settings > Act
 
 Create a [fine-grained personal access token](https://github.com/settings/tokens) limited to the private repository. Grant **Contents** read and write for repository dispatch and **Actions** read and write to track and cancel runs. Store the token only on the server.
 
-Set these server environment variables and restart IntuneGet.
+Set these server environment variables and restart IntuneGet. If the private repository uses a default branch other than `main`, also set `GITHUB_REF` on the server to that branch name so IntuneGet can find the runs.
 
 ```env
 PACKAGER_MODE=github

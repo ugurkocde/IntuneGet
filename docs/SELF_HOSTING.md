@@ -228,9 +228,10 @@ preferences and send a test email. Webhook delivery does not require Resend.
 | Variable | Description |
 |----------|-------------|
 | `PACKAGER_MODE` | `github` (default) or `local` |
-| `GITHUB_PAT` | GitHub PAT (required for github mode) |
+| `GITHUB_PAT` | Fine-grained token for the private workflow repository (required for github mode) |
 | `GITHUB_OWNER` | GitHub username/org (required for github mode) |
 | `GITHUB_WORKFLOWS_REPO` | Private repository containing packaging workflow (required for github mode) |
+| `GITHUB_REF` | Set to the private repository’s default branch if it differs from `main` |
 | `GITHUB_REPO` | Public repository name (optional, for reference) |
 | `CALLBACK_SECRET` | Secret for webhook verification (github mode) |
 
@@ -300,19 +301,14 @@ Quick start:
 
 ### 3. GitHub Actions Setup
 
-See [GITHUB_ACTIONS_SETUP.md](GITHUB_ACTIONS_SETUP.md) for detailed instructions.
-
-Quick start:
-1. Fork the IntuneGet repository
-2. Create a Personal Access Token with `repo` and `workflow` scopes
-3. Add secrets to your private workflows repository (`GITHUB_WORKFLOWS_REPO`)
-4. Update `.env.local` to point to your fork
+Follow the [GitHub Actions setup guide](GITHUB_ACTIONS_SETUP.md) to configure the private workflow repository, Entra federated credential and server settings.
 
 ### 4. Configure Callback URL (GitHub Actions Mode)
 
 After deployment, update:
 1. `NEXT_PUBLIC_URL` in your environment variables
 2. Redirect URIs in your Azure AD app registration
+3. The `CALLBACK_ALLOWED_ORIGIN` variable in the private repository (the HTTPS origin of the callback URL, without a path)
 
 ### 5. Local Packager Setup (Optional - True Self-Hosting)
 
@@ -550,7 +546,7 @@ docker-compose up -d
 
 ### Packaging pipeline not working
 
-1. Verify GitHub PAT has correct scopes
+1. Check the [token permissions](GITHUB_ACTIONS_SETUP.md#connect-the-server) for the private repository
 2. Verify `GITHUB_WORKFLOWS_REPO` is configured and contains the packaging workflow
 3. Verify `CALLBACK_SECRET` matches in both places
 
