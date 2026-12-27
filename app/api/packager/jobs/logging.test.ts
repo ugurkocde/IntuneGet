@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => ({
   getDatabase: () => ({
     jobs: { getById: state.getById, update: state.update, claim: state.claim },
-    uploadHistory: { create: state.uploadHistoryCreate },
+    uploadHistory: { hasForJob: async () => false, create: state.uploadHistoryCreate },
   }),
   verifyPackagerApiKey: () => true,
 }));

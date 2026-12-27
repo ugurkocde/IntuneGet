@@ -316,6 +316,8 @@ export interface DatabaseAdapter {
      */
     create(record: Partial<UploadHistoryRecord>): Promise<UploadHistoryRecord>;
 
+    hasForJob(jobId: string): Promise<boolean>;
+
     /**
      * Get upload history by user ID
      */

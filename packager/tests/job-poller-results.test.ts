@@ -117,16 +117,23 @@ it('aborts a hung report after 15 seconds and retries', async () => {
   expect(updates).toHaveLength(2);
 });
 
-async function direct(mode: 'offline' | 'lost' | 'cancelled' | 'other' | 'failure') {
+async function direct(mode: 'offline' | 'lost' | 'cancelled' | 'other' | 'failure' | 'history' | 'queued' | 'replay') {
   const poller = new JobPoller({
     mode: 'supabase', packagerId: 'worker', polling: { interval: 1000, staleJobTimeout: 300000 },
     supabase: { url: 'http://localhost:54321', serviceRoleKey: 'test' },
   } as PackagerConfig);
   const row: Record<string, unknown> = { id: 'job', status: 'uploading', packager_id: 'worker' };
   const writes: string[] = [];
-  const insert = vi.fn(() => ({ abortSignal: async () => ({ error: null }) }));
+  if (mode === 'replay') row.status = 'deployed';
+  let attempts = 0;
+  const insert = vi.fn(() => ({ abortSignal: async () => {
+    if (mode === 'history' && !attempts++) return { error: { message: 'Unavailable' }, status: 503 };
+    return { error: null };
+  } }));
   const from = (table: string) => {
-    if (table === 'upload_history') return { insert };
+    if (table === 'upload_history') return { insert, select: () => ({
+      eq: () => ({ limit: () => ({ abortSignal: async () => ({ data: [], error: null }) }) }),
+    }) };
     const filters: (() => boolean)[] = [];
     let patch: Record<string, unknown> | undefined;
     const query = {
@@ -137,6 +144,7 @@ async function direct(mode: 'offline' | 'lost' | 'cancelled' | 'other' | 'failur
       async single() {
         if (!patch) return { data: { status: row.status } };
         writes.push(String(patch.status));
+        if (mode === 'queued') row.status = 'queued';
         if (mode === 'cancelled') row.status = 'cancelled';
         if (mode === 'other') row.packager_id = 'other';
         if (!filters.every(matches => matches())) return { status: 406, error: { code: 'PGRST116', message: 'No rows' } };
@@ -184,4 +192,16 @@ it('reports a genuine deployment failure directly', async () => {
   const { writes, row } = await direct('failure');
   expect(writes).toEqual(['failed']);
   expect(row.error_message).toBe('Installation failed');
+});
+
+it.each(['history', 'replay'] as const)('repairs direct Supabase history after %s', async mode => {
+  const { insert } = await direct(mode);
+  expect(insert).toHaveBeenCalledTimes(mode === 'history' ? 2 : 1);
+  expect(insert).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'job', packaging_job_id: 'job' }));
+});
+
+it('rejects direct results when the job returns to the queue', async () => {
+  const { row, insert } = await direct('queued');
+  expect(row.status).toBe('queued');
+  expect(insert).not.toHaveBeenCalled();
 });

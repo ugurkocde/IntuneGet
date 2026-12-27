@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { afterEach, expect, it, vi } from 'vitest';
+import { rewireParentsAfterDeployment } from '@/lib/auto-update/parent-dependency-rewire';
 import { closeSqliteDb, sqliteDb } from '@/lib/db/sqlite';
 import { PATCH } from './route';
 
@@ -49,7 +50,7 @@ it.each([
   });
   state.db.mockReturnValue({
     jobs: { getById: async () => ({ ...job, status: 'packaging' }), update },
-    uploadHistory: { create: state.history },
+    uploadHistory: { hasForJob: async () => false, create: state.history },
   });
 
   expect((await patch(fields)).status).toBe(200);
@@ -62,7 +63,7 @@ it.each([
     ...(fields.status === 'deployed'
       ? { status: 'deployed', completed_at: expect.any(String), intune_app_id: 'app', intune_app_url: fields.intuneAppUrl }
       : {}),
-  }, { packager_id: 'worker', ...(fields.status === 'deployed' ? { status: 'packaging' } : {}) });
+  }, { packager_id: 'worker', ...(fields.status ? { status: 'packaging' } : {}) });
   expect(state.history).toHaveBeenCalledTimes(fields.status === 'deployed' ? 1 : 0);
 });
 
@@ -75,4 +76,51 @@ it('persists the uploads message and the legacy SQLite progress field', async ()
   expect(await sqliteDb.jobs.getById(job.id)).toMatchObject({
     progress_percent: 45, status_message: 'Packaging', progress_message: 'Packaging',
   });
+});
+
+it('skips follow-up work when another SQLite report wins the history insert', async () => {
+  vi.stubEnv('DATABASE_PATH', ':memory:');
+  state.db.mockReturnValue(sqliteDb);
+  await sqliteDb.jobs.create(job);
+  await sqliteDb.jobs.claim(job.id, 'worker');
+  const deploy = () => patch({ status: 'deployed', intuneAppId: 'app' });
+  expect((await deploy()).status).toBe(200);
+  // Simulate a second report that read history before the first insert committed.
+  const lookup = vi.spyOn(sqliteDb.uploadHistory, 'hasForJob').mockResolvedValueOnce(false);
+  try {
+    expect((await deploy()).status).toBe(200);
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(rewireParentsAfterDeployment).toHaveBeenCalledTimes(1);
+    expect(await sqliteDb.uploadHistory.listAll()).toMatchObject([{ id: job.id }]);
+  } finally {
+    lookup.mockRestore();
+  }
+});
+
+it('retries a failed SQLite history write after the deployment is stored', async () => {
+  vi.stubEnv('DATABASE_PATH', ':memory:');
+  state.db.mockReturnValue(sqliteDb);
+  await sqliteDb.jobs.create(job);
+  await sqliteDb.jobs.claim(job.id, 'worker');
+  const deploy = () => patch({ status: 'deployed', intuneAppId: 'app' });
+  const create = vi.spyOn(sqliteDb.uploadHistory, 'create').mockRejectedValueOnce(new Error('busy'));
+  try {
+    expect((await deploy()).status).toBe(500);
+    expect(await sqliteDb.uploadHistory.listAll()).toEqual([]);
+    expect(rewireParentsAfterDeployment).not.toHaveBeenCalled();
+    expect((await deploy()).status).toBe(200);
+    expect(await sqliteDb.uploadHistory.listAll()).toMatchObject([{ id: job.id }]);
+  } finally {
+    create.mockRestore();
+  }
+});
+
+it('rejects a result on a requeued SQLite job even if the worker ID remains', async () => {
+  vi.stubEnv('DATABASE_PATH', ':memory:');
+  state.db.mockReturnValue(sqliteDb);
+  await sqliteDb.jobs.create(job);
+  await sqliteDb.jobs.claim(job.id, 'worker');
+  await sqliteDb.jobs.update(job.id, { status: 'queued' });
+  expect((await patch({ status: 'deployed', intuneAppId: 'app' })).status).toBe(409);
+  expect((await sqliteDb.jobs.getById(job.id))?.status).toBe('queued');
 });
