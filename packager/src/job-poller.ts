@@ -330,7 +330,7 @@ export class JobPoller {
     // Find stale jobs (packaging status with old heartbeat)
     const { data: staleJobs, error } = await this.supabase!
       .from('packaging_jobs')
-      .select('id, packager_id, winget_id')
+      .select('id, packager_id, winget_id, packager_heartbeat_at')
       .eq('status', 'packaging')
       .lt('packager_heartbeat_at', staleThreshold);
 
@@ -343,23 +343,31 @@ export class JobPoller {
       this.logger.warn(`Found ${staleJobs.length} stale job(s), recovering...`);
 
       for (const job of staleJobs) {
-        const { error: resetError } = await this.supabase!
+        const reset = this.supabase!
           .from('packaging_jobs')
           .update({
             status: 'queued',
+            status_message: null,
+            progress_percent: 0,
             packager_id: null,
             packager_heartbeat_at: null,
             claimed_at: null,
             packaging_started_at: null,
           })
-          .eq('id', job.id);
+          .eq('id', job.id)
+          .eq('status', 'packaging')
+          .eq('packager_heartbeat_at', job.packager_heartbeat_at);
+        const owned = job.packager_id === null
+          ? reset.is('packager_id', null)
+          : reset.eq('packager_id', job.packager_id);
+        const { data, error: resetError } = await owned.select('id');
 
         if (resetError) {
           this.logger.error('Failed to recover stale job', {
             jobId: job.id,
             error: resetError.message,
           });
-        } else {
+        } else if (data?.length) {
           this.logger.info('Recovered stale job', {
             jobId: job.id,
             wingetId: job.winget_id,
@@ -433,12 +441,12 @@ export class JobPoller {
         });
         this.logger.info('Job status updated via API', { jobId, status });
       } catch (error) {
+        // Propagating a lost report would make the poll loop mark a completed deployment failed.
         this.logger.error('Failed to update job status via API', {
           jobId,
           status,
           error: error instanceof Error ? error.message : String(error),
         });
-        throw error;
       }
       return;
     }

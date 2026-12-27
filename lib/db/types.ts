@@ -284,9 +284,9 @@ export interface DatabaseAdapter {
     release(jobId: string, packagerId: string): Promise<PackagingJob | null>;
 
     /**
-     * Force release a stale job back to queued state (no packager_id check)
+     * Release only if the stale claim is unchanged.
      */
-    forceRelease(jobId: string): Promise<PackagingJob | null>;
+    forceRelease(jobId: string, observed: PackagingJob): Promise<PackagingJob | null>;
 
     /**
      * Get stale jobs (packaging status with old heartbeat)

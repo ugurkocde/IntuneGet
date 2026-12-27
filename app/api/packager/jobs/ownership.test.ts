@@ -107,8 +107,9 @@ it('initializes the claim and lets only the owner release it for another worker'
     status: 'packaging', packager_id: 'A', claimed_at: expect.any(String),
     packager_heartbeat_at: row.claimed_at, packaging_started_at: row.claimed_at,
   });
+  Object.assign(row, { status_message: 'Working', progress_percent: 60 });
   expect((await request('DELETE', 'A')).status).toBe(200);
-  expect(row).toMatchObject(unclaimed);
+  expect(row).toMatchObject({ ...unclaimed, status_message: null, progress_percent: 0 });
   expect((await request('POST', 'B')).status).toBe(200);
   expect(row.packager_id).toBe('B');
 });
@@ -119,17 +120,17 @@ it.each([new Date().toISOString(), null])('skips long-running jobs with heartbea
 });
 
 it('clears the claim when recovering a stale job', async () => {
-  Object.assign(row, stale);
-  expect(await supabaseDb.jobs.getStaleJobs(cutoff)).toHaveLength(1);
-  expect(await supabaseDb.jobs.forceRelease('job')).toMatchObject(unclaimed);
+  Object.assign(row, stale, { status_message: 'Working', progress_percent: 60 });
+  const [job] = await supabaseDb.jobs.getStaleJobs(cutoff);
+  expect(await supabaseDb.jobs.forceRelease(job.id, job)).toMatchObject({ ...unclaimed, status_message: null, progress_percent: 0 });
 });
 
-it.each([{ status: 'deployed' }, { packager_heartbeat_at: new Date().toISOString() }])(
+it.each([{ status: 'deployed' }, { packager_id: 'B' }, { packager_heartbeat_at: new Date().toISOString() }])(
   'preserves a concurrent change after stale detection %o', async change => {
     Object.assign(row, stale);
     const [job] = await supabaseDb.jobs.getStaleJobs(cutoff);
     Object.assign(row, change);
-    expect(await supabaseDb.jobs.forceRelease(job.id)).toBeNull();
+    expect(await supabaseDb.jobs.forceRelease(job.id, job)).toBeNull();
     expect(row).toMatchObject({ ...stale, ...change });
   },
 );

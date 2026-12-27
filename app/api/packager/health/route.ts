@@ -39,7 +39,7 @@ export async function GET() {
     let staleJobsRecovered = 0;
     const staleJobs = await db.jobs.getStaleJobs(staleThreshold);
     for (const job of staleJobs) {
-      const released = await db.jobs.forceRelease(job.id);
+      const released = await db.jobs.forceRelease(job.id, job);
       if (released) {
         staleJobsRecovered++;
       }
