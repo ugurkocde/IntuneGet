@@ -1,0 +1,5 @@
+{
+  "title": "Updates can recover when a build runner disconnects",
+  "summary": "When you start an update and the runner disconnects before packaging begins, eligible updates now retry once automatically.",
+  "type": "fixed"
+}

@@ -54,6 +54,13 @@ vi.mock('@/lib/auto-update/trigger', () => ({
 vi.mock('@/lib/github-actions', () => ({
   isGitHubActionsConfigured: isGitHubActionsConfiguredMock,
   triggerPackagingWorkflow: triggerPackagingWorkflowMock,
+  getGitHubActionsConfig: () => ({ owner: 'org', workflowsRepo: 'repo', workflowFile: 'package.yml', ref: 'main' }),
+  getWorkflowRun: vi.fn(),
+  getWorkflowRunAttemptJobs: async () => ({ total_count: 1, jobs: [{
+    id: 1, run_id: 42, run_attempt: 1, status: 'completed', conclusion: 'failure', steps: [],
+    check_run_url: 'https://api.github.com/repos/org/repo/check-runs/1',
+  }] }),
+  getCheckRunAnnotations: async () => [{ message: 'The self-hosted runner lost communication with the server.' }],
 }));
 
 vi.mock('@/lib/config', () => ({
@@ -76,6 +83,7 @@ const allowRequestedTenant = async ({ requestedTenantId }: { requestedTenantId: 
 });
 
 import { NextResponse } from 'next/server';
+import { reconcileRunnerLosses } from '@/lib/runner-loss-reconciliation';
 import { POST } from '@/app/api/updates/trigger/route';
 
 interface TriggerSupabaseMocks {
@@ -590,7 +598,8 @@ describe('POST /api/updates/trigger', () => {
     getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: false });
     isGitHubActionsConfiguredMock.mockReturnValue(true);
     getAppConfigMock.mockReturnValue({ app: { url: 'http://localhost:3000' } });
-    triggerPackagingWorkflowMock.mockImplementation(async ({ jobId }) => {
+    triggerPackagingWorkflowMock.mockImplementation(async ({ jobId }, _ref, options) => {
+      await options.beforeDispatch('b'.repeat(64));
       if (jobId === 'pkg-job-1' && mode === 'standard cancelled') {
         throw new QaGateNotPassedError({ wingetId: 'Microsoft.Edge', version: '2.0.0', architecture: 'x64',
           installerSha256: 'a'.repeat(64), packageProfileSha256: 'b'.repeat(64), reason: 'missing' });
@@ -626,6 +635,7 @@ describe('POST /api/updates/trigger', () => {
     }
     expect(body.success).toBe(true);
     expect(body.triggered).toBe(1);
+    if (withCompanion) expect(jobWrites).toContainEqual({ id: 'companion-job', status: 'packaging' });
     expect(triggerPackagingWorkflowMock.mock.calls.map(([input]) => input.jobId))
       .toEqual(withCompanion ? ['pkg-job-1', 'companion-job'] : ['pkg-job-1']);
     expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(
@@ -800,7 +810,10 @@ describe('POST /api/updates/trigger', () => {
     if (kind === 'batch') {
       triggerAutoUpdateMock.mockResolvedValueOnce({ success: true, packagingJobId: 'pkg-job-2', historyId: 'history-2' })
         .mockResolvedValueOnce({ success: true, packagingJobId: 'pkg-job-3', historyId: 'history-3' });
-      triggerPackagingWorkflowMock.mockRejectedValueOnce(error).mockResolvedValueOnce({ success: true });
+      triggerPackagingWorkflowMock.mockRejectedValueOnce(error).mockImplementationOnce(async (_, __, options) => {
+        await options.beforeDispatch('b'.repeat(64));
+        return { success: true };
+      });
     }
 
     const request = new NextRequest('http://localhost:3000/api/updates/trigger', {
@@ -832,7 +845,13 @@ describe('POST /api/updates/trigger', () => {
       expect(writes[1]).toMatchObject({ table: 'auto_update_history', patch: { status: 'failed' }, guards: { id: 'history-2' } });
       expect(body.failed).toBe(1);
     } else {
-      expect(writes).toHaveLength(1);
+      expect(writes).toHaveLength(kind === 'batch' ? 2 : 1);
+      if (kind === 'batch') {
+        expect(triggerPackagingWorkflowMock.mock.calls[1][2].skipRunCapture).toBe(true);
+        expect(writes[1]).toMatchObject({ guards: { id: 'pkg-job-3', status: 'queued' },
+          patch: { status: 'packaging', packaging_started_at: expect.any(String) } });
+        expect(writes[1].patch.github_run_id ?? null).toBeNull();
+      }
       expect(writes[0].patch).toMatchObject({ status: 'awaiting_qa', completed_at: null, error_code: error.code,
         error_details: { workflow_dispatch_unconfirmed_identity: 'a'.repeat(64), workflow_dispatch_rate_limit_attempts: 1 } });
       expect(Date.parse(writes[0].patch.qa_resume_due_at as string)).toBeGreaterThanOrEqual(requestedAt + 60_000);
@@ -896,12 +915,17 @@ describe('POST /api/updates/trigger', () => {
   });
 
 
-  it.each(['lost', 'won', 'claim error', '503', 'custom 503', 'custom queued 503 delayed', '429', '429 no pin', '429 invalid pin', 'custom 429', '429 lost', '400', 'queued', 'gate stale'])('guards the manual dispatch claim: %s', async mode => {
+  it.each(['lost', 'won', 'claim error', '503', 'custom 503', 'custom queued 503 delayed', '429', '429 no pin', '429 invalid pin', 'custom 429', '429 lost', '400', 'queued', 'gate stale',
+    'callback', 'cancel', 'resume', 'write failure', 'write throws', 'local', 'custom success', 'sameApp'])('guards the manual dispatch claim: %s', async mode => {
     const policy = { id: 'policy-1', user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Microsoft.Edge',
       policy_type: 'auto_update', is_enabled: true, deployment_config: {} } as AppUpdatePolicy;
-    const row: Record<string, unknown> = { id: 'job-race', user_id: 'user-1', tenant_id: 'tenant-1',
-      auto_update_policy_id: 'policy-1', is_auto_update: true, status: ['queued', 'custom queued 503 delayed'].includes(mode) ? 'queued' : 'awaiting_qa',
-      package_config: mode.startsWith('custom ') ? { sourceType: 'custom' } : {},
+    const queued = ['queued', 'custom queued 503 delayed', 'callback', 'cancel', 'write failure', 'write throws', 'local', 'custom success', 'sameApp'].includes(mode);
+    const row: Record<string, unknown> = { id: '11111111-2222-3333-4444-555555555555', user_id: 'user-1', tenant_id: 'tenant-1',
+      auto_update_policy_id: 'policy-1', is_auto_update: true, status: queued ? 'queued' : 'awaiting_qa',
+      package_config: mode.startsWith('custom ') ? { sourceType: 'custom' } : mode === 'sameApp'
+        ? { wingetId: policy.winget_id, updateMode: 'sameApp', targetIntuneAppId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }
+        : { forceCreate: false, autoUpdateHistoryId: 'history' },
+      execution_profile_sha256: 'b'.repeat(64), infrastructure_retry_count: 0,
       qa_resume_due_at: '2026-01-01T00:00:00Z', qa_candidate_id: 'candidate', installer_sha256: 'a'.repeat(64), architecture: 'x64' };
     const { supabase } = createTriggerSupabaseMocks(policy, { storedJob: { ...row } });
     const from = supabase.from;
@@ -918,6 +942,8 @@ describe('POST /api/updates/trigger', () => {
           select: () => query,
           maybeSingle: async () => {
             if (mode === 'claim error') return { data: null, error: { message: 'synthetic claim error' } };
+            if (mode === 'write throws') throw new Error('tenant-private');
+            if (mode === 'write failure') return { data: null, error: { message: 'tenant-private' } };
             const won = predicates.every(f => f());
             writes.push({ patch, filters, won });
             if (won) Object.assign(row, patch);
@@ -928,13 +954,14 @@ describe('POST /api/updates/trigger', () => {
       } };
     }) as typeof supabase.from;
     createServerClientMock.mockReturnValue(supabase);
-    triggerAutoUpdateMock.mockResolvedValue({ success: true, packagingJobId: 'job-race' });
+    triggerAutoUpdateMock.mockResolvedValue({ success: true, packagingJobId: row.id });
     getLatestInstallerInfoMock.mockResolvedValue({ ok: true, info: { latestVersion: '2.0.0', displayName: 'Microsoft Edge',
       installerUrl: 'https://example.test/edge.exe', installerSha256: 'a'.repeat(64), installerType: 'exe',
       sourceType: mode.startsWith('custom ') ? 'custom' : 'winget' } });
-    getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+    getFeatureFlagsMock.mockReturnValue({ localPackager: mode === 'local' });
     isGitHubActionsConfiguredMock.mockReturnValue(true);
     getAppConfigMock.mockReturnValue({ app: { url: 'https://example.test' } });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     let posts = 0;
     triggerPackagingWorkflowMock.mockImplementation(async (_inputs, _ref, options) => {
       if (mode === 'gate stale') {
@@ -943,10 +970,10 @@ describe('POST /api/updates/trigger', () => {
           installerSha256: 'a'.repeat(64), packageProfileSha256: 'b'.repeat(64), reason: 'missing' });
       }
       if (mode === 'lost') row.status = 'packaging'; // cron wins during preparation
-      if (mode === 'custom queued 503 delayed') { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-20T10:00:00Z')); }
+      if (queued) { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-20T10:00:00Z')); }
       await options?.beforeDispatch?.('b'.repeat(64));
-      expect(row.status).toBe(['queued', 'custom queued 503 delayed'].includes(mode) ? 'queued' : 'packaging');
-      if (mode === 'custom queued 503 delayed') vi.setSystemTime(new Date('2026-11-20T10:02:00Z'));
+      expect(row.status).toBe(queued ? 'queued' : 'packaging');
+      if (queued) vi.setSystemTime(new Date('2026-11-20T10:02:00Z'));
       posts++;
       if (mode.includes('503')) throw new WorkflowDispatchUnconfirmedError(503, Date.now(), 'b'.repeat(64));
       if (mode.includes('429')) {
@@ -954,14 +981,25 @@ describe('POST /api/updates/trigger', () => {
         throw Object.assign(new WorkflowDispatchRateLimitError(429, new Date(Date.now() + 60_000).toISOString()), { dispatchIdentity: mode === '429 no pin' ? undefined : mode === '429 invalid pin' ? 'bad' : 'b'.repeat(64) });
       }
       if (mode === '400') throw new Error('Definite GitHub 400 rejection');
-      return undefined as never;
+      if (mode === 'callback') row.callback_run_id = '99';
+      if (mode === 'cancel') row.cancelled_at = 'cancelled';
+      if (mode === 'resume') row.packaging_started_at = 'new-owner';
+      return { success: true, runId: 42, runUrl: 'https://example.test/42' };
     });
     const response = await POST(new NextRequest('https://example.test/api/updates/trigger', {
       method: 'POST', headers: { authorization: 'Bearer test-token' },
       body: JSON.stringify({ updates: [{ winget_id: 'Microsoft.Edge', tenant_id: 'tenant-1' }] }),
     }));
     const body = await response.json();
-    if (mode === 'custom queued 503 delayed') vi.useRealTimers();
+    vi.useRealTimers();
+    const errors = [...log.mock.calls];
+    log.mockRestore();
+    if (mode === 'local') {
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      expect(writes).toHaveLength(0);
+      expect(body.triggered).toBe(1);
+      return;
+    }
     expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(1);
     expect(posts).toBe(['lost', 'claim error', 'gate stale'].includes(mode) ? 0 : 1);
     if (mode === 'custom queued 503 delayed') {
@@ -969,9 +1007,26 @@ describe('POST /api/updates/trigger', () => {
       expect(row.error_details).toHaveProperty('workflow_dispatch_unconfirmed_at', '2026-11-20T10:00:00.000Z');
       expect(body.triggered).toBe(1); return;
     }
-    if (mode === 'queued') { expect(writes).toHaveLength(0); return; }
+    if (queued || mode === 'resume') {
+      expect(body).toMatchObject({ triggered: 1, failed: 0 });
+      if (mode.startsWith('write ')) {
+        expect(errors).toHaveLength(1);
+        expect(JSON.stringify(errors)).not.toMatch(/tenant-private|tenant-1/);
+        expect(row.status).toBe('queued');
+      } else if (['callback', 'cancel', 'resume'].includes(mode)) {
+        expect(writes.at(-1)?.won).toBe(false);
+        expect(row.github_run_id).toBeUndefined();
+        if (mode === 'resume') expect(row.packaging_started_at).toBe('new-owner');
+        else expect(row.status).toBe('queued');
+      } else {
+        expect(row).toMatchObject({ status: 'packaging', packaging_started_at: '2026-11-20T10:00:00.000Z',
+          github_run_id: '42', github_run_url: 'https://example.test/42' });
+        if (mode === 'queued') await expectRunnerLossRetry(row);
+      }
+      return;
+    }
     if (mode === 'claim error') { expect(writes).toHaveLength(0); expect(body.triggered).toBe(0); return; }
-    expect(writes[0].filters).toMatchObject({ id: 'job-race', user_id: 'user-1', tenant_id: 'tenant-1',
+    expect(writes[0].filters).toMatchObject({ id: row.id, user_id: 'user-1', tenant_id: 'tenant-1',
       auto_update_policy_id: 'policy-1', is_auto_update: true, status: 'awaiting_qa',
       qa_resume_due_at: '2026-01-01T00:00:00Z', qa_candidate_id: 'candidate',
       installer_sha256: 'a'.repeat(64), architecture: 'x64', github_run_id: null, callback_run_id: null,
@@ -986,7 +1041,45 @@ describe('POST /api/updates/trigger', () => {
       expect(row.status).toBe(terminal ? 'failed' : 'awaiting_qa');
       if (mode === '503' || mode === 'custom 503' || mode === '429' || mode === 'custom 429') { expect(row.error_details).toHaveProperty('workflow_dispatch_unconfirmed_identity', 'b'.repeat(64)); expect(body.triggered).toBe(1); }
       if (terminal) expect(body.failed).toBe(1);
-    } else { expect(writes).toHaveLength(1); expect(body.triggered).toBe(1); }
+    } else {
+      expect(body.triggered).toBe(1);
+      expect(writes[1].filters).toMatchObject({ status: 'packaging', packaging_started_at: writes[0].patch.packaging_started_at });
+      expect(row).toMatchObject({ github_run_id: '42', github_run_url: 'https://example.test/42' });
+    }
   });
 
 });
+
+async function expectRunnerLossRetry(row: Record<string, unknown>) {
+  const { getWorkflowRun } = await import('@/lib/github-actions');
+  vi.mocked(getWorkflowRun).mockResolvedValueOnce({
+    id: 42, name: 'Package', html_url: 'https://example.test/42', status: 'completed', conclusion: 'failure', created_at: '2026-11-20T10:00:01Z',
+    updated_at: '2026-11-20T10:00:02Z', repository: { full_name: 'org/repo' },
+    path: '.github/workflows/package.yml', event: 'repository_dispatch', run_attempt: 1,
+    head_branch: 'main', display_title: `Package ${row.id}`,
+  });
+  row.updated_at = row.packaging_started_at;
+  const client = { from: () => {
+    let patch: Record<string, unknown> | undefined;
+    let matches = true;
+    const query = {
+      select: () => query, order: () => query, abortSignal: () => query, limit: () => query,
+      update: (value: Record<string, unknown>) => { patch = value; return query; },
+      eq: (k: string, v: unknown) => { matches &&= row[k] === v; return query; },
+      is: (k: string, v: unknown) => { matches &&= (row[k] ?? null) === v; return query; },
+      not: (k: string) => { matches &&= row[k] != null; return query; },
+      in: (k: string, values: unknown[]) => { matches &&= values.includes(row[k]); return query; },
+      lt: (k: string, v: string) => { matches &&= String(row[k]) < v; return query; },
+      then: (resolve: (value: unknown) => unknown) => {
+        if (matches && patch) Object.assign(row, patch);
+        return resolve({ data: matches ? [{ ...row }] : [], count: matches ? 1 : 0, error: null });
+      },
+    };
+    return query;
+  } } as unknown as Parameters<typeof reconcileRunnerLosses>[0];
+  expect(await reconcileRunnerLosses(client)).toMatchObject({ reconciled: 1 });
+  expect(row).toMatchObject({ status: 'awaiting_qa', infrastructure_retry_count: 1,
+    infrastructure_retry_run_id: '42', github_run_id: null, qa_resume_due_at: expect.any(String),
+    package_config: { autoUpdateHistoryId: 'history' } });
+  expect(await reconcileRunnerLosses(client)).toMatchObject({ reconciled: 0 });
+}

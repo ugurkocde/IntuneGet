@@ -396,7 +396,7 @@ export async function POST(request: NextRequest) {
               return query.select('id').maybeSingle();
             };
             try {
-              await triggerPackagingWorkflow(workflowInputs, undefined, {
+              const trigger = await triggerPackagingWorkflow(workflowInputs, undefined, {
                 skipRunCapture: isBatch,
                 requireQaPass: true,
                 newJobAdmission: !customSource,
@@ -413,6 +413,20 @@ export async function POST(request: NextRequest) {
                   claimedAt = now;
                 },
               });
+
+              // Match runs against the pre-POST time, before polling for the run ID.
+              if (dispatchAttemptAt && (!claimedAt || trigger.runId)) {
+                try {
+                  const { error } = await ownedWrite({
+                    ...(!claimedAt && { status: 'packaging', packaging_started_at: dispatchAttemptAt }),
+                    ...(trigger.runId && { github_run_id: String(trigger.runId), github_run_url: trigger.runUrl }),
+                  }, Boolean(claimedAt));
+                  if (error) throw error;
+                } catch {
+                  // GitHub already accepted this job. Never send it again on a tracking failure.
+                  console.error('[Updates] Could not record confirmed packaging dispatch.');
+                }
+              }
             } catch (error) {
               if (error instanceof WorkflowDispatchRetryStopped) {
                 response.failed++;
