@@ -3,6 +3,7 @@
  * Used when running in API mode (instead of direct Supabase access)
  */
 
+import { isTerminal, isTransient, resultRetryDelays, resultTimeout } from './result-retry.js';
 import { PackagerConfig } from './config.js';
 import { createLogger, Logger } from './logger.js';
 
@@ -43,8 +44,15 @@ export interface JobClaimResult {
 
 export interface JobUpdateResult {
   updated: boolean;
+  retryable?: boolean;
   job?: PackagingJob;
   error?: string;
+}
+
+class HttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
 }
 
 /**
@@ -84,12 +92,14 @@ export class ApiClient {
   private async request<T>(
     method: string,
     path: string,
-    body?: Record<string, unknown>
+    body?: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<T> {
     const url = `${this.baseUrl}${path}`;
 
     const options: RequestInit = {
       method,
+      signal,
       headers: {
         'Authorization': `Bearer ${this.apiKey}`,
         'Content-Type': 'application/json',
@@ -103,19 +113,19 @@ export class ApiClient {
     this.logger.debug('API request', { method, path });
 
     const response = await (this.proxy?.enabled ? this.proxy.webFetch(url, options) : fetch(url, options));
-    const data = await response.json() as T & { error?: string };
-
     if (!response.ok) {
+      // Proxies may send plain text or HTML for a refusal.
+      const data = await response.json().catch(() => null) as { error?: string } | null;
       this.logger.error('API request failed', {
         method,
         path,
         status: response.status,
-        error: data.error,
+        error: data?.error,
       });
-      throw new Error(data.error || `HTTP ${response.status}`);
+      throw new HttpError(response.status, data?.error || `HTTP ${response.status}`);
     }
 
-    return data as T;
+    return response.json() as Promise<T>;
   }
 
   /**
@@ -167,7 +177,8 @@ export class ApiClient {
       intuneAppId?: string;
       intuneAppUrl?: string;
       duplicateInfo?: Record<string, unknown>;
-    }
+    },
+    signal?: AbortSignal
   ): Promise<JobUpdateResult> {
     try {
       const response = await this.request<{ updated: boolean; job?: PackagingJob }>(
@@ -177,7 +188,8 @@ export class ApiClient {
           jobId,
           packagerId: this.packagerId,
           ...updates,
-        }
+        },
+        signal
       );
       return {
         updated: response.updated,
@@ -186,6 +198,7 @@ export class ApiClient {
     } catch (error) {
       return {
         updated: false,
+        retryable: !(error instanceof HttpError) || isTransient(error.status),
         error: error instanceof Error ? error.message : String(error),
       };
     }
@@ -223,10 +236,18 @@ export class ApiClient {
       progressMessage?: string;
     }
   ): Promise<void> {
-    await this.updateJob(jobId, {
-      status,
-      ...additionalData,
-    });
+    const terminal = isTerminal(status);
+    for (let attempt = 0; ; attempt++) {
+      const controller = new AbortController();
+      const timeout = terminal ? setTimeout(() => controller.abort(), resultTimeout) : undefined;
+      const result = await this.updateJob(jobId, { status, ...additionalData }, controller.signal)
+        .finally(() => clearTimeout(timeout));
+      if (result.updated) return;
+      if (!terminal || !result.retryable || attempt >= resultRetryDelays.length) {
+        throw new Error(result.error || 'Job update refused');
+      }
+      await new Promise(resolve => setTimeout(resolve, resultRetryDelays[attempt]));
+    }
   }
 
   /**

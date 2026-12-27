@@ -30,6 +30,8 @@ import type { Json } from '@/types/database';
 import type { SavedCustomAppDefinition } from '@/lib/custom-app-definitions';
 
 const releasedClaim = {
+  status_message: null,
+  progress_percent: 0,
   status: 'queued',
   packager_id: null,
   packager_heartbeat_at: null,
@@ -513,12 +515,17 @@ export const supabaseDb: DatabaseAdapter = {
     /**
      * Recheck staleness in the write in case the worker progressed after the health check's read.
      */
-    async forceRelease(jobId: string): Promise<PackagingJob | null> {
+    async forceRelease(jobId: string, observed: PackagingJob): Promise<PackagingJob | null> {
       const supabase = createServerClient();
       const query = getPackagingJobsQuery(supabase);
 
-      const { data, error } = await query
-        .update(releasedClaim)
+      if (!observed.packager_heartbeat_at) return null;
+      const claim = query.update(releasedClaim)
+        .eq('packager_heartbeat_at', observed.packager_heartbeat_at);
+      const owned = observed.packager_id === null
+        ? claim.is('packager_id', null)
+        : claim.eq('packager_id', observed.packager_id);
+      const { data, error } = await owned
         .eq('id', jobId)
         .eq('status', 'packaging')
         .lt('packager_heartbeat_at', new Date(Date.now() - PACKAGER_TIMEOUT_MS).toISOString())

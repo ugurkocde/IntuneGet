@@ -90,3 +90,25 @@ describe('SQLite auto-update completion', () => {
     expect((await db.jobs.getStats()).activePackagers).toBe(0);
   });
 });
+
+describe('SQLite claim release', () => {
+  const old = '2020-01-01T00:00:00.000Z';
+  const progress = { progress_percent: 65, progress_message: 'Working', status_message: 'Working' };
+  it.each([{ status: 'deployed' }, { packager_id: 'other' }, { packager_heartbeat_at: new Date().toISOString() }] as const)(
+    'preserves a concurrent change after stale detection %o', async change => {
+      const { job } = await seed();
+      await db.jobs.update(job.id, { ...progress, packager_heartbeat_at: old });
+      const [stale] = await db.jobs.getStaleJobs(new Date());
+      await db.jobs.update(job.id, change);
+      expect(await db.jobs.forceRelease(job.id, stale)).toBeNull();
+      expect(await db.jobs.getById(job.id)).toMatchObject({ ...progress, ...change });
+    },
+  );
+  it.each(['release', 'forceRelease'])('clears progress on %s', async method => {
+    const { job } = await seed();
+    await db.jobs.update(job.id, { ...progress, packager_heartbeat_at: old });
+    const [stale] = await db.jobs.getStaleJobs(new Date());
+    const released = method === 'release' ? await db.jobs.release(job.id, 'worker') : await db.jobs.forceRelease(job.id, stale);
+    expect(released).toMatchObject({ status: 'queued', progress_percent: 0, progress_message: null, status_message: null });
+  });
+});

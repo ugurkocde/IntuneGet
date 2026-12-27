@@ -5,7 +5,7 @@ import type { PackagerConfig } from '../src/config';
 it('maps progress and terminal messages to direct Supabase columns', async () => {
   const update = vi.fn(() => query);
   const query = {
-    update, eq: () => query, select: () => query,
+    update, eq: () => query, neq: () => query, select: () => query, abortSignal: () => query,
     single: async () => ({ data: { status: 'uploading' }, error: null }),
   };
   const poller = new JobPoller({
