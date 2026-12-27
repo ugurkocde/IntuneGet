@@ -1046,6 +1046,9 @@ export interface Database {
           intune_app_url: string | null;
           status: string;
           status_message: string | null;
+          packager_id: string | null;
+          packager_heartbeat_at: string | null;
+          claimed_at: string | null;
           progress_percent: number;
           error_stage: string | null;
           error_category: string | null;
@@ -1103,6 +1106,9 @@ export interface Database {
           intune_app_url?: string | null;
           status?: string;
           status_message?: string | null;
+          packager_id?: string | null;
+          packager_heartbeat_at?: string | null;
+          claimed_at?: string | null;
           progress_percent?: number;
           error_stage?: string | null;
           error_category?: string | null;
@@ -1161,6 +1167,9 @@ export interface Database {
           intune_app_url?: string | null;
           status?: string;
           status_message?: string | null;
+          packager_id?: string | null;
+          packager_heartbeat_at?: string | null;
+          claimed_at?: string | null;
           progress_percent?: number;
           error_stage?: string | null;
           error_category?: string | null;

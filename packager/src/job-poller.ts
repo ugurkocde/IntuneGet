@@ -474,8 +474,11 @@ export class JobPoller {
     if (additionalData) {
       // duplicate_info is carried in the jobs table's error_details column
       // (same place the hosted callback stores it for the uploads UI)
-      const { duplicate_info, ...rest } = additionalData;
+      const { duplicate_info, progress_message, ...rest } = additionalData;
       Object.assign(updateData, rest);
+      if (progress_message !== undefined) {
+        updateData.status_message = progress_message;
+      }
       if (duplicate_info !== undefined) {
         updateData.error_details = duplicate_info;
       }
@@ -555,7 +558,7 @@ export class JobPoller {
     };
 
     if (message) {
-      updateData.progress_message = message;
+      updateData.status_message = message;
     }
 
     const { error } = await this.supabase!
