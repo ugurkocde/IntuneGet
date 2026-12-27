@@ -600,7 +600,14 @@ def contracts():
     terminal_admission_dispatch_lock_contract()
     sql(migration('20261218120818_qa_vt_recheck_unconfirmed_dependencies'))
     sql(migration('20261227090000_qa_vt_dependency_customer_demand'))
-    sql((ROOT/'supabase/tests/qa_vt_dependency_lookup.sql').read_text())
+    for name in ('20261222173000_qa_vt_coverage_upload_lane',
+                 '20261223070000_qa_vt_background_budget',
+                 '20261225210000_qa_vt_demand_recheck_budget'):
+        sql(migration(name))
+    lookup = (ROOT/'supabase/tests/qa_vt_dependency_lookup.sql').read_text()
+    denied(lookup, 'Customer dependency refused at 300', role='fixture_owner')
+    sql(migration('20261227130000_qa_vt_dependency_lookup_budget'))
+    sql(lookup)
     print('PASS installed and unconfirmed dependency admission, shared hash lease, finite quota, 404 hold and covered verdict')
     print("LIMIT: CI cannot observe unmetered production callers; fresh live S3 caller-drain proof remains required.")
 
