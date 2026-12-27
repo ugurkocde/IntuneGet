@@ -41,6 +41,7 @@ import {
 import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { incompatibleInstaller, resolveUpdateInstallerScopes } from './installer-scope';
+import { splitAssignments } from '@/lib/split-app';
 import { companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { normalizeInstaller } from '@/lib/manifest-api';
@@ -1113,7 +1114,9 @@ export class AutoUpdateTrigger {
   ): Promise<{ id: string; companionPackagingJobId?: string }> {
     const config = policy.deployment_config as DeploymentConfig;
     const companion = config.updateOnlyCompanion;
-    const assignments = normalizeAssignments(config).filter(assignment => !companion || assignment.intent !== 'updateOnly');
+    const normalized = normalizeAssignments(config);
+    const split = companion && splitAssignments(normalized, companion.assignments);
+    const assignments = split?.standard ?? normalized;
     const categories = normalizeCategories(config);
 
     // Re-read the user's current global settings so policies without an
@@ -1249,13 +1252,13 @@ export class AutoUpdateTrigger {
       throw new Error(`Failed to create packaging job: ${error.message}`);
     }
 
-    if (!companion || skipCompanion) return data;
+    if (!companion || !split || skipCompanion) return data;
 
     const { data: companionJob, error: companionError } = await this.supabase
       .from('packaging_jobs')
       .insert({
         ...jobData,
-        package_config: companionUpdatePackageConfig(jobData.package_config, companion, data.id, {
+        package_config: companionUpdatePackageConfig(jobData.package_config, { ...companion, assignments: split.companion }, data.id, {
           displayName: jobData.display_name, installerType: jobData.installer_type,
           version: jobData.version, productCode: updateInfo.productCode, supersede: supersedePreviousApp,
         }),

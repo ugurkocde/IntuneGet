@@ -140,7 +140,7 @@ function knownSettings(job: Deployment): (Record<string, Json | undefined> & { a
       config.assignmentsSource === 'carryOver' || !Array.isArray(config.assignments)) return null;
   const companion = splitAppRole(config) === 'companion';
   if (!config.assignments.every(a => a && typeof a === 'object' && !Array.isArray(a) &&
-    (companion ? a.intent === 'updateOnly' : a.intent === 'available' || a.intent === 'required' || a.intent === 'uninstall'))) return null;
+    (companion ? a.intent === 'updateOnly' || (a.type === 'exclusionGroup' && a.intent === 'required') : a.intent === 'available' || a.intent === 'required' || a.intent === 'uninstall'))) return null;
   return { ...config, assignments: config.assignments };
 }
 
@@ -189,10 +189,33 @@ export async function readDeploymentPair(
       main.intune_app_id !== standard || child.intune_app_id !== companion ||
       splitAppRole(mainConfig) !== 'standard' || splitAppRole(childConfig) !== 'companion' ||
       childConfig.updateOnlyCompanionOf !== sourceId) return null;
+  // The pair editor shows shared exclusions once, including legacy one-sided exclusions.
+  const excluded = new Set<string>();
+  const assignments = [...mainConfig.assignments, ...childConfig.assignments].filter(a => {
+    if (!a || typeof a !== 'object' || Array.isArray(a) || a.type !== 'exclusionGroup') return true;
+    if (typeof a.groupId !== 'string') return true;
+    const id = a.groupId.toLowerCase();
+    if (excluded.has(id)) return false;
+    excluded.add(id);
+    return true;
+  });
+  // Only report differences that saving the merged list can repair.
+  const missingExclusions = (list: Json[]) => {
+    const missing = new Set(excluded);
+    let targeted = false;
+    for (const a of list) {
+      if (!a || typeof a !== 'object' || Array.isArray(a)) continue;
+      if (a.type !== 'exclusionGroup') targeted = true;
+      if (typeof a.groupId === 'string') missing.delete(a.groupId.toLowerCase());
+    }
+    return targeted && missing.size > 0;
+  };
   return { pair: { standard, companion }, main, child,
+    savedAssignments: { standard: mainConfig.assignments, companion: childConfig.assignments },
     pairDifferences: {
+      exclusions: missingExclusions(mainConfig.assignments) || missingExclusions(childConfig.assignments),
       categories: categoryIds(mainConfig.categories) !== categoryIds(childConfig.categories),
       uninstall: (mainConfig.allowAvailableUninstall === true) !== (childConfig.allowAvailableUninstall === true),
     },
-    config: { ...settings, assignments: [...mainConfig.assignments, ...childConfig.assignments] } };
+    config: { ...settings, assignments } };
 }

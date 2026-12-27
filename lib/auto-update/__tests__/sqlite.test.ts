@@ -645,13 +645,43 @@ describe('sqlite auto-update trigger safety', () => {
     }
   });
 
+  it.each(['standard', 'companion', 'carryOver'])('preserves %s targeting when merging exclusions', async scenario => {
+    const group = { type: 'group', groupId: 'EXCLUDED' } as const;
+    const excluded = { type: 'exclusionGroup', intent: 'required', groupId: 'excluded' } as const;
+    const standard = scenario === 'carryOver' ? [] : scenario === 'standard'
+      ? [{ ...group, intent: 'required' }] : [{ type: 'allDevices', intent: 'required' }, excluded];
+    const companion = scenario === 'companion'
+      ? [{ ...group, intent: 'updateOnly' }] : [{ type: 'allDevices', intent: 'updateOnly' }, excluded];
+    const config = {
+      assignments: standard,
+      assignmentMigration: { carryOverAssignments: true, removeAssignmentsFromPreviousApp: false },
+      updateOnlyCompanion: {
+        intuneDisplayName: 'App (Update Only)', assignments: companion, currentIntuneAppId: 'old-companion',
+        uploadHistoryId: 'companion-upload', deployedVersion: '1.0.0',
+      },
+    };
+    const { db, triggerSqliteAutoUpdate } = await load();
+    const policy = await seedDeployment(db);
+    policy.deployment_config = { ...deploymentConfig, ...config } as typeof policy.deployment_config;
+    const result = await triggerSqliteAutoUpdate(db, policy, {
+      ...installerResolution().info, currentVersion: '1.0.0', currentIntuneAppId: 'app-1',
+    });
+    const jobs = await db.jobs.getByTenantId('t1');
+    const main = jobs.find(job => job.id === result.packagingJobId)!;
+    const child = jobs.find(job => job.id !== result.packagingJobId)!;
+    expect(main.package_config).toMatchObject({ assignments: standard });
+    expect(child.package_config).toMatchObject({ assignments: companion });
+    if (scenario === 'carryOver') expect(main.package_config).toHaveProperty('assignmentsSource', 'carryOver');
+  });
+
   it.each(['deployed', 'failed'])('leaves history and counters alone when a companion is %s', async status => {
     const { db, triggerSqliteAutoUpdate } = await load();
     const policy = await seedDeployment(db);
     const assignments = [{ type: 'allUsers', intent: 'updateOnly' }] as const;
+    const excluded = { type: 'exclusionGroup', intent: 'required', groupId: 'excluded' } as const;
     policy.deployment_config = {
       ...deploymentConfig,
-      assignments: [...assignments],
+      assignments: [...assignments, excluded],
       updateOnlyCompanion: {
         intuneDisplayName: 'Vendor App (Update Only)', assignments: [...assignments],
         currentIntuneAppId: 'previous-companion', uploadHistoryId: 'companion-upload', deployedVersion: '1.0.0',
@@ -665,12 +695,12 @@ describe('sqlite auto-update trigger safety', () => {
     expect(jobs).toHaveLength(2);
     const standard = jobs.find(job => job.id === result.packagingJobId)!;
     const companion = jobs.find(job => job.id !== result.packagingJobId)!;
-    expect(standard.package_config).toMatchObject({ assignments: [] });
+    expect(standard.package_config).toMatchObject({ assignments: [excluded] });
     expect(companion).toMatchObject({
       status: standard.status,
       package_config: {
         updateOnlyCompanion: true, updateOnlyCompanionOf: standard.id,
-        assignments: [...assignments], sourceIntuneAppId: 'previous-companion', requirementRules: [expect.anything()],
+        assignments: [...assignments, excluded], sourceIntuneAppId: 'previous-companion', requirementRules: [expect.anything()],
       },
     });
     expect(companion.package_config).not.toHaveProperty('autoUpdateHistoryId');

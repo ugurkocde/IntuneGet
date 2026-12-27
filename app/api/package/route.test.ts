@@ -991,6 +991,48 @@ describe('POST /api/package (workflow dispatch)', () => {
     );
   });
 
+  const excluded = { type: 'exclusionGroup', intent: 'required', groupId: 'excluded' } as const;
+
+  it('keeps unsplit lists intact and shares policy exclusions in either direction', async () => {
+    const { mixesUpdateOnly, splitAssignments } = await import('@/lib/split-app');
+    const available = { type: 'allUsers', intent: 'available' } as const;
+    const update = { type: 'allDevices', intent: 'updateOnly' } as const;
+    expect(mixesUpdateOnly([excluded])).toBe(false);
+    expect(mixesUpdateOnly([available, excluded])).toBe(false);
+    expect(mixesUpdateOnly([available, update, excluded])).toBe(true);
+    const expected = { standard: [available, excluded], companion: [update, excluded] };
+    expect(splitAssignments([available], [update, excluded])).toEqual(expected);
+    expect(splitAssignments([available, excluded], [update, excluded])).toEqual(expected);
+  });
+
+  it('shares exclusions only with targeted apps and preserves saved lists', async () => {
+    const { splitAssignments } = await import('@/lib/split-app');
+    const standard = { type: 'allDevices', intent: 'required' } as const;
+    const update = { type: 'allDevices', intent: 'updateOnly' } as const;
+    const upper = { ...excluded, groupId: 'EXCLUDED' };
+    const group = { type: 'group', groupId: upper.groupId, intent: 'required' } as const;
+    expect(splitAssignments([excluded])).toEqual({ standard: [excluded], companion: [] });
+    expect(splitAssignments([update, excluded])).toEqual({ standard: [], companion: [update, excluded] });
+    expect(splitAssignments([standard, excluded])).toEqual({ standard: [standard, excluded], companion: [] });
+    expect(splitAssignments([standard, excluded], [])).toEqual({ standard: [standard, excluded], companion: [] });
+    expect(splitAssignments([group, excluded], [update, upper])).toEqual({
+      standard: [group, excluded], companion: [update, upper],
+    });
+  });
+
+  it('does not split Update Only and exclusions without another target', async () => {
+    const { mixesUpdateOnly } = await import('@/lib/split-app');
+    const assignments = [{ type: 'allUsers', intent: 'updateOnly' } as const, excluded];
+    const response = await POST(new NextRequest('http://localhost:3000/api/package', {
+      method: 'POST', headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [makeWin32Item({ assignments, separateUpdateOnlyApp: true })] }),
+    }));
+    expect(response.status).toBe(200);
+    expect(mixesUpdateOnly(assignments)).toBe(false);
+    expect(createMock).toHaveBeenCalledOnce();
+    expect(createMock.mock.calls[0][0].package_config.assignments).toEqual(assignments);
+  });
+
   it.each([true, false])('publishes the Update Only app separately when selected (%s)', async separateUpdateOnlyApp => {
     const required = { type: 'allDevices', intent: 'required' } as const;
     const updateOnly = { type: 'allUsers', intent: 'updateOnly' } as const;
@@ -1000,7 +1042,7 @@ describe('POST /api/package (workflow dispatch)', () => {
       method: 'POST',
       headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
       body: JSON.stringify({ items: [makeWin32Item({
-        assignments: [required, updateOnly], assignmentsSource: 'settings', requirementRules, separateUpdateOnlyApp,
+        assignments: [required, updateOnly, excluded], assignmentsSource: 'settings', requirementRules, separateUpdateOnlyApp,
       })] }),
     }));
 
@@ -1009,13 +1051,13 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(separateUpdateOnlyApp ? 2 : 1);
     const [standard, companion] = createMock.mock.calls.map(([job]) => job);
     expect(standard.package_config).not.toHaveProperty('assignmentsSource');
-    expect(standard.package_config.assignments).toEqual(separateUpdateOnlyApp ? [required] : [required, updateOnly]);
+    expect(standard.package_config.assignments).toEqual(separateUpdateOnlyApp ? [required, excluded] : [required, updateOnly, excluded]);
     expect(standard.package_config.requirementRules).toEqual(separateUpdateOnlyApp ? undefined : requirementRules);
     if (separateUpdateOnlyApp) {
       expect(companion).toMatchObject({
         installer_url: standard.installer_url, detection_rules: standard.detection_rules, version: standard.version,
         package_config: {
-          intuneDisplayName: 'Test App (Update Only)', assignments: [updateOnly], updateOnlyCompanion: true,
+          intuneDisplayName: 'Test App (Update Only)', assignments: [updateOnly, excluded], updateOnlyCompanion: true,
           updateOnlyCompanionOf: standard.id, requirementRules,
         },
       });
@@ -1050,7 +1092,7 @@ describe('POST /api/package (workflow dispatch)', () => {
 
   it('retries an owned companion on its own and keeps its policy marker', async () => {
     const item = makeWin32Item({
-      intuneDisplayName: 'Test App (Update Only)', assignments: [{ type: 'allUsers', intent: 'updateOnly' }],
+      intuneDisplayName: 'Test App (Update Only)', assignments: [{ type: 'allUsers', intent: 'updateOnly' }, excluded],
       updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard-job', separateUpdateOnlyApp: true,
     });
     getDatabaseMock.mockReturnValue({
@@ -1077,6 +1119,7 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(response.status).toBe(200);
     expect(createMock).toHaveBeenCalledOnce();
     expect(createMock.mock.calls[0][0].package_config).toMatchObject({
+      assignments: item.assignments,
       intuneDisplayName: 'Test App (Update Only)', updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard-job',
     });
   });

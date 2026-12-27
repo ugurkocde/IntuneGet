@@ -28,6 +28,7 @@ import { applyApplicationPackagingAdapter, hasReviewedInstallerScope, resolveApp
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import { resolveUninstallDetection } from '@/lib/uninstall-detection';
+import { splitAssignments } from '@/lib/split-app';
 import { companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { retryPendingDependencyRewires } from './parent-dependency-rewire';
@@ -312,8 +313,8 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       });
 
       const companion = config.updateOnlyCompanion;
-      const assignments = companion ? requirementAssignments.filter(assignment => assignment.intent !== 'updateOnly')
-        : updateOnly ? requirementAssignments : config.assignments ?? [];
+      const split = companion && splitAssignments(requirementAssignments, companion.assignments);
+      const assignments = split?.standard ?? (updateOnly ? requirementAssignments : config.assignments ?? []);
       const jobData = {
         user_id: policy.user_id,
         tenant_id: policy.tenant_id,
@@ -383,11 +384,11 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       const job = await db.jobs.create({ ...jobData, package_config: jobData.package_config as unknown as Json });
       packagingJobId = job.id;
 
-      if (companion) {
+      if (companion && split) {
         try {
           const companionJob = await db.jobs.create({
             ...jobData,
-            package_config: companionUpdatePackageConfig(jobData.package_config, companion, job.id, {
+            package_config: companionUpdatePackageConfig(jobData.package_config, { ...companion, assignments: split.companion }, job.id, {
               displayName: jobData.display_name, installerType: jobData.installer_type,
               version: jobData.version, productCode: updateInfo.productCode, supersede: true,
             }) as unknown as Json,

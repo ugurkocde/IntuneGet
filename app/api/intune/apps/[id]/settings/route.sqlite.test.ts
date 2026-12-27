@@ -533,6 +533,119 @@ describe('paired settings with SQLite', () => {
     expect(state.categories).not.toHaveBeenCalled();
   });
 
+  const excluded = { type: 'exclusionGroup', intent: 'required', groupId: 'excluded' };
+
+  it('retains shared exclusions after removing both targets and reopening', async () => {
+    const standard = { type: 'allDevices', intent: 'required' };
+    await seed();
+    expect((await save([standard, ...updates, excluded])).ok).toBe(true);
+    const baselineAssignments = (await open(pair.standard)).config.assignments;
+    vi.clearAllMocks();
+    expect((await save([excluded], pair, { baselineAssignments })).ok).toBe(true);
+    expect(state.assign.mock.calls).toEqual([
+      ['fixture-token', pair.standard, [excluded]], ['fixture-token', pair.companion, [excluded]],
+    ]);
+    expect((await open(pair.companion)).config.assignments).toEqual([excluded]);
+  });
+
+  it('keeps an existing targetless exclusion when editing a conflicting companion', async () => {
+    await seed({ assignments: [excluded] });
+    const baselineAssignments = (await open(pair.standard)).config.assignments;
+    const group = { type: 'group', groupId: 'EXCLUDED', intent: 'updateOnly' };
+    expect((await save([excluded, group], pair, { baselineAssignments })).ok).toBe(true);
+    expect((await open(pair.standard)).config.assignments).toEqual([excluded, group]);
+  });
+
+  it('rejects a new exclusion if neither app can keep it', async () => {
+    await seed();
+    const group = { type: 'group', groupId: 'EXCLUDED', intent: 'updateOnly' };
+    expect((await save([excluded, group])).status).toBe(400);
+    expect(state.assign).not.toHaveBeenCalled();
+  });
+
+  it('offers repair after a partial save and clears the difference on unchanged resave', async () => {
+    await seed();
+    state.assign.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Graph error'));
+    expect((await save([...original.assignments, ...updates, excluded])).status).toBe(409);
+    const reopened = await open(pair.companion);
+    expect(reopened.pairDifferences.exclusions).toBe(true);
+    const baselineAssignments = reopened.config.assignments;
+    vi.clearAllMocks();
+    expect((await save(baselineAssignments, pair, { baselineAssignments })).ok).toBe(true);
+    expect(state.assign.mock.calls).toEqual([['fixture-token', pair.companion, [...updates, excluded]]]);
+    expect((await open(pair.standard)).pairDifferences.exclusions).toBe(false);
+  });
+
+  it('merges differently cased exclusions once without a repair notice', async () => {
+    await seed({ assignments: [...original.assignments, excluded] });
+    expect((await call({ wingetId: 'Fixture.App', assignments: [...updates, { ...excluded, groupId: 'EXCLUDED' }] }, pair.companion)).ok).toBe(true);
+    const reopened = await open(pair.standard);
+    expect(reopened.config.assignments).toEqual([...original.assignments, excluded, ...updates]);
+    expect(reopened.pairDifferences.exclusions).toBe(false);
+  });
+
+  it.each([true, false])('keeps the included group on paired save (standard includes it: %s)', async standardIncludes => {
+    await seed();
+    const group = { type: 'group', groupId: 'EXCLUDED' };
+    const standard = standardIncludes ? [{ ...group, intent: 'required' }] : [{ type: 'allDevices', intent: 'required' }, excluded];
+    const companion = standardIncludes ? [...updates, excluded] : [{ ...group, intent: 'updateOnly' }];
+    expect((await save([...standard, ...companion])).status).toBe(200);
+    expect(state.assign.mock.calls).toEqual([
+      ['fixture-token', pair.standard, standard], ['fixture-token', pair.companion, companion],
+    ]);
+    expect((await open(pair.standard)).pairDifferences.exclusions).toBe(false);
+  });
+
+  it.each([true, false])('guards an ambiguous exclusion retry (competing removal: %s)', async competing => {
+    await seed({ assignments: [...original.assignments, excluded] });
+    const baselineAssignments = (await open(pair.standard)).config.assignments;
+    if (competing) expect((await save(baselineAssignments, pair, { baselineAssignments })).ok).toBe(true);
+    const replacement = [...original.assignments, ...updates, { ...excluded, groupId: 'replacement' }];
+    state.assign.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Graph error'));
+    const partial = await save(replacement, pair, { baselineAssignments });
+    expect(await partial.json()).toMatchObject({ standard: { success: true }, companion: { success: false } });
+    if (competing) expect((await call({ wingetId: 'Fixture.App', assignments: updates }, pair.companion)).ok).toBe(true);
+    vi.clearAllMocks();
+    expect((await save(replacement, pair, { baselineAssignments })).status).toBe(409);
+    expect(state.assign).not.toHaveBeenCalled();
+  });
+
+  it('accepts an exclusion on a companion edited alone', async () => {
+    await seed();
+    const list = [...updates, excluded];
+    expect((await call({ wingetId: 'Fixture.App', assignments: list }, pair.companion)).status).toBe(200);
+    expect(state.assign.mock.calls).toEqual([['fixture-token', pair.companion, list]]);
+  });
+
+  it('adds and removes a shared exclusion on both apps and reopens it once', async () => {
+    await seed();
+    const list = [...original.assignments, ...updates];
+    expect((await save([...list, excluded])).status).toBe(200);
+    expect(state.assign.mock.calls).toEqual([
+      ['fixture-token', pair.standard, [...original.assignments, excluded]],
+      ['fixture-token', pair.companion, [...updates, excluded]],
+    ]);
+    const baselineAssignments = (await open(pair.companion)).config.assignments;
+    expect(baselineAssignments.filter((a: typeof excluded) => a.type === 'exclusionGroup')).toEqual([excluded]);
+    vi.clearAllMocks();
+    expect((await save(list, pair, { baselineAssignments })).status).toBe(200);
+    expect(state.assign.mock.calls).toEqual([
+      ['fixture-token', pair.standard, original.assignments], ['fixture-token', pair.companion, updates],
+    ]);
+  });
+
+  it('repairs a legacy exclusion and retries a partially replaced exclusion', async () => {
+    const list = [...original.assignments, ...updates];
+    await seed({ assignments: [...original.assignments, excluded] });
+    const baselineAssignments = [...list, excluded];
+    expect((await save(baselineAssignments, pair, { baselineAssignments })).ok).toBe(true);
+    expect(state.assign.mock.calls).toEqual([['fixture-token', pair.companion, [...updates, excluded]]]);
+    const replacement = [...list, { ...excluded, groupId: 'replacement' }];
+    state.assign.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Graph error'));
+    expect((await save(replacement, pair, { baselineAssignments })).status).toBe(409);
+    expect((await save(replacement, pair, { baselineAssignments })).ok).toBe(true);
+  });
+
   it('rejects a second editor restoring a removed assignment before either Graph write', async () => {
     await seed();
     const first = await open(pair.standard);
@@ -573,7 +686,7 @@ describe('paired settings with SQLite', () => {
 
   it('reports different shared settings from either app', async () => {
     await seed({ allowAvailableUninstall: true });
-    for (const id of Object.values(pair)) expect((await open(id)).pairDifferences).toEqual({ categories: true, uninstall: true });
+    for (const id of Object.values(pair)) expect((await open(id)).pairDifferences).toEqual({ categories: true, uninstall: true, exclusions: false });
   });
 
   it.each([1, 3])('keeps the original pair after %i linked companion content updates', async count => {
