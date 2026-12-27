@@ -29,6 +29,7 @@ function assignmentKeys(list: z.infer<typeof assignmentList>, companion: boolean
 interface SaveResult {
   success: boolean;
   unchanged?: boolean;
+  missing?: boolean;
   error?: string;
 }
 
@@ -70,15 +71,19 @@ export async function PATCH(
       const job = role === 'standard' ? verified.main : verified.child;
       // Supersedence targets and dependency baselines belong to the selected app.
       const relationships = id === intuneAppId ? body.relationships : undefined;
+      // Compare with the opening baseline so a retry can still repair a stale policy.
+      const companion = role === 'companion';
+      const changed = requested.data && assignmentKeys(requested.data, companion) !== assignmentKeys(baseline.data, companion);
       const patch = {
         wingetId, categories, allowAvailableUninstall,
-        assignments: assignments?.filter(a => (a.intent === 'updateOnly') === (role === 'companion')),
+        assignments: changed ? assignments?.filter(a => (a.intent === 'updateOnly') === companion) : undefined,
         relationships, baselineRelationships: body.baselineRelationships,
       };
-      if (!relationships && !assignments && !categories && allowAvailableUninstall === undefined) {
+      if (!relationships && !patch.assignments && !categories && allowAvailableUninstall === undefined) {
         return { success: true, unchanged: true };
       }
       const result = await applyAppSettings(context, id, patch, job);
+      if (result.status === 404) return { success: false, missing: true, error: 'App is missing in Intune.' };
       return { ...await result.json(), success: result.ok };
     };
     // Each save records only its own settings. The policy is shared, so serialize its writes.
@@ -86,10 +91,13 @@ export async function PATCH(
     const companion = await save('companion');
     const success = standard.success && companion.success;
     const describe = (result: SaveResult) => result.success
-      ? (result.unchanged ? 'unchanged.' : 'saved.') : 'save failed. ' + result.error;
+      ? (result.unchanged ? 'unchanged.' : 'saved.') : result.missing ? 'missing in Intune.' : 'save failed. ' + result.error;
+    const guidance = standard.missing || companion.missing
+      ? 'Retrying will not restore the missing app. Redeploy it before editing the pair again.'
+      : 'Some changes may already be in Intune.';
     return NextResponse.json({
       success, standard, companion,
-      error: success ? undefined : `Standard app: ${describe(standard)} Update Only app: ${describe(companion)} Some changes may already be in Intune.`,
+      error: success ? undefined : `Standard app: ${describe(standard)} Update Only app: ${describe(companion)} ${guidance}`,
     }, { status: success ? 200 : 409 });
   });
 }

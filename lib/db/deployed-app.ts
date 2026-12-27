@@ -167,6 +167,7 @@ export async function readDeploymentPair(
     ? (await supabase.from('packaging_jobs').select('id, intune_app_id')
       .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId).eq('status', 'deployed')
       .eq('package_config->>updateOnlyCompanion', 'true').eq('package_config->>updateOnlyCompanionOf', sourceId)
+      .or('package_config->>updateMode.is.null,package_config->>updateMode.neq.sameApp')
       .limit(2).throwOnError()).data
     : sqlite!.companions(userId, tenantId, wingetId, sourceId);
   if (links.length !== 1 || !links[0].intune_app_id) return null;

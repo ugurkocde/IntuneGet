@@ -1,5 +1,5 @@
 {
   "title": "Edit split app assignments together",
-  "summary": "Open either deployment to edit standard and Update Only assignments together. IntuneGet saves changes to the existing apps and reports the result for each one.",
+  "summary": "Open either deployment to edit standard and Update Only assignments together. IntuneGet saves changes to the existing apps and reports the result for each one. You can also update app content after dismissing a deployment from your history.",
   "type": "improved"
 }

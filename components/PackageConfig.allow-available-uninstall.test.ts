@@ -111,6 +111,7 @@ describe('PackageConfig Allow available uninstall toggle', () => {
     await act(async () => document.querySelector<HTMLInputElement>('input[value="settings"]')!.click());
     await act(async () => button('Assignment Configuration')!.click());
     expect(button('Mix assignments')).toBeFalsy();
+    expect(document.body.textContent).toContain('Intune portal');
     expect(document.body.textContent).toContain('set to copy assignments');
     await act(async () => switchByLabel('Allow available uninstall')!.click());
     await act(async () => button('Update Settings')!.click());

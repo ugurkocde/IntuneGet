@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 const state = vi.hoisted(() => {
   vi.stubEnv('DATABASE_PATH', ':memory:');
   vi.stubEnv('DATABASE_MODE', 'sqlite');
-  return { userId: 'fixture-owner', authenticated: true, assign: vi.fn(), uninstall: vi.fn(), categories: vi.fn(), graphFails: false, relationships: vi.fn() };
+  return { userId: 'fixture-owner', authenticated: true, missing: '', assign: vi.fn(), uninstall: vi.fn(), categories: vi.fn(), graphFails: false, relationships: vi.fn() };
 });
 vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => state.authenticated
   ? { userId: state.userId, tenantId: 'fixture-tenant' } : null }));
@@ -13,7 +13,7 @@ vi.mock('@/lib/catalog', () => ({ getCatalogSource: () => ({ getAppForInstaller:
 vi.mock('@/lib/supabase', () => ({ getServerClientOrNull: () => null }));
 vi.mock('@/lib/intune/graph-client', () => ({ getServicePrincipalToken: async () => 'fixture-token' }));
 vi.mock('@/lib/intune-api', () => ({
-  getApp: async () => ({ displayName: 'Fixture app', rules: [], '@odata.type': '#microsoft.graph.win32LobApp' }),
+  getApp: async (_token: string, id: string) => id === state.missing ? null : ({ displayName: 'Fixture app', rules: [], '@odata.type': '#microsoft.graph.win32LobApp' }),
   updateWin32AllowAvailableUninstall: state.uninstall,
   convertToGraphAssignments: (assignments: unknown) => assignments,
   assignToGroups: async (...args: unknown[]) => {
@@ -576,6 +576,58 @@ describe('paired settings with SQLite', () => {
     for (const id of Object.values(pair)) expect((await open(id)).pairDifferences).toEqual({ categories: true, uninstall: true });
   });
 
+  it.each([1, 3])('keeps the original pair after %i linked companion content updates', async count => {
+    const { base } = await seed();
+    for (let i = 0; i < count; i++) {
+      await create({ intune_app_id: pair.companion, completed_at: '2026-02-0' + (i + 1),
+        package_config: { updateMode: 'sameApp', targetIntuneAppId: pair.companion,
+          updateOnlyCompanion: true, updateOnlyCompanionOf: base.id } });
+    }
+    for (const id of Object.values(pair)) expect(await open(id)).toMatchObject({
+      pair, config: { assignments: [...original.assignments, ...updates] },
+    });
+    expect((await save(assignments)).status).toBe(200);
+    expect(state.assign.mock.calls).toEqual([['fixture-token', pair.standard, assignments], ['fixture-token', pair.companion, []]]);
+  });
+
+  it.each(['standard', 'companion'] as const)('only assigns the edited %s list', async role => {
+    await seed();
+    const standard = role === 'standard';
+    const list = standard ? [...assignments, ...updates] : original.assignments;
+    expect((await save(list, pair, { categories: undefined })).status).toBe(200);
+    expect(state.assign.mock.calls).toEqual([['fixture-token', pair[role], standard ? assignments : []]]);
+  });
+
+  it('retries a stale companion policy without assigning the standard app', async () => {
+    await seed();
+    const policy = await sqliteDb.updatePolicies.upsert({
+      user_id: 'fixture-owner', tenant_id: 'fixture-tenant', winget_id: 'Fixture.App', policy_type: 'notify',
+      deployment_config: { assignments: original.assignments, updateOnlyCompanion: { currentIntuneAppId: pair.companion, assignments: updates } } as never,
+    });
+    const edit = () => save(original.assignments, pair, { categories: undefined });
+    const write = vi.spyOn(sqliteDb.updatePolicies, 'update').mockRejectedValueOnce(new Error('write failed'));
+    try {
+      expect(await (await edit()).json()).toMatchObject({ companion: { policySyncStale: true } });
+      expect((await edit()).status).toBe(200);
+      expect((await sqliteDb.updatePolicies.getById(policy.id, 'fixture-owner'))?.deployment_config)
+        .toMatchObject({ assignments: original.assignments, updateOnlyCompanion: { assignments: [] } });
+      expect(state.assign.mock.calls.map(call => call[1])).toEqual([pair.companion, pair.companion]);
+    } finally { write.mockRestore(); }
+  });
+
+  it.each(['standard', 'companion'] as const)('identifies a missing %s app and the saved side', async role => {
+    await seed();
+    state.missing = pair[role];
+    try {
+      const result = await save(assignments);
+      expect(result.status).toBe(409);
+      const { error } = await result.json();
+      expect(error).toContain(role === 'standard' ? 'Standard app: missing in Intune' : 'Update Only app: missing in Intune');
+      expect(error).toContain(role === 'standard' ? 'Update Only app: saved.' : 'Standard app: saved.');
+      expect(error).toContain('Retrying will not restore the missing app');
+    } finally { state.missing = ''; }
+  });
+
   it('opens both ways across archived originals and later content updates', async () => {
     await seed();
     await sqliteDb.jobs.deleteByUserIdAndStatuses('fixture-owner', ['deployed']);
@@ -666,7 +718,8 @@ describe('paired settings with SQLite', () => {
     expect((await sqliteDb.jobs.getById(base.id))?.package_config).toMatchObject({ assignments: [] });
     expect((await open('child')).config.assignments).toEqual(updates);
     const standard = [...assignments, { type: 'allUsers', intent: 'uninstall' }, ...original.assignments];
+    state.assign.mockClear();
     expect((await save([...updates, ...standard], pair, { baselineAssignments: updates })).ok).toBe(true);
-    expect(state.assign.mock.calls.slice(-2)).toEqual([['fixture-token', pair.standard, standard], ['fixture-token', pair.companion, updates]]);
+    expect(state.assign.mock.calls).toEqual([['fixture-token', pair.standard, standard]]);
   });
 });

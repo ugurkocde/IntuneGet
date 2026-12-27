@@ -192,7 +192,8 @@ export const sqliteDeployedConfig = {
     return getDb().prepare(`
       SELECT id, intune_app_id FROM packaging_jobs WHERE user_id = ? AND tenant_id = ? AND winget_id = ?
         AND status = 'deployed' AND json_extract(package_config, '$.updateOnlyCompanion') = 1
-        AND json_extract(package_config, '$.updateOnlyCompanionOf') = ? LIMIT 2
+        AND json_extract(package_config, '$.updateOnlyCompanionOf') = ?
+        AND json_extract(package_config, '$.updateMode') IS NOT 'sameApp' LIMIT 2
     `).all(userId, tenantId, wingetId, jobId) as { id: string; intune_app_id: string | null }[];
   },
 
