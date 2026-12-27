@@ -336,6 +336,7 @@ export async function POST(request: NextRequest) {
         }
       }
       // A new deployment owns its list, even when seeded from saved settings.
+      delete binding.pendingPackagerPolicy;
       delete binding.assignmentsSource;
       delete binding.updateOnlyRequirement;
       delete binding.updateOnlyCompanion;

@@ -986,6 +986,12 @@ export const supabaseDb: DatabaseAdapter = {
   },
 
   updateCheckResults: {
+    async deleteBeforeDeployment(userId, tenantId, wingetId, completedAt) {
+      const { error } = await createServerClient().from('update_check_results').delete()
+        .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId).lt('updated_at', completedAt);
+      if (error) throw error;
+    },
+
     async list(userId: string, query: UpdateCheckQuery): Promise<UpdateCheckResult[]> {
       const supabase = createServerClient();
       let builder = supabase.from('update_check_results').select('*').eq('user_id', userId);

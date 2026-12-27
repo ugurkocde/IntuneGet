@@ -1216,6 +1216,12 @@ describe('POST /api/package (workflow dispatch)', () => {
       };
       afterEach(() => { vi.unstubAllGlobals(); });
 
+      it('strips a pending packager policy from a redeployed job', async () => {
+        withPrevious({ pendingPackagerPolicy: 'absent' });
+        expect((await post(sameApp({ pendingPackagerPolicy: 'absent' }))).status).toBe(200);
+        expect(createMock.mock.calls[0][0].package_config).not.toHaveProperty('pendingPackagerPolicy');
+      });
+
       it('ignores forged companion markers on a standard content update', async () => {
         withPrevious({ separateUpdateOnlyApp: true });
         expect((await post(sameApp({ updateOnlyCompanion: true, updateOnlyCompanionOf: 'fake' }))).status).toBe(200);

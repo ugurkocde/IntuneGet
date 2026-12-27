@@ -563,7 +563,10 @@ export const sqliteDb: DatabaseAdapter = {
 
       if (conditions) {
         for (const [key, value] of Object.entries(conditions)) {
-          if (value === null) {
+          if (key === 'package_config->>pendingPackagerPolicy') {
+            whereClause += " AND json_extract(package_config, '$.pendingPackagerPolicy') = ?";
+            values.push(value);
+          } else if (value === null) {
             whereClause += ` AND ${key} IS NULL`;
           } else {
             whereClause += ` AND ${key} = ?`;
@@ -579,10 +582,14 @@ export const sqliteDb: DatabaseAdapter = {
       `);
 
       const result = database.transaction(() => {
+        const failure = data.status === 'deployed'
+          ? database.prepare(`SELECT COALESCE(completed_at, updated_at) AS failed_at FROM packaging_jobs
+              WHERE id = ? AND status = 'failed' AND is_auto_update = 1`).get(id) as { failed_at: string } | undefined
+          : undefined;
         const result = stmt.run(...values);
-        if (result.changes > 0) syncSqliteAutoUpdate(database, id);
+        if (result.changes > 0) syncSqliteAutoUpdate(database, id, failure?.failed_at);
         return result;
-      })();
+      }).immediate();
 
       // Check if the update was successful
       if (result.changes === 0) {
@@ -1067,6 +1074,11 @@ export const sqliteDb: DatabaseAdapter = {
   },
 
   updateCheckResults: {
+    async deleteBeforeDeployment(userId, tenantId, wingetId, completedAt) {
+      getDb().prepare(`DELETE FROM update_check_results WHERE user_id = ? AND tenant_id = ? AND winget_id = ?
+        AND julianday(updated_at) < julianday(?)`).run(userId, tenantId, wingetId, completedAt);
+    },
+
     async list(userId: string, query: UpdateCheckQuery): Promise<UpdateCheckResult[]> {
       const database = getDb();
       const conditions = ['user_id = ?'];
