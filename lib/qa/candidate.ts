@@ -130,8 +130,7 @@ export function selectWingetInstaller(
 }
 
 /**
- * Select an installer for the x64 QA VM. Within each architecture, prefer
- * machine scope so elevated PSADT execution does not launch a per-user setup.
+ * Within each QA architecture, prefer the reviewed manifest scope or default to machine.
  */
 export function selectQaVmInstaller(
   installers: WingetInstallerCandidate[] | null | undefined,
@@ -147,18 +146,18 @@ export function selectQaVmInstaller(
       )
     : installers;
   if (!typeCandidates.length) return null;
-  const x64 = preferredScopeInstaller(
-    typeCandidates.filter((installer) => installer.Architecture?.toLowerCase() === 'x64')
-  );
-  if (x64) return { installer: x64, architecture: 'x64' };
-  const neutral = preferredScopeInstaller(
-    typeCandidates.filter((installer) => installer.Architecture?.toLowerCase() === 'neutral')
-  );
-  if (neutral) return { installer: neutral, architecture: 'x64' };
-  const x86 = preferredScopeInstaller(
-    typeCandidates.filter((installer) => installer.Architecture?.toLowerCase() === 'x86')
-  );
-  return x86 ? { installer: x86, architecture: 'x86' } : null;
+  const scope = wingetId
+    ? resolveApplicationInstallerSelectionScope(wingetId, resolveApplicationInstallScope(wingetId))
+    : undefined;
+  for (const architecture of ['x64', 'neutral', 'x86'] as const) {
+    const candidates = typeCandidates.filter(
+      (installer) => installer.Architecture?.toLowerCase() === architecture
+    );
+    if (!candidates.length) continue;
+    const installer = preferredScopeInstaller(candidates, scope) ?? preferredScopeInstaller(candidates);
+    if (installer) return { installer, architecture: architecture === 'neutral' ? 'x64' : architecture };
+  }
+  return null;
 }
 
 export function normalizeInstallerSha256(value?: string | null): string {
@@ -187,4 +186,8 @@ export function qaInstallerFileName(installerUrl: string, installerType: string)
   return resolveInstallerFileName(installerUrl, normalizeQaInstallerType(installerType));
 }
 import { resolveInstallerFileName } from '@/lib/installer-filename';
-import { resolveApplicationInstallerSelectionType } from '@/lib/packaging-adapters';
+import {
+  resolveApplicationInstallScope,
+  resolveApplicationInstallerSelectionScope,
+  resolveApplicationInstallerSelectionType,
+} from '@/lib/packaging-adapters';

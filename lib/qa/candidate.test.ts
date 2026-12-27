@@ -37,6 +37,30 @@ describe('QA candidate normalization', () => {
     expect(selectQaVmInstaller([{ Architecture: 'arm64' }])).toBeNull();
   });
 
+  const binary = {
+    Architecture: 'x64',
+    InstallerType: 'nullsoft',
+    InstallerUrl: 'https://example.test/setup.exe',
+    InstallerSha256: 'A'.repeat(64),
+  };
+  const user = { ...binary, Scope: 'user', InstallerSwitches: { Custom: '/currentuser' } };
+  const machine = { ...binary, Scope: 'machine', InstallerSwitches: { Custom: '/allusers' } };
+
+  it.each([
+    ['xAI.GrokBot', '/currentuser'],
+    ['bornova.numara', '/allusers'],
+    ['Example.Unreviewed', '/allusers'],
+    ['Kingsoft.WPSOffice', '/currentuser'],
+  ])('selects the expected QA switches for %s', (wingetId, expected) => {
+    const selection = selectQaVmInstaller([user, machine], wingetId);
+    expect(selection?.installer.InstallerSwitches?.Custom).toBe(expected);
+  });
+
+  it('prefers unspecified scope before falling back to the opposite scope', () => {
+    expect(selectQaVmInstaller([machine, binary], 'xAI.GrokBot')?.installer).toBe(binary);
+    expect(selectQaVmInstaller([machine], 'xAI.GrokBot')?.installer).toBe(machine);
+  });
+
   it('prefers a machine-scope installer within the selected architecture', () => {
     const scopedInstallers = [
       {
