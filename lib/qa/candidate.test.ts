@@ -1,3 +1,5 @@
+import { generateInstallCommand } from '@/lib/detection-rules';
+import { buildQaCatalogTestConfig } from './test-config';
 import { describe, expect, it } from 'vitest';
 import {
   isQaRunnerArchitectureSupported,
@@ -54,6 +56,34 @@ describe('QA candidate normalization', () => {
   ])('selects the expected QA switches for %s', (wingetId, expected) => {
     const selection = selectQaVmInstaller([user, machine], wingetId);
     expect(selection?.installer.InstallerSwitches?.Custom).toBe(expected);
+  });
+
+  it.each([
+    ['Corel.WinZip.SelfExtractor', 'msi'],
+    ['Exclaimer.CloudSignatureUpdateAgent', 'wix'],
+  ] as const)('runs the %s QA candidate at machine scope even with user metadata', (wingetId, type) => {
+    const msi = { ...binary, Architecture: 'x86', InstallerType: type, InstallerUrl: 'https://example.test/setup.msi' };
+    const expected = type === 'msi'
+      ? msi
+      : { ...msi, Scope: 'machine', InstallerSwitches: { Custom: 'ALLUSERS=1' } };
+    const selection = selectQaVmInstaller(
+      type === 'msi' ? [msi] : [{ ...msi, Scope: 'user' }, expected],
+      wingetId,
+    );
+    expect(selection?.installer).toBe(expected);
+
+    // Exercise explicit user metadata separately because VM selection already prefers machine scope.
+    const config = buildQaCatalogTestConfig({
+      app: { wingetId, name: wingetId, publisher: 'Vendor', version: '1' },
+      manifest: { InstallerType: type },
+      installer: { ...msi, Scope: 'user' },
+    });
+    expect(config.scope).toBe('machine');
+    const command = generateInstallCommand({
+      architecture: 'x86', type, url: msi.InstallerUrl, sha256: msi.InstallerSha256, silentArgs: config.silentArgs,
+    }, config.scope === 'user' ? 'user' : 'machine');
+    expect(command).toContain('ALLUSERS=1');
+    expect(command).not.toContain('ALLUSERS=""');
   });
 
   it('prefers unspecified scope before falling back to the opposite scope', () => {

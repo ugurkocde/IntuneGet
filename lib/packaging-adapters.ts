@@ -881,6 +881,18 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
     reviewedInstallArguments: ['/MERGETASKS=!runcode'],
   },
   {
+    // WinZip 4.0.12218.0 rolled back at ProcessComponents in user scope.
+    // It registers a component under Program Files (x86), likely requiring elevation.
+    wingetId: 'Corel.WinZip.SelfExtractor',
+    requiredInstallScope: 'machine',
+  },
+  {
+    // Exclaimer 1.21.0.0 rolled back at ProcessComponents in user scope.
+    // The same MSI passed QA with the published machine scope entry.
+    wingetId: 'Exclaimer.CloudSignatureUpdateAgent',
+    requiredInstallScope: 'machine',
+  },
+  {
     // TreeSize's dual-mode Inno installer defaults to the invoking account even
     // when the catalog declares machine scope. Under LocalSystem that places the
     // app and its uninstaller below the 32-bit system profile, where silent
