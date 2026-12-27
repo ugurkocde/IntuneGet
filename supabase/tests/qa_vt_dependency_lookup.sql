@@ -107,6 +107,59 @@ begin
   if (select count(*) from public.qa_vt_dependency_demands where sha256=repeat('a',64))<>2
     or (select count(*) from public.qa_vt_dependency_rechecks where sha256=repeat('a',64))<>1 then raise exception 'Hash dedup failed';end if;
   if public.qa_vt_dependency_coverage(cid) then raise exception 'Missing verdict covered';end if;
+  -- Exercise the receipt-only row alongside a newer customer dependency.
+  declare
+    customer constant text := repeat('b',64);
+    filler constant text := repeat('f',64);
+    secret constant text := 'local-fixture-only';
+  begin
+    insert into public.qa_vt_requests(sha256,operation,reserved_at)
+      select filler,'hash_lookup',now()-interval '2 hours' from generate_series(1,300);
+    update public.qa_vt_dependency_rechecks set retry_at=now()-interval '1 hour' where sha256=repeat('a',64);
+    claim:=public.claim_qa_vt_dependency_recheck(secret);
+    if claim->>'reservationId' is not null or (claim->>'retryAt')::timestamptz is distinct from now()+interval '22 hours'
+      then raise exception 'Receipt-only dependency bypassed background limit: %',claim;end if;
+
+    insert into public.qa_candidates(winget_id,version,architecture,installer_sha256,status,test_level,
+      package_profile_sha256,test_config)
+    values ('Fixture.Customer','1','x64',repeat('D',64),'passed','psadt-package',repeat('B',64),
+      jsonb_build_object('packageDependencies',jsonb_build_array(jsonb_build_object(
+        'packageIdentifier','Fixture.Runtime','architecture','x64','installerSha256',upper(customer)))));
+    insert into public.qa_package_results(winget_id,tested_version,architecture,installer_sha256,
+      package_profile_sha256,outcome,tested_at_utc)
+    values ('Fixture.Customer','1','x64',repeat('D',64),repeat('B',64),'Passed',now());
+    insert into public.packaging_jobs(winget_id,version,architecture,installer_sha256,status)
+    values ('Fixture.Customer','1','x64',repeat('d',64),'awaiting_qa');
+    perform public.admit_qa_vt_dependency_rechecks(secret);
+    for scenario in 1..2 loop
+      if scenario=2 then
+        update public.qa_vt_dependency_rechecks set retry_at=now()-interval '1 hour' where sha256=repeat('a',64);
+      end if;
+      begin
+        claim:=public.claim_qa_vt_dependency_recheck(secret);
+        if scenario=2 and exists(select from public.qa_vt_dependency_rechecks where sha256=repeat('a',64) and retry_at>now())
+          then raise exception 'Older background refusal blocked due customer at 300';end if;
+        if claim->>'sha256' is distinct from customer or claim->>'lease' is null
+          then raise exception 'Customer dependency refused at 300: %',claim;end if;
+        raise sqlstate 'Z0001';
+      exception when sqlstate 'Z0001' then null;end;
+    end loop;
+
+    if public.qa_vt_reserve_held_lookup(filler)->>'retryAt' is null
+      then raise exception 'Background held lookup exceeded 300';end if;
+    if public.qa_vt_reserve_held_lookup(repeat('d',64))->>'reservationId' is null
+      then raise exception 'Customer held lookup refused at 300';end if;
+    insert into public.qa_vt_requests(sha256,operation,reserved_at)
+      select filler,'hash_lookup',now()-interval '2 hours'-n*interval '1 minute' from generate_series(1,89) n;
+    claim:=public.claim_qa_vt_dependency_recheck(secret);
+    if claim->>'reservationId' is not null or (claim->>'retryAt')::timestamptz is distinct from now()+interval '20 hours 31 minutes'
+      or not exists(select from public.qa_vt_dependency_rechecks where sha256=customer and state='pending'
+        and attempts=0 and retry_at=now()+interval '20 hours 31 minutes')
+      then raise exception 'Customer dependency did not wait for request 390 to expire: %',claim;end if;
+    if (public.qa_vt_reserve_held_lookup(repeat('d',64))->>'retryAt')::timestamptz is distinct from now()+interval '20 hours 31 minutes'
+      then raise exception 'Customer held lookup lost 390 cutoff';end if;
+    raise sqlstate 'Z0001';
+  exception when sqlstate 'Z0001' then null;end;
   select count(*) into before_count from public.qa_vt_requests;
   update public.qa_vt_request_budget set blocked_until=clock_timestamp()+interval '1 hour' where id=true;
   claim:=public.claim_qa_vt_dependency_recheck('local-fixture-only');

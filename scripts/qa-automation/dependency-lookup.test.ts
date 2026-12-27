@@ -43,6 +43,22 @@ it('admits installed or unconfirmed exit 0 dependency hashes from the same run a
     for(const role of ['anon','authenticated','service_role']) {
       expect((await f.pg.query<{allowed:boolean}>("select has_function_privilege($1,'qa_vt_customer_dependency_hashes()','EXECUTE') allowed",[role])).rows[0].allowed).toBe(role==='service_role');
     }
-    await f.pg.exec(f.read('../../supabase/tests/qa_vt_dependency_lookup.sql'));
+    for (const migration of [
+      '20261222173000_qa_vt_coverage_upload_lane',
+      '20261223070000_qa_vt_background_budget',
+      '20261225210000_qa_vt_demand_recheck_budget',
+    ]) {
+      await f.pg.exec(f.read('../../supabase/migrations/' + migration + '.sql'));
+    }
+    const lookup = f.read('../../supabase/tests/qa_vt_dependency_lookup.sql');
+    await expect(f.pg.exec(lookup)).rejects.toThrow(/Customer dependency refused at 300/);
+    await f.pg.exec('rollback');
+    await f.pg.exec(f.read('../../supabase/migrations/20261227130000_qa_vt_dependency_lookup_budget.sql'));
+    for (const role of ['anon', 'authenticated', 'service_role']) {
+      const result = await f.pg.query<{allowed: boolean}>(
+        "select has_function_privilege($1,'qa_vt_reserve_customer_lookup(text)','EXECUTE') allowed", [role]);
+      expect(result.rows[0].allowed).toBe(false);
+    }
+    await f.pg.exec(lookup);
   }finally{await f.pg.close();}
 },30000);
