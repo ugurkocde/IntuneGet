@@ -932,6 +932,99 @@ describe('GET /api/cron/qa-resume', () => {
       return { jobsQuery, reads };
     }
 
+    describe('security hold scheduling', () => {
+      const hash = 'c'.repeat(64);
+      const at = (minutes: number) => new Date(BASE + minutes * 60_000).toISOString();
+      function setup(count = 1, status = 'queued') {
+        vi.setSystemTime(BASE);
+        const jobs = Array.from({ length: count }, (_, i) => ({
+          ...passedJob(String(i), 'tenant', 'Vendor.Held'), qa_resume_due_at: at(-1),
+        }));
+        const candidates = jobs.map(job => ({
+          id: job.qa_candidate_id, status, installer_sha256: hash, failure_summary: 'VirusTotal security hold',
+        }));
+        const rows: Row[] = [...jobs];
+        const { jobsQuery } = liveJobs(rows, candidates);
+        createServerClientMock.mockReturnValue({ from: (table: string) => {
+          if (table === 'packaging_jobs') return jobsQuery();
+          if (table === 'qa_candidates') return candidateQuery(candidates);
+          throw new Error(table);
+        } });
+        const holds = (nextCheckAt?: string) => new Map([[hash, { nextCheckAt }]]);
+        securityHoldsMock.mockResolvedValue(holds(at(90)));
+        return { jobs, candidates, rows, holds };
+      }
+
+      it.each([['queued', 90, 90], ['queued', 720, 360], ['queued', 0.5, 1], ['error', 90, 90]] as const)(
+        'rests a held %s job with a recheck in %i minutes until minute %i', async (status, next, due) => {
+          const { jobs, holds } = setup(1, status);
+          securityHoldsMock.mockResolvedValue(holds(at(next)));
+          await GET(request());
+          expect(jobs[0].qa_resume_due_at).toBe(at(due));
+          if (status === 'queued') expect(jobs[0]).not.toHaveProperty('status_message');
+        });
+
+      it.each(['absent', 'missing', 'past', 'invalid', 'read error', 'candidate mismatch', 'config mismatch', 'running', 'dispatched'])(
+        'keeps the short cycle for %s', async mode => {
+          const { jobs, candidates, holds } = setup(2);
+          if (mode === 'absent') securityHoldsMock.mockResolvedValue(new Map());
+          if (mode === 'missing') securityHoldsMock.mockResolvedValue(holds());
+          if (mode === 'past') securityHoldsMock.mockResolvedValue(holds(at(-2)));
+          if (mode === 'invalid') securityHoldsMock.mockResolvedValue(holds('invalid'));
+          if (mode === 'read error') securityHoldsMock.mockRejectedValue(new Error('offline'));
+          if (mode === 'candidate mismatch') candidates[0].installer_sha256 = PROFILE;
+          if (mode === 'config mismatch') jobs[0].package_config.installerSha256 = PROFILE;
+          if (mode === 'running' || mode === 'dispatched') candidates[0].status = mode;
+          expect(await (await GET(request())).json()).toMatchObject({ waiting: 2 });
+          expect(jobs[0].qa_resume_due_at).toBe(at(1));
+          if (mode === 'read error') expect(jobs[1].qa_resume_due_at).toBe(at(1));
+        });
+
+      it('excludes released holds from the scheduling read', async () => {
+        const { jobs } = setup();
+        const { loadInstallerSecurityHolds } = await vi.importActual<typeof import('@/lib/qa/installer-security-holds')>('@/lib/qa/installer-security-holds');
+        const is = vi.fn().mockResolvedValue({ data: [], error: null });
+        securityHoldsMock.mockImplementationOnce((_, hashes) => loadInstallerSecurityHolds({
+          from: () => ({ select: () => ({ in: () => ({ is }) }) }),
+        } as unknown as Parameters<typeof loadInstallerSecurityHolds>[0], hashes));
+        await GET(request());
+        expect(is).toHaveBeenCalledWith('released_at', null);
+        expect(jobs[0].qa_resume_due_at).toBe(at(1));
+      });
+
+      it('does not rest a replacement candidate', async () => {
+        const { jobs, holds } = setup();
+        securityHoldsMock.mockImplementationOnce(async () => {
+          jobs[0].qa_candidate_id = 'replacement';
+          return holds(at(90));
+        });
+        await GET(request());
+        expect(jobs[0].qa_resume_due_at).toBe(at(-1));
+      });
+
+      it('preserves a concurrent due time change', async () => {
+        const { jobs, holds } = setup();
+        securityHoldsMock.mockImplementationOnce(async () => {
+          jobs[0].qa_resume_due_at = at(3);
+          return holds(at(90));
+        });
+        await GET(request());
+        expect(jobs[0].qa_resume_due_at).toBe(at(3));
+      });
+
+      it('reaches an unlinked job on the next tick behind a full held batch', async () => {
+        const { rows } = setup(25);
+        const target = { ...passedJob('target', 'tenant', 'Vendor.New'), qa_candidate_id: null, qa_resume_due_at: at(2) };
+        rows.push(target);
+        await GET(request());
+        vi.setSystemTime(BASE + 300_000);
+        ensureQaDemandMock.mockResolvedValueOnce({ state: 'waiting', candidateId: 'new', identity: {} });
+        await GET(request());
+        expect(target.qa_candidate_id).toBe('new');
+        expect(securityHoldsMock).toHaveBeenCalledTimes(1);
+      });
+    });
+
     describe('repeated automatic updates', () => {
       function repeats(change: Row = {}, fault = '') {
         const jobs: Row[] = ['a', 'b', 'c'].map(id => ({
