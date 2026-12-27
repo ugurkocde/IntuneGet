@@ -607,6 +607,7 @@ describe('POST /api/updates/trigger', () => {
       if (jobId === 'pkg-job-1' && mode === 'standard deferred') {
         throw new WorkflowDispatchUnconfirmedError(503, Date.now(), 'a'.repeat(64));
       }
+      await options.beforeRunCapture();
       return { success: true };
     });
 
@@ -915,11 +916,11 @@ describe('POST /api/updates/trigger', () => {
   });
 
 
-  it.each(['lost', 'won', 'claim error', '503', 'custom 503', 'custom queued 503 delayed', '429', '429 no pin', '429 invalid pin', 'custom 429', '429 lost', '400', 'queued', 'gate stale',
+  it.each(['lost', 'won', 'claim error', '503', 'custom 503', 'custom queued 503 delayed', '429', '429 no pin', '429 invalid pin', 'custom 429', '429 lost', '400', 'queued', 'lookup interrupted', 'first write fails', 'both early writes fail', 'gate stale',
     'callback', 'cancel', 'resume', 'write failure', 'write throws', 'local', 'custom success', 'sameApp'])('guards the manual dispatch claim: %s', async mode => {
     const policy = { id: 'policy-1', user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Microsoft.Edge',
       policy_type: 'auto_update', is_enabled: true, deployment_config: {} } as AppUpdatePolicy;
-    const queued = ['queued', 'custom queued 503 delayed', 'callback', 'cancel', 'write failure', 'write throws', 'local', 'custom success', 'sameApp'].includes(mode);
+    const queued = ['queued', 'lookup interrupted', 'first write fails', 'both early writes fail', 'custom queued 503 delayed', 'callback', 'cancel', 'write failure', 'write throws', 'local', 'custom success', 'sameApp'].includes(mode);
     const row: Record<string, unknown> = { id: '11111111-2222-3333-4444-555555555555', user_id: 'user-1', tenant_id: 'tenant-1',
       auto_update_policy_id: 'policy-1', is_auto_update: true, status: queued ? 'queued' : 'awaiting_qa',
       package_config: mode.startsWith('custom ') ? { sourceType: 'custom' } : mode === 'sameApp'
@@ -930,6 +931,7 @@ describe('POST /api/updates/trigger', () => {
       qa_resume_due_at: '2026-01-01T00:00:00Z', qa_candidate_id: 'candidate', installer_sha256: 'a'.repeat(64), architecture: 'x64' };
     const { supabase } = createTriggerSupabaseMocks(policy, { storedJob: { ...row } });
     const from = supabase.from;
+    let attempts = 0;
     const writes: Array<{ patch: Record<string, unknown>; filters: Record<string, unknown>; won: boolean }> = [];
     supabase.from = ((table: string) => {
       if (table !== 'packaging_jobs') return from(table);
@@ -942,6 +944,8 @@ describe('POST /api/updates/trigger', () => {
           in: (k: string, v: unknown[]) => { filters[k] = v; predicates.push(() => v.includes(row[k])); return query; },
           select: () => query,
           maybeSingle: async () => {
+            if (mode === 'both early writes fail' && ++attempts <= 2) return { data: null, error: { message: 'temporary' } };
+            if (mode === 'first write fails' && ++attempts === 1) return { data: null, error: { message: 'temporary' } };
             if (mode === 'claim error') return { data: null, error: { message: 'synthetic claim error' } };
             if (mode === 'write throws') throw new Error('tenant-private');
             if (mode === 'write failure') return { data: null, error: { message: 'tenant-private' } };
@@ -963,6 +967,8 @@ describe('POST /api/updates/trigger', () => {
     isGitHubActionsConfiguredMock.mockReturnValue(true);
     getAppConfigMock.mockReturnValue({ app: { url: 'https://example.test' } });
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let signalLookup!: () => void;
+    const lookup = new Promise<void>(resolve => { signalLookup = resolve; });
     let posts = 0;
     triggerPackagingWorkflowMock.mockImplementation(async (_inputs, _ref, options) => {
       if (mode === 'gate stale') {
@@ -984,14 +990,25 @@ describe('POST /api/updates/trigger', () => {
       if (mode === '400') throw new Error('Definite GitHub 400 rejection');
       if (mode === 'callback') row.callback_run_id = '99';
       if (mode === 'cancel') row.cancelled_at = 'cancelled';
+      await options.beforeRunCapture?.();
+      if (mode === 'both early writes fail') expect(attempts).toBe(2);
+      if (mode === 'lookup interrupted') { signalLookup(); return new Promise(() => {}); }
       if (mode === 'resume') row.packaging_started_at = 'new-owner';
       return { success: true, runId: 42, runUrl: 'https://example.test/42' };
     });
-    const response = await POST(new NextRequest('https://example.test/api/updates/trigger', {
+    const pending = POST(new NextRequest('https://example.test/api/updates/trigger', {
       method: 'POST', headers: { authorization: 'Bearer test-token' },
       body: JSON.stringify({ updates: [{ winget_id: 'Microsoft.Edge', tenant_id: 'tenant-1' }] }),
     }));
-    const body = await response.json();
+    if (mode === 'lookup interrupted') {
+      await lookup;
+      vi.useRealTimers();
+      log.mockRestore();
+      expect(posts).toBe(1);
+      expect(row).toMatchObject({ status: 'packaging', packaging_started_at: '2026-11-20T10:00:00.000Z' });
+      return;
+    }
+    const body = await (await pending).json();
     vi.useRealTimers();
     const errors = [...log.mock.calls];
     log.mockRestore();
@@ -1054,10 +1071,27 @@ describe('POST /api/updates/trigger', () => {
 
 });
 
-async function expectRunnerLossRetry(row: Record<string, unknown>) {
+it.each([
+  { callback_run_id: '42' },
+  { progress_percent: 5, infrastructure_retry_count: 1 },
+  { status: 'uploading' },
+])('warns about a possible Intune deployment with empty steps and %o', async evidence => {
+  const row: Record<string, unknown> = {
+    id: '11111111-2222-3333-4444-555555555555', status: 'packaging', github_run_id: '42',
+    packaging_started_at: '2026-11-20T10:00:00Z', infrastructure_retry_count: 0, ...evidence,
+  };
+  isGitHubActionsConfiguredMock.mockReturnValue(true);
+  await reconcileFixture(row, row.status === 'uploading' ? 'cancelled' : 'failure');
+  expect(row.status).toBe('failed');
+  expect(row.error_message).toMatch(/Check Intune before deploying again/);
+  expect(row.error_message).not.toMatch(/before any .*step started/);
+  expect(row.status_message).toBe(row.error_message);
+});
+
+async function reconcileFixture(row: Record<string, unknown>, conclusion: 'failure' | 'cancelled') {
   const { getWorkflowRun } = await import('@/lib/github-actions');
   vi.mocked(getWorkflowRun).mockResolvedValueOnce({
-    id: 42, name: 'Package', html_url: 'https://example.test/42', status: 'completed', conclusion: 'failure', created_at: '2026-11-20T10:00:01Z',
+    id: 42, name: 'Package', html_url: 'https://example.test/42', status: 'completed', conclusion, created_at: '2026-11-20T10:00:01Z',
     updated_at: '2026-11-20T10:00:02Z', repository: { full_name: 'org/repo' },
     path: '.github/workflows/package.yml', event: 'repository_dispatch', run_attempt: 1,
     head_branch: 'main', display_title: `Package ${row.id}`,
@@ -1085,6 +1119,11 @@ async function expectRunnerLossRetry(row: Record<string, unknown>) {
     return query;
   } } as unknown as Parameters<typeof reconcileRunnerLosses>[0];
   expect(await reconcileRunnerLosses(client)).toMatchObject({ reconciled: 1 });
+  return client;
+}
+
+async function expectRunnerLossRetry(row: Record<string, unknown>) {
+  const client = await reconcileFixture(row, 'failure');
   expect(row).toMatchObject({ status: 'awaiting_qa', infrastructure_retry_count: 1,
     infrastructure_retry_run_id: '42', github_run_id: null, qa_resume_due_at: expect.any(String),
     is_auto_update: true, package_config: { forceCreate: true, autoUpdateHistoryId: 'history' } });

@@ -1,0 +1,5 @@
+{
+  "title": "More reliable recovery after a lost build runner",
+  "summary": "Cart deployments and manually started updates now record when packaging starts before looking up the build run. If a failed run reported progress or started uploading, IntuneGet reminds you to check Intune before deploying again to avoid creating a duplicate.",
+  "type": "fixed"
+}
