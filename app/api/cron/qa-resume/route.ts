@@ -60,8 +60,10 @@ async function hasHeldCurrentResult(client: ReturnType<typeof createServerClient
   return (await loadInstallerSecurityHolds(client, [hash])).has(hash);
 }
 
-function securityResumeDueAt(next: number, now: number) {
-  return new Date(Math.max(now + 60_000, Math.min(next, now + 6 * 3_600_000))).toISOString();
+function securityResumeDueAt(next: number, now: number, malicious: number | undefined) {
+  // Coverage uploads can bring a zero-detection recheck forward to 15 minutes.
+  const hours = malicious != null && malicious > 0 ? 6 : 2;
+  return new Date(Math.max(now + 60_000, Math.min(next, now + hours * 3_600_000))).toISOString();
 }
 
 export async function GET(request: Request) {
@@ -114,7 +116,7 @@ export async function GET(request: Request) {
   let dueLaneRotationsMatched = 0;
   const keepDueIds = new Set<string>();
   type IdentityGuard = <T extends { eq: (key: string, value: string) => T; is: (key: string, value: null) => T }>(query: T) => T;
-  const queuedHolds = new Map<string, { next: number; guard: IdentityGuard }>();
+  const queuedHolds = new Map<string, { next: number; malicious: number; guard: IdentityGuard }>();
   let schedulingHolds: ReturnType<typeof loadInstallerSecurityHolds> | undefined;
 
   async function rotateObservedJob(job: (typeof jobs)[number], dueAt: string) {
@@ -123,7 +125,7 @@ export async function GET(request: Request) {
     if (isDueLane) dueLaneRotationsAttempted++;
     const hold = queuedHolds.get(job.id);
     let rotate = supabase.from('packaging_jobs').update({
-      qa_resume_due_at: hold ? securityResumeDueAt(hold.next, Date.now()) : dueAt,
+      qa_resume_due_at: hold ? securityResumeDueAt(hold.next, Date.now(), hold.malicious) : dueAt,
     })
       .eq('id', job.id).eq('status', 'awaiting_qa');
     if (hold) rotate = hold.guard(rotate);
@@ -445,7 +447,7 @@ export async function GET(request: Request) {
         const hold = (await schedulingHolds).get(hash);
         if (!hold) return;
         const next = Date.parse(hold.nextCheckAt);
-        return next > Date.now() ? next : undefined;
+        return next > Date.now() ? { next, malicious: hold.malicious } : undefined;
       };
       if (compatibilityBlock) {
         if (await stopRepeat()) continue;
@@ -631,7 +633,7 @@ export async function GET(request: Request) {
                 const next = Date.parse(hold.nextCheckAt);
                 if (!Number.isFinite(next)) throw new Error('Security hold schedule unavailable');
                 const { data: heldJob, error: holdError } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
-                  status_message: hold.reason, qa_resume_due_at: securityResumeDueAt(next, now),
+                  status_message: hold.reason, qa_resume_due_at: securityResumeDueAt(next, now, hold.malicious),
                 }).eq('id', job.id).eq('status', 'awaiting_qa'), true).select('id').maybeSingle();
                 if (holdError) throw new Error('Could not defer security-held deployment');
                 if (heldJob) held++;
@@ -667,10 +669,10 @@ export async function GET(request: Request) {
       }
 
       if (candidateSecurityStatus === 'hold') {
-        const next = await nextHeldCheck();
+        const schedule = await nextHeldCheck();
         const { data: heldJob, error: holdError } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
           status_message: INSTALLER_SECURITY_REVIEW_MESSAGE,
-          qa_resume_due_at: securityResumeDueAt(next ?? 0, Date.now()),
+          qa_resume_due_at: securityResumeDueAt(schedule?.next ?? 0, Date.now(), schedule?.malicious),
         }).eq('id', job.id).eq('status', 'awaiting_qa'), true).select('id').maybeSingle();
         if (holdError) throw new Error('Could not preserve the customer installer security hold');
         if (heldJob) held++;
@@ -768,8 +770,8 @@ export async function GET(request: Request) {
       }
       if (candidateStatus !== 'passed' && !qaDeferred) {
         if (candidateStatus === 'queued') {
-          const next = await nextHeldCheck();
-          if (next) queuedHolds.set(job.id, { next, guard: guardObservedIdentity });
+          const schedule = await nextHeldCheck();
+          if (schedule) queuedHolds.set(job.id, { ...schedule, guard: guardObservedIdentity });
         }
         if (job.status_message === SLOW_INSTALLER_MESSAGE) {
           try {
