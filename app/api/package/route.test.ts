@@ -1733,6 +1733,29 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(body.jobs).toEqual([expect.objectContaining({ status: 'awaiting_qa' })]);
     expect(body.errors).toBeUndefined();
   });
+  it.each([1, 2])('binds the run after %i failed start writes without dispatching again', async failures => {
+    for (let i = 0; i < failures; i++) updateMock.mockRejectedValueOnce(new Error('temporary'));
+    updateMock.mockResolvedValueOnce({ id: 'job' });
+    let writesBeforeLookup = 0;
+    triggerPackagingWorkflowMock.mockImplementationOnce(async (_input, _config, options) => {
+      await options.beforeDispatch('b'.repeat(64));
+      await options.beforeRunCapture?.();
+      writesBeforeLookup = updateMock.mock.calls.length;
+      return { success: true, runId: 42, runUrl: 'https://example.test/42' };
+    });
+    await postSingleItem();
+    expect(triggerPackagingWorkflowMock).toHaveBeenCalledOnce();
+    expect(writesBeforeLookup).toBe(2);
+    expect(updateMock).toHaveBeenCalledTimes(failures + 2);
+    const [first] = updateMock.mock.calls;
+    for (const retry of updateMock.mock.calls.slice(1, -1)) expect(retry).toEqual(first);
+    const binding = updateMock.mock.calls.at(-1);
+    expect(first[2]).toMatchObject({ status: 'queued', github_run_id: null, callback_run_id: null, cancelled_at: null, archived_at: null });
+    expect(first[1]).toMatchObject({ status: 'packaging', packaging_started_at: expect.any(String) });
+    expect(binding).toEqual([first[0], { github_run_id: '42', github_run_url: 'https://example.test/42' },
+      { ...first[2], status: 'packaging', packaging_started_at: first[1].packaging_started_at }]);
+  });
+
   it('does not advertise a rate limit hold if a concurrent job update wins', async () => {
     updateMock.mockResolvedValueOnce(null);
     triggerPackagingWorkflowMock.mockRejectedValueOnce(new WorkflowDispatchRateLimitError(429,

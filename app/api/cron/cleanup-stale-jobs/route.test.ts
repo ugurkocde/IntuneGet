@@ -554,7 +554,8 @@ describe('once-only runner recovery integration', () => {
     expect(await (await call()).json()).toMatchObject({ reconciled: 1 });
     const update = state.queries.find(q => q.kind === 'update')!;
     expect(update.filters).toContainEqual(['eq', 'callback_run_id', '42']);
-    expect(update.data).toMatchObject({ callback_run_id: null, infrastructure_retry_run_id: '42' });
+    expect(update.data).toMatchObject({ callback_run_id: null, infrastructure_retry_run_id: '42',
+      status_message: 'The build runner lost contact. Retrying once automatically.' });
   });
   it.each([null, '42'])('loses the retirement CAS when callback owner changes from %s', async owner => {
     state.recentJobs[0].callback_run_id = owner;
@@ -575,9 +576,9 @@ describe('once-only runner recovery integration', () => {
       expect(state.cleanup).not.toHaveBeenCalled();
     });
     it.each([
-      [{ callback_run_id: '42' }, 'No automatic retry was made.'],
+      [{ callback_run_id: '42' }, 'Check Intune before deploying again.'],
       [{ callback_run_id: undefined }, 'No automatic retry was made.'],
-      [{ progress_percent: 1 }, 'No automatic retry was made.'],
+      [{ progress_percent: 1 }, 'Check Intune before deploying again.'],
       [{ progress_percent: undefined }, 'No automatic retry was made.'],
       [{ progress_percent: null }, 'No automatic retry was made.'],
       [{ infrastructure_retry_count: 1 }, 'after one automatic retry. Deploy again to retry.'],

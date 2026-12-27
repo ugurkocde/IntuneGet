@@ -57,11 +57,15 @@ export async function reconcileRunnerLosses(supabase: SupabaseClient) {
       const retry = disposition === 'retry_eligible';
       const runnerLost = run.conclusion === 'failure' && annotations.some(a => /\bself-hosted runner lost communication with the server\b/i.test(a.message));
       const exhausted = job.infrastructure_retry_count === 1 && disposition === 'terminal_no_steps' && runnerLost;
+      const mayHaveStarted = disposition === 'terminal_steps_ran' || job.callback_run_id != null
+        || (job.progress_percent ?? 0) > 0 || job.status === 'uploading';
       const message = retry
-        ? 'The build runner lost contact before any packaging step started. Retrying once automatically.'
-        : exhausted ? 'The packaging run ended before any step started after one automatic retry. Deploy again to retry.'
-          : disposition === 'terminal_steps_ran'
-            ? 'The packaging run ended without reporting a result. It was not retried because it may have reached Intune. Check Intune before deploying again.'
+        ? mayHaveStarted
+          ? 'The build runner lost contact. Retrying once automatically.'
+          : 'The build runner lost contact before any packaging step started. Retrying once automatically.'
+        : mayHaveStarted
+          ? 'The packaging run ended without reporting a result. It was not retried because it may have reached Intune. Check Intune before deploying again.'
+          : exhausted ? 'The packaging run ended before any step started after one automatic retry. Deploy again to retry.'
             : runnerLost ? 'The build runner lost contact before any packaging step started. No automatic retry was made.'
               : `The packaging run ended (${run.conclusion}) before any step started. No automatic retry was made.`;
       const now = new Date().toISOString();

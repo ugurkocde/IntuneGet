@@ -200,7 +200,8 @@ export async function triggerPackagingWorkflow(
   inputs: WorkflowInputs,
   config?: GitHubActionsConfig,
   options?: { skipRunCapture?: boolean; requireQaPass?: boolean;
-    newJobAdmission?: boolean; reconcileUnconfirmedDispatch?: boolean; beforeDispatch?: (identity: string) => Promise<void> }
+    newJobAdmission?: boolean; reconcileUnconfirmedDispatch?: boolean; beforeDispatch?: (identity: string) => Promise<void>;
+    beforeRunCapture?: () => Promise<void> }
 ): Promise<TriggerResult> {
   const intuneDisplayName = normalizeIntuneDisplayName(inputs.intuneDisplayName);
   if (!intuneDisplayName.ok) throw new Error(INTUNE_DISPLAY_NAME_RULE_MESSAGE);
@@ -552,6 +553,7 @@ export async function triggerPackagingWorkflow(
     return { success: true };
   }
 
+  await options?.beforeRunCapture?.();
   // Try to capture the run ID by polling recent runs in the private repo
   const runInfo = await captureWorkflowRunId(inputs.jobId, triggerTime, cfg);
 
