@@ -870,6 +870,22 @@ export class AutoUpdateTrigger {
     return null;
   }
 
+  private latestStandardUpload(policy: AppUpdatePolicy) {
+    // Exclude every companion version before limiting, keeping unmarked legacy jobs.
+    return this.supabase
+      .from('upload_history')
+      .select('packaging_job_id,companion_job:packaging_jobs()')
+      .eq('companion_job.package_config->>updateOnlyCompanion', 'true')
+      .is('companion_job', null)
+      .eq('user_id', policy.user_id)
+      .eq('intune_tenant_id', policy.tenant_id)
+      .eq('winget_id', policy.winget_id)
+      .not('packaging_job_id', 'is', null)
+      .order('deployed_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+  }
+
   /**
    * Ensure deployment_config carries the PSADT settings from the original
    * deployment. Policies created before psadtConfig was persisted lack it;
@@ -886,16 +902,7 @@ export class AutoUpdateTrigger {
     }
 
     try {
-      const { data: uploadHistory, error: historyError } = await this.supabase
-        .from('upload_history')
-        .select('packaging_job_id')
-        .eq('user_id', policy.user_id)
-        .eq('intune_tenant_id', policy.tenant_id)
-        .eq('winget_id', policy.winget_id)
-        .not('packaging_job_id', 'is', null)
-        .order('deployed_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      const { data: uploadHistory, error: historyError } = await this.latestStandardUpload(policy);
 
       if (historyError) {
         console.warn('Could not load saved deployment settings: upload history read failed.');
@@ -1014,16 +1021,7 @@ export class AutoUpdateTrigger {
 
     // Step 3: Check prior upload_history -> packaging_jobs.package_config
     try {
-      const { data: uploadHistory, error: historyError } = await this.supabase
-        .from('upload_history')
-        .select('packaging_job_id')
-        .eq('user_id', policy.user_id)
-        .eq('intune_tenant_id', policy.tenant_id)
-        .eq('winget_id', policy.winget_id)
-        .not('packaging_job_id', 'is', null)
-        .order('deployed_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      const { data: uploadHistory, error: historyError } = await this.latestStandardUpload(policy);
 
       if (historyError) {
         logDecision(undefined, 'default_omitted', 'error');

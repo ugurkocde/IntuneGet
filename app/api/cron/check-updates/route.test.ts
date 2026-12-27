@@ -31,6 +31,7 @@ function query(table: string) {
   let single = false;
   let changes: Row | undefined;
   let limit: number | null = null;
+  let ascending = true;
   let orderBy: string | null = null;
   let inFilterChars = 0;
   let projection: string | undefined;
@@ -60,7 +61,7 @@ function query(table: string) {
       matched.sort((a, b) => {
         const left = String(a[column]);
         const right = String(b[column]);
-        return left < right ? -1 : left > right ? 1 : 0;
+        return (ascending ? 1 : -1) * (left < right ? -1 : left > right ? 1 : 0);
       });
     }
     const limited = matched.slice(0, Math.min(limit ?? state.maxRows, state.maxRows));
@@ -94,7 +95,20 @@ function query(table: string) {
     },
     eq: (column: string, value: unknown) => {
       eqPairs.push(`${column}=${String(value)}`);
-      filters.push((row) => row[column] === value);
+      if (column !== 'companion_job.package_config->>updateOnlyCompanion') {
+        filters.push((row) => row[column] === value);
+      }
+      return builder;
+    },
+    is: (column: string, value: null) => {
+      expect(column).toBe('companion_job');
+      expect(value).toBeNull();
+      expect(projection).toContain('companion_job:packaging_jobs()');
+      expect(eqPairs).toContain('companion_job.package_config->>updateOnlyCompanion=true');
+      filters.push(row => {
+        const job = state.tables.packaging_jobs?.find(job => job.id === row.packaging_job_id);
+        return (job?.package_config as Row)?.updateOnlyCompanion !== true;
+      });
       return builder;
     },
     filter: (column: string, operator: string, value: unknown) => {
@@ -114,7 +128,8 @@ function query(table: string) {
       // named_job null check applies the join to upload_history.
       expect(operator).toBe('is');
       expect(value).toBeNull();
-      if (column === 'named_job') filters.push((row) => matchesNamedJob(row));
+      if (column === 'packaging_job_id') filters.push(row => row.packaging_job_id != null);
+      else if (column === 'named_job') filters.push((row) => matchesNamedJob(row));
       else expect(column).toBe('named_job.package_config->>intuneDisplayName');
       return builder;
     },
@@ -131,7 +146,8 @@ function query(table: string) {
       filters.push((row) => String(row[column]) < value);
       return builder;
     },
-    order: (column: string) => {
+    order: (column: string, options?: { ascending?: boolean }) => {
+      ascending = options?.ascending ?? true;
       orderBy = column;
       return builder;
     },
@@ -505,15 +521,30 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     afterEach(() => { vi.unstubAllEnvs(); });
 
     it('queues only the standard app and explains the remedy in update history', async () => {
+      const config = state.tables.app_update_policies[0].deployment_config as Row;
+      delete config.allowAvailableUninstall;
+      const psadtConfig = config.psadtConfig;
+      delete config.psadtConfig;
+      state.tables.upload_history[0].packaging_job_id = 'standard';
+      state.tables.upload_history.push({
+        ...deployment('second-upload', 'Own.Outdated', 'second', '1.0.0', '2026-10-01T00:00:00Z'),
+        packaging_job_id: 'companion', intuneDisplayName: companion.intuneDisplayName,
+      });
+      state.tables.packaging_jobs = [
+        { id: 'standard', package_config: { psadtConfig } },
+        { id: 'companion', package_config: { updateOnlyCompanion: true, intuneDisplayName: companion.intuneDisplayName,
+          allowAvailableUninstall: true,
+          psadtConfig: { ...(psadtConfig as Row), deployMode: 'Interactive' } } },
+      ];
       const result = await runCron();
       await expect(state.triggerAutoUpdate.mock.results[0].value).resolves.toMatchObject({ success: true });
       expect(result.autoUpdates).toMatchObject({ triggered: 1, failed: 0 });
-      expect(state.tables.packaging_jobs).toMatchObject([{ status: 'awaiting_qa',
+      expect(state.tables.packaging_jobs.slice(2)).toMatchObject([{ status: 'awaiting_qa',
         package_config: { sourceIntuneAppId: 'intune-outdated' } }]);
-      expect(state.tables.auto_update_history).toMatchObject([{ packaging_job_id: state.tables.packaging_jobs[0].id,
+      expect(state.tables.auto_update_history).toMatchObject([{ packaging_job_id: state.tables.packaging_jobs[2].id,
         error_message: expect.stringMatching(/turn off "Allow available uninstall" on the Update Only app/i) }]);
       expect(state.tables.app_update_policies[0]).toMatchObject({ consecutive_failures: 0,
-        last_auto_update_version: '2.0.0', deployment_config: { updateOnlyCompanion: companion } });
+        last_auto_update_version: '2.0.0', deployment_config: { psadtConfig, updateOnlyCompanion: companion } });
     });
 
     it('does not repeat the standard update or warning on the next scheduled run', async () => {
