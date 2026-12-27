@@ -66,6 +66,22 @@ async function render(assignments: PackageAssignment[] = []) {
 }
 
 describe('AssignmentConfig group selection', () => {
+  it('keeps search results in normal flow so the section grows with them', async () => {
+    await render();
+    expect(checkbox('7Zip-Uni').closest('.absolute')).toBeNull();
+  });
+
+  it('keeps the Add button outside the bounded results list', async () => {
+    await render();
+    const group = checkbox('7Zip-Uni');
+    await act(async () => group.click());
+    const list = group.closest('.overflow-y-auto');
+    expect(list?.classList.contains('max-h-48')).toBe(true);
+    const add = button('Add 1 group');
+    expect(add).toBeDefined();
+    expect(list!.contains(add!)).toBe(false);
+  });
+
   it('adds selected groups in one call with individual presets and a fallback for ambiguous matches', async () => {
     const assignments: PackageAssignment[] = [
       { type: 'group', groupId: 'FOUR', groupName: '7Zip-Already-Included', intent: 'required' },
