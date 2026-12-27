@@ -366,7 +366,7 @@ it('offers to repair different exclusions without changing assignments', async (
   await render({ isDeployed: true, exactDeployment: true, pair: { standard: 'main', companion: 'target' },
     pairDifferences: { categories: false, uninstall: false, exclusions: true }, intuneAppId: 'target',
     deployedConfig: { ...deployedWin32, updateOnlyCompanion: true, assignments } });
-  expect(document.body.textContent).toContain('different excluded groups');
+  expect(document.body.textContent).toContain('different excluded groups. Remove any exclusion you no longer want first.');
   await act(async () => button('Update Settings')!.click());
   expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ assignments, baselineAssignments: assignments }));
 });

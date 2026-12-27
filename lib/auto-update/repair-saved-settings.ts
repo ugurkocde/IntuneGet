@@ -6,6 +6,11 @@ import { isObject, parsePackageAssignments, parsePackageCategories } from '@/lib
 import type { Json } from '@/types/database';
 import type { AppUpdatePolicy, DeploymentConfig } from '@/types/update-policies';
 
+export const savedSettingsUnverified = {
+  success: false, skipped: true, code: 'SAVED_SETTINGS_UNVERIFIED',
+  skipReason: 'Saved app settings could not be verified. No update was started. Try again shortly.',
+} as const;
+
 type Client = ReturnType<typeof getServerClientOrNull>;
 const settingsSyncCutoff = Date.parse('2026-12-27T11:42:00Z');
 

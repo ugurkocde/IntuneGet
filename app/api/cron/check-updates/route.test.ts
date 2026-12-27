@@ -572,7 +572,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     });
   });
 
-  it.each(['POLICY_CHANGED', 'UNINSTALL_DETECTION_INVALID'])('logs %s without tenant details', async code => {
+  it.each(['POLICY_CHANGED', 'SAVED_SETTINGS_UNVERIFIED', 'UNINSTALL_DETECTION_INVALID'])('logs %s without tenant details', async code => {
     state.tables.app_update_policies = [{
       id: 'policy-auto', user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Own.Outdated',
       policy_type: 'auto_update', is_enabled: true, deployment_config: {},
@@ -583,8 +583,8 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       expect((await runCron()).autoUpdates.skipped).toBe(1);
-      expect(warn).toHaveBeenCalledWith(code === 'POLICY_CHANGED'
-        ? '[auto-update] Skipped update (POLICY_CHANGED)' : '[auto-update] Own.Outdated skipped (UNINSTALL_DETECTION_INVALID)');
+      expect(warn).toHaveBeenCalledWith(code !== 'UNINSTALL_DETECTION_INVALID'
+        ? `[auto-update] Skipped update (${code})` : '[auto-update] Own.Outdated skipped (UNINSTALL_DETECTION_INVALID)');
     } finally {
       warn.mockRestore();
     }

@@ -12,7 +12,7 @@ vi.mock('framer-motion', () => ({
 }));
 vi.mock('gt-next', () => ({ T: ({ children }: { children: string }) => children }));
 
-it.each(['completed', 'failed'])('shows appropriate details for a %s update', async status => {
+it.each(['completed', 'failed', 'cancelled', 'packaging'])('shows appropriate details for a %s update', async status => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -23,8 +23,12 @@ it.each(['completed', 'failed'])('shows appropriate details for a %s update', as
     await act(async () => root.render(createElement(AutoUpdateHistory, { history })));
     await act(async () => container.querySelector('button')!.click());
     const detail = Array.from(container.querySelectorAll('p')).find(p => p.textContent === message);
+    if (status === 'packaging') {
+      expect(detail).toBeUndefined();
+      return;
+    }
     expect(detail).toBeDefined();
-    expect(detail!.classList.contains('text-status-error')).toBe(status === 'failed');
+    expect(detail!.classList.contains('text-status-error')).toBe(status === 'failed' || status === 'cancelled');
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

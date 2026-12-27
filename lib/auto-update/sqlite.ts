@@ -18,7 +18,7 @@
  * dispatch. Those remain hosted behaviour.
  */
 
-import { repairSavedSettings } from './repair-saved-settings';
+import { repairSavedSettings, savedSettingsUnverified } from './repair-saved-settings';
 import type { DatabaseAdapter, UploadHistoryRecord } from '@/lib/db/types';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import type { Json } from '@/types/database';
@@ -81,7 +81,7 @@ export interface SqliteTriggerResult {
   success: boolean;
   skipped?: boolean;
   skipReason?: string;
-  code?: 'UNINSTALL_DETECTION_INVALID' | 'CURATED_LICENCE_NOT_ACCEPTED' | 'INTUNE_APPROVAL_PENDING' | 'UPDATE_SCOPE_HELD';
+  code?: 'SAVED_SETTINGS_UNVERIFIED' | 'UNINSTALL_DETECTION_INVALID' | 'CURATED_LICENCE_NOT_ACCEPTED' | 'INTUNE_APPROVAL_PENDING' | 'UPDATE_SCOPE_HELD';
   error?: string;
   packagingJobId?: string;
   companionPackagingJobId?: string;
@@ -177,7 +177,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       return { success: false, error: 'No deployment configuration saved for this policy' };
     }
     if (!(await repairSavedSettings(null, policy, updateInfo.currentIntuneAppId))) {
-      return { success: false, skipped: true, skipReason: 'Saved app settings could not be verified. The update will retry automatically.' };
+      return savedSettingsUnverified;
     }
     config = policy.deployment_config!;
     if (config.psadtConfig?.customDetection) {
@@ -620,6 +620,8 @@ export async function runSqliteUpdateCheck(
       skipped += 1;
       if (result.code === 'UNINSTALL_DETECTION_INVALID') {
         console.warn(`[auto-update] ${policy.winget_id} skipped (${result.code})`);
+      } else if (result.code === 'SAVED_SETTINGS_UNVERIFIED') {
+        console.warn('[auto-update] Skipped update (SAVED_SETTINGS_UNVERIFIED)');
       } else if (result.code) console.warn(`[auto-update] ${policy.winget_id} skipped for tenant ${policy.tenant_id}: ${result.skipReason}`);
     } else errors += 1;
   }
