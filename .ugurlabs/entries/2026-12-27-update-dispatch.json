@@ -1,5 +1,5 @@
 {
   "title": "Updates can recover when a build runner disconnects",
-  "summary": "Eligible updates can now retry once automatically if the build runner disconnects before any step starts. For updates that create a new copy, the retry also requires that the runner reported no status or progress.",
+  "summary": "Eligible deployments and updates can now retry once automatically if the build runner disconnects before any step starts. For deployments that create a new copy, the retry also requires that the runner reported no status or progress.",
   "type": "fixed"
 }
