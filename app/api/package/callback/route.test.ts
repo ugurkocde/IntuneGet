@@ -72,6 +72,15 @@ describe('retired customer run callback fences', () => {
     expect(await (await send('43')).json()).toMatchObject({ success: false, ignored: true, reason: 'ownership_unconfirmed' });
     expect(state.update).not.toHaveBeenCalled();
   });
+  it.each(['awaiting_qa', 'packaging'])('rejects a retired update before the new callback owns %s', async status => {
+    Object.assign(state.job, { status, callback_run_id: null, github_run_id: status === 'packaging' ? '43' : null,
+      is_auto_update: true, package_config: { forceCreate: true } });
+    expect(await (await send('42', '42-1', 'deployed', { intuneAppId: 'old' })).json())
+      .toMatchObject({ success: false, ignored: true });
+    expect(state.update).not.toHaveBeenCalled();
+    expect(state.cleanup).not.toHaveBeenCalled();
+    expect(state.history).not.toHaveBeenCalled();
+  });
   it('ignores the retired run even after the replacement is packaging', async () => {
     expect(await (await send('42')).json()).toMatchObject({ ignored: true });
     expect(state.update).not.toHaveBeenCalled();

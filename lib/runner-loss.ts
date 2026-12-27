@@ -4,6 +4,8 @@ export interface RunnerLossJob {
   status: string;
   github_run_id: string | null;
   packaging_started_at: string | null;
+  callback_run_id?: string | null;
+  progress_percent?: number | null;
   infrastructure_retry_count?: number;
   qa_candidate_id?: string | null;
   execution_profile_sha256?: string | null;
@@ -88,7 +90,9 @@ export function classifyRunnerLoss(
     && /\bself-hosted runner lost communication with the server\b/i.test(a.message));
   if (run.conclusion === 'failure' && runnerLost && job.status === 'packaging'
     && !!job.qa_candidate_id && /^[a-f0-9]{64}$/i.test(job.execution_profile_sha256 ?? '')
-    && !forceCreate && !job.intune_app_id && !job.cancelled_at && !job.archived_at
+    // Forced creates skip duplicate detection. Require explicit evidence of no callback or progress.
+    && (!forceCreate || (job.callback_run_id === null && job.progress_percent === 0))
+    && !job.intune_app_id && !job.cancelled_at && !job.archived_at
     && job.infrastructure_retry_count === 0 && sharedRunCount === 1) return 'retry_eligible';
   return 'terminal_no_steps';
 }

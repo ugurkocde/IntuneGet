@@ -1100,6 +1100,24 @@ describe('GET /api/cron/qa-resume', () => {
         return { jobs, history, lookup, candidates, writes, sizes, run: () => GET(request()) };
       }
 
+      it('resumes a lost update runner once and keeps its history open', async () => {
+        getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+        triggerPackagingWorkflowMock.mockResolvedValue({ runId: 123 });
+        const { jobs, history, run } = repeats({ infrastructure_retry_count: 1, infrastructure_retry_run_id: '42',
+          github_run_id: null, callback_run_id: null, packaging_started_at: null });
+        jobs.splice(0, 2);
+        history.splice(0, 2);
+        history[0].status = 'packaging';
+        jobs[0].package_config = { ...(jobs[0].package_config as Row), forceCreate: true };
+        await Promise.all([run(), run()]);
+        expect(triggerPackagingWorkflowMock.mock.calls[0][0]).toMatchObject({ forceCreate: true });
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledOnce();
+        expect(jobs[0]).toMatchObject({ status: 'packaging', github_run_id: '123',
+          infrastructure_retry_count: 1, infrastructure_retry_run_id: '42' });
+        expect(history[0]).toMatchObject({ packaging_job_id: jobs[0].id, status: 'packaging' });
+        expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+      });
+
       it.each([1, 2])('dispatches only the newest copy across %i simultaneous runs', async runs => {
         getFeatureFlagsMock.mockReturnValue({ localPackager: false });
         triggerPackagingWorkflowMock.mockResolvedValue({ runId: 123 });
