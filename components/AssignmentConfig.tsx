@@ -575,69 +575,71 @@ export function AssignmentConfig({
 
               {/* Search Results Dropdown */}
               {showDropdown && searchQuery.length >= 2 && (
-                <div className="absolute z-20 w-full mt-1 bg-bg-elevated border border-overlay/15 rounded-lg shadow-xl max-h-48 overflow-y-auto">
-                  {searchError ? (
-                    <div className="px-4 py-3 text-red-400 text-sm">{searchError}</div>
-                  ) : searchResults.length === 0 ? (
-                    <div className="px-4 py-3 text-text-muted text-sm">
-                      {isSearching ? 'Searching...' : 'No groups found'}
-                    </div>
-                  ) : (
-                    searchResults.map((group) => {
-                      const id = group.id.toLowerCase();
-                      const existingType = assignedGroupTypes.get(id);
-                      const isDisabled = existingType !== undefined;
-                      const isAddedSameMode = existingType === (assignmentMode === 'include' ? 'group' : 'exclusionGroup');
-                      const isAddedOppositeMode = isDisabled && !isAddedSameMode;
+                <div className="w-full mt-1 bg-bg-elevated border border-overlay/15 rounded-lg shadow-xl">
+                  <div className="max-h-48 overflow-y-auto">
+                    {searchError ? (
+                      <div className="px-4 py-3 text-red-400 text-sm">{searchError}</div>
+                    ) : searchResults.length === 0 ? (
+                      <div className="px-4 py-3 text-text-muted text-sm">
+                        {isSearching ? 'Searching...' : 'No groups found'}
+                      </div>
+                    ) : (
+                      searchResults.map((group) => {
+                        const id = group.id.toLowerCase();
+                        const existingType = assignedGroupTypes.get(id);
+                        const isDisabled = existingType !== undefined;
+                        const isAddedSameMode = existingType === (assignmentMode === 'include' ? 'group' : 'exclusionGroup');
+                        const isAddedOppositeMode = isDisabled && !isAddedSameMode;
 
-                      return (
-                        <div key={id} className={cn(
-                          'flex items-center pl-4',
-                          isDisabled ? 'opacity-50 cursor-not-allowed' : 'hover:bg-overlay/10'
-                        )}>
-                          <input
-                            type="checkbox"
-                            aria-label={`Select ${group.displayName}`}
-                            checked={!isDisabled && selectedGroupIds.has(id)}
-                            disabled={isDisabled}
-                            onChange={(event) => {
-                              const checked = event.currentTarget.checked;
-                              setSelectedGroupIds((prev) => {
-                                const next = new Set(prev);
-                                if (checked) next.add(id);
-                                else next.delete(id);
-                                return next;
-                              });
-                            }}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => addGroupAssignments([group])}
-                            disabled={isDisabled}
-                            className="min-w-0 flex-1 px-3 py-2 text-left flex items-center gap-3 disabled:cursor-not-allowed"
-                          >
-                            <UserCircle className="w-5 h-5 text-text-muted flex-shrink-0" />
-                            <div className="min-w-0 flex-1">
-                              <p className="text-text-primary text-sm whitespace-normal break-words" title={group.displayName}>{group.displayName}</p>
-                              {group.description && (
-                                <p className="text-text-muted text-xs truncate">{group.description}</p>
+                        return (
+                          <div key={id} className={cn(
+                            'flex items-center pl-4',
+                            isDisabled ? 'opacity-50 cursor-not-allowed' : 'hover:bg-overlay/10'
+                          )}>
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${group.displayName}`}
+                              checked={!isDisabled && selectedGroupIds.has(id)}
+                              disabled={isDisabled}
+                              onChange={(event) => {
+                                const checked = event.currentTarget.checked;
+                                setSelectedGroupIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (checked) next.add(id);
+                                  else next.delete(id);
+                                  return next;
+                                });
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => addGroupAssignments([group])}
+                              disabled={isDisabled}
+                              className="min-w-0 flex-1 px-3 py-2 text-left flex items-center gap-3 disabled:cursor-not-allowed"
+                            >
+                              <UserCircle className="w-5 h-5 text-text-muted flex-shrink-0" />
+                              <div className="min-w-0 flex-1">
+                                <p className="text-text-primary text-sm whitespace-normal break-words" title={group.displayName}>{group.displayName}</p>
+                                {group.description && (
+                                  <p className="text-text-muted text-xs truncate">{group.description}</p>
+                                )}
+                              </div>
+                              {isAddedSameMode && (
+                                <span className="text-xs text-text-muted flex-shrink-0">Added</span>
                               )}
-                            </div>
-                            {isAddedSameMode && (
-                              <span className="text-xs text-text-muted flex-shrink-0">Added</span>
-                            )}
-                            {isAddedOppositeMode && (
-                              <span className="text-xs text-amber-400 flex-shrink-0">
-                                Already {existingType === 'group' ? 'included' : 'excluded'}
-                              </span>
-                            )}
-                          </button>
-                        </div>
-                      );
-                    })
-                  )}
+                              {isAddedOppositeMode && (
+                                <span className="text-xs text-amber-400 flex-shrink-0">
+                                  Already {existingType === 'group' ? 'included' : 'excluded'}
+                                </span>
+                              )}
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
                   {selectedGroups.length > 0 && (
-                    <div className="sticky bottom-0 flex justify-end border-t border-overlay/15 bg-bg-elevated px-3 py-2">
+                    <div className="flex justify-end border-t border-overlay/15 bg-bg-elevated px-3 py-2">
                       <button
                         type="button"
                         onClick={() => addGroupAssignments(selectedGroups)}
