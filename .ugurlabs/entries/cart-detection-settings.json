@@ -1,0 +1,5 @@
+{
+  "title": "Edit detection rules in the cart",
+  "summary": "Change how Intune checks whether an app is installed without removing it from the cart. Open Edit Configuration to choose detection rules or update the registry marker path.",
+  "type": "improved"
+}

@@ -3,15 +3,16 @@
  * Zustand store for managing the upload cart
  */
 
+import { installerUninstallIdentity } from '@/lib/uninstall-detection';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { CartItem, Win32CartItem, StoreCartItem, NewCartItem } from '@/types/upload';
 import { isStoreCartItem, isWin32CartItem } from '@/types/upload';
-import type { DetectionRule, RegistryDetectionRule } from '@/types/intune';
+import type { DetectionRule } from '@/types/intune';
 import type { NormalizedInstaller, WingetScope } from '@/types/winget';
 import type { PSADTConfig } from '@/types/psadt';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
-import { normalizeMarkerPath, rewriteMarkerKeyPath } from '@/lib/registry-marker';
+import { generateRegistryMarkerDetectionRules } from '@/lib/detection-rules';
 
 interface CartState {
   items: CartItem[];
@@ -49,40 +50,41 @@ const EMPTY_ITEMS: CartItem[] = [];
 export const selectScopedItems = (state: CartState): CartItem[] =>
   state.scope !== null && state.scope === state.activeScope ? state.items : EMPTY_ITEMS;
 
-/**
- * Rewrite the registry marker detection rules of a Win32 cart item to match
- * its psadtConfig.registryMarkerPath (issue #106).
- *
- * Detection rules are generated at add-to-cart time with the default marker
- * root, BEFORE the user edits the PSADT config. When a later update changes
- * the marker root, the already-generated registry rule must be rewritten so
- * the deployed detection rule matches the marker PSADT actually writes.
- *
- * Only rules that look like an IntuneGet marker path for this package
- * (hive + root + sanitized winget id) are touched; manually authored
- * registry rules pointing elsewhere are left as-is.
- */
-function applyRegistryMarkerPath(
-  item: Win32CartItem,
-  previousMarkerPath?: string | null
-): Win32CartItem {
-  const markerPath = normalizeMarkerPath(item.psadtConfig.registryMarkerPath);
-  const sanitizedId = item.wingetId.replace(/[\.\-]/g, '_');
+// The catalog may generate the marker from the manifest scope before the user
+// selects a different scope. Match the exact previous marker in either hive.
+export function updateCartMarkerRules(
+  previous: Win32CartItem,
+  scope: WingetScope,
+  markerPath: string | undefined,
+  rules: DetectionRule[] = previous.detectionRules,
+): DetectionRule[] {
+  const { wingetId, version, installScope, psadtConfig } = previous;
+  if (scope === installScope && markerPath === psadtConfig.registryMarkerPath) return rules;
+  const [machine] = generateRegistryMarkerDetectionRules(wingetId, version, 'machine', psadtConfig.registryMarkerPath);
+  const [user] = generateRegistryMarkerDetectionRules(wingetId, version, 'user', psadtConfig.registryMarkerPath);
+  if (machine.type !== 'registry' || user.type !== 'registry') return rules;
+  const paths = [machine.keyPath.toUpperCase(), user.keyPath.toUpperCase()];
+  const replacement = generateRegistryMarkerDetectionRules(wingetId, version, scope, markerPath);
+  let replaced = false;
+  return rules.flatMap(rule => {
+    if (
+      rule.type !== 'registry' ||
+      !paths.includes(rule.keyPath?.toUpperCase()) ||
+      rule.valueName?.toUpperCase() !== 'VERSION' ||
+      rule.detectionType !== machine.detectionType ||
+      rule.operator !== machine.operator ||
+      rule.detectionValue !== machine.detectionValue ||
+      rule.check32BitOn64System !== machine.check32BitOn64System
+    ) return [rule];
+    if (replaced) return [];
+    replaced = true;
+    return replacement;
+  });
+}
 
-  const rewriteRules = (rules: DetectionRule[]): DetectionRule[] =>
-    rules.map((rule) => {
-      if (rule.type !== 'registry') return rule;
-      const regRule = rule as RegistryDetectionRule;
-      const rewritten = rewriteMarkerKeyPath(
-        regRule.keyPath,
-        sanitizedId,
-        markerPath,
-        previousMarkerPath
-      );
-      if (!rewritten || rewritten === regRule.keyPath) return rule;
-      return { ...regRule, keyPath: rewritten };
-    });
-
+function applyRegistryMarkerPath(item: Win32CartItem, previous: Win32CartItem): Win32CartItem {
+  const rewriteRules = (rules: DetectionRule[]) =>
+    updateCartMarkerRules(previous, item.installScope, item.psadtConfig.registryMarkerPath, rules);
   return {
     ...item,
     detectionRules: rewriteRules(item.detectionRules),
@@ -172,21 +174,14 @@ export const useCartStore = create<CartStore>()(
           items: state.items.map((item) => {
             if (item.id !== id) return item;
             const merged = { ...item, ...updates } as CartItem;
-            // When a psadtConfig update carries registryMarkerPath, rewrite
-            // the already-generated registry marker detection rules to the
-            // new root (see applyRegistryMarkerPath)
-            const updatedPsadtConfig = (updates as Partial<Win32CartItem>).psadtConfig;
+            // Editable detection saves already supply the final rules in both locations.
             if (
-              updatedPsadtConfig &&
-              'registryMarkerPath' in updatedPsadtConfig &&
-              isWin32CartItem(merged)
+              isWin32CartItem(item) && isWin32CartItem(merged) &&
+              !('detectionRules' in updates) && !merged.psadtConfig.customDetection &&
+              (item.installScope !== merged.installScope ||
+                item.psadtConfig.registryMarkerPath !== merged.psadtConfig.registryMarkerPath)
             ) {
-              // Pass the pre-update marker path so only the rule that exactly
-              // matches the previous marker location is rewritten
-              const previousMarkerPath = isWin32CartItem(item)
-                ? item.psadtConfig?.registryMarkerPath
-                : undefined;
-              return applyRegistryMarkerPath(merged, previousMarkerPath);
+              return applyRegistryMarkerPath(merged, item);
             }
             return merged;
           }),
@@ -279,6 +274,7 @@ export function createCartItem(
     version,
     architecture: installer.architecture,
     installScope,
+    uninstallIdentity: installerUninstallIdentity(installer),
     installerType: installer.type,
     nestedInstallerType: installer.nestedInstallerType,
     nestedInstallerPath: installer.nestedInstallerPath,

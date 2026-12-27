@@ -30,6 +30,9 @@ async function openCompanyName(cart = item()) {
   useCartStore.setState({ items: [cart] });
   const node = document.createElement('div'); document.body.append(node); root = createRoot(node);
   await act(async () => root.render(createElement(CartItemConfig, { item: cart, onClose: vi.fn() })));
+  if (cart.installerType !== 'msix') {
+    await act(async () => [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Advanced')!.click());
+  }
   const branding = [...document.querySelectorAll('button')].find(button => button.textContent?.trim().startsWith('Branding'))!;
   if (!document.querySelector('input[placeholder="PSAppDeployToolkit (default)"]')) await act(async () => branding.click());
   return document.querySelector<HTMLInputElement>('input[placeholder="PSAppDeployToolkit (default)"]')!;

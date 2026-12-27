@@ -20,7 +20,8 @@ import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import type { NormalizedPackage } from '@/types/winget';
 import type { Win32CartItem } from '@/types/upload';
 const pkg: NormalizedPackage = { id: 'Fixture.App', name: 'Fixture App', publisher: 'Fixture', version: '2' };
-const installer = { architecture: 'x64', type: 'exe', scope: 'machine', url: 'https://example.test/fixture.exe', sha256: 'a'.repeat(64) };
+const identity = { productCode: '{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}', appsAndFeaturesEntries: [{ DisplayVersion: '2.1' }] };
+const installer = { ...identity, architecture: 'x64', type: 'exe', scope: 'machine', url: 'https://example.test/fixture.exe', sha256: 'a'.repeat(64) };
 const response = () => ({ ok: true, json: async () => ({ recommendedInstaller: installer }) });
 let root: Root;
 const api = { current: null as null | { quick: ReturnType<typeof useQuickAdd>; bulk: ReturnType<typeof useBulkAdd> } };
@@ -43,6 +44,11 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); document.body.innerHTML = ''; vi.unstubAllGlobals(); });
 describe.each(['quick', 'bulk'] as const)('%s catalog selection', (lane) => {
   const add = () => lane === 'quick' ? select() : api.current!.bulk.bulkAdd([pkg]);
+  it('stores the installer identity for later detection edits', async () => {
+    await render();
+    await act(async () => { await add(); });
+    expect(useCartStore.getState().items[0]).toMatchObject({ uninstallIdentity: identity });
+  });
   it('applies saved defaults while preserving package detection and processes', async () => {
     f.defaults = { deployMode: 'NonInteractive', allowDefer: true, deferTimes: 5, verifyInstall: false, processesToClose: [{ name: 'wrong' }], detectionRules: [] };
     await render(); await act(async () => { await add(); });

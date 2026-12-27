@@ -136,6 +136,14 @@ describe('custom detection rules', () => {
     expect(item?.psadtConfig).not.toHaveProperty('uninstallRegistryDetection');
   });
 
+  it('keeps installer identity for enabling uninstall detection later in the cart', async () => {
+    const identity = { productCode: '{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}', appsAndFeaturesEntries: [{ DisplayVersion: '4.3.2' }] };
+    await render({ installers: [{ ...installer, ...identity }] });
+    const item = await save();
+    expect(item?.uninstallIdentity).toEqual(identity);
+    expect(item?.psadtConfig.uninstallRegistryDetection).toBeUndefined();
+  });
+
   it.each([['portable', undefined], ['zip', undefined], ['zip', 'portable'], ['zip', 'appx']])(
     'hides uninstall detection for %s %s', async (type, nestedInstallerType) => {
       await render({ installers: [{ ...installer, type, nestedInstallerType }] });

@@ -14,6 +14,8 @@ vi.mock('@/components/updates/CartUpdatePolicyPicker', () => ({ CartUpdatePolicy
 import { CartItemConfig } from './CartItemConfig';
 import { useCartStore } from '@/stores/cart-store';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
+import { generateRegistryMarkerDetectionRules } from '@/lib/detection-rules';
+import type { DetectionRule } from '@/types/intune';
 import type { Win32CartItem } from '@/types/upload';
 
 let root: Root;
@@ -36,7 +38,10 @@ async function render(cart: Win32CartItem) {
   await act(async () => root.render(createElement(CartItemConfig, { item: cart, onClose: vi.fn() })));
 }
 const button = (label: string) => [...document.querySelectorAll('button')].find(b => b.textContent?.includes(label) || b.getAttribute('aria-label') === label)!;
-const openAdvanced = () => act(async () => button('Advanced Options').click());
+const openAdvanced = async () => {
+  await act(async () => button('Advanced').click());
+  await act(async () => button('Advanced Options').click());
+};
 const save = () => act(async () => button('Save Changes').click());
 const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => act(async () => {
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -47,7 +52,7 @@ const descriptionField = () => document.querySelector<HTMLTextAreaElement>('#car
 
 describe('cart item advanced options (#162)', () => {
   it('refreshes uninstall detection in both stores when switching to per-user', async () => {
-    const cart = { ...item(), wingetId: 'Fixture.App' };
+    const cart = { ...item(), wingetId: 'Fixture.App', uninstallIdentity: {} };
     cart.psadtConfig.uninstallRegistryDetection = true;
     await render(cart);
     await act(async () => button('Per-User').click());
@@ -146,4 +151,252 @@ it('preserves a content update binding when editing its cart configuration', asy
   expect(stored.updateMode).toBe('sameApp');
   expect(stored.targetIntuneAppId).toBe(cart.targetIntuneAppId);
   for (const field of ['forceCreate', 'assignmentMigration', 'relationships', 'categories', 'assignments', 'espProfiles']) expect((stored as unknown as Record<string, unknown>)[field]).toBeUndefined();
+});
+
+const uninstall = 'Detect installed versions in the uninstall registry';
+const custom = 'Use my own detection rules';
+const toggle = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="switch"]')]
+  .find(el => document.getElementById(el.getAttribute('aria-labelledby')!)?.textContent === label);
+const switchRule = (label: string) => act(async () => toggle(label)!.click());
+const marker = () => [...document.querySelectorAll('input')].find(el => el.placeholder === 'SOFTWARE\\IntuneGet\\Apps')!;
+const fixture = (): Win32CartItem => ({
+  ...item(), wingetId: 'Fixture.App',
+  uninstallIdentity: { appsAndFeaturesEntries: [{ DisplayName: 'Registered Name', DisplayVersion: '4.3.2' }] },
+});
+function savedItem() {
+  const saved = useCartStore.getState().items[0] as Win32CartItem;
+  expect(saved.psadtConfig.detectionRules).toEqual(saved.detectionRules);
+  return saved;
+}
+
+describe('cart detection', () => {
+  it('starts in Quick and keeps detection available in Advanced', async () => {
+    await render(fixture());
+    for (const label of ['Detection Rules', 'Assignment Configuration', 'Category Configuration', 'Enrollment Status Page', 'App Updates', 'Dependencies & Supersedence']) {
+      expect(button(label)).toBeDefined();
+    }
+    expect(button('Installation Behavior')).toBeUndefined();
+    await act(async () => button('Advanced').click());
+    expect(button('Installation Behavior')).toBeDefined();
+    expect(toggle(custom)).toBeDefined();
+    await act(async () => button('Quick').click());
+    expect(button('Branding')).toBeUndefined();
+  });
+
+  it('keeps the installer identity when changing scope with uninstall detection on', async () => {
+    const cart = fixture();
+    cart.psadtConfig.uninstallRegistryDetection = true;
+    await render(cart);
+    await act(async () => button('Per-User').click());
+    await save();
+    const saved = savedItem();
+    expect(saved.installScope).toBe('user');
+    expect(JSON.stringify(saved.detectionRules)).toContain('HKCU:');
+    expect(JSON.stringify(saved.detectionRules)).toContain('4.3.2.0');
+    expect(saved.uninstallIdentity).toEqual(cart.uninstallIdentity);
+  });
+
+  it('uses the registered name and version when enabling uninstall detection', async () => {
+    await render(fixture());
+    await switchRule(uninstall);
+    expect(toggle(custom)).toBeUndefined();
+    await save();
+    const saved = savedItem();
+    expect(saved.psadtConfig.uninstallRegistryDetection).toBe(true);
+    expect(saved.psadtConfig.customDetection).toBeUndefined();
+    expect(JSON.stringify(saved.detectionRules)).toContain('Registered Name');
+    expect(JSON.stringify(saved.detectionRules)).toContain('4.3.2.0');
+  });
+
+  it.each(['uninstallRegistryDetection', 'customDetection'] as const)('restores markers after disabling %s', async flag => {
+    const cart = fixture();
+    cart.psadtConfig[flag] = true;
+    cart.psadtConfig.detectionRules = cart.detectionRules = [{ type: 'msi', productCode: '{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}' }];
+    await render(cart);
+    await switchRule(flag === 'customDetection' ? custom : uninstall);
+    await save();
+    const saved = savedItem();
+    expect(saved.psadtConfig[flag]).toBeUndefined();
+    expect(saved.detectionRules).toMatchObject([{ keyPath: 'HKEY_LOCAL_MACHINE\\SOFTWARE\\IntuneGet\\Apps\\Fixture_App' }]);
+    expect(saved.uninstallIdentity).toEqual(cart.uninstallIdentity);
+  });
+
+  const preserved: DetectionRule[] = [
+    { type: 'msi', productCode: '{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}' },
+    { type: 'file', path: 'C:\\Apps', fileOrFolderName: 'fixture.exe', detectionType: 'exists', check32BitOn64System: false },
+  ];
+
+  it.each(preserved)('keeps migrated $type detection through scope and marker edits', async rule => {
+    const cart = fixture();
+    cart.detectionRules = [rule];
+    await render(cart);
+    await act(async () => button('Per-User').click());
+    const identifier = rule.type === 'msi' ? rule.productCode : 'fixture.exe';
+    expect(document.body.textContent).toContain(identifier);
+    await type(marker(), 'SOFTWARE\\Company');
+    expect(document.body.textContent).toContain(identifier);
+    await save();
+    expect(savedItem().detectionRules).toEqual([rule]);
+  });
+
+  it('restores migrated detection after temporarily enabling own rules', async () => {
+    const cart = fixture();
+    cart.detectionRules = preserved;
+    await render(cart);
+    await switchRule(custom);
+    await switchRule(custom);
+    await save();
+    expect(savedItem().detectionRules).toEqual(preserved);
+  });
+
+  it.each([
+    ['user', 'SOFTWARE\\B'], ['user', ''],
+    ['machine', 'SOFTWARE\\B'], ['machine', ''],
+  ] as const)('moves a scopeless EXE marker for %s to "%s"', async (scope, path) => {
+    const cart = fixture();
+    cart.installerType = 'exe';
+    cart.installScope = scope;
+    cart.psadtConfig.registryMarkerPath = 'SOFTWARE\\A';
+    cart.detectionRules = cart.psadtConfig.detectionRules =
+      generateRegistryMarkerDetectionRules(cart.wingetId, cart.version, undefined, cart.psadtConfig.registryMarkerPath);
+    await render(cart);
+    await type(marker(), path);
+    await save();
+    expect(savedItem().detectionRules).toEqual(
+      generateRegistryMarkerDetectionRules(cart.wingetId, cart.version, scope, path || undefined),
+    );
+  });
+
+  it.each(['winget', 'custom'] as const)('moves a %s marker on a scope-only edit', async sourceType => {
+    const cart = fixture();
+    cart.sourceType = sourceType;
+    cart.detectionRules = cart.psadtConfig.detectionRules =
+      generateRegistryMarkerDetectionRules(cart.wingetId, cart.version, 'machine');
+    await render(cart);
+    await act(async () => button('Per-User').click());
+    await save();
+    expect(savedItem().detectionRules).toEqual(generateRegistryMarkerDetectionRules(cart.wingetId, cart.version, 'user'));
+  });
+
+  it('moves only the exact managed marker and previews the new scope and path', async () => {
+    const cart = fixture();
+    const [managed] = generateRegistryMarkerDetectionRules(cart.wingetId, cart.version, 'machine');
+    const others = [
+      ...preserved,
+      ...generateRegistryMarkerDetectionRules(cart.wingetId, '1.2', 'machine'),
+      ...generateRegistryMarkerDetectionRules(cart.wingetId, cart.version, 'machine', 'SOFTWARE\\Other'),
+      ...generateRegistryMarkerDetectionRules('Other.App', cart.version, 'machine'),
+    ];
+    cart.detectionRules = [managed, ...generateRegistryMarkerDetectionRules(cart.wingetId, cart.version, 'user'), ...others];
+    await render(cart);
+    await act(async () => button('Per-User').click());
+    await type(marker(), 'SOFTWARE\\Company');
+    expect(document.body.textContent).toContain('HKEY_CURRENT_USER\\SOFTWARE\\Company\\Fixture_App');
+    expect(document.body.textContent).toContain('fixture.exe');
+    await save();
+    expect(savedItem().detectionRules).toEqual([
+      ...generateRegistryMarkerDetectionRules(cart.wingetId, cart.version, 'user', 'SOFTWARE\\Company'), ...others,
+    ]);
+  });
+
+  it('updates the displayed and saved marker path', async () => {
+    const cart = fixture();
+    cart.detectionRules = generateRegistryMarkerDetectionRules(cart.wingetId, cart.version, 'machine');
+    await render(cart);
+    await type(marker(), 'SOFTWARE\\Company');
+    const keyPath = 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Company\\Fixture_App';
+    expect(document.body.textContent).toContain(keyPath);
+    await save();
+    expect(savedItem().detectionRules).toMatchObject([{ keyPath }]);
+  });
+
+  it('validates own rules and keeps them independent of marker edits', async () => {
+    await render(fixture());
+    await switchRule(custom);
+    await save();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Enter a registry key path');
+    expect(savedItem().psadtConfig.customDetection).toBeUndefined();
+    const keyPath = 'HKEY_LOCAL_MACHINE\\SOFTWARE\\IntuneGet\\Apps\\Fixture_App';
+    const label = [...document.querySelectorAll('label')].find(el => el.textContent === 'Rule 1 key path')!;
+    await type(document.getElementById(label.htmlFor) as HTMLInputElement, keyPath);
+    await switchRule(custom);
+    await switchRule(custom);
+    await type(marker(), 'SOFTWARE\\Company');
+    await save();
+    const saved = savedItem();
+    expect(saved.psadtConfig.customDetection).toBe(true);
+    expect(saved.psadtConfig.uninstallRegistryDetection).toBeUndefined();
+    expect(saved.detectionRules).toMatchObject([{ keyPath }]);
+  });
+
+  it('preserves the exact stored marker on unrelated saves', async () => {
+    const cart = fixture();
+    cart.psadtConfig.registryMarkerPath = 'SOFTWARE\\Company';
+    cart.detectionRules = cart.psadtConfig.detectionRules = [{
+      type: 'registry', keyPath: 'HKEY_LOCAL_MACHINE\\Software\\Company\\Fixture_App', detectionType: 'exists',
+    }];
+    await render(cart);
+    await save();
+    expect(savedItem().detectionRules).toEqual(cart.detectionRules);
+  });
+
+  it('preserves stored uninstall rules on unrelated saves', async () => {
+    const cart = fixture();
+    cart.psadtConfig.uninstallRegistryDetection = true;
+    cart.detectionRules = cart.psadtConfig.detectionRules = [{ type: 'script', scriptContent: 'stored', runAs32Bit: false, enforceSignatureCheck: false }];
+    await render(cart);
+    await save();
+    expect(savedItem().detectionRules).toEqual(cart.detectionRules);
+  });
+
+  it('blocks rebuilding uninstall rules without the original identity but allows unrelated saves', async () => {
+    const cart = fixture();
+    delete cart.uninstallIdentity;
+    cart.psadtConfig.uninstallRegistryDetection = true;
+    cart.detectionRules = cart.psadtConfig.detectionRules = [{ type: 'script', scriptContent: 'stored' }];
+    await render(cart);
+    await act(async () => button('Per-User').click());
+    await act(async () => button('Assignment Configuration').click());
+    await save();
+    expect(savedItem().installScope).toBe('machine');
+    expect(document.body.textContent).toContain('installer details');
+    await act(async () => button('Per-Machine').click());
+    await type(marker(), 'SOFTWARE\\Company');
+    await save();
+    expect(savedItem().psadtConfig.registryMarkerPath).toBe('SOFTWARE\\Company');
+    expect(savedItem().detectionRules).toEqual(cart.detectionRules);
+  });
+
+  it('asks before discarding a detection edit', async () => {
+    await render(fixture());
+    await switchRule(uninstall);
+    await act(async () => button('Cancel').click());
+    expect(document.body.textContent).toContain('Discard configuration changes?');
+  });
+
+  it('explains missing installer details on older items', async () => {
+    await render({ ...item(), wingetId: 'Fixture.App' });
+    expect(toggle(uninstall)).toBeUndefined();
+    expect(document.body.textContent).toContain('installer details');
+    expect(toggle(custom)).toBeDefined();
+  });
+
+  it.each([{ installerType: 'msix' }, { installerType: 'appx' }, { installerType: 'zip', nestedInstallerType: 'msix' },
+    { sourceType: 'custom' }, { sourceType: 'curated' }, { appSource: 'store' }])('hides detection for %o', async overrides => {
+    const cart = { ...fixture(), ...overrides } as Win32CartItem;
+    cart.detectionRules = cart.psadtConfig.detectionRules = generateRegistryMarkerDetectionRules(cart.wingetId, cart.version, 'machine');
+    await render(cart);
+    expect(button('Detection Rules')).toBeUndefined();
+    expect(toggle(custom)).toBeUndefined();
+    expect(toggle(uninstall)).toBeUndefined();
+    expect(button('Quick')).toBeUndefined();
+    if ('appSource' in overrides || overrides.sourceType === 'curated') {
+      expect(marker()).toBeUndefined();
+    } else {
+      expect(marker()).toBeDefined();
+      await type(marker(), 'SOFTWARE\\Company');
+      await save();
+      expect(savedItem().detectionRules).toMatchObject([{ keyPath: 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Company\\Fixture_App' }]);
+    }
+  });
 });

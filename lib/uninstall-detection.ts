@@ -13,6 +13,12 @@ export function supportsSkipCurrentInstall(
 }
 
 type Identity = Pick<NormalizedInstaller, 'productCode' | 'appsAndFeaturesEntries' | 'msixBootstrapperPackageFamilyName'>;
+
+// An empty object means we checked the installer and it supplied no registered identity.
+export function installerUninstallIdentity({ productCode, appsAndFeaturesEntries, msixBootstrapperPackageFamilyName }: Identity): Identity {
+  return { productCode, appsAndFeaturesEntries, msixBootstrapperPackageFamilyName };
+}
+
 type Target = {
   wingetId: string; displayName: string; installerType: string; nestedInstallerType?: string;
   architecture?: string; sourceType?: string; uninstallCommand?: string; installScope?: string | null;

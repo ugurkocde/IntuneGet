@@ -189,7 +189,7 @@ interface CartItemBase {
 
 // Win32 LOB app - goes through packaging pipeline (PSADT + .intunewin + GitHub Actions)
 export interface Win32CartItem extends CartItemBase {
-  uninstallIdentity?: Pick<import('./winget').NormalizedInstaller, 'productCode' | 'appsAndFeaturesEntries'>;
+  uninstallIdentity?: Pick<import('./winget').NormalizedInstaller, 'productCode' | 'appsAndFeaturesEntries' | 'msixBootstrapperPackageFamilyName'>;
   appSource: 'win32';
   // Explicit content replacement keeps the authorized existing app identity.
   // Omitting this retains the create new app path.

@@ -6,6 +6,7 @@ import {
   ArrowUpCircle,
   X,
   Settings,
+  FileCode,
   Terminal,
   ChevronRight,
   Check,
@@ -65,8 +66,12 @@ import type {
   BalloonTipConfig,
 } from '@/types/psadt';
 import type { WingetScope } from '@/types/winget';
-import { useCartStore } from '@/stores/cart-store';
+import { updateCartMarkerRules, useCartStore } from '@/stores/cart-store';
 import { useUserSettings } from '@/components/providers/UserSettingsProvider';
+import { ConfigModeSwitch, DetectionSettings } from '@/components/DetectionSettings';
+import { createEmptyDetectionRule } from '@/components/CustomDetectionEditor';
+import { canUseCustomDetection, validateCustomDetectionRules } from '@/lib/custom-detection';
+import { generateRegistryMarkerDetectionRules } from '@/lib/detection-rules';
 import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { buildCartItemRequirementRules } from '@/lib/requirement-rules';
 import { isX64Architecture } from '@/lib/x64-only';
@@ -78,6 +83,7 @@ interface CartItemConfigProps {
 }
 
 type ConfigSection =
+  | 'detection'
   | 'appearance'
   | 'behavior'
   | 'deferral'
@@ -173,8 +179,53 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
       : false
   );
 
+  const editableDetection = isEditableWin32 && canUseCustomDetection(item);
+  const [configMode, setConfigMode] = useState<'quick' | 'advanced'>(editableDetection ? 'quick' : 'advanced');
+  const advanced = configMode === 'advanced';
+  const [customDetectionErrors, setCustomDetectionErrors] = useState<string[]>([]);
+  const lastCustomRules = useRef<PSADTConfig['detectionRules'] | null>(null);
+  const customActive = editableDetection && config.customDetection === true;
+  const uninstallActive = editableDetection && config.uninstallRegistryDetection === true;
+  const uninstallTarget = editableDetection && !customActive
+    ? resolveUninstallDetection({ ...item, installScope: selectedScope, uninstallCommand }, config, item.version, item.uninstallIdentity)
+    : undefined;
+
+  const rebuildUninstall = uninstallActive && (
+    !item.psadtConfig.uninstallRegistryDetection || selectedScope !== item.installScope
+  );
+  const missingIdentity = editableDetection && !item.uninstallIdentity;
+  const uninstallError = rebuildUninstall && missingIdentity
+    ? 'Uninstall registry detection needs installer details missing from this cart item. Add the app again from the catalog to change the install scope.'
+    : uninstallActive && !missingIdentity ? uninstallTarget?.error : undefined;
+
+  const currentDetectionRules = () => {
+    if (!editableDetection || customActive) return config.detectionRules;
+    if (uninstallActive) {
+      return rebuildUninstall && !uninstallError ? uninstallTarget?.rules ?? item.detectionRules : item.detectionRules;
+    }
+    if (item.psadtConfig.customDetection || item.psadtConfig.uninstallRegistryDetection) {
+      return generateRegistryMarkerDetectionRules(item.wingetId, item.version, selectedScope, config.registryMarkerPath);
+    }
+    return updateCartMarkerRules(item, selectedScope, config.registryMarkerPath);
+  };
+  const detectionRules = currentDetectionRules();
+
+  const setCustomDetection = (enabled: boolean) => {
+    if (!editableDetection) return;
+    setCustomDetectionErrors([]);
+    if (enabled) {
+      setConfig({ ...config, customDetection: true, detectionRules: lastCustomRules.current ?? [createEmptyDetectionRule('registry')] });
+    } else {
+      lastCustomRules.current = config.detectionRules;
+      const { customDetection: _custom, ...rest } = config;
+      setConfig({ ...rest, detectionRules: item.psadtConfig.detectionRules });
+    }
+  };
+
   // UI state
-  const [expandedSection, setExpandedSection] = useState<ConfigSection | null>(isStore || isCurated ? 'assignment' : 'behavior');
+  const [expandedSection, setExpandedSection] = useState<ConfigSection | null>(
+    isStore || isCurated ? 'assignment' : editableDetection ? 'detection' : 'behavior'
+  );
   const [isSaving, setIsSaving] = useState(false);
   const [processesError, setProcessesError] = useState<string | null>(null);
 
@@ -326,8 +377,18 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
       setProcessesError(
         'Each process to close needs an executable name, for example chrome. Fill in the process name or remove the row.'
       );
+      setConfigMode('advanced');
       setExpandedSection('behavior');
       return;
+    }
+
+    if (customActive) {
+      const validation = validateCustomDetectionRules(detectionRules);
+      if (!validation.valid) {
+        setCustomDetectionErrors(validation.errors);
+        setExpandedSection('detection');
+        return;
+      }
     }
 
     setIsSaving(true);
@@ -357,12 +418,8 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
             )
           : undefined;
 
-        const detection = isWin32 && config.uninstallRegistryDetection === true
-          ? resolveUninstallDetection({ ...item, installScope: selectedScope, uninstallCommand }, config, item.version, item.uninstallIdentity)
-          : undefined;
-        if (detection?.error) {
-          setProcessesError(detection.error);
-          setExpandedSection('behavior');
+        if (uninstallError) {
+          setExpandedSection('detection');
           return;
         }
         const savedConfig = installOptionsForSave(sanitizedProcesses
@@ -370,9 +427,9 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
           : config, skipSupported);
         updateItem(item.id, {
           installScope: selectedScope,
-          ...(detection?.rules ? { detectionRules: detection.rules } : {}),
+          ...(editableDetection ? { detectionRules } : {}),
           intuneDisplayName: customName.value,
-          psadtConfig: detection?.rules ? { ...savedConfig, detectionRules: detection.rules } : savedConfig,
+          psadtConfig: editableDetection ? { ...savedConfig, detectionRules } : savedConfig,
           assignments: !sameApp && assignments.length > 0 ? assignments : undefined,
           categories: !sameApp && categories.length > 0 ? categories : undefined,
           espProfiles: !sameApp && espProfiles.length > 0 ? espProfiles : undefined,
@@ -560,10 +617,13 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
             )}
 
             <div className="border-t border-overlay/10 pt-6">
-              {isWin32 && <h3 className="text-lg font-semibold text-text-primary mb-4 flex items-center gap-2">
-                <Settings className="w-5 h-5 text-blue-400" />
-                Deployment Configuration
-              </h3>}
+              {isWin32 && <div className="flex items-center justify-between mb-4">
+                <h3 className="text-lg font-semibold text-text-primary flex items-center gap-2">
+                  <Settings className="w-5 h-5 text-blue-400" />
+                  Deployment Configuration
+                </h3>
+                {editableDetection && <ConfigModeSwitch configMode={configMode} setConfigMode={setConfigMode} />}
+              </div>}
 
               {showX64OnlyToggle && (
                 <div className="mb-4">
@@ -627,7 +687,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
               </ConfigSection>}
 
               {/* Installation Behavior (win32 only) */}
-              {canEditExecution && <ConfigSection
+              {advanced && canEditExecution && <ConfigSection
                 title="Installation Behavior"
                 icon={<Settings className="w-4 h-4" />}
                 expanded={expandedSection === 'behavior'}
@@ -672,8 +732,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                     onChange={(checked) => updateConfig({ verifyInstall: checked })}
                   />
 
-                  {/* Detection Marker Registry Path: curated detection is fixed to the signed release. */}
-                  {!isCurated && <div>
+                  {isEditableWin32 && !editableDetection && <div>
                     <label className="block text-sm font-medium text-text-secondary mb-1.5">
                       Detection marker registry path
                     </label>
@@ -848,7 +907,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
               </ConfigSection>}
 
               {/* Deferral Settings (win32 only) */}
-              {canEditExecution && <ConfigSection
+              {advanced && canEditExecution && <ConfigSection
                 title="Deferral Settings"
                 icon={<Clock className="w-4 h-4" />}
                 expanded={expandedSection === 'deferral'}
@@ -925,7 +984,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
               </ConfigSection>}
 
               {/* Progress & Notifications (win32 only) */}
-              {canEditExecution && <ConfigSection
+              {advanced && canEditExecution && <ConfigSection
                 title="Progress & Notifications"
                 icon={<Bell className="w-4 h-4" />}
                 expanded={expandedSection === 'progress'}
@@ -1079,7 +1138,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
               </ConfigSection>}
 
               {/* Custom Prompts (win32 only) */}
-              {canEditExecution && <ConfigSection
+              {advanced && canEditExecution && <ConfigSection
                 title="Custom Prompts"
                 icon={<MessageSquare className="w-4 h-4" />}
                 expanded={expandedSection === 'prompts'}
@@ -1286,7 +1345,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
               </ConfigSection>}
 
               {/* Restart Prompt (win32 only) */}
-              {canEditExecution && <ConfigSection
+              {advanced && canEditExecution && <ConfigSection
                 title="Restart Prompt"
                 icon={<RefreshCw className="w-4 h-4" />}
                 expanded={expandedSection === 'restart'}
@@ -1352,7 +1411,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
               </ConfigSection>}
 
               {/* Disk Space Check (win32 only) */}
-              {canEditExecution && <ConfigSection
+              {advanced && canEditExecution && <ConfigSection
                 title="Disk Space Check"
                 icon={<HardDrive className="w-4 h-4" />}
                 expanded={expandedSection === 'diskspace'}
@@ -1386,6 +1445,33 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                     </div>
                   )}
                 </div>
+              </ConfigSection>}
+
+              {editableDetection && <ConfigSection
+                title="Detection Rules"
+                icon={<FileCode className="w-4 h-4" />}
+                expanded={expandedSection === 'detection'}
+                onToggle={() => toggleSection('detection')}
+              >
+                <DetectionSettings
+                  config={{ ...config, detectionRules }}
+                  customDetectionSupported
+                  customDetectionActive={customActive}
+                  uninstallDetectionSupported={uninstallActive || (!!item.uninstallIdentity && !!uninstallTarget?.rules)}
+                  uninstallDetectionActive={uninstallActive}
+                  notice={uninstallActive ? uninstallError : missingIdentity && uninstallTarget?.rules
+                    ? 'Uninstall registry detection needs installer details missing from this cart item. Add the app again from the catalog to use this option.'
+                    : undefined}
+                  customDetectionErrors={customDetectionErrors}
+                  setCustomDetection={setCustomDetection}
+                  onMarkerChange={(registryMarkerPath) => updateConfig({ registryMarkerPath })}
+                  onUninstallChange={(enabled) => setConfig(({ uninstallRegistryDetection: _previous, ...rest }) =>
+                    enabled ? { ...rest, uninstallRegistryDetection: true } : rest)}
+                  onRulesChange={(rules) => {
+                    setCustomDetectionErrors([]);
+                    updateConfig({ detectionRules: rules });
+                  }}
+                />
               </ConfigSection>}
 
               {sameApp && <p className="text-sm text-text-secondary">The existing app ID, assignments, categories, dependencies and supersedence are kept. Change these with Update Settings.</p>}
@@ -1478,7 +1564,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
               </ConfigSection>}
 
               {/* Branding (win32 only) */}
-              {isEditableWin32 && <ConfigSection
+              {advanced && isEditableWin32 && <ConfigSection
                 title="Branding"
                 icon={<Palette className="w-4 h-4" />}
                 expanded={expandedSection === 'branding'}
@@ -1583,7 +1669,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
               </ConfigSection>}
 
               {/* Advanced (win32 only) */}
-              {isEditableWin32 && <ConfigSection
+              {advanced && isEditableWin32 && <ConfigSection
                 title="Advanced Options"
                 icon={<Terminal className="w-4 h-4" />}
                 expanded={expandedSection === 'advanced'}
