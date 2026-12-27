@@ -115,15 +115,7 @@ https://login.microsoftonline.com/contoso.onmicrosoft.com/adminconsent?client_id
 
 ## GitHub Actions Configuration
 
-For the packaging pipeline, you also need to configure secrets in your GitHub repository:
-
-1. Go to your GitHub repository > **Settings** > **Secrets and variables** > **Actions**
-2. Add these repository secrets:
-
-| Secret Name | Value |
-|-------------|-------|
-| `AZURE_CLIENT_ID` | Same as `NEXT_PUBLIC_AZURE_AD_CLIENT_ID` |
-| `AZURE_CLIENT_SECRET` | Same as `AZURE_AD_CLIENT_SECRET` |
+Follow the [GitHub Actions setup guide](GITHUB_ACTIONS_SETUP.md) to add a federated credential for the private repository and its default branch. The workflow uses OIDC. Keep the Azure client secret out of Actions.
 
 ## Security Recommendations
 
