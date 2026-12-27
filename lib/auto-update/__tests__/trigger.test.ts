@@ -89,6 +89,7 @@ interface TableHandlers {
   singleResult?: { data: unknown; error: unknown };
   updateSpy?: ReturnType<typeof vi.fn>;
   insertSpy?: ReturnType<typeof vi.fn>;
+  conflict?: boolean;
   terminalError?: unknown;
 }
 
@@ -106,13 +107,17 @@ function createSupabaseMock(tables: Record<string, TableHandlers>) {
       let checkpoint = '';
       builder.or = vi.fn((condition: string) => { checkpoint = condition; return builder; });
       builder.error = handlers.terminalError || null;
-      builder.maybeSingle = vi.fn(async () => checkpoint
-        ? handlers.checkpointRead?.(filters, checkpoint) || handlers.checkpointResult || { data: null, error: null }
-        : handlers.maybeSingleSpy
-        ? handlers.maybeSingleSpy()
-        : handlers.maybeSingleResult || { data: null, error: null });
+      let policyWrite: { updated_at: string } | undefined;
+      builder.maybeSingle = vi.fn(async () => policyWrite
+        ? { data: filters.updated_at && !handlers.conflict ? policyWrite : null, error: handlers.terminalError }
+        : checkpoint
+          ? handlers.checkpointRead?.(filters, checkpoint) || handlers.checkpointResult || { data: null, error: null }
+          : handlers.maybeSingleSpy
+            ? handlers.maybeSingleSpy()
+            : handlers.maybeSingleResult || { data: null, error: null });
       builder.single = vi.fn(async () => handlers.singleResult || { data: null, error: null });
       builder.update = vi.fn((payload: unknown) => {
+        if (table === 'app_update_policies') policyWrite = payload as { updated_at: string };
         handlers.updateSpy?.(payload);
         return builder;
       });
@@ -139,6 +144,7 @@ const PSADT_CONFIG = {
 
 function makePolicy(deploymentConfig: Partial<DeploymentConfig>): AppUpdatePolicy {
   return {
+    updated_at: '2026-01-01T00:00:00.000Z',
     id: 'policy-1',
     user_id: 'user-1',
     tenant_id: 'tenant-1',
@@ -534,6 +540,24 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
     expect(config.assignmentMigration.carryOverAssignments).toBe(false);
     expect(config.assignedGroups).toBeUndefined();
     expect(config.assignmentsSource).toBe('settings');
+  });
+
+  it.each([true, false])('keeps exclusion-only assignments (settings marker: %s)', async marked => {
+    const { parsePackageAssignments } = await import('@/lib/update-policies/build-deployment-config');
+    const insert = vi.fn();
+    const trigger = makeTrigger(createSupabaseMock({
+      packaging_jobs: { insertSpy: insert, singleResult: { data: { id: 'job' }, error: null } },
+    }));
+    const saved = [{ type: 'exclusionGroup', intent: 'required', groupId: 'excluded' }];
+    const policy = makePolicy({ assignments: parsePackageAssignments({ assignments: saved }), assignmentsSource: marked ? 'settings' : undefined,
+      assignmentMigration: { carryOverAssignments: true, removeAssignmentsFromPreviousApp: false } });
+    await trigger['createPackagingJob'](policy, { ...UPDATE_INFO, currentIntuneAppId: 'previous' }, 'history');
+    expect(insert.mock.calls[0][0].package_config).toMatchObject({
+      assignments: saved,
+    });
+    const config = insert.mock.calls[0][0].package_config;
+    expect(config.assignmentsSource).not.toBe('carryOver');
+    if (marked) expect(config.assignmentMigration.carryOverAssignments).toBe(false);
   });
 
   it('keeps explicit policy assignments with carry over enabled', async () => {
@@ -1446,11 +1470,29 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       const result = await trigger.triggerAutoUpdate(policy, UPDATE_INFO, { skipRateLimits: true, skipPriorDeploymentCheck: true });
       expect(result).toEqual({ success: false, skipped: true, skipReason: 'Custom detection rules are fixed. Deploy 2.0.0 from the catalog with updated rules.' });
       expect(policy.deployment_config.psadtConfig).toEqual(psadtConfig);
-      expect(updateSpy).toHaveBeenCalledWith({ deployment_config: policy.deployment_config });
+      expect(policy.updated_at).not.toBe('2026-01-01T00:00:00.000Z');
+      expect(updateSpy).toHaveBeenCalledWith({ deployment_config: policy.deployment_config, updated_at: policy.updated_at });
       expect(ensureQaDemandMock).not.toHaveBeenCalled();
       expect(insertSpy).not.toHaveBeenCalled();
       expect(createJob).not.toHaveBeenCalled();
     });
+    it.each(['backfill', 'defaults'])('defers a concurrent policy change during %s', async step => {
+      const trigger = makeTrigger(createSupabaseMock({
+        upload_history: { maybeSingleResult: { data: { packaging_job_id: 'job' }, error: null } },
+        packaging_jobs: { maybeSingleResult: { data: { package_config: { psadtConfig: PSADT_CONFIG } }, error: null } },
+        app_update_policies: { conflict: true },
+      }));
+      vi.spyOn(trigger as never, 'verifyTenantConsent').mockResolvedValue(true as never);
+      const policy = makePolicy(step === 'defaults' ? zoomConfigForTrigger() : { displayName: 'Test App' });
+      policy.consecutive_failures = 0;
+      const result = await trigger.triggerAutoUpdate(policy, {
+        ...UPDATE_INFO, wingetId: 'Zoom.Zoom.VDI', latestVersion: '7.0.27050', displayName: 'Zoom VDI Workplace',
+        installerUrl: 'https://zoom.example/ZoomInstallerVDI.msi', installerType: 'msi', installScope: 'machine',
+      }, { skipRateLimits: true, skipPriorDeploymentCheck: true });
+      expect(result).toMatchObject({ skipped: true, code: 'POLICY_CHANGED', skipReason: expect.stringMatching(/policy changed.*try again/i) });
+      expect(ensureQaDemandMock).not.toHaveBeenCalled();
+    });
+
     it('backfills psadtConfig from the most recent packaging job and persists it', async () => {
       const updateSpy = vi.fn();
       const supabase = createSupabaseMock({
@@ -1474,7 +1516,7 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
 
       const config = policy.deployment_config as DeploymentConfig;
       expect(config.psadtConfig).toEqual(PSADT_CONFIG);
-      expect(updateSpy).toHaveBeenCalledWith({ deployment_config: policy.deployment_config });
+      expect(updateSpy).toHaveBeenCalledWith({ deployment_config: policy.deployment_config, updated_at: policy.updated_at });
     });
 
     it('does nothing when the policy already carries psadtConfig', async () => {

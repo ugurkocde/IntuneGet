@@ -162,7 +162,7 @@ export const sqliteDeployedConfig = {
   hasCompanion(userId: string, tenantId: string, wingetId: string, jobId: string): boolean {
     return Boolean(getDb().prepare(`
       SELECT 1 FROM packaging_jobs WHERE user_id = ? AND tenant_id = ? AND winget_id = ?
-        AND status = 'deployed' AND json_extract(package_config, '$.updateOnlyCompanion') = 1
+        AND json_extract(package_config, '$.updateOnlyCompanion') = 1
         AND json_extract(package_config, '$.updateOnlyCompanionOf') = ? LIMIT 1
     `).get(userId, tenantId, wingetId, jobId));
   },

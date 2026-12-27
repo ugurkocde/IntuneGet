@@ -250,13 +250,13 @@ it.each(['original', 'intermediate', 'newest', 'all'])('keeps hosted settings af
   expect((await (await readTarget()).json()).config).toMatchObject({ assignments: [], categories: [], relationships: [] });
 });
 
-it('ignores a failed hosted companion', async () => {
+it('recognises a failed hosted companion', async () => {
   fetchMock.mockImplementation(async (input: string) => {
     const q = new URL(String(input)).searchParams;
     if (q.has('package_config->>updateOnlyCompanionOf')) return Response.json(q.get('status') === 'eq.deployed' ? null : { id: 'failed' });
     return Response.json({ id: 'standard', package_config: { autoUpdateHistoryId: 'history' } });
   });
-  expect((await (await readTarget()).json()).config.separateUpdateOnlyApp).toBeUndefined();
+  expect((await (await readTarget()).json()).config.separateUpdateOnlyApp).toBe(true);
 });
 
 it('stops after 200 hosted jobs without exposing empty settings', async () => {

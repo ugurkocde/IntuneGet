@@ -1,0 +1,5 @@
+{
+  "title": "Safer updates for apps with a separate Update Only app",
+  "summary": "IntuneGet keeps Update Only assignments off the standard app. When hosted updates cannot support the uninstall setting on the Update Only app, the standard update can proceed. Update history explains how to include the Update Only app in future updates.",
+  "type": "fixed"
+}

@@ -95,6 +95,8 @@ function makeUpdateInfo(overrides: Partial<UpdateInfo> = {}): UpdateInfo {
 }
 
 function buildSupabaseMock(opts: {
+  newerCompanions?: number;
+  historyUpdates?: Array<Record<string, unknown>>;
   priorJobPackageConfig?: Record<string, unknown> | null;
   insertedJobs: Array<Record<string, unknown>>;
   policyUpdates: Array<Record<string, unknown>>;
@@ -107,6 +109,18 @@ function buildSupabaseMock(opts: {
       for (const m of ['select', 'eq', 'is', 'not', 'contains', 'order', 'limit', 'gt', 'gte', 'in']) {
         builder[m] = vi.fn(chain);
       }
+      let jobId: unknown;
+      let excludeCompanions = false;
+      let companionMarker = false;
+      builder.eq = vi.fn((column, value) => {
+        if (column === 'id') jobId = value;
+        if (column === 'companion_job.package_config->>updateOnlyCompanion') companionMarker = value === 'true';
+        return builder;
+      });
+      builder.is = vi.fn((column, value) => {
+        excludeCompanions = companionMarker && column === 'companion_job' && value === null;
+        return builder;
+      });
       builder.or = vi.fn(() => { checkpoint = true; return builder; });
       builder.single = vi.fn(async () => {
         if (table === 'tenant_consent') return { data: { is_active: true }, error: null };
@@ -116,9 +130,15 @@ function buildSupabaseMock(opts: {
       builder.maybeSingle = vi.fn(async () => {
         if (checkpoint) return { data: null, error: null };
         if (table === 'upload_history') {
-          return { data: opts.priorJobPackageConfig ? { packaging_job_id: 'prior-job-1' } : null, error: null };
+          const ids = Array.from({ length: opts.newerCompanions ?? 0 }, (_, i) => 'companion-' + i);
+          if (opts.priorJobPackageConfig) ids.push('prior-job-1');
+          const id = ids.find(id => !excludeCompanions || !id.startsWith('companion-'));
+          return { data: id ? { packaging_job_id: id } : null, error: null };
         }
         if (table === 'packaging_jobs') {
+          if (String(jobId).startsWith('companion-')) {
+            return { data: { package_config: { updateOnlyCompanion: true, allowAvailableUninstall: true } }, error: null };
+          }
           return { data: opts.priorJobPackageConfig ? { package_config: opts.priorJobPackageConfig } : null, error: null };
         }
         if (table === 'user_settings') return { data: { settings: {} }, error: null };
@@ -133,6 +153,7 @@ function buildSupabaseMock(opts: {
         };
       });
       builder.update = vi.fn((payload: Record<string, unknown>) => {
+        if (table === 'auto_update_history') opts.historyUpdates?.push(payload);
         if (table === 'app_update_policies') opts.policyUpdates.push(payload);
         return { eq: async () => ({ error: null }) };
       });
@@ -341,7 +362,35 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
     expect((insertedJobs[0].package_config as Record<string, unknown>).allowAvailableUninstallSource).toBe('inherited_graph');
   });
 
-  it('defers hosted auto-update fail-closed without incrementing consecutive_failures when allowAvailableUninstall=true and hosted workflow flag is disabled', async () => {
+  it.each([false, true])('uses the standard uninstall value (%s) behind several newer companions', async standard => {
+    delete process.env.HOSTED_ALLOW_AVAILABLE_UNINSTALL_ENABLED;
+    delete process.env.NEXT_PUBLIC_HOSTED_ALLOW_AVAILABLE_UNINSTALL;
+    const insertedJobs: Array<Record<string, unknown>> = [];
+    const historyUpdates: Array<Record<string, unknown>> = [];
+    vi.mocked(createClient).mockReturnValue(buildSupabaseMock({
+      priorJobPackageConfig: { allowAvailableUninstall: standard },
+      newerCompanions: 4, insertedJobs, historyUpdates, policyUpdates: [],
+    }) as never);
+    const trigger = new AutoUpdateTrigger('https://sb.test', 'key');
+    const result = await trigger.triggerAutoUpdate(makePolicy({
+      updateOnlyCompanion: {
+        currentIntuneAppId: 'second', uploadHistoryId: 'second-upload', deployedVersion: '1.0.0',
+        intuneDisplayName: 'App (Update Only)', assignments: [], allowAvailableUninstall: true,
+      },
+    }), makeUpdateInfo(), { skipRateLimits: true });
+
+    if (standard) {
+      expect(result).toMatchObject({ skipped: true, code: 'INTUNE_SETTINGS_UNVERIFIED' });
+      expect(insertedJobs).toHaveLength(0);
+    } else {
+      expect(result.success).toBe(true);
+      expect(insertedJobs).toMatchObject([{ package_config: { sourceIntuneAppId: SOURCE_APP_UUID } }]);
+      expect(historyUpdates).toMatchObject([{ error_message: expect.stringContaining('Turn off "Allow available uninstall"') }]);
+    }
+    expect(mocks.readWin32AllowAvailableUninstall).not.toHaveBeenCalled();
+  });
+
+  it('defers unsupported hosted uninstall on the standard app before job creation', async () => {
     delete process.env.HOSTED_ALLOW_AVAILABLE_UNINSTALL_ENABLED;
     delete process.env.NEXT_PUBLIC_HOSTED_ALLOW_AVAILABLE_UNINSTALL;
     const insertedJobs: Array<Record<string, unknown>> = [];
@@ -350,7 +399,7 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
 
     const trigger = new AutoUpdateTrigger('https://sb.test', 'key');
     const result = await trigger.triggerAutoUpdate(
-      makePolicy({ allowAvailableUninstall: true } as Partial<DeploymentConfig>),
+      makePolicy({ allowAvailableUninstall: true }),
       makeUpdateInfo(),
       { skipRateLimits: true }
     );

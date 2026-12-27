@@ -77,6 +77,7 @@ interface TriggerResult {
   skipped?: boolean;
   skipReason?: string;
   code?:
+    | 'POLICY_CHANGED'
     | 'UNINSTALL_DETECTION_INVALID'
     | 'ARCHITECTURE_UNAVAILABLE'
     | 'VERSION_UNAVAILABLE'
@@ -223,6 +224,8 @@ function normalizeCategories(config: DeploymentConfig): IntuneAppCategorySelecti
 // one `policy_id=in.(...)` count so the request stays inside URL limits.
 const RATE_LIMIT_PAGE_SIZE = 1000;
 const RATE_LIMIT_ID_CHUNK_SIZE = 100;
+
+class PolicyChangedError extends Error {}
 
 /**
  * Main service for triggering auto-updates
@@ -532,6 +535,8 @@ export class AutoUpdateTrigger {
       }
       const hostedAllowAvailableUninstallSupported =
         getFeatureFlags().localPackager || isHostedAllowAvailableUninstallEnabled();
+      const skipCompanion = !hostedAllowAvailableUninstallSupported &&
+        deploymentConfig.updateOnlyCompanion?.allowAvailableUninstall === true;
       if (allowAvailableUninstallResolution.value === true && !hostedAllowAvailableUninstallSupported) {
         return {
           success: false,
@@ -563,12 +568,16 @@ export class AutoUpdateTrigger {
         hostedAllowAvailableUninstallSupported ? allowAvailableUninstallResolution.value : undefined,
         hostedAllowAvailableUninstallSupported ? allowAvailableUninstallResolution.source : undefined,
         options?.catalogDescriptions,
-        relationships
+        relationships,
+        skipCompanion
       );
 
       // Update history with job reference
       await this.updateHistoryRecord(historyRecord.id, {
         packaging_job_id: packagingJob.id,
+        ...(skipCompanion ? {
+          error_message: 'Hosted updates skipped the Update Only app. Turn off "Allow available uninstall" on the Update Only app to include it in future updates.',
+        } : {}),
         status: qaDemand.state === 'passed'
           ? 'packaging'
           : qaDemand.state === 'waiting'
@@ -589,6 +598,9 @@ export class AutoUpdateTrigger {
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
 
+      if (error instanceof PolicyChangedError) {
+        return { success: false, skipped: true, code: 'POLICY_CHANGED', skipReason: 'The policy changed. Try again.' };
+      }
       if (!historyId && error instanceof CuratedCatalogError) {
         return { success: false, skipped: true, skipReason: error.message, code: error.code };
       }
@@ -846,6 +858,34 @@ export class AutoUpdateTrigger {
     };
   }
 
+  private async savePolicyConfig(policy: AppUpdatePolicy, config: DeploymentConfig) {
+    const updated_at = new Date(Math.max(Date.now(), Date.parse(policy.updated_at) + 1)).toISOString();
+    const { data, error } = await this.supabase.from('app_update_policies')
+      .update({ deployment_config: config, updated_at })
+      .eq('id', policy.id).eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
+      .eq('updated_at', policy.updated_at).select('updated_at').maybeSingle();
+    if (error) return error;
+    if (!data) throw new PolicyChangedError();
+    policy.updated_at = data.updated_at;
+    return null;
+  }
+
+  private latestStandardUpload(policy: AppUpdatePolicy) {
+    // Exclude every companion version before limiting, keeping unmarked legacy jobs.
+    return this.supabase
+      .from('upload_history')
+      .select('packaging_job_id,companion_job:packaging_jobs()')
+      .eq('companion_job.package_config->>updateOnlyCompanion', 'true')
+      .is('companion_job', null)
+      .eq('user_id', policy.user_id)
+      .eq('intune_tenant_id', policy.tenant_id)
+      .eq('winget_id', policy.winget_id)
+      .not('packaging_job_id', 'is', null)
+      .order('deployed_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+  }
+
   /**
    * Ensure deployment_config carries the PSADT settings from the original
    * deployment. Policies created before psadtConfig was persisted lack it;
@@ -862,16 +902,7 @@ export class AutoUpdateTrigger {
     }
 
     try {
-      const { data: uploadHistory, error: historyError } = await this.supabase
-        .from('upload_history')
-        .select('packaging_job_id')
-        .eq('user_id', policy.user_id)
-        .eq('intune_tenant_id', policy.tenant_id)
-        .eq('winget_id', policy.winget_id)
-        .not('packaging_job_id', 'is', null)
-        .order('deployed_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      const { data: uploadHistory, error: historyError } = await this.latestStandardUpload(policy);
 
       if (historyError) {
         console.warn('Could not load saved deployment settings: upload history read failed.');
@@ -909,18 +940,17 @@ export class AutoUpdateTrigger {
 
       // The recovered settings already protect this run if persistence fails.
       try {
-        const { error: persistError } = await this.supabase
-          .from('app_update_policies')
-          .update({ deployment_config: policy.deployment_config })
-          .eq('id', policy.id);
+        const persistError = await this.savePolicyConfig(policy, config);
         if (persistError) {
           console.warn('Could not save recovered deployment settings; this update uses them and a later update retries saving.');
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof PolicyChangedError) throw error;
         console.warn('Could not save recovered deployment settings; this update uses them and a later update retries saving.');
       }
       return true;
-    } catch {
+    } catch (error) {
+      if (error instanceof PolicyChangedError) throw error;
       console.warn('Could not load saved deployment settings: backfill read failed.');
       return false;
     }
@@ -945,13 +975,7 @@ export class AutoUpdateTrigger {
     });
     if (!upgraded.changed) return;
 
-    const { error } = await this.supabase
-      .from('app_update_policies')
-      .update({
-        deployment_config: upgraded.config,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', policy.id);
+    const error = await this.savePolicyConfig(policy, upgraded.config);
     if (error) {
       throw new Error(`Could not persist corrected package defaults: ${error.message}`);
     }
@@ -997,16 +1021,7 @@ export class AutoUpdateTrigger {
 
     // Step 3: Check prior upload_history -> packaging_jobs.package_config
     try {
-      const { data: uploadHistory, error: historyError } = await this.supabase
-        .from('upload_history')
-        .select('packaging_job_id')
-        .eq('user_id', policy.user_id)
-        .eq('intune_tenant_id', policy.tenant_id)
-        .eq('winget_id', policy.winget_id)
-        .not('packaging_job_id', 'is', null)
-        .order('deployed_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      const { data: uploadHistory, error: historyError } = await this.latestStandardUpload(policy);
 
       if (historyError) {
         logDecision(undefined, 'default_omitted', 'error');
@@ -1089,7 +1104,8 @@ export class AutoUpdateTrigger {
     resolvedAllowAvailableUninstall?: boolean,
     resolvedAllowAvailableUninstallSource?: AllowAvailableUninstallSource,
     catalogDescriptions?: ReadonlyMap<string, string>,
-    relationships?: DeploymentConfig['relationships']
+    relationships?: DeploymentConfig['relationships'],
+    skipCompanion = false
   ): Promise<{ id: string; companionPackagingJobId?: string }> {
     const config = policy.deployment_config as DeploymentConfig;
     const companion = config.updateOnlyCompanion;
@@ -1229,7 +1245,7 @@ export class AutoUpdateTrigger {
       throw new Error(`Failed to create packaging job: ${error.message}`);
     }
 
-    if (!companion) return data;
+    if (!companion || skipCompanion) return data;
 
     const { data: companionJob, error: companionError } = await this.supabase
       .from('packaging_jobs')
