@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { syncAppRelationships, RelationshipUpdateError } from '@/lib/intune-relationships';
 import type { AppRelationship } from '@/types/intune';
 import { getServerClientOrNull } from '@/lib/supabase';
+import { syncAppSettings } from '@/lib/update-policies/sync-app-settings';
 import { saveAssignmentList } from '@/lib/intune/assignment-settings';
 import { readDeployedApp } from '@/lib/db/deployed-app';
 import { mixesUpdateOnly, splitAppRole } from '@/lib/split-app';
@@ -156,10 +157,14 @@ export async function PATCH(
           : 'No matching local deployment configuration was found. Refresh before updating Intune settings.',
       }, { status: 409 });
     }
+    const role = splitAppRole(deployment);
+    if (role === 'standard' && assignments?.some(assignment => assignment.intent === 'updateOnly')) {
+      return NextResponse.json({ error: 'Use the separate Update only app for Update only assignments.' }, { status: 400 });
+    }
     if (assignments && deployment?.assignmentsSource === 'carryOver') {
       return NextResponse.json({ error: 'IntuneGet does not have the assignment list. Change assignments in the Intune portal.' }, { status: 409 });
     }
-    if (mixed && splitAppRole(source?.package_config)) {
+    if (mixed && role) {
       return NextResponse.json({ error: 'You cannot mix Update only with other assignments on a split app. Edit each app separately.' }, { status: 400 });
     }
 
@@ -197,7 +202,14 @@ export async function PATCH(
 
     // Relationship edits require a saved deployment bound to this user, tenant and exact app.
     // Persist this phase before any legacy assignment/category writes can fail.
-    if (relationships !== undefined) {
+    // A retry after a later phase failed may already have saved these edges.
+    // Graph refreshes display names and versions on save.
+    const relationshipValues = (items: AppRelationship[]) => items.map(item =>
+      [item?.relationshipType, item?.targetId, item?.dependencyType, item?.supersedenceType]);
+    const alreadySaved = deployment && Array.isArray(relationships) && Array.isArray(baselineRelationships) &&
+      Array.isArray(deployment.relationships ?? []) && JSON.stringify(relationshipValues(relationships)) ===
+        JSON.stringify(relationshipValues((deployment.relationships ?? []) as unknown as AppRelationship[]));
+    if (relationships !== undefined && !alreadySaved) {
       if (typeof wingetId !== 'string' || !wingetId) return NextResponse.json({ error: 'A matching deployed package is required.' }, { status: 400 });
       const config = source?.package_config;
       if (!source || !config || typeof config !== 'object' || Array.isArray(config)) return NextResponse.json({ error: 'Refresh the matching deployed package before updating relationships.' }, { status: 409 });
@@ -276,55 +288,6 @@ export async function PATCH(
         .limit(1)
         .maybeSingle();
 
-      let savedJobRow: { id: string; updated_at?: string | null } | null = null;
-      let rollbackJobConfigPayload: Record<string, Json | undefined> | null = null;
-      let policyRow: { id: string; deployment_config: Json; updated_at?: string | null } | null = null;
-      if (validatedAllowAvailableUninstall !== undefined) {
-        phase = 'policy-sync';
-        const { data: readPolicy, error: policyReadError } = await supabase
-          .from('app_update_policies')
-          .select('id, deployment_config, updated_at')
-          .eq('user_id', user.userId)
-          .eq('tenant_id', tenantId)
-          .eq('winget_id', wingetId)
-          .maybeSingle();
-        if (policyReadError) {
-          if (
-            (assignments || categories) &&
-            latestJob?.package_config &&
-            typeof latestJob.package_config === 'object' &&
-            !Array.isArray(latestJob.package_config)
-          ) {
-            const partialConfig: Record<string, Json | undefined> = {
-              ...(latestJob.package_config as Record<string, Json | undefined>),
-            };
-            if (assignments) saveAssignmentList(partialConfig, assignments);
-            if (categories) partialConfig.categories = categories as unknown as Json;
-            await supabase
-              .from('packaging_jobs')
-              .update({ package_config: partialConfig })
-              .eq('id', latestJob.id)
-              .eq('updated_at', latestJob.updated_at)
-              .eq('user_id', user.userId)
-              .eq('tenant_id', tenantId)
-              .eq('winget_id', wingetId)
-              .eq('intune_app_id', intuneAppId)
-              .eq('status', 'deployed')
-              .select('id')
-              .maybeSingle();
-          }
-          return NextResponse.json(
-            {
-              error: 'Intune settings were updated, but the auto-update policy still holds the previous value because it could not be read. Refresh and retry before the next auto-update.',
-              policySyncStale: true,
-              jobRolledBack: true,
-            },
-            { status: 409 }
-          );
-        }
-        policyRow = readPolicy as { id: string; deployment_config: Json; updated_at?: string | null } | null;
-      }
-
       if (latestJob?.package_config && typeof latestJob.package_config === 'object' && !Array.isArray(latestJob.package_config)) {
         const priorConfig = latestJob.package_config as Record<string, Json | undefined>;
         const updatedConfig: Record<string, Json | undefined> = {
@@ -337,19 +300,6 @@ export async function PATCH(
           updatedConfig.categories = categories as unknown as Json;
         }
         if (validatedAllowAvailableUninstall !== undefined) {
-          // Preserve successfully applied assignments/categories if policy sync fails and only allowAvailableUninstall must revert.
-          const reverted: Record<string, Json | undefined> = { ...updatedConfig };
-          if (Object.hasOwn(priorConfig, 'allowAvailableUninstall')) {
-            reverted.allowAvailableUninstall = priorConfig.allowAvailableUninstall;
-          } else {
-            delete reverted.allowAvailableUninstall;
-          }
-          if (Object.hasOwn(priorConfig, 'allowAvailableUninstallSource')) {
-            reverted.allowAvailableUninstallSource = priorConfig.allowAvailableUninstallSource;
-          } else {
-            delete reverted.allowAvailableUninstallSource;
-          }
-          rollbackJobConfigPayload = reverted;
           updatedConfig.allowAvailableUninstall = validatedAllowAvailableUninstall;
           updatedConfig.allowAvailableUninstallSource = 'explicit_settings_patch';
         }
@@ -372,64 +322,11 @@ export async function PATCH(
             { status: 409 }
           );
         }
-        savedJobRow = saved;
       } else {
         return NextResponse.json(
           { error: 'Intune settings were updated, but no matching deployment configuration was available to save. Refresh before trying again.' },
           { status: 409 }
         );
-      }
-
-      if (validatedAllowAvailableUninstall !== undefined) {
-        const rollbackJobConfig = async (): Promise<boolean> => {
-          if (!savedJobRow || !rollbackJobConfigPayload) return false;
-          let rollbackQuery = supabase
-            .from('packaging_jobs')
-            .update({ package_config: rollbackJobConfigPayload })
-            .eq('id', savedJobRow.id)
-            .eq('user_id', user.userId)
-            .eq('tenant_id', tenantId)
-            .eq('winget_id', wingetId)
-            .eq('intune_app_id', intuneAppId)
-            .eq('status', 'deployed');
-          if (savedJobRow.updated_at) {
-            rollbackQuery = rollbackQuery.eq('updated_at', savedJobRow.updated_at);
-          }
-          const { data: rolledBack, error: rollbackError } = await rollbackQuery
-            .select('id')
-            .maybeSingle();
-          return !rollbackError && Boolean(rolledBack);
-        };
-
-        phase = 'policy-sync';
-        if (policyRow?.deployment_config && typeof policyRow.deployment_config === 'object' && !Array.isArray(policyRow.deployment_config)) {
-          const nextPolicyConfig: Record<string, Json | undefined> = {
-            ...(policyRow.deployment_config as Record<string, Json | undefined>),
-            allowAvailableUninstall: validatedAllowAvailableUninstall,
-          };
-          let policyUpdateQuery = supabase
-            .from('app_update_policies')
-            .update({ deployment_config: nextPolicyConfig, updated_at: new Date().toISOString() })
-            .eq('id', policyRow.id)
-            .eq('user_id', user.userId);
-          if (policyRow.updated_at != null) {
-            policyUpdateQuery = policyUpdateQuery.eq('updated_at', policyRow.updated_at);
-          }
-          const { data: savedPolicy, error: policyUpdateError } = await policyUpdateQuery
-            .select('id')
-            .maybeSingle();
-          if (policyUpdateError || !savedPolicy) {
-            const jobRolledBack = await rollbackJobConfig();
-            return NextResponse.json(
-              {
-                error: 'Intune settings were updated, but the auto-update policy still holds the previous value and could not be synchronized. Refresh and retry before the next auto-update.',
-                policySyncStale: true,
-                jobRolledBack,
-              },
-              { status: 409 }
-            );
-          }
-        }
       }
     } else if (localDb && localJob && localConfig && typeof localConfig === 'object' && !Array.isArray(localConfig) && hasConfigChanges) {
       phase = 'config-save';
@@ -443,18 +340,21 @@ export async function PATCH(
           { status: 409 }
         );
       }
-      if (validatedAllowAvailableUninstall !== undefined && wingetId) {
-        phase = 'policy-sync';
-        const existingPolicy = await localDb.updatePolicies.getByKey(user.userId, tenantId, wingetId);
-        if (existingPolicy?.deployment_config) {
-          await localDb.updatePolicies.update(existingPolicy.id, user.userId, {
-            deployment_config: {
-              ...existingPolicy.deployment_config,
-              allowAvailableUninstall: validatedAllowAvailableUninstall,
-            },
-            updated_at: new Date().toISOString(),
-          });
-        }
+    }
+
+    if (wingetId && hasConfigChanges) {
+      phase = 'policy-sync';
+      const synced = await syncAppSettings(supabase, {
+        userId: user.userId, tenantId, wingetId, intuneAppId, assignments, categories,
+        isCompanion: role === 'companion',
+        allowAvailableUninstall: validatedAllowAvailableUninstall, requirementRules: requirementRules ?? undefined,
+      });
+      if (!synced) {
+        return NextResponse.json({
+          error: 'Intune settings were saved, but the auto-update policy is out of sync. Retry before the next automatic update.',
+          policySyncStale: true,
+          jobRolledBack: false,
+        }, { status: 409 });
       }
     }
 

@@ -1,0 +1,128 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { companionUpdatePackageConfig } from '@/lib/auto-update/update-only-companion';
+import { closeSqliteDb, sqliteDb } from '@/lib/db/sqlite';
+import { saveAssignmentList } from '@/lib/intune/assignment-settings';
+import type { DeploymentConfig, UpdateOnlyCompanionConfig } from '@/types/update-policies';
+import { ensureUpdatePolicy } from '../ensure-policy';
+import { syncAppSettings } from '../sync-app-settings';
+
+const state = vi.hoisted(() => ({ sqlite: false, client: {} }));
+vi.mock('@/lib/db', () => ({ getDatabase: () => sqliteDb, isSqliteMode: () => state.sqlite }));
+vi.mock('@/lib/supabase', () => ({ createServerClient: () => state.client, isSupabaseServerConfigured: () => true }));
+
+afterEach(() => {
+  closeSqliteDb();
+  vi.unstubAllEnvs();
+});
+
+const args = { userId: 'owner', tenantId: 'tenant', wingetId: 'Fixture.App', deployedVersion: '2', packagingJobId: 'job' };
+const required = [
+  { type: 'group' as const, intent: 'required' as const, groupId: 'fixture' },
+  { type: 'exclusionGroup' as const, intent: 'required' as const, groupId: 'excluded' },
+];
+const settings = { assignments: required, categories: [{ id: 'comp', displayName: 'Comp' }], allowAvailableUninstall: true };
+const cleared = { assignments: [], categories: [], allowAvailableUninstall: false };
+
+async function setup(mode: string) {
+  const identity = { user_id: args.userId, tenant_id: args.tenantId, winget_id: args.wingetId };
+  const job = { ...identity, id: 'job', display_name: 'App', version: '2', installer_type: 'exe',
+    installer_url: 'https://example.test/app.exe', package_config: {} as Record<string, unknown> };
+  const upload = { id: 'upload', user_id: args.userId, intune_tenant_id: args.tenantId, winget_id: args.wingetId,
+    display_name: 'App', version: '2', packaging_job_id: 'job', intune_app_id: 'new' };
+  const policy = { ...identity, id: 'policy', updated_at: new Date().toISOString(), deployment_config: {
+    updateOnlyCompanion: { intuneDisplayName: 'App (Update Only)', assignments: [{ type: 'allUsers', intent: 'updateOnly' }],
+      currentIntuneAppId: 'old', uploadHistoryId: 'prior', deployedVersion: '1' },
+  } as DeploymentConfig };
+  state.sqlite = mode === 'SQLite';
+  if (state.sqlite) {
+    vi.stubEnv('DATABASE_PATH', ':memory:');
+    await sqliteDb.jobs.create(job);
+    await sqliteDb.uploadHistory.create(upload);
+    await sqliteDb.updatePolicies.upsert({ ...policy, policy_type: 'auto_update', is_enabled: true, original_upload_history_id: null });
+    return {
+      read: async () => (await sqliteDb.updatePolicies.getByKey(args.userId, args.tenantId, args.wingetId))!.deployment_config!,
+      saveJob: (package_config: Record<string, unknown>) => sqliteDb.jobs.update(job.id, { package_config }),
+    };
+  }
+  state.client = { from(table: string) {
+    let patch: object | undefined;
+    let expected: string | undefined;
+    const query = {
+      select: () => query, order: () => query, limit: () => query,
+      eq(field: string, value: string) {
+        if (field === 'updated_at') expected = value;
+        return query;
+      },
+      update(data: object) { patch = data; return query; },
+      async maybeSingle() {
+        if (patch) {
+          if (expected !== policy.updated_at) return { error: null, data: null };
+          Object.assign(policy, patch);
+        }
+        return { error: null, data: structuredClone(table === 'upload_history' ? upload : table === 'packaging_jobs' ? job : policy) };
+      },
+    };
+    return query;
+  } };
+  return {
+    read: async () => structuredClone(policy.deployment_config),
+    saveJob: async (config: Record<string, unknown>) => { job.package_config = config; },
+  };
+}
+
+function dispatch(version: string, companion: UpdateOnlyCompanionConfig) {
+  return companionUpdatePackageConfig({
+    autoUpdateHistoryId: 'history', categories: [{ id: version, displayName: 'Standard' }],
+    allowAvailableUninstall: false, allowAvailableUninstallSource: 'explicit_config',
+  }, companion, 'standard', { displayName: 'App', installerType: 'exe', version, supersede: true });
+}
+
+const complete = (separateUpdateOnlyApp = false) => ensureUpdatePolicy({
+  ...args, policyType: null, updateOnlyCompanion: true, intuneAppId: 'new', separateUpdateOnlyApp,
+});
+
+describe.each(['hosted', 'SQLite'])('%s policy completion', mode => {
+  it.each(['required', 'clear', 'legacy', 'edit during update', 'clear during update', 'redeploy'])(
+    'keeps companion settings through two dispatches (%s)', async scenario => {
+      const { read, saveJob } = await setup(mode);
+      const save = async (edit: typeof settings | typeof cleared) => {
+        expect(await syncAppSettings(state.sqlite ? null : state.client as never,
+          { ...args, ...edit, intuneAppId: 'old', isCompanion: true })).toBe(true);
+      };
+      const initial = scenario === 'clear' || scenario === 'edit during update' ? cleared : settings;
+      if (scenario !== 'legacy') await save(initial);
+      const first = dispatch('2', (await read()).updateOnlyCompanion!);
+      if (scenario !== 'legacy') expect(first).toMatchObject(initial);
+      await saveJob(first);
+      const latest = scenario === 'edit during update' ? settings : cleared;
+      if (scenario.endsWith('during update') || scenario === 'redeploy') await save(latest);
+      expect(await complete(scenario === 'redeploy')).toEqual({ status: 'saved' });
+      const stored = (await read()).updateOnlyCompanion!;
+      expect(stored).toMatchObject({ currentIntuneAppId: 'new', uploadHistoryId: 'upload', deployedVersion: '2' });
+      const next = dispatch('3', stored);
+      if (scenario === 'legacy') {
+        expect(next.categories).toEqual([{ id: '3', displayName: 'Standard' }]);
+        expect(stored.allowAvailableUninstall).toBeUndefined();
+        for (const job of [first, next]) {
+          expect(job).not.toHaveProperty('allowAvailableUninstall');
+          expect(job).not.toHaveProperty('allowAvailableUninstallSource');
+        }
+      } else {
+        expect(next).toMatchObject({ ...(scenario.endsWith('during update') ? latest : initial), allowAvailableUninstallSource: 'explicit_config' });
+      }
+    });
+
+  it('rebuilds a cleared list from the job and replaces it on redeploy', async () => {
+    const { read, saveJob } = await setup(mode);
+    const config = { carryOverAssignments: true };
+    saveAssignmentList(config, []);
+    await saveJob(config);
+    const rebuild = () => ensureUpdatePolicy({ ...args, policyType: 'auto_update' });
+    expect(await rebuild()).toEqual({ status: 'saved' });
+    expect(await read()).toMatchObject({ assignments: [], assignmentsSource: 'settings' });
+    await saveJob({ assignments: [...required, { type: 'exclusionGroup', intent: 'required', groupId: '' }] });
+    expect(await rebuild()).toEqual({ status: 'saved' });
+    expect((await read()).assignments).toEqual(required);
+    expect(await read()).not.toHaveProperty('assignmentsSource');
+  });
+});

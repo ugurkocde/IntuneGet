@@ -329,6 +329,8 @@ export async function POST(request: NextRequest) {
           binding.intuneDisplayName = intuneDisplayName.value;
         }
       }
+      // A new deployment owns its list, even when seeded from saved settings.
+      delete binding.assignmentsSource;
       delete binding.updateOnlyRequirement;
       delete binding.updateOnlyCompanion;
       delete binding.updateOnlyCompanionOf;

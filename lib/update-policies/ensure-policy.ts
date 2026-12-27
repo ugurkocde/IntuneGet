@@ -71,11 +71,14 @@ export async function ensureUpdatePolicy(args: {
         if (built.status !== 'ok') return unavailable;
 
         if (args.updateOnlyCompanion) {
-          const { intuneDisplayName, assignments, requirementRules } = built.deploymentConfig;
+          const { intuneDisplayName, assignments, categories, allowAvailableUninstall, requirementRules } = built.deploymentConfig;
           if (!intuneDisplayName || !args.intuneAppId || !built.originalUploadHistoryId) return unavailable;
           companion = {
             intuneDisplayName,
-            assignments: assignments?.filter(assignment => assignment.intent === 'updateOnly') ?? [],
+            // Split jobs already contain only this app's assignments.
+            assignments: assignments ?? [],
+            categories,
+            allowAvailableUninstall,
             requirementRules,
             currentIntuneAppId: args.intuneAppId,
             uploadHistoryId: built.originalUploadHistoryId,
@@ -89,7 +92,19 @@ export async function ensureUpdatePolicy(args: {
 
       const previousUpdateTime = existing ? Date.parse(existing.updated_at) : NaN;
       const updatedAt = new Date(Math.max(Date.now(), (previousUpdateTime || 0) + 1)).toISOString();
-      const savedCompanion = companion ?? (args.separateUpdateOnlyApp ? storedCompanion : undefined);
+      // A settings save can race dispatch or this write. On every retry merge
+      // the completed deployment metadata with the latest saved choices.
+      let savedCompanion = companion ?? (args.separateUpdateOnlyApp ? storedCompanion : undefined);
+      if (companion && storedCompanion && !args.separateUpdateOnlyApp) {
+        savedCompanion = {
+          ...storedCompanion,
+          intuneDisplayName: companion.intuneDisplayName,
+          requirementRules: companion.requirementRules,
+          currentIntuneAppId: companion.currentIntuneAppId,
+          uploadHistoryId: companion.uploadHistoryId,
+          deployedVersion: companion.deployedVersion,
+        };
+      }
       // A companion finishing first has no standard deployment data to save yet.
       const base = companion
         ? existing ? existing.deployment_config : { pendingStandard: true as const }

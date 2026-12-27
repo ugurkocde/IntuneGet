@@ -1000,7 +1000,7 @@ describe('POST /api/package (workflow dispatch)', () => {
       method: 'POST',
       headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
       body: JSON.stringify({ items: [makeWin32Item({
-        assignments: [required, updateOnly], requirementRules, separateUpdateOnlyApp,
+        assignments: [required, updateOnly], assignmentsSource: 'settings', requirementRules, separateUpdateOnlyApp,
       })] }),
     }));
 
@@ -1008,6 +1008,7 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(createMock).toHaveBeenCalledTimes(separateUpdateOnlyApp ? 2 : 1);
     expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(separateUpdateOnlyApp ? 2 : 1);
     const [standard, companion] = createMock.mock.calls.map(([job]) => job);
+    expect(standard.package_config).not.toHaveProperty('assignmentsSource');
     expect(standard.package_config.assignments).toEqual(separateUpdateOnlyApp ? [required] : [required, updateOnly]);
     expect(standard.package_config.requirementRules).toEqual(separateUpdateOnlyApp ? undefined : requirementRules);
     if (separateUpdateOnlyApp) {

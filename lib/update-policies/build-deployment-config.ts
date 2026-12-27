@@ -67,7 +67,8 @@ export function parsePackageAssignments(packageConfig: unknown): PackageAssignme
       if (
         type !== 'allUsers' &&
         type !== 'allDevices' &&
-        type !== 'group'
+        type !== 'group' &&
+        type !== 'exclusionGroup'
       ) {
         return false;
       }
@@ -81,7 +82,7 @@ export function parsePackageAssignments(packageConfig: unknown): PackageAssignme
         return false;
       }
 
-      if (type === 'group') {
+      if (type === 'group' || type === 'exclusionGroup') {
         return typeof assignment.groupId === 'string' && assignment.groupId.length > 0;
       }
 
@@ -438,6 +439,8 @@ function assembleDeploymentConfigFromJob(job: {
     installScope: job.install_scope || 'system',
     detectionRules: parseDetectionRules(job.detection_rules),
     assignments: parsedAssignments,
+    ...(isObject(packageConfig) && packageConfig.assignmentsSource === 'settings'
+      ? { assignmentsSource: 'settings' as const } : {}),
     categories: parsedCategories,
     requirementRules: parsedRequirementRules,
     relationships: parsedRelationships.length > 0 ? parsedRelationships : undefined,

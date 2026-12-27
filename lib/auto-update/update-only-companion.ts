@@ -12,7 +12,11 @@ export function companionUpdatePackageConfig(
   standardJobId: string,
   update: { displayName: string; installerType: string; version: string; productCode?: string; supersede: boolean }
 ) {
-  const { autoUpdateHistoryId: _historyId, assignmentsSource: _assignmentsSource, ...packageConfig } = standard;
+  const {
+    autoUpdateHistoryId: _historyId, assignmentsSource: _assignmentsSource,
+    allowAvailableUninstall: _uninstall, allowAvailableUninstallSource: _uninstallSource,
+    ...packageConfig
+  } = standard;
   const autoSupersede = update.supersede && Boolean(companion.currentIntuneAppId);
   return {
     ...packageConfig,
@@ -20,6 +24,11 @@ export function companionUpdatePackageConfig(
     updateOnlyCompanionOf: standardJobId,
     intuneDisplayName: companion.intuneDisplayName,
     assignments: companion.assignments,
+    ...(companion.categories ? { categories: companion.categories } : {}),
+    ...(companion.allowAvailableUninstall !== undefined ? {
+      allowAvailableUninstall: companion.allowAvailableUninstall,
+      allowAvailableUninstallSource: 'explicit_config',
+    } : {}),
     requirementRules: refreshUpdateOnlyRequirementRules(
       update.displayName, update.installerType, update.version, true, companion.requirementRules, update.productCode,
     ),

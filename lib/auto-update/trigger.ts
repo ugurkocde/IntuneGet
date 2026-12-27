@@ -172,7 +172,7 @@ function buildCurrentVersionInstallCommand(installer: NormalizedInstaller): stri
 }
 
 function normalizeAssignments(config: DeploymentConfig): PackageAssignment[] {
-  if (Array.isArray(config.assignments) && config.assignments.length > 0) {
+  if (Array.isArray(config.assignments) && (config.assignments.length > 0 || config.assignmentsSource === 'settings')) {
     return config.assignments;
   }
 
@@ -1102,7 +1102,8 @@ export class AutoUpdateTrigger {
     // flow's App Updates checkbox) wins over the global value.
     const { carryOverAssignments: globalCarryOver, supersedePreviousApp } =
       await this.getUserUpdateSettings(policy.user_id);
-    const assignmentMigration = assignmentMigrationOverride ?? config.assignmentMigration ?? {
+    const savedAssignments = config.assignmentsSource === 'settings';
+    const assignmentMigration = savedAssignments ? { carryOverAssignments: false } : assignmentMigrationOverride ?? config.assignmentMigration ?? {
       carryOverAssignments: globalCarryOver,
       removeAssignmentsFromPreviousApp: false,
     };
@@ -1148,9 +1149,9 @@ export class AutoUpdateTrigger {
         assignments,
         // Keep [] for dispatch. Omitting it enables the legacy assignedGroups fallback.
         ...(sourceIntuneAppId && assignmentMigration.carryOverAssignments && !assignments.length
-          ? { assignmentsSource: 'carryOver' } : {}),
+          ? { assignmentsSource: 'carryOver' } : savedAssignments ? { assignmentsSource: 'settings' } : {}),
         categories,
-        assignedGroups: companion ? undefined : config.assignedGroups,
+        assignedGroups: companion || savedAssignments ? undefined : config.assignedGroups,
         requirementRules: companion ? removeUpdateOnlyRequirementRules(config.requirementRules, updateInfo.productCode)
           : refreshUpdateOnlyRequirementRules(
           config.displayName || updateInfo.displayName,

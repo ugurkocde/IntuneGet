@@ -381,6 +381,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const [settingsSuccess, setSettingsSuccess] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const mixedSplitAssignments = !!role && !sameApp && mixesUpdateOnly(assignments);
+  const invalidSplitAssignments = mixedSplitAssignments ||
+    (role === 'standard' && !sameApp && assignments.some(assignment => assignment.intent === 'updateOnly'));
   const canSetAllowAvailableUninstallOnCreate =
     process.env.NEXT_PUBLIC_HOSTED_ALLOW_AVAILABLE_UNINSTALL === 'true' ||
     !process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -623,7 +625,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   };
 
   const handleAddToCart = async () => {
-    if ((!sameApp && settingsOnly) || mixedSplitAssignments || addedToCartSuccess || defaultsPending || archBlocked) return;
+    if ((!sameApp && settingsOnly) || invalidSplitAssignments || addedToCartSuccess || defaultsPending || archBlocked) return;
 
     // Store apps don't need an installer
     if (!isStoreApp && !selectedInstaller) return;
@@ -751,7 +753,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   };
 
   const handleUpdateSettings = async () => {
-    if (!intuneAppId || mixedSplitAssignments) return;
+    if (!intuneAppId || invalidSplitAssignments) return;
     setSettingsError(null);
     setSettingsSuccess(false);
     try {
@@ -2456,6 +2458,9 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
           )}
           {canUpdateSettings && !sameApp ? (
             <div className="space-y-2">
+              {invalidSplitAssignments && !mixedSplitAssignments && (
+                <p role="alert" className="text-sm text-status-error"><T>Use the separate Update only app for Update only assignments.</T></p>
+              )}
               {mixedSplitAssignments && (
                 <p role="alert" className="text-sm text-status-error"><T>You cannot mix Update only with other assignments on a split app. Edit each app separately.</T></p>
               )}
@@ -2467,7 +2472,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
               <div className="flex gap-3">
                 <Button
                   onClick={handleUpdateSettings}
-                  disabled={mixedSplitAssignments || isUpdating || settingsSuccess || !changeState.hasGraphChanges}
+                  disabled={invalidSplitAssignments || isUpdating || settingsSuccess || !changeState.hasGraphChanges}
                   className={cn(
                     'flex-1 py-5 text-base font-medium',
                     !changeState.hasGraphChanges && !settingsSuccess
@@ -2494,7 +2499,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                 </Button>
                 {!settingsOnly && <Button
                   onClick={handleAddToCart}
-                  disabled={mixedSplitAssignments || defaultsPending || archBlocked || (!isStoreApp && (!selectedInstaller || isFetchingVersionInstallers)) || inCart || isAddingToCart || addedToCartSuccess}
+                  disabled={invalidSplitAssignments || defaultsPending || archBlocked || (!isStoreApp && (!selectedInstaller || isFetchingVersionInstallers)) || inCart || isAddingToCart || addedToCartSuccess}
                   variant="outline"
                   className={cn(
                     'py-5 text-base font-medium',

@@ -1,0 +1,5 @@
+{
+  "title": "Automatic updates keep your app settings",
+  "summary": "When you edit assignments or categories in IntuneGet, the next automatic update keeps those changes, including groups you removed.",
+  "type": "fixed"
+}

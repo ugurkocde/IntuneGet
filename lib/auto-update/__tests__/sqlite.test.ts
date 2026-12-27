@@ -491,6 +491,47 @@ describe('sqlite auto-update check', () => {
     expect(updatedPolicy?.last_auto_update_version).toBe('1.1.0');
   });
 
+  it.each([false, true])('disables carry-over for saved split assignments (filtered: %s)', async filtered => {
+    const { db, triggerSqliteAutoUpdate } = await load();
+    const policy = await seedDeployment(db);
+    const categories = [{ id: 'category', displayName: 'Category' }];
+    policy.deployment_config = {
+      ...deploymentConfig, assignments: filtered ? [{ type: 'allUsers', intent: 'updateOnly' }] : [], assignmentsSource: 'settings', categories,
+      assignedGroups: [{ groupId: 'old', groupName: 'Old', assignmentType: 'required' }],
+      assignmentMigration: { carryOverAssignments: true, removeAssignmentsFromPreviousApp: false },
+      updateOnlyCompanion: {
+        intuneDisplayName: 'Vendor App (Update Only)', assignments: [], categories: [],
+        currentIntuneAppId: 'previous-companion', uploadHistoryId: 'companion-upload', deployedVersion: '1.0.0',
+      },
+    };
+    const result = await triggerSqliteAutoUpdate(db, policy, {
+      ...installerResolution().info, currentVersion: '1.0.0', currentIntuneAppId: 'app-1',
+    });
+    const jobs = await db.jobs.getByTenantId('t1');
+    const standard = jobs.find(job => job.id === result.packagingJobId)!;
+    expect(standard.package_config).toMatchObject({ assignments: [], assignmentsSource: 'settings', categories, assignmentMigration: { carryOverAssignments: false } });
+    expect(standard.package_config).not.toHaveProperty('assignedGroups');
+    expect(jobs.find(job => job.id !== standard.id)?.package_config).toMatchObject({ assignments: [], categories: [] });
+  });
+
+  it.each(['settings', 'carryOver'] as const)('does not replace a deliberate policy edit with an older %s list on a recently touched job', async assignmentsSource => {
+    const { db, triggerSqliteAutoUpdate } = await load();
+    const policy = await seedDeployment(db);
+    const assignments = [{ type: 'allUsers', intent: 'available' }] as const;
+    policy.deployment_config = { ...deploymentConfig, assignments: [...assignments] };
+    const old = await db.jobs.create({
+      user_id: 'u1', tenant_id: 't1', winget_id: 'Vendor.App', display_name: 'Vendor App',
+      version: '1.0.0', installer_type: 'exe', installer_url: 'https://example.test/vendor.exe',
+      package_config: { assignmentsSource, assignments: [], sourceIntuneAppId: 'previous',
+        assignmentMigration: { carryOverAssignments: true }, autoUpdateHistoryId: 'older' }, status: 'deployed',
+    });
+    await db.jobs.update(old.id, { intune_app_id: 'app-1', completed_at: '2025-01-01T00:00:00Z' });
+    const result = await triggerSqliteAutoUpdate(db, policy, {
+      ...installerResolution().info, currentVersion: '1.0.0', currentIntuneAppId: 'app-1',
+    });
+    expect((await db.jobs.getById(result.packagingJobId!))?.package_config).toMatchObject({ assignments });
+  });
+
   it.each([true, false, undefined])('preserves the saved assignment migration choice %s', async choice => {
     const { db, runSqliteUpdateCheck } = await load();
     const policy = await seedDeployment(db);
