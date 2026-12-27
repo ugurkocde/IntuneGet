@@ -11,6 +11,7 @@ import { assertCuratedLicenceAccepted, CuratedLicenceError } from '@/lib/curated
 
 import { NextRequest, NextResponse } from 'next/server';
 import { logValue } from '@/lib/server-log';
+import { readDeployedApp } from '@/lib/db/deployed-app';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getDatabase } from '@/lib/db';
 import { dispatchRateLimitHold, WorkflowDispatchRateLimitError, WorkflowDispatchUnconfirmedError, DISPATCH_IDENTITY_KEY, UNCONFIRMED_AT_KEY } from '@/lib/workflow-dispatch-rate-limit';
@@ -253,15 +254,19 @@ export async function POST(request: NextRequest) {
         sourceIntuneAppId?: string; autoSupersede?: boolean;
       }) | null;
       if (!job || job.user_id !== userId || job.tenant_id !== tenantId ||
-          !['failed', 'duplicate_skipped'].includes(job.status) ||
-          stored?.updateOnlyCompanion !== true || !stored.updateOnlyCompanionOf) {
+          (!['failed', 'duplicate_skipped'].includes(job.status) &&
+            !(job.status === 'qa_failed' && stored?.updateMode === 'sameApp')) ||
+          stored?.updateOnlyCompanion !== true || (stored.updateMode !== 'sameApp' && !stored.updateOnlyCompanionOf)) {
         return NextResponse.json({ error: 'The Update Only deployment could not be found for retry.' }, { status: 404 });
       }
-      companionRetry = {
-        updateOnlyCompanion: true,
-        updateOnlyCompanionOf: stored.updateOnlyCompanionOf,
-        separateUpdateOnlyApp: stored.separateUpdateOnlyApp,
-      };
+      // Content retries verify the target again below, including its current role.
+      if (stored.updateMode !== 'sameApp' && stored.updateOnlyCompanionOf) {
+        companionRetry = {
+          updateOnlyCompanion: true,
+          updateOnlyCompanionOf: stored.updateOnlyCompanionOf,
+          separateUpdateOnlyApp: stored.separateUpdateOnlyApp,
+        };
+      }
       const relationships = [...(stored.relationships ?? [])];
       if (stored.autoSupersede && stored.sourceIntuneAppId &&
           !relationships.some(relationship => relationship.targetId === stored.sourceIntuneAppId)) {
@@ -288,8 +293,7 @@ export async function POST(request: NextRequest) {
         psadtConfig: stored.psadtConfig ?? DEFAULT_PSADT_CONFIG,
         detectionRules: stored.detectionRules ?? (job.detection_rules as unknown as Win32CartItem['detectionRules'] ?? []),
         addedAt: stored.addedAt ?? job.created_at,
-        forceCreate,
-        relationships,
+        ...(stored.updateMode === 'sameApp' ? {} : { forceCreate, relationships }),
       }];
     }
 
@@ -512,7 +516,22 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ error: 'Update target is not the expected Win32 app', code: 'SAME_APP_TARGET_MISSING' }, { status: 409 });
         }
         item.targetIntuneAppId = deployed.intune_app_id!.toLowerCase();
-        const previous = deployed.package_config as Partial<Win32CartItem> | null;
+        const previous = deployed.package_config as (Partial<Win32CartItem> & {
+          updateOnlyCompanion?: boolean; updateOnlyCompanionOf?: string;
+        }) | null;
+        // Older content jobs omitted the link. The verified app history also includes dismissed jobs.
+        let role = previous;
+        if (previous?.updateMode === 'sameApp' && previous.updateOnlyCompanion !== true) {
+          const saved = await readDeployedApp(supabaseServerConfigured ? createServerClient() : null,
+            userId, tenantId, item.wingetId, target);
+          if (saved) role = saved.package_config as typeof previous;
+        }
+        if (role?.updateOnlyCompanion === true) {
+          Object.assign(item, {
+            updateOnlyCompanion: true,
+            ...(typeof role.updateOnlyCompanionOf === 'string' ? { updateOnlyCompanionOf: role.updateOnlyCompanionOf } : {}),
+          });
+        }
         const priorAssignments = parsePackageAssignments(previous);
         const updateOnly = priorAssignments.length > 0
           ? priorAssignments.some((assignment) => assignment.intent === 'updateOnly')

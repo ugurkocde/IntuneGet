@@ -5,6 +5,7 @@ import type { UploadHistoryFilter, UploadHistoryRecord } from './types';
 // the empty PostgREST embed used to filter upload history.
 interface UploadHistoryQuery {
   eq(column: string, value: string): UploadHistoryQuery;
+  is(column: string, value: null): UploadHistoryQuery;
   filter(column: string, operator: string, value: unknown): UploadHistoryQuery;
   not(column: string, operator: string, value: unknown): UploadHistoryQuery;
   order(column: string, options: { ascending: boolean }): UploadHistoryQuery;
@@ -25,8 +26,13 @@ export async function getLatestSupabaseUpload(
   filter?: UploadHistoryFilter,
 ): Promise<UploadHistoryRecord | null> {
   const name = filter?.intuneDisplayName;
-  const query = supabase.from('upload_history')
-    .select(name === undefined ? '*' : '*,named_job:packaging_jobs()') as unknown as UploadHistoryQuery;
+  const standardOnly = filter?.packagingJobId === undefined;
+  const projection = '*' + (name === undefined ? '' : ',named_job:packaging_jobs()') +
+    (standardOnly ? ',companion_job:packaging_jobs()' : '');
+  const query = supabase.from('upload_history').select(projection) as unknown as UploadHistoryQuery;
+  if (standardOnly) {
+    query.eq('companion_job.package_config->>updateOnlyCompanion', 'true').is('companion_job', null);
+  }
   query
     .eq('user_id', userId)
     .eq('intune_tenant_id', tenantId)
