@@ -360,10 +360,22 @@ it('keeps the merged list out of the selected companion content update', async (
   expect(useCartStore.getState().items[0].assignments).toBeUndefined();
 });
 
+it('offers to repair different exclusions without changing assignments', async () => {
+  const assignments = [{ type: 'allUsers', intent: 'required' }, { type: 'allDevices', intent: 'updateOnly' },
+    { type: 'exclusionGroup', intent: 'required', groupId: 'excluded' }];
+  await render({ isDeployed: true, exactDeployment: true, pair: { standard: 'main', companion: 'target' },
+    pairDifferences: { categories: false, uninstall: false, exclusions: true }, intuneAppId: 'target',
+    deployedConfig: { ...deployedWin32, updateOnlyCompanion: true, assignments } });
+  expect(document.body.textContent).toContain('different excluded groups');
+  await act(async () => button('Update Settings')!.click());
+  expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ assignments, baselineAssignments: assignments }));
+});
+
 it('warns when shared settings differ and identifies the other app to reopen', async () => {
   await render({ isDeployed: true, exactDeployment: true, pair: { standard: 'main', companion: 'target' },
     pairDifferences: { categories: true, uninstall: true }, intuneAppId: 'target',
     deployedConfig: { ...deployedWin32, updateOnlyCompanion: true } });
+  expect(document.body.textContent).toContain('Excluded groups apply to both apps');
   expect(document.body.textContent).toContain('different categories');
   expect(document.body.textContent).toContain('replaces both lists');
   expect(document.body.textContent).toContain('different uninstall settings');

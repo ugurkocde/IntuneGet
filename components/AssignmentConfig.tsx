@@ -1,5 +1,6 @@
 'use client';
 
+import { mixesUpdateOnly } from '@/lib/split-app';
 import { useState, useEffect, useEffectEvent, useCallback } from 'react';
 import {
   Users,
@@ -935,7 +936,7 @@ export function AssignmentConfig({
                 Devices with an older installed version are eligible for the update.
                 If a version cannot be compared, Intune checks whether the app is installed.
               </p>
-              {assignments.some((a) => a.intent !== 'updateOnly') && (
+              {mixesUpdateOnly(assignments) && (
                 <>
                   {onSeparateUpdateOnlyAppChange && (
                     <label className="flex items-start gap-2 text-sm text-text-primary">

@@ -1,6 +1,6 @@
 import type { PackageAssignment } from '@/types/upload';
 
-export interface PairDifferences { categories: boolean; uninstall: boolean }
+export interface PairDifferences { categories: boolean; uninstall: boolean; exclusions: boolean }
 
 export interface DeploymentPair { standard: string; companion: string }
 
@@ -12,5 +12,34 @@ export function splitAppRole(config: unknown) {
 }
 
 export function mixesUpdateOnly(assignments: PackageAssignment[]) {
-  return assignments.some(a => a.intent === 'updateOnly') && assignments.some(a => a.intent !== 'updateOnly');
+  return assignments.some(a => a.type !== 'exclusionGroup' && a.intent === 'updateOnly') &&
+    assignments.some(a => a.type !== 'exclusionGroup' && a.intent !== 'updateOnly');
+}
+
+// Policies store the two target lists separately. Older pairs may have
+// exclusions on just one side. Preserve each app's own included targets.
+export function splitAssignments(list: PackageAssignment[], savedCompanion?: PackageAssignment[]) {
+  if (!savedCompanion && list.every(a => a.type === 'exclusionGroup')) {
+    return { standard: list.slice(), companion: [] };
+  }
+  const standard = list.filter(a => a.type === 'exclusionGroup' ? !!savedCompanion : a.intent !== 'updateOnly');
+  const companion = savedCompanion?.slice() ?? list.filter(a => a.type !== 'exclusionGroup' && a.intent === 'updateOnly');
+
+  function addExclusions(target: PackageAssignment[], source: PackageAssignment[]) {
+    if (!target.some(a => a.type !== 'exclusionGroup')) return;
+    // Both an inclusion and an existing exclusion reserve the group on this app.
+    const groups = new Set(target.map(a => a.groupId?.toLowerCase()));
+    for (const assignment of source) {
+      if (assignment.type !== 'exclusionGroup') continue;
+      const id = assignment.groupId?.toLowerCase();
+      if (!groups.has(id)) {
+        groups.add(id);
+        target.push(assignment);
+      }
+    }
+  }
+
+  addExclusions(standard, savedCompanion ?? list);
+  addExclusions(companion, list);
+  return { standard, companion };
 }

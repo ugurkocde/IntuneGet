@@ -1,0 +1,5 @@
+{
+  "title": "Excluded groups also apply to the separate Update Only app",
+  "summary": "You can now exclude groups from a separate Update Only app. For existing pairs, the next automatic update or paired edit copies exclusions from either app to the other unless the other app targets the same group.",
+  "type": "fixed"
+}

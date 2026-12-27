@@ -1,3 +1,4 @@
+import { mixesUpdateOnly, splitAssignments } from '@/lib/split-app';
 import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
 import { CuratedCatalogError, isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { reconcileCuratedCartItem } from '@/lib/curated-catalog/server';
@@ -1159,13 +1160,13 @@ export async function POST(request: NextRequest) {
 
             const candidates = item.updateMode !== 'sameApp' && item.separateUpdateOnlyApp === true &&
               Array.isArray(item.assignments) ? item.assignments : [];
-            const updateAssignments = candidates.filter(assignment => assignment.intent === 'updateOnly');
-            const standardAssignments = candidates.filter(assignment => assignment.intent !== 'updateOnly');
-            const split = updateAssignments.length > 0 && standardAssignments.length > 0;
+            const { standard: standardAssignments, companion: updateAssignments } = splitAssignments(candidates);
+            const split = mixesUpdateOnly(candidates);
             // A retry sends the saved standard job, whose Update Only assignments
             // were already moved to the companion.
             const retryingSplitStandard = retrySplitStandardJobId !== undefined &&
-              standardAssignments.length > 0 && updateAssignments.length === 0;
+              standardAssignments.some(a => a.type !== 'exclusionGroup') &&
+              !updateAssignments.some(a => a.type !== 'exclusionGroup');
             if (!split && !retryingSplitStandard) delete item.separateUpdateOnlyApp;
             const productCode = item.detectionRules?.find(rule => rule.type === 'msi')?.productCode;
             const companionName = `${item.intuneDisplayName ?? item.displayName} (Update Only)`;

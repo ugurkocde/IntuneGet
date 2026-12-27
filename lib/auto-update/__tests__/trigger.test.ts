@@ -1777,6 +1777,33 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
   });
 
   describe('createPackagingJob', () => {
+    it.each(['standard', 'companion', 'carryOver'])('preserves %s targeting when merging exclusions', async scenario => {
+      const group = { type: 'group', groupId: 'EXCLUDED' } as const;
+      const excluded = { type: 'exclusionGroup', intent: 'required', groupId: 'excluded' } as const;
+      const standard = scenario === 'carryOver' ? [] : scenario === 'standard'
+        ? [{ ...group, intent: 'required' }] : [{ type: 'allDevices', intent: 'required' }, excluded];
+      const companion = scenario === 'companion'
+        ? [{ ...group, intent: 'updateOnly' }] : [{ type: 'allDevices', intent: 'updateOnly' }, excluded];
+      const config = {
+        assignments: standard,
+        assignmentMigration: { carryOverAssignments: true, removeAssignmentsFromPreviousApp: false },
+        updateOnlyCompanion: {
+          intuneDisplayName: 'App (Update Only)', assignments: companion, currentIntuneAppId: 'old-companion',
+          uploadHistoryId: 'companion-upload', deployedVersion: '1.0.0',
+        },
+      };
+      const insertSpy = vi.fn();
+      const trigger = makeTrigger(createSupabaseMock({
+        packaging_jobs: { insertSpy, singleResult: { data: { id: 'standard-job' }, error: null } },
+      }));
+      await trigger['createPackagingJob'](makePolicy(config as Partial<DeploymentConfig>),
+        { ...UPDATE_INFO, currentIntuneAppId: 'previous' }, 'history');
+      const [main, child] = insertSpy.mock.calls.map(([job]) => job);
+      expect(main.package_config).toMatchObject({ assignments: standard });
+      expect(child.package_config).toMatchObject({ assignments: companion });
+      if (scenario === 'carryOver') expect(main.package_config).toHaveProperty('assignmentsSource', 'carryOver');
+    });
+
     it.each([false, true])('creates a companion with the standard status (QA resume %s)', async admitViaQaResume => {
       const insertSpy = vi.fn();
       const supabase = createSupabaseMock({
@@ -1785,8 +1812,9 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       });
       const trigger = makeTrigger(supabase);
       const assignments = [{ type: 'allUsers', intent: 'updateOnly' }];
+      const excluded = { type: 'exclusionGroup', intent: 'required', groupId: 'excluded' } as const;
       const policy = makePolicy({
-        assignments,
+        assignments: [...assignments, excluded],
         updateOnlyCompanion: {
           intuneDisplayName: 'Test App (Update Only)', assignments, currentIntuneAppId: 'old-companion',
           uploadHistoryId: 'companion-upload', deployedVersion: '1.0.0',
@@ -1800,10 +1828,10 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       expect(insertSpy).toHaveBeenCalledTimes(2);
       const [standard, companion] = insertSpy.mock.calls.map(([job]) => job);
       expect(standard).toMatchObject({ status: admitViaQaResume ? 'awaiting_qa' : 'queued',
-        package_config: { assignments: [], autoUpdateHistoryId: 'history-1' } });
+        package_config: { assignments: [excluded], autoUpdateHistoryId: 'history-1' } });
       expect(companion).toMatchObject({ status: standard.status, package_config: {
         updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard-job', intuneDisplayName: 'Test App (Update Only)',
-        sourceIntuneAppId: 'old-companion', assignments, requirementRules: [expect.anything()],
+        sourceIntuneAppId: 'old-companion', assignments: [...assignments, excluded], requirementRules: [expect.anything()],
       } });
       expect(companion.package_config).not.toHaveProperty('autoUpdateHistoryId');
     });

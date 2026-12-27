@@ -4,7 +4,7 @@ import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { withSettingsAccess } from '../settings/access';
 import { applyAppSettings } from '../settings/apply';
 import { readDeployedApp, readDeploymentPair } from '@/lib/db/deployed-app';
-import type { DeploymentPair } from '@/lib/split-app';
+import { splitAssignments, type DeploymentPair } from '@/lib/split-app';
 
 const assignmentList = z.array(z.object({
   type: z.enum(['allUsers', 'allDevices', 'group', 'exclusionGroup']),
@@ -21,9 +21,9 @@ const assignmentList = z.array(z.object({
 
 // Parse all lists through the same schema so field order is consistent.
 // Display labels can change without altering a target or filter.
-function assignmentKeys(list: z.infer<typeof assignmentList>, companion: boolean) {
-  return JSON.stringify(list.filter(a => (a.intent === 'updateOnly') === companion)
-    .map(({ groupName, filterName, ...settings }) => JSON.stringify(settings)).sort());
+function assignmentKeys(list: z.infer<typeof assignmentList>) {
+  return JSON.stringify(list
+    .map(({ groupName, filterName, ...settings }) => JSON.stringify({ ...settings, groupId: settings.groupId?.toLowerCase() })).sort());
 }
 
 interface SaveResult {
@@ -51,17 +51,37 @@ export async function PATCH(
     }
     const selected = await readDeployedApp(supabase, user.userId, tenantId, wingetId, intuneAppId);
     const verified = await readDeploymentPair(supabase, user.userId, tenantId, wingetId, selected);
-    const saved = assignmentList.safeParse(verified?.config.assignments);
-    if (!verified || !saved.success || verified.pair.standard !== pair.standard || verified.pair.companion !== pair.companion) {
+    const saved = z.object({ standard: assignmentList, companion: assignmentList }).safeParse(verified?.savedAssignments);
+    const combined = assignmentList.safeParse(verified?.config.assignments);
+    if (!verified || !saved.success || !combined.success || verified.pair.standard !== pair.standard || verified.pair.companion !== pair.companion) {
       return NextResponse.json({ error: 'The app pair could not be verified. Reopen this deployment.' }, { status: 409 });
     }
 
     // Check both sides before the first write. A partial save can leave one
     // side at the requested state and the other at the original baseline.
-    for (const companion of [false, true]) {
-      const current = assignmentKeys(saved.data, companion);
-      if (current !== assignmentKeys(baseline.data, companion) &&
-          (!requested.data || current !== assignmentKeys(requested.data, companion))) {
+    const opening = splitAssignments(baseline.data);
+    const desired = requested.data && splitAssignments(requested.data);
+    if (desired && requested.data) {
+      const exclusions = requested.data.filter(a => a.type === 'exclusionGroup');
+      const retained = new Set<string | undefined>();
+      for (const role of ['standard', 'companion'] as const) {
+        // A targetless app can keep its own exclusions, but cannot acquire new ones.
+        if (desired[role].every(a => a.type === 'exclusionGroup')) {
+          const existing = new Set(saved.data[role].filter(a => a.type === 'exclusionGroup').map(a => a.groupId?.toLowerCase()));
+          desired[role] = exclusions.filter(a => existing.has(a.groupId?.toLowerCase()));
+        }
+        for (const a of desired[role]) if (a.type === 'exclusionGroup') retained.add(a.groupId?.toLowerCase());
+      }
+      if (exclusions.some(a => !retained.has(a.groupId?.toLowerCase()))) {
+        return NextResponse.json({ error: 'An excluded group cannot be saved on either app. Check the included groups and targets.' }, { status: 400 });
+      }
+    }
+    const displayed = splitAssignments(combined.data);
+    for (const role of ['standard', 'companion'] as const) {
+      const current = assignmentKeys(saved.data[role]);
+      const original = assignmentKeys(opening[role]);
+      if (assignmentKeys(displayed[role]) !== original && current !== original &&
+          (!desired || current !== assignmentKeys(desired[role]))) {
         return NextResponse.json({ error: 'Assignments changed since you opened this app. Reopen it and review the current assignments.' }, { status: 409 });
       }
     }
@@ -72,11 +92,11 @@ export async function PATCH(
       // Supersedence targets and dependency baselines belong to the selected app.
       const relationships = id === intuneAppId ? body.relationships : undefined;
       // Compare with the opening baseline so a retry can still repair a stale policy.
-      const companion = role === 'companion';
-      const changed = requested.data && assignmentKeys(requested.data, companion) !== assignmentKeys(baseline.data, companion);
+      const changed = desired && (assignmentKeys(desired[role]) !== assignmentKeys(opening[role]) ||
+        assignmentKeys(desired[role]) !== assignmentKeys(saved.data[role]));
       const patch = {
         wingetId, categories, allowAvailableUninstall,
-        assignments: changed ? assignments?.filter(a => (a.intent === 'updateOnly') === companion) : undefined,
+        assignments: changed ? desired?.[role] : undefined,
         relationships, baselineRelationships: body.baselineRelationships,
       };
       if (!relationships && !patch.assignments && !categories && allowAvailableUninstall === undefined) {

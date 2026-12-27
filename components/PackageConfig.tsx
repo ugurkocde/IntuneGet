@@ -401,9 +401,10 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     const deployedAssignments = withoutAssignmentGroupNames(pair ? baselineAssignments : deployedConfig?.assignments);
     return {
       comparableAssignments,
-      hasAssignmentChanges: !copiedAssignments && JSON.stringify(comparableAssignments) !== JSON.stringify(deployedAssignments),
+      hasAssignmentChanges: !copiedAssignments && (!!pairDifferences?.exclusions ||
+        JSON.stringify(comparableAssignments) !== JSON.stringify(deployedAssignments)),
     };
-  }, [assignments, copiedAssignments, deployedConfig, pair, baselineAssignments]);
+  }, [assignments, copiedAssignments, deployedConfig, pair, baselineAssignments, pairDifferences?.exclusions]);
 
   const selectedScope = resolveApplicationInstallScope(effectiveWingetId, requestedScope);
   const selectionScope = resolveApplicationInstallerSelectionScope(effectiveWingetId, selectedScope);
@@ -906,7 +907,10 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                 <RefreshCw className="w-5 h-5 text-accent-cyan flex-shrink-0 mt-0.5" />
                 <div className="text-sm">
                   <p className="text-accent-cyan font-medium">Editing deployed configuration</p>
-                  {pair && !sameApp && <p><T>Update Only assignments go to the Update Only app. All other assignments go to the standard app. Category and uninstall setting changes apply to both. Relationships apply only to the app you opened.</T></p>}
+                  {pair && !sameApp && <p><T>Update Only assignments go to the Update Only app. Other included targets go to the standard app. Excluded groups apply to both apps unless an app includes that group or has no targets. Category and uninstall setting changes apply to both. Relationships apply only to the app you opened.</T></p>}
+                  {pair && !sameApp && pairDifferences?.exclusions && (
+                    <p><T>These apps have different excluded groups. Select Update Settings to apply the listed exclusions to both apps where possible.</T></p>
+                  )}
                   {pair && !sameApp && pairDifferences?.categories && (
                     <p><T>These apps have different categories. Changing categories replaces both lists.</T></p>
                   )}
