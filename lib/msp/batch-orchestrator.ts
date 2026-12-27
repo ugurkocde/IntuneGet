@@ -8,6 +8,7 @@ import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
 import { createServerClient } from '@/lib/supabase';
 import { getCatalogSource } from '@/lib/catalog';
 import { getDatabase } from '@/lib/db';
+import { trackQueuedDispatch } from '@/lib/packaging-dispatch-tracking';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import {
   isGitHubActionsConfigured,
@@ -503,20 +504,16 @@ async function startBatchItems(batchId: string, deferredBatchIds?: Set<string>):
         jobRecord as Parameters<typeof buildStoredJobWorkflowInputs>[0], packageConfig,
         { callbackUrl, qaOverride: !curated && isQaMaintenanceMode(), sanitizeAssignments: false },
       );
-      const triggerResult = await triggerPackagingWorkflow(workflowInputs, undefined, { newJobAdmission: true });
+      let dispatchTime: string | undefined;
+      const tracking = trackQueuedDispatch(db.jobs, jobId, () => dispatchTime);
+      const triggerResult = await triggerPackagingWorkflow(workflowInputs, undefined, {
+        newJobAdmission: true,
+        beforeDispatch: async () => { dispatchTime = new Date().toISOString(); },
+        beforeRunCapture: tracking.beforeRunCapture,
+      });
 
       dispatched = true;
-
-      // Update job with run info
-      const jobUpdate: Record<string, unknown> = {
-        status: 'packaging',
-        packaging_started_at: new Date().toISOString(),
-      };
-      if (triggerResult.runId) {
-        jobUpdate.github_run_id = triggerResult.runId.toString();
-        jobUpdate.github_run_url = triggerResult.runUrl;
-      }
-      await db.jobs.update(jobId, jobUpdate);
+      await tracking.finish(triggerResult);
 
       started++;
     } catch (err) {

@@ -1,0 +1,5 @@
+{
+  "title": "More reliable deployment tracking for MSP batches",
+  "summary": "MSP batches now record when packaging starts before looking up the run, so interrupted lookups no longer prevent recovery after a runner disconnects. Late results also leave cancelled and completed deployments unchanged.",
+  "type": "fixed"
+}
