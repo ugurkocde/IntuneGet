@@ -1470,9 +1470,9 @@ export async function getLatestInstallerInfo(
   let nestedInstallerType: string | undefined;
   let nestedInstallerPath: string | undefined;
   let selectedManifestInstaller: WingetInstaller | null = null;
-  const { runScope, selectionScope } = resolveUpdateInstallerScopes(wingetId, installScope);
-  const rowScope = versionInfo.installer_scope?.trim().toLowerCase();
-  const scopeMismatch = selectionScope && rowScope && rowScope !== selectionScope;
+  const { runScope, selectionScope, scopeMismatch } = resolveUpdateInstallerScopes(
+    wingetId, versionInfo.installer_scope, installScope
+  );
 
   // The installers JSONB uses PascalCase from WinGet manifests.
   if (Array.isArray(versionInfo.installers) && versionInfo.installers.length > 0) {
@@ -1545,7 +1545,7 @@ export async function getLatestInstallerInfo(
       (nestedInstallerPath ? [{ RelativeFilePath: nestedInstallerPath }] : undefined),
     Scope: runScope || selectedManifestInstaller?.Scope || versionInfo.installer_scope || undefined,
     // The flattened row describes one installer, not manifest-wide defaults.
-    // Only inherit its silent switch within the selected scope and family;
+    // Only inherit its silent switch within the same family and any reviewed scope;
     // installer-specific switches remain authoritative.
     InstallerSwitches: {
       ...(versionInfo.silent_args && rowSwitchesApply ? { Silent: versionInfo.silent_args } : {}),

@@ -312,9 +312,9 @@ async function buildCatalogConfig(wingetId: string, latestVersion: string): Prom
   const manifestInstallers = Array.isArray(versionInfo.installers)
     ? versionInfo.installers as WingetInstaller[]
     : [];
-  const { runScope, selectionScope } = resolveUpdateInstallerScopes(wingetId);
-  const rowScope = versionInfo.installer_scope?.trim().toLowerCase();
-  const scopeMismatch = selectionScope && rowScope && rowScope !== selectionScope;
+  const { runScope, selectionScope, scopeMismatch } = resolveUpdateInstallerScopes(
+    wingetId, versionInfo.installer_scope
+  );
   const selectedManifestInstaller = selectWingetInstaller(
     manifestInstallers,
     'x64',

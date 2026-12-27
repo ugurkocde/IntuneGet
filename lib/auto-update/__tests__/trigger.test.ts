@@ -212,6 +212,66 @@ describe('update installer scopes', () => {
     return row;
   }
 
+  describe('without a reviewed rule', () => {
+    const machineRules = [{ type: 'registry', keyPath: 'HKEY_LOCAL_MACHINE\\SOFTWARE\\IntuneGet\\Apps\\Example_App',
+      valueName: 'Version', check32BitOn64System: false, detectionType: 'version',
+      operator: 'greaterThanOrEqual', detectionValue: '2.0' }];
+    const userRules = [{ ...machineRules[0], keyPath: 'HKEY_CURRENT_USER\\SOFTWARE\\IntuneGet\\Apps\\Example_App' }];
+    const exe = '"setup.exe" /row';
+    const machineMsi = 'msiexec /i "setup.exe" /row ALLUSERS=1';
+    const userMsi = 'msiexec /i "setup.exe" /row ALLUSERS=""';
+
+    describe.each([
+      ['machine', undefined, 'exe', exe, '/row', exe],
+      ['user', undefined, 'exe', exe, '/row', exe],
+      ['machine', 'user', 'exe', exe, '/row', exe],
+      ['user', 'machine', 'exe', exe, '/row', exe],
+      ['machine', undefined, 'msi', machineMsi, '/row', machineMsi],
+      ['user', undefined, 'msi', machineMsi, '/row', machineMsi],
+      ['machine', 'user', 'msi', userMsi, '/row', machineMsi],
+      ['user', 'machine', 'msi', machineMsi, '/row ALLUSERS=1', machineMsi],
+      ['machine', undefined, 'wix', machineMsi, '/row', machineMsi],
+      ['user', undefined, 'wix', machineMsi, '/row', machineMsi],
+      ['machine', 'user', 'wix', userMsi, '/row', machineMsi],
+      ['user', 'machine', 'wix', machineMsi, '/row ALLUSERS=1', machineMsi],
+    ] as const)('saved %s, row %s, type %s', (saved, rowScope, type, command, switches, defaultCommand) => {
+      it.each([true, false])('manifest entry present = %s', async hasEntry => {
+        const row = { ...catalog([], 'x64', type), installer_scope: rowScope, silent_args: '/row' };
+        const entry = { Architecture: 'x64', InstallerType: type, InstallerUrl: row.installer_url,
+          InstallerSha256: row.installer_sha256 };
+        getVersionInstallerInfoMock.mockResolvedValue({ ...row, installers: hasEntry ? [entry] : [] });
+        const result = await getLatestInstallerInfo({} as never, 'Example.App', hasEntry ? 'x64' : undefined, saved);
+        if (!result.ok) throw new Error(result.failure.message);
+        expect(result.info).toMatchObject({
+          installCommand: command, silentSwitches: switches, installScope: rowScope,
+          detectionRules: rowScope === 'user' ? userRules : machineRules,
+        });
+        // Defaults normalize the manifest entry alone, or use the row when there is no entry.
+        expect(await buildDefaultDeploymentConfig({} as never, 'Example.App', '2.0')).toStrictEqual({
+          displayName: 'Example', publisher: 'Vendor', architecture: 'x64', installerType: type,
+          installScope: hasEntry ? 'machine' : rowScope || 'machine',
+          installCommand: hasEntry ? defaultCommand : command, uninstallCommand: 'REGISTRY_UNINSTALL:Example',
+          detectionRules: !hasEntry && rowScope === 'user' ? userRules : machineRules,
+          assignments: [], categories: [], forceCreateNewApp: true,
+        });
+      });
+    });
+
+    it.each(['machine', 'user'])('preserves failures for saved %s scope', async saved => {
+      catalog([saved === 'user' ? 'machine' : 'user']);
+      expect(await getLatestInstallerInfo({} as never, 'Example.App', 'x64', saved)).toEqual({
+        ok: false, failure: { reason: 'no_compatible_installer',
+          message: 'No installer for Example.App 2.0 matches architecture x64 and ' + saved + ' install scope.' },
+      });
+      catalog([]);
+      expect(await getLatestInstallerInfo({} as never, 'Example.App', 'x64', saved)).toEqual({
+        ok: false, failure: { reason: 'installer_metadata_missing',
+          message: 'The catalog entry for Example.App 2.0 is missing per-architecture installer metadata.' },
+      });
+    });
+  });
+
+
   it('queues the x86 user entry for Logitech as a machine installation on SQLite', async () => {
     catalog(['user'], 'x86');
     const wingetId = 'Logitech.Presentation';

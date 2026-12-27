@@ -1,16 +1,23 @@
 import {
+  hasReviewedInstallerScope,
   resolveApplicationInstallerSelectionScope,
   resolveApplicationInstallScope,
 } from '@/lib/packaging-adapters';
 
-export function resolveUpdateInstallerScopes(wingetId: string, requestedScope?: string) {
-  const runScope = resolveApplicationInstallScope(wingetId, requestedScope);
-  // Without a saved choice, constrain selection only if the adapter forces
-  // the same execution scope regardless of the caller's preference.
-  if (requestedScope === undefined && resolveApplicationInstallScope(wingetId, 'user') !== runScope) {
-    return { runScope: undefined, selectionScope: undefined };
+export function resolveUpdateInstallerScopes(wingetId: string, rowScope?: string | null, requestedScope?: string) {
+  if (!hasReviewedInstallerScope(wingetId)) {
+    // A saved scope filters entries but does not override their metadata.
+    return {
+      runScope: undefined,
+      selectionScope: requestedScope === undefined ? undefined : resolveApplicationInstallScope(wingetId, requestedScope),
+      scopeMismatch: false,
+    };
   }
-  return { runScope, selectionScope: resolveApplicationInstallerSelectionScope(wingetId, runScope) };
+
+  const runScope = resolveApplicationInstallScope(wingetId, requestedScope);
+  const selectionScope = resolveApplicationInstallerSelectionScope(wingetId, runScope);
+  const scope = rowScope?.trim().toLowerCase();
+  return { runScope, selectionScope, scopeMismatch: !!scope && scope !== selectionScope };
 }
 
 export function incompatibleInstaller(wingetId: string, version: string, architecture?: string, scope?: string) {
