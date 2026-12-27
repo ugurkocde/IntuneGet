@@ -48,12 +48,16 @@ export function resolveUpdateInstallerScopes(
   // Sync flattens the machine default into the row. QA promotion also copies
   // it into the entry, whose switches take precedence during normalization.
   const type = (selected?.InstallerType || row.installer_type)?.trim().toLowerCase();
-  const userMsi = requestedScope?.trim().toLowerCase() === 'user' && requested === 'user' &&
-    selected && !selected.Scope?.trim() && (type === 'msi' || type === 'wix');
+  const nested = selected?.NestedInstallerType?.trim().toLowerCase();
+  // Promoted ZIPs lose the nested type. Only infer MSI from matching generated defaults.
+  const zipMsi = type === 'zip' && /^\/qn(?: \/norestart)? ALLUSERS=1$/.test(row.silent_args ?? '') &&
+    (nested ? nested === 'msi' || nested === 'wix' : selected?.InstallerSwitches?.Silent === row.silent_args);
+  const userMsi = requested === 'user' && selected && !selected.Scope?.trim() &&
+    (type === 'msi' || type === 'wix' || zipMsi);
   if (userMsi && selected) {
     runScope = 'user';
     const switches = selected.InstallerSwitches;
-    if (switches?.Silent) {
+    if (switches?.Silent && (!zipMsi || switches.Silent === row.silent_args)) {
       selected = { ...selected, InstallerSwitches: { ...switches, Silent: withoutMachineDefault(switches.Silent) } };
     }
   }

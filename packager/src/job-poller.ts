@@ -6,6 +6,7 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { PackagerConfig } from './config.js';
 import { createLogger, Logger } from './logger.js';
+import { isTerminal, isTransient, resultRetryDelays, resultTimeout } from './result-retry.js';
 import { ApiClient } from './api-client.js';
 
 export interface PackagingJob {
@@ -330,7 +331,7 @@ export class JobPoller {
     // Find stale jobs (packaging status with old heartbeat)
     const { data: staleJobs, error } = await this.supabase!
       .from('packaging_jobs')
-      .select('id, packager_id, winget_id')
+      .select('id, packager_id, winget_id, packager_heartbeat_at')
       .eq('status', 'packaging')
       .lt('packager_heartbeat_at', staleThreshold);
 
@@ -343,23 +344,31 @@ export class JobPoller {
       this.logger.warn(`Found ${staleJobs.length} stale job(s), recovering...`);
 
       for (const job of staleJobs) {
-        const { error: resetError } = await this.supabase!
+        const reset = this.supabase!
           .from('packaging_jobs')
           .update({
             status: 'queued',
+            status_message: null,
+            progress_percent: 0,
             packager_id: null,
             packager_heartbeat_at: null,
             claimed_at: null,
             packaging_started_at: null,
           })
-          .eq('id', job.id);
+          .eq('id', job.id)
+          .eq('status', 'packaging')
+          .eq('packager_heartbeat_at', job.packager_heartbeat_at);
+        const owned = job.packager_id === null
+          ? reset.is('packager_id', null)
+          : reset.eq('packager_id', job.packager_id);
+        const { data, error: resetError } = await owned.select('id');
 
         if (resetError) {
           this.logger.error('Failed to recover stale job', {
             jobId: job.id,
             error: resetError.message,
           });
-        } else {
+        } else if (data?.length) {
           this.logger.info('Recovered stale job', {
             jobId: job.id,
             wingetId: job.winget_id,
@@ -433,20 +442,35 @@ export class JobPoller {
         });
         this.logger.info('Job status updated via API', { jobId, status });
       } catch (error) {
+        // Propagating a lost report would make the poll loop mark a completed deployment failed.
         this.logger.error('Failed to update job status via API', {
           jobId,
           status,
           error: error instanceof Error ? error.message : String(error),
         });
-        throw error;
       }
       return;
     }
 
+    try {
+      await this.updateSupabaseStatus(jobId, status, additionalData);
+    } catch (error) {
+      this.logger.error('Failed to update job status', {
+        jobId, status, error: error instanceof Error ? error.message : String(error),
+      });
+      if (!isTerminal(status)) throw error;
+    }
+  }
+
+  private async updateSupabaseStatus(
+    jobId: string, status: string, additionalData?: Record<string, unknown>
+  ): Promise<void> {
+    // Keep the original status even if the first write succeeds but its response is lost.
     const { data: existingJob, error: existingJobError } = await this.supabase!
       .from('packaging_jobs')
       .select('status')
       .eq('id', jobId)
+      .abortSignal(AbortSignal.timeout(resultTimeout))
       .single();
 
     if (existingJobError) {
@@ -456,10 +480,7 @@ export class JobPoller {
       });
     }
 
-    const updateData: Record<string, unknown> = {
-      status,
-      packager_heartbeat_at: new Date().toISOString(),
-    };
+    const updateData: Record<string, unknown> = { status };
 
     if (status === 'uploading') {
       updateData.upload_started_at = new Date().toISOString();
@@ -481,21 +502,30 @@ export class JobPoller {
       }
     }
 
-    const { data: updatedJob, error } = await this.supabase!
-      .from('packaging_jobs')
-      .update(updateData)
-      .eq('id', jobId)
-      .eq('packager_id', this.config.packagerId)
-      .select('id, user_id, winget_id, version, display_name, publisher, tenant_id, intune_app_id, intune_app_url')
-      .single();
-
-    if (error) {
-      this.logger.error('Failed to update job status', {
-        jobId,
-        status,
-        error: error.message,
-      });
-      throw error;
+    const terminal = isTerminal(status);
+    let updatedJob;
+    for (let attempt = 0; ; attempt++) {
+      const write = this.supabase!
+        .from('packaging_jobs')
+        .update({ ...updateData, packager_heartbeat_at: new Date().toISOString() })
+        .eq('id', jobId)
+        .eq('packager_id', this.config.packagerId)
+        .neq('status', 'cancelled')
+        .select('id, user_id, winget_id, version, display_name, publisher, tenant_id, intune_app_id, intune_app_url')
+        .abortSignal(AbortSignal.timeout(resultTimeout));
+      let retryable = true;
+      try {
+        const result = await write.single();
+        if (!result.error && result.data) {
+          updatedJob = result.data;
+          break;
+        }
+        retryable = !!result.error && result.error.code !== 'PGRST116' && isTransient(result.status);
+        throw new Error(result.error?.message || 'Job update refused');
+      } catch (error) {
+        if (!terminal || !retryable || attempt >= resultRetryDelays.length) throw error;
+        await new Promise(resolve => setTimeout(resolve, resultRetryDelays[attempt]));
+      }
     }
 
     if (
@@ -515,7 +545,8 @@ export class JobPoller {
           intune_app_id: updatedJob.intune_app_id,
           intune_app_url: updatedJob.intune_app_url,
           intune_tenant_id: updatedJob.tenant_id,
-        });
+        })
+        .abortSignal(AbortSignal.timeout(resultTimeout));
 
       if (uploadHistoryError) {
         this.logger.warn('Failed to write upload_history after deployment', {

@@ -14,6 +14,7 @@ import { logValue } from '@/lib/server-log';
 import { readDeployedApp } from '@/lib/db/deployed-app';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getDatabase } from '@/lib/db';
+import { trackQueuedDispatch } from '@/lib/packaging-dispatch-tracking';
 import { dispatchRateLimitHold, WorkflowDispatchRateLimitError, WorkflowDispatchUnconfirmedError, DISPATCH_IDENTITY_KEY, UNCONFIRMED_AT_KEY } from '@/lib/workflow-dispatch-rate-limit';
 import {
   isGitHubActionsConfigured,
@@ -1305,24 +1306,15 @@ export async function POST(request: NextRequest) {
               curatedReleaseId: item.curatedReleaseId,
             };
 
+            const tracking = trackQueuedDispatch(db.jobs, jobId, () => dispatchTimes.get(jobId), isBatch);
             const triggerResult = await triggerPackagingWorkflow(
               workflowInputs,
               undefined,
-              { skipRunCapture: isBatch, newJobAdmission: item.sourceType !== 'custom',
+              { skipRunCapture: isBatch, beforeRunCapture: tracking.beforeRunCapture, newJobAdmission: item.sourceType !== 'custom',
                 beforeDispatch: async identity => { dispatchIdentities.set(jobId, identity); dispatchTimes.set(jobId, new Date().toISOString()); } }
             );
 
-            const updateData: Record<string, unknown> = {
-              status: 'packaging',
-              packaging_started_at: new Date().toISOString(),
-            };
-
-            if (triggerResult.runId) {
-              updateData.github_run_id = triggerResult.runId.toString();
-              updateData.github_run_url = triggerResult.runUrl;
-            }
-
-            await db.jobs.update(jobId, updateData);
+            await tracking.finish(triggerResult);
 
             return { item, jobId, createdAt, triggerResult };
           })

@@ -261,6 +261,17 @@ export const sqliteManualMappings = {
   },
 };
 
+const releasedClaim = {
+  status: 'queued',
+  progress_message: null,
+  status_message: null,
+  progress_percent: 0,
+  packager_id: null,
+  packager_heartbeat_at: null,
+  claimed_at: null,
+  packaging_started_at: null,
+};
+
 /** SQLite implementation of the database adapter. */
 export const sqliteDb: DatabaseAdapter = {
   dependencyRewires: {
@@ -606,40 +617,21 @@ export const sqliteDb: DatabaseAdapter = {
     async release(jobId: string, packagerId: string): Promise<PackagingJob | null> {
       return this.update(
         jobId,
-        {
-          status: 'queued',
-          packager_id: null,
-          packager_heartbeat_at: null,
-          claimed_at: null,
-          packaging_started_at: null,
-        },
+        releasedClaim,
         { packager_id: packagerId }
       );
     },
 
     /**
-     * Force release a stale job back to queued state (no packager_id check)
+     * Release only if the stale claim is unchanged.
      */
-    async forceRelease(jobId: string): Promise<PackagingJob | null> {
-      const database = getDb();
-      const stmt = database.prepare(`
-        UPDATE packaging_jobs
-        SET status = 'queued',
-            packager_id = NULL,
-            packager_heartbeat_at = NULL,
-            claimed_at = NULL,
-            packaging_started_at = NULL,
-            updated_at = ?
-        WHERE id = ?
-      `);
-
-      const result = stmt.run(new Date().toISOString(), jobId);
-
-      if (result.changes === 0) {
-        return null;
-      }
-
-      return this.getById(jobId);
+    async forceRelease(jobId: string, observed: PackagingJob): Promise<PackagingJob | null> {
+      if (!observed.packager_heartbeat_at) return null;
+      return this.update(jobId, releasedClaim, {
+        status: 'packaging',
+        packager_id: observed.packager_id,
+        packager_heartbeat_at: observed.packager_heartbeat_at,
+      });
     },
 
     /**
