@@ -1,10 +1,13 @@
 // @vitest-environment happy-dom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { useUpdateAppSettings } from '@/hooks/use-update-app-settings';
 import { act, createElement, useState, type ReactNode, type InputEvent } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { NormalizedPackage } from '@/types/winget';
 import type { useDeployedConfig } from '@/hooks/use-deployed-config';
 const state = vi.hoisted(() => ({
+  real: false,
   pkg: { id: 'Fixture.App', name: 'Fixture app', publisher: 'Fixture', version: '1.0' },
   loading: false, lookup: vi.fn(), params: new URLSearchParams(), deployed: true, config: {} as ReturnType<typeof useDeployedConfig>, editor: vi.fn(), retry: vi.fn(),
 }));
@@ -22,7 +25,15 @@ vi.mock('@/components/providers/UserSettingsProvider', () => ({ useUserSettings:
 vi.mock('@/hooks/use-near-viewport', () => ({ useNearViewport: () => ({ ref: { current: null }, near: false }) }));
 vi.mock('@/hooks/use-deployed-packages', () => ({ useDeployedPackages: () => ({ deployedSet: new Set(state.deployed ? ['Fixture.App'] : []) }) }));
 vi.mock('@/hooks/use-tenant-deployments', () => ({ useTenantDeployments: () => ({ tenantDeployments: new Map() }) }));
-vi.mock('@/hooks/use-deployed-config', () => ({ useDeployedConfig: (...args: unknown[]) => { state.lookup(...args); return state.config; } }));
+vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ isAuthenticated: true, getAccessToken: async () => 'fixture' }) }));
+vi.mock('@/hooks/useMspOptional', () => ({ useMspOptional: () => ({ isMspUser: false }) }));
+vi.mock('@/hooks/use-deployed-config', async importOriginal => {
+  const real = await importOriginal<typeof import('@/hooks/use-deployed-config')>();
+  return { useDeployedConfig: (...args: Parameters<typeof real.useDeployedConfig>) => {
+    state.lookup(...args);
+    return state.real ? real.useDeployedConfig(...args) : state.config;
+  } };
+});
 vi.mock('@/hooks/use-bulk-add', () => ({ useBulkAdd: () => ({ bulkAdd: vi.fn() }) }));
 vi.mock('@/hooks/use-qa', () => ({ useQaStatuses: () => ({ data: { statuses: {} } }) }));
 vi.mock('@/hooks/use-curated-releases', () => ({ useCuratedReleases: () => ({ data: null }) }));
@@ -43,7 +54,7 @@ let root: Root; let host: HTMLDivElement;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
-  state.loading = false; state.deployed = true; state.params = new URLSearchParams(); state.editor.mockClear(); state.retry.mockReset();
+  state.real = false; state.loading = false; state.deployed = true; state.params = new URLSearchParams(); state.editor.mockClear(); state.retry.mockReset();
   state.config = { scopeKey: 'fixture-self', deployedConfig: null, deployedAt: null, intuneAppId: null, isLoading: false, isFetching: false, isPending: false, isError: true, error: new Error('private config failure'), refetch: state.retry };
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
@@ -155,4 +166,67 @@ it('removes the old editor on a tenant switch while the exact app is resolving',
   await render(); expect(editor()).toBeNull();
   state.config.isPending = false;
   await render(); expect(editor()).toBeNull(); expect(alert()?.textContent).toContain('No saved configuration');
+});
+
+it('only offers Close when deployment history is unavailable', async () => {
+  Object.assign(state.config, { historyUnavailable: true });
+  await select();
+  expect(alert()?.textContent).toContain('Close');
+  expect(alert()?.textContent).not.toContain('Retry');
+  expect(editor()).toBeNull();
+});
+
+it.each([[200, 200], [409, 200], [200, 503]])('waits for a fresh read on reopening the other app after a %i save with a %i read', async (status, readStatus) => {
+  state.real = true;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const pair = { standard: 'main', companion: 'child' };
+  const initial = [{ type: 'allUsers', intent: 'required' }, { type: 'allDevices', intent: 'updateOnly' }] as const;
+  let assignments = [...initial];
+  let save!: ReturnType<typeof useUpdateAppSettings>['updateSettings'];
+  function Page() {
+    save = useUpdateAppSettings().updateSettings;
+    return createElement(AppCatalogPage);
+  }
+  const open = async (id: string) => {
+    state.params = new URLSearchParams('deploy=Fixture.App&intuneAppId=' + id);
+    await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Page, { key: id }))));
+  };
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+  const fetch = vi.fn(async (url: string, init: RequestInit) => {
+    if (init.method === 'PATCH') {
+      assignments = [initial[1]];
+      return Response.json({ error: 'Partial failure' }, { status });
+    }
+    return Response.json({ intuneAppId: new URL(url, 'https://example.test').searchParams.get('intuneAppId'), pair, config: { assignments } });
+  });
+  vi.stubGlobal('fetch', fetch);
+  await open('main'); await settle();
+  expect(state.editor.mock.calls.at(-1)?.[0].deployedConfig.assignments).toEqual(initial);
+  await act(async () => editor()!.querySelector('button')!.click());
+  await open('child'); await settle();
+  const draft = editor();
+  expect(draft).toBeTruthy();
+  await act(async () => {
+    const result = save({ wingetId: 'Fixture.App', intuneAppId: 'child', pair, baselineAssignments: [...initial], assignments: [initial[1]] });
+    if (status === 409) await expect(result).rejects.toThrow('Partial failure');
+    else await result;
+  });
+  await settle();
+  expect(editor()).toBe(draft);
+  await act(async () => editor()!.querySelector('button')!.click());
+  state.editor.mockClear();
+  let finish!: (response: Response) => void;
+  fetch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await open('main'); await settle();
+  expect(state.editor).not.toHaveBeenCalled();
+  finish(Response.json({ config: { assignments }, pair, intuneAppId: 'main' }, { status: readStatus }));
+  await settle();
+  if (readStatus === 503) {
+    expect(state.editor).not.toHaveBeenCalled();
+    expect(alert()?.textContent).toContain('Retry');
+  } else {
+    expect(state.editor.mock.calls[0][0].deployedConfig.assignments).toEqual([initial[1]]);
+  }
+  expect(JSON.parse(fetch.mock.calls.find(([, init]) => init.method === 'PATCH')![1].body as string).baselineAssignments).toEqual(initial);
+  client.clear();
 });

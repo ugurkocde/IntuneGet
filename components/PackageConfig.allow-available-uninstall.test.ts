@@ -112,6 +112,7 @@ describe('PackageConfig Allow available uninstall toggle', () => {
     await act(async () => button('Assignment Configuration')!.click());
     expect(button('Mix assignments')).toBeFalsy();
     expect(document.body.textContent).toContain('Intune portal');
+    expect(document.body.textContent).toContain('set to copy assignments');
     await act(async () => switchByLabel('Allow available uninstall')!.click());
     await act(async () => button('Update Settings')!.click());
     expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ allowAvailableUninstall: true, assignments: undefined }));
@@ -331,4 +332,40 @@ it('sends the variant package ID when editing the selected deployment', async ()
   await act(async () => button('Mix assignments')!.click());
   await act(async () => button('Update Settings')!.click());
   expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ wingetId: 'Mozilla.Firefox.de', intuneAppId: 'target' }));
+});
+
+it('sends mixed edits only with the verified pair and keeps content on the clicked app', async () => {
+  const pair = { standard: 'standard', companion: 'target' };
+  await render({ isDeployed: true, exactDeployment: true, pair, intuneAppId: 'target',
+    deployedConfig: { ...deployedWin32, updateOnlyCompanion: true } });
+  expect(document.querySelector<HTMLInputElement>('input[value="settings"]')?.checked).toBe(true);
+  await act(async () => document.querySelector<HTMLInputElement>('input[value="sameApp"]')!.click());
+  expect(button('Update Content')).toBeTruthy();
+  await act(async () => document.querySelector<HTMLInputElement>('input[value="settings"]')!.click());
+  await act(async () => button('Assignment Configuration')!.click());
+  await act(async () => button('Mix assignments')!.click());
+  await act(async () => button('Update Settings')!.click());
+  expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ pair, baselineAssignments: [], assignments: [{ intent: 'updateOnly' }, { intent: 'required' }] }));
+});
+
+it('keeps the merged list out of the selected companion content update', async () => {
+  await render({ isDeployed: true, exactDeployment: true, pair: { standard: 'main', companion: 'target' }, intuneAppId: 'target',
+    deployedConfig: { ...deployedWin32, updateOnlyCompanion: true, assignments: [
+      { type: 'allUsers', intent: 'available' }, { type: 'allDevices', intent: 'updateOnly' },
+    ] } });
+  await act(async () => document.querySelector<HTMLInputElement>('input[value="sameApp"]')!.click());
+  await act(async () => button('Update Content')!.click());
+  expect(useCartStore.getState().items).toHaveLength(1);
+  expect(useCartStore.getState().items[0]).toMatchObject({ updateMode: 'sameApp', targetIntuneAppId: 'target' });
+  expect(useCartStore.getState().items[0].assignments).toBeUndefined();
+});
+
+it('warns when shared settings differ and identifies the other app to reopen', async () => {
+  await render({ isDeployed: true, exactDeployment: true, pair: { standard: 'main', companion: 'target' },
+    pairDifferences: { categories: true, uninstall: true }, intuneAppId: 'target',
+    deployedConfig: { ...deployedWin32, updateOnlyCompanion: true } });
+  expect(document.body.textContent).toContain('different categories');
+  expect(document.body.textContent).toContain('replaces both lists');
+  expect(document.body.textContent).toContain('different uninstall settings');
+  expect(document.body.textContent).toContain('reopen the standard app');
 });

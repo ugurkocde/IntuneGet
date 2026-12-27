@@ -1,3 +1,4 @@
+import { splitAppRole } from '@/lib/split-app';
 import type { Json } from '@/types/database';
 import { isSqliteMode } from '@/lib/db';
 import { getLatestSupabaseUpload } from '@/lib/db/supabase-upload-history';
@@ -15,6 +16,7 @@ const retainedFields = [
 // Legacy automatic jobs used [] to request a copy. A settings save on
 // that job can also be [], but records the origin of the replacement.
 function copiedAssignments(config: Record<string, Json | undefined>, automatic: boolean) {
+  if (config.assignmentsSource === 'carryOver') return true;
   if (!automatic || !config.sourceIntuneAppId || config.assignmentsSource === 'settings' ||
       (Array.isArray(config.assignments) && config.assignments.length)) return false;
   const migration = config.assignmentMigration;
@@ -22,6 +24,8 @@ function copiedAssignments(config: Record<string, Json | undefined>, automatic: 
     ? migration.carryOverAssignments : undefined;
   return (nested ?? config.carryOverAssignments) === true;
 }
+
+export class DeploymentHistoryUnavailable extends Error {}
 
 export async function readDeployedApp(
   supabase: ReturnType<typeof getServerClientOrNull>,
@@ -45,7 +49,7 @@ export async function readDeployedApp(
 
   if (!job) return null;
   const raw = job.package_config;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...job, rawPackageConfig: null };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...job, sourceId: null, rawPackageConfig: null };
   const config: Record<string, Json | undefined> = { ...raw };
   config.version ??= job.version;
   config.architecture ??= job.architecture ?? undefined;
@@ -88,7 +92,7 @@ export async function readDeployedApp(
       if (rows.length < pageSize) break;
     }
     if (!found) {
-      if (intuneAppId === null) throw new Error('Deployment settings unavailable');
+      if (intuneAppId === null) throw new DeploymentHistoryUnavailable();
       return null;
     }
   }
@@ -125,5 +129,70 @@ export async function readDeployedApp(
       }
     }
   }
-  return { ...job, rawPackageConfig: raw, package_config: config };
+  return { ...job, sourceId, rawPackageConfig: raw, package_config: config };
+}
+
+type Deployment = Awaited<ReturnType<typeof readDeployedApp>>;
+
+function knownSettings(job: Deployment): (Record<string, Json | undefined> & { assignments: Json[] }) | null {
+  const config = job?.package_config;
+  if (!config || typeof config !== 'object' || Array.isArray(config) ||
+      config.assignmentsSource === 'carryOver' || !Array.isArray(config.assignments)) return null;
+  const companion = splitAppRole(config) === 'companion';
+  if (!config.assignments.every(a => a && typeof a === 'object' && !Array.isArray(a) &&
+    (companion ? a.intent === 'updateOnly' : a.intent === 'available' || a.intent === 'required' || a.intent === 'uninstall'))) return null;
+  return { ...config, assignments: config.assignments };
+}
+
+function categoryIds(categories: Json | undefined) {
+  return JSON.stringify(Array.isArray(categories) ? categories.map(category =>
+    category && typeof category === 'object' && !Array.isArray(category) ? category.id : category
+  ).sort() : []);
+}
+
+// The link names the original standard job, never the latest content replacement.
+// Require the current history of both apps to lead back to the same unique link.
+export async function readDeploymentPair(
+  supabase: ReturnType<typeof getServerClientOrNull>,
+  userId: string, tenantId: string, wingetId: string, selected: Deployment
+) {
+  const role = splitAppRole(selected?.package_config);
+  const settings = knownSettings(selected);
+  if (!role || !selected?.sourceId || !selected.intune_app_id || !settings) return null;
+  const sourceId = role === 'standard' ? selected.sourceId : settings.updateOnlyCompanionOf;
+  if (typeof sourceId !== 'string' || !sourceId) return null;
+
+  const sqlite = !supabase ? (await import('@/lib/db/sqlite')).sqliteDeployedConfig : null;
+  const links = supabase
+    ? (await supabase.from('packaging_jobs').select('id, intune_app_id')
+      .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId).eq('status', 'deployed')
+      .eq('package_config->>updateOnlyCompanion', 'true').eq('package_config->>updateOnlyCompanionOf', sourceId)
+      .or('package_config->>updateMode.is.null,package_config->>updateMode.neq.sameApp')
+      .limit(2).throwOnError()).data
+    : sqlite!.companions(userId, tenantId, wingetId, sourceId);
+  if (links.length !== 1 || !links[0].intune_app_id) return null;
+  const companion = links[0].intune_app_id;
+  if (role === 'companion' && selected.intune_app_id !== companion) return null;
+  const standard = role === 'standard' ? selected.intune_app_id : supabase
+    ? (await supabase.from('packaging_jobs').select('intune_app_id')
+      .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId).eq('status', 'deployed')
+      .eq('id', sourceId).maybeSingle().throwOnError()).data?.intune_app_id
+    : sqlite!.standardAppId(userId, tenantId, wingetId, sourceId);
+  if (!standard || standard.toLowerCase() === companion.toLowerCase()) return null;
+
+  const other = await readDeployedApp(supabase, userId, tenantId, wingetId, role === 'standard' ? companion : standard);
+  const main = role === 'standard' ? selected : other;
+  const child = role === 'companion' ? selected : other;
+  const mainConfig = knownSettings(main);
+  const childConfig = knownSettings(child);
+  if (!mainConfig || !childConfig || main?.sourceId !== sourceId || child?.sourceId !== links[0].id ||
+      main.intune_app_id !== standard || child.intune_app_id !== companion ||
+      splitAppRole(mainConfig) !== 'standard' || splitAppRole(childConfig) !== 'companion' ||
+      childConfig.updateOnlyCompanionOf !== sourceId) return null;
+  return { pair: { standard, companion }, main, child,
+    pairDifferences: {
+      categories: categoryIds(mainConfig.categories) !== categoryIds(childConfig.categories),
+      uninstall: (mainConfig.allowAvailableUninstall === true) !== (childConfig.allowAvailableUninstall === true),
+    },
+    config: { ...settings, assignments: [...mainConfig.assignments, ...childConfig.assignments] } };
 }

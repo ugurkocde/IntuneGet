@@ -5,15 +5,16 @@ import { randomUUID } from 'node:crypto';
 const state = vi.hoisted(() => {
   vi.stubEnv('DATABASE_PATH', ':memory:');
   vi.stubEnv('DATABASE_MODE', 'sqlite');
-  return { authenticated: true, assign: vi.fn(), categories: vi.fn(), graphFails: false, relationships: vi.fn() };
+  return { userId: 'fixture-owner', authenticated: true, missing: '', assign: vi.fn(), uninstall: vi.fn(), categories: vi.fn(), graphFails: false, relationships: vi.fn() };
 });
 vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => state.authenticated
-  ? { userId: 'fixture-owner', tenantId: 'fixture-tenant' } : null }));
+  ? { userId: state.userId, tenantId: 'fixture-tenant' } : null }));
 vi.mock('@/lib/catalog', () => ({ getCatalogSource: () => ({ getAppForInstaller: async () => null }) }));
 vi.mock('@/lib/supabase', () => ({ getServerClientOrNull: () => null }));
 vi.mock('@/lib/intune/graph-client', () => ({ getServicePrincipalToken: async () => 'fixture-token' }));
 vi.mock('@/lib/intune-api', () => ({
-  getApp: async () => ({ displayName: 'Fixture app', rules: [] }),
+  getApp: async (_token: string, id: string) => id === state.missing ? null : ({ displayName: 'Fixture app', rules: [], '@odata.type': '#microsoft.graph.win32LobApp' }),
+  updateWin32AllowAvailableUninstall: state.uninstall,
   convertToGraphAssignments: (assignments: unknown) => assignments,
   assignToGroups: async (...args: unknown[]) => {
     await state.assign(...args);
@@ -389,6 +390,25 @@ describe('settings after content replacement', () => {
     expect((await (await read(false)).json()).config.assignmentsSource).toBe('carryOver');
   });
 
+  it('keeps a clear through two content replacements until a new automatic copy', async () => {
+    await create({ package_config: { ...carried, assignments } });
+    await create({ completed_at: '2026-01-02', package_config: content });
+    expect((await call({ wingetId: 'Fixture.App', assignments: [] })).status).toBe(200);
+    await create({ completed_at: '2026-01-03', package_config: content });
+    const config = (await (await read()).json()).config;
+    expect(config.assignments).toEqual([]);
+    expect(config.assignmentsSource).not.toBe('carryOver');
+    await create({ completed_at: '2026-01-04', package_config: carried });
+    expect((await (await read()).json()).config.assignmentsSource).toBe('carryOver');
+  });
+
+  it('accepts dismissed history for an exact update', async () => {
+    await create();
+    const newer = await create({ intune_app_id: 'hidden', completed_at: '2026-02-01' });
+    await sqliteDb.jobs.deleteById(newer.id);
+    expect((await sqliteDb.jobs.getLatestDeployed('fixture-owner', 'fixture-tenant', 'Fixture.App', 'hidden'))?.id).toBe(newer.id);
+  });
+
   it('keeps a clear saved before a later content replacement', async () => {
     await create({ package_config: { ...carried, assignments } });
     expect((await call({ wingetId: 'Fixture.App', assignments: [] })).status).toBe(200);
@@ -484,5 +504,222 @@ describe('settings after content replacement', () => {
   it('fills missing automatic update fields from the deployment columns', async () => {
     await create({ version: '4', architecture: 'x86', install_scope: 'user', installer_type: 'msi', package_config: { autoUpdateHistoryId: 'history' } });
     expect((await (await read()).json()).config).toMatchObject({ version: '4', architecture: 'x86', installScope: 'user', installerType: 'msi' });
+  });
+});
+
+describe('paired settings with SQLite', () => {
+  beforeEach(() => { closeSqliteDb(); vi.clearAllMocks(); state.authenticated = true; state.graphFails = false; });
+  const pair = { standard: 'fixture-app', companion: 'child' };
+  const updates = [{ type: 'allDevices', intent: 'updateOnly' }];
+  const open = async (id: string) => (await GET(new NextRequest('https://example.test/config?wingetId=Fixture.App&intuneAppId=' + id))).json();
+  const seed = async (extra = {}, owner = {}) => {
+    const base = await create({ package_config: { ...original, separateUpdateOnlyApp: true, ...extra } });
+    const config = { assignments: updates, updateOnlyCompanion: true, updateOnlyCompanionOf: base.id };
+    const child = await create({ intune_app_id: 'child', package_config: config, ...owner });
+    return { base, child, config };
+  };
+  const save = async (list: unknown[], claim = pair, extra = {}) => {
+    const { PATCH: patchPair } = await import('../paired-settings/route');
+    return patchPair(new NextRequest('https://example.test/paired-settings', {
+      method: 'PATCH', body: JSON.stringify({ wingetId: 'Fixture.App', pair: claim, baselineAssignments: [...original.assignments, ...updates], assignments: list, categories: [], ...extra }),
+    }), { params: Promise.resolve({ id: 'child' }) });
+  };
+
+  it.each([undefined, null, {}, [null], [{ intent: 'required' }], [{ type: 'group', intent: 'required' }],
+    [{ type: 'allUsers', intent: 'required', filterType: 'invalid' }]].map(baselineAssignments => ({ baselineAssignments })))('requires a valid baseline %j', async ({ baselineAssignments }) => {
+    await seed();
+    expect((await save([], pair, { baselineAssignments })).status).toBe(400);
+    expect(state.assign).not.toHaveBeenCalled();
+    expect(state.categories).not.toHaveBeenCalled();
+  });
+
+  it('rejects a second editor restoring a removed assignment before either Graph write', async () => {
+    await seed();
+    const first = await open(pair.standard);
+    const second = await open(pair.companion);
+    expect((await save(updates, pair, { baselineAssignments: first.config.assignments })).ok).toBe(true);
+    vi.clearAllMocks();
+    const stale = await save(second.config.assignments, pair, { baselineAssignments: second.config.assignments, allowAvailableUninstall: true });
+    expect(stale.status).toBe(409);
+    expect((await stale.json()).error).toContain('Reopen');
+    expect(state.assign).not.toHaveBeenCalled();
+    expect(state.categories).not.toHaveBeenCalled();
+    expect(state.uninstall).not.toHaveBeenCalled();
+  });
+
+  it('prevents another admin in the same tenant from reusing a pair and baseline from the owner', async () => {
+    await seed();
+    const owner = await open(pair.standard);
+    state.userId = 'second-admin';
+    try {
+      expect((await open(pair.companion)).config).toBeNull();
+      expect((await save([], owner.pair, { baselineAssignments: owner.config.assignments })).status).toBe(409);
+      expect(state.assign).not.toHaveBeenCalled();
+      expect(state.categories).not.toHaveBeenCalled();
+    } finally {
+      state.userId = 'fixture-owner';
+    }
+  });
+
+  it('ignores assignment and property order but checks filters and advanced settings', async () => {
+    const group = { type: 'group', intent: 'required', groupId: 'one', filterId: 'f', filterType: 'include', notifications: 'hideAll' };
+    await seed({ assignments: [...assignments, group] });
+    for (const change of [{ groupId: 'two' }, { filterType: 'exclude' }, { notifications: 'showAll' }]) {
+      expect((await save([], pair, { baselineAssignments: [...assignments, { ...group, ...change }, ...updates] })).status).toBe(409);
+    }
+    expect(state.assign).not.toHaveBeenCalled();
+    expect((await save([], pair, { baselineAssignments: [group, ...updates, { intent: 'available', type: 'allUsers' }] })).ok).toBe(true);
+  });
+
+  it('reports different shared settings from either app', async () => {
+    await seed({ allowAvailableUninstall: true });
+    for (const id of Object.values(pair)) expect((await open(id)).pairDifferences).toEqual({ categories: true, uninstall: true });
+  });
+
+  it.each([1, 3])('keeps the original pair after %i linked companion content updates', async count => {
+    const { base } = await seed();
+    for (let i = 0; i < count; i++) {
+      await create({ intune_app_id: pair.companion, completed_at: '2026-02-0' + (i + 1),
+        package_config: { updateMode: 'sameApp', targetIntuneAppId: pair.companion,
+          updateOnlyCompanion: true, updateOnlyCompanionOf: base.id } });
+    }
+    for (const id of Object.values(pair)) expect(await open(id)).toMatchObject({
+      pair, config: { assignments: [...original.assignments, ...updates] },
+    });
+    expect((await save(assignments)).status).toBe(200);
+    expect(state.assign.mock.calls).toEqual([['fixture-token', pair.standard, assignments], ['fixture-token', pair.companion, []]]);
+  });
+
+  it.each(['standard', 'companion'] as const)('only assigns the edited %s list', async role => {
+    await seed();
+    const standard = role === 'standard';
+    const list = standard ? [...assignments, ...updates] : original.assignments;
+    expect((await save(list, pair, { categories: undefined })).status).toBe(200);
+    expect(state.assign.mock.calls).toEqual([['fixture-token', pair[role], standard ? assignments : []]]);
+  });
+
+  it('retries a stale companion policy without assigning the standard app', async () => {
+    await seed();
+    const policy = await sqliteDb.updatePolicies.upsert({
+      user_id: 'fixture-owner', tenant_id: 'fixture-tenant', winget_id: 'Fixture.App', policy_type: 'notify',
+      deployment_config: { assignments: original.assignments, updateOnlyCompanion: { currentIntuneAppId: pair.companion, assignments: updates } } as never,
+    });
+    const edit = () => save(original.assignments, pair, { categories: undefined });
+    const write = vi.spyOn(sqliteDb.updatePolicies, 'update').mockRejectedValueOnce(new Error('write failed'));
+    try {
+      expect(await (await edit()).json()).toMatchObject({ companion: { policySyncStale: true } });
+      expect((await edit()).status).toBe(200);
+      expect((await sqliteDb.updatePolicies.getById(policy.id, 'fixture-owner'))?.deployment_config)
+        .toMatchObject({ assignments: original.assignments, updateOnlyCompanion: { assignments: [] } });
+      expect(state.assign.mock.calls.map(call => call[1])).toEqual([pair.companion, pair.companion]);
+    } finally { write.mockRestore(); }
+  });
+
+  it.each(['standard', 'companion'] as const)('identifies a missing %s app and the saved side', async role => {
+    await seed();
+    state.missing = pair[role];
+    try {
+      const result = await save(assignments);
+      expect(result.status).toBe(409);
+      const { error } = await result.json();
+      expect(error).toContain(role === 'standard' ? 'Standard app: missing in Intune' : 'Update Only app: missing in Intune');
+      expect(error).toContain(role === 'standard' ? 'Update Only app: saved.' : 'Standard app: saved.');
+      expect(error).toContain('Retrying will not restore the missing app');
+    } finally { state.missing = ''; }
+  });
+
+  it('opens both ways across archived originals and later content updates', async () => {
+    await seed();
+    await sqliteDb.jobs.deleteByUserIdAndStatuses('fixture-owner', ['deployed']);
+    for (const id of Object.values(pair)) await create({ intune_app_id: id, completed_at: '2026-02-01', package_config: { updateMode: 'sameApp' } });
+    for (const id of Object.values(pair)) expect(await open(id)).toMatchObject({
+      intuneAppId: id, pair, config: { assignments: [...original.assignments, ...updates] },
+    });
+  });
+  it.each(['user_id', 'tenant_id', 'winget_id'])('rejects a link outside %s', async field => {
+    await seed({}, { [field]: 'other' });
+    expect((await open(pair.standard)).pair).toBeUndefined();
+    expect((await save([])).status).toBe(409);
+    expect(state.assign).not.toHaveBeenCalled();
+  });
+  it.each(['ambiguous', 'missing', 'copied'])('falls back to the clicked app when %s', async reason => {
+    const { config } = await seed(reason === 'missing' ? { assignments: undefined } : reason === 'copied'
+      ? { assignments: [], assignmentsSource: 'carryOver', autoUpdateHistoryId: 'auto', sourceIntuneAppId: 'old', carryOverAssignments: true } : {});
+    if (reason === 'ambiguous') await create({ intune_app_id: 'third', package_config: config });
+    for (const id of Object.values(pair)) expect((await open(id)).pair).toBeUndefined();
+    expect((await open('child')).config.assignments).toEqual(updates);
+    expect((await save([])).status).toBe(409);
+    expect(state.assign).not.toHaveBeenCalled();
+  });
+  it('applies shared settings to both apps without replacing either assignment list', async () => {
+    const { base, child } = await seed({ autoUpdateHistoryId: 'auto', separateUpdateOnlyApp: undefined });
+    expect((await open(pair.standard)).pair).toEqual(pair);
+    const result = await save([], pair, { assignments: undefined, allowAvailableUninstall: true });
+    expect(result.ok).toBe(true);
+    expect(state.uninstall.mock.calls).toEqual([['fixture-token', pair.standard, true], ['fixture-token', pair.companion, true]]);
+    expect(state.assign).not.toHaveBeenCalled();
+    for (const id of [base.id, child.id]) {
+      expect((await sqliteDb.jobs.getById(id))?.package_config).toMatchObject({ allowAvailableUninstall: true, categories: [] });
+    }
+  });
+
+  it('rejects a forged partner before writing either app', async () => {
+    await seed();
+    expect((await save([], { ...pair, standard: 'other' })).status).toBe(409);
+    expect((await call({ wingetId: 'Fixture.App', pair, assignments: [] })).status).toBe(400);
+    expect(state.assign).not.toHaveBeenCalled();
+  });
+  it('retries after the selected app saved its own relationships but the other app failed', async () => {
+    await seed();
+    const changes = { relationships: [{ targetId: 'dependency', relationshipType: 'dependency' }], baselineRelationships: [] };
+    state.assign.mockRejectedValueOnce(new Error('Graph error'));
+    const partial = await save(updates, pair, changes);
+    expect(await partial.json()).toMatchObject({ standard: { success: false }, companion: { success: true } });
+    expect((await save(updates, pair, changes)).ok).toBe(true);
+    expect(state.relationships).toHaveBeenCalledOnce();
+    expect(state.relationships.mock.calls[0][1]).toBe('child');
+  });
+
+  it('syncs only the saved app policy until a paired retry succeeds', async () => {
+    const { base } = await seed();
+    await sqliteDb.uploadHistory.create({ user_id: 'fixture-owner', intune_tenant_id: 'fixture-tenant',
+      winget_id: 'Fixture.App', version: '1.0', display_name: 'Fixture app', intune_app_id: pair.standard, packaging_job_id: base.id });
+    const companion = { currentIntuneAppId: pair.companion, assignments: updates, categories: original.categories, allowAvailableUninstall: false };
+    const policy = await sqliteDb.updatePolicies.upsert({
+      user_id: 'fixture-owner', tenant_id: 'fixture-tenant', winget_id: 'Fixture.App', policy_type: 'auto_update',
+      deployment_config: { ...original, updateOnlyCompanion: companion } as never,
+    });
+    const config = async () => (await sqliteDb.updatePolicies.getById(policy.id, 'fixture-owner'))?.deployment_config;
+    const edit = () => save(assignments, pair, { allowAvailableUninstall: true });
+    state.uninstall.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Graph error'));
+    expect((await edit()).status).toBe(409);
+    const standard = { assignments, categories: [], allowAvailableUninstall: true };
+    expect(await config()).toMatchObject({ ...standard, updateOnlyCompanion: companion });
+    expect((await edit()).ok).toBe(true);
+    expect(await config()).toMatchObject({ ...standard, updateOnlyCompanion: { ...standard, assignments: [] } });
+    expect((await save([...updates, ...original.assignments], pair, { baselineAssignments: assignments })).ok).toBe(true);
+    expect(await config()).toMatchObject({ assignments: original.assignments, updateOnlyCompanion: { assignments: updates } });
+  });
+
+  it('reports a partial failure, retries and explicitly clears each side', async () => {
+    const { base, child } = await seed();
+    state.assign.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Graph error'));
+    const partial = await save(assignments);
+    expect(partial.status).toBe(409);
+    expect(await partial.json()).toMatchObject({
+      standard: { success: true }, companion: { success: false },
+      error: expect.stringContaining('Standard app: saved. Update Only app: save failed.'),
+    });
+    expect((await sqliteDb.jobs.getById(base.id))?.package_config).toMatchObject({ assignments, categories: [] });
+    expect((await sqliteDb.jobs.getById(child.id))?.package_config).toMatchObject({ assignments: updates });
+    expect((await save(assignments)).ok).toBe(true);
+    expect((await sqliteDb.jobs.getById(child.id))?.package_config).toMatchObject({ assignments: [], categories: [] });
+    expect((await save(updates, pair, { baselineAssignments: assignments })).ok).toBe(true);
+    expect((await sqliteDb.jobs.getById(base.id))?.package_config).toMatchObject({ assignments: [] });
+    expect((await open('child')).config.assignments).toEqual(updates);
+    const standard = [...assignments, { type: 'allUsers', intent: 'uninstall' }, ...original.assignments];
+    state.assign.mockClear();
+    expect((await save([...updates, ...standard], pair, { baselineAssignments: updates })).ok).toBe(true);
+    expect(state.assign.mock.calls).toEqual([['fixture-token', pair.standard, standard]]);
   });
 });

@@ -86,7 +86,10 @@ it('waits for startup, scopes the exact read and refetches it after a settings p
   expect(JSON.parse(latest.scopeKey)).toContain(target);
   await act(async () => { await update({ wingetId: 'Fixture.App', intuneAppId: target! }); });
   await settle();
-  expect(fetch.mock.calls[2]).toEqual(fetch.mock.calls[0]);
+  expect(fetch.mock.calls[2]).toEqual([fetch.mock.calls[0][0], {
+    headers: { Authorization: 'Bearer fixture-token' }, signal: expect.any(AbortSignal),
+  }]);
+  expect((fetch.mock.calls[2][1] as RequestInit).signal).not.toBe((fetch.mock.calls[0][1] as RequestInit).signal);
 });
 
 it('separates MSP tenants and multiple deployments of a package', async () => {
@@ -101,4 +104,21 @@ it('separates MSP tenants and multiple deployments of a package', async () => {
   expect(latest.deployedConfig?.displayName).toBe('secondolder');
   target = 'newer'; await render();
   expect(latest.deployedConfig?.displayName).toBe('secondnewer');
+});
+
+it('uses the paired endpoint and retains the draft on partial failure', async () => {
+  await ready();
+  target = 'child';
+  const pair = { standard: 'main', companion: target };
+  const fetch = vi.fn().mockResolvedValueOnce(response({ config: saved, intuneAppId: target, pair }))
+    .mockResolvedValueOnce(response({ error: 'Standard app saved. Update Only app failed.' }, 409));
+  vi.stubGlobal('fetch', fetch);
+  await render();
+  expect(latest.pair).toEqual(pair);
+  await act(async () => {
+    await expect(update({ wingetId: 'Fixture.App', intuneAppId: target!, pair, assignments: [] })).rejects.toThrow('Update Only app failed');
+  });
+  expect(fetch.mock.calls[1][0]).toBe('/api/intune/apps/child/paired-settings');
+  expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({ pair, assignments: [] });
+  expect(fetch).toHaveBeenCalledTimes(2);
 });

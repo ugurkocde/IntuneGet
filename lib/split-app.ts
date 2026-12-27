@@ -1,5 +1,9 @@
 import type { PackageAssignment } from '@/types/upload';
 
+export interface PairDifferences { categories: boolean; uninstall: boolean }
+
+export interface DeploymentPair { standard: string; companion: string }
+
 export function splitAppRole(config: unknown) {
   if (!config || typeof config !== 'object') return null;
   if ('updateOnlyCompanion' in config && config.updateOnlyCompanion === true) return 'companion';

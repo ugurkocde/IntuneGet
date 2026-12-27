@@ -229,7 +229,7 @@ export async function triggerPackagingWorkflow(
     const deployed = await db.jobs.getLatestDeployed(job.user_id, inputs.tenantId, inputs.wingetId, target);
     if (!deployed || deployed.user_id !== job.user_id || deployed.tenant_id !== inputs.tenantId ||
         deployed.winget_id !== inputs.wingetId || deployed.status !== 'deployed' ||
-        deployed.archived_at != null || deployed.intune_app_id?.toLowerCase() !== target) {
+        deployed.intune_app_id?.toLowerCase() !== target) {
       throw new Error('Same app target is not an active deployment.');
     }
     const { accessToken } = await acquireGraphToken(inputs.tenantId);

@@ -20,7 +20,7 @@ describe('scoped deployed settings query on Supabase', () => {
     expect(url.pathname).toBe('/rest/v1/packaging_jobs');
     expect(Object.fromEntries(url.searchParams)).toEqual({
       select: '*', user_id: 'eq.fixture-owner', tenant_id: 'eq.fixture-tenant', winget_id: 'eq.Fixture.App',
-      status: 'eq.deployed', archived_at: 'is.null', intune_app_id: 'eq.fixture-app',
+      status: 'eq.deployed', intune_app_id: 'eq.fixture-app',
       order: 'completed_at.desc.nullslast,created_at.desc,id.desc', limit: '1',
     });
   });

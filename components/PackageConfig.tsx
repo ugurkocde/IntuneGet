@@ -1,7 +1,7 @@
 'use client';
 
 import { T } from 'gt-next';
-import { mixesUpdateOnly, splitAppRole } from '@/lib/split-app';
+import { mixesUpdateOnly, splitAppRole, type DeploymentPair, type PairDifferences } from '@/lib/split-app';
 import { InstallTitleFields, installOptionsForSave, SkipCurrentInstall, supportsSkipCurrentInstall } from '@/components/InstallOptions';
 import { useState, useEffect, useRef, useMemo, useId } from 'react';
 import {
@@ -119,6 +119,8 @@ interface PackageConfigProps {
   replaceCartItemId?: string;
   onAddedToCart?: () => void;
   isDeployed?: boolean;
+  pair?: DeploymentPair;
+  pairDifferences?: PairDifferences;
   deployedConfig?: CartItem | null;
   intuneAppId?: string | null;
   exactDeployment?: boolean;
@@ -150,13 +152,13 @@ export function PackageConfig(props: PackageConfigProps) {
   return <AccountPackageConfig key={packageDefaultsAccountScope ?? 0} {...props} />;
 }
 
-function AccountPackageConfig({ package: pkg, installers, versions = [], onClose, replaceCartItemId, onAddedToCart, isDeployed = false, deployedConfig, intuneAppId, exactDeployment, contentReplacementUnavailable, storeManifest, configurationRefreshNotice, pendingX64Only }: PackageConfigProps) {
+function AccountPackageConfig({ package: pkg, installers, versions = [], onClose, replaceCartItemId, onAddedToCart, isDeployed = false, deployedConfig, pair, pairDifferences, intuneAppId, exactDeployment, contentReplacementUnavailable, storeManifest, configurationRefreshNotice, pendingX64Only }: PackageConfigProps) {
   const isStoreApp = pkg.appSource === 'store';
   const canUpdateSettings = isDeployed && !!intuneAppId;
   const role = canUpdateSettings ? splitAppRole(deployedConfig) : null;
   const canReplaceContent = Boolean(!contentReplacementUnavailable && canUpdateSettings && !isStoreApp && deployedConfig && isWin32CartItem(deployedConfig) && deployedConfig.sourceType !== 'custom');
   const [updateMode, setUpdateMode] = useState<'create' | 'sameApp' | 'settings'>(
-    exactDeployment && canReplaceContent ? 'sameApp' : role || exactDeployment ? 'settings' : 'create'
+    exactDeployment && canReplaceContent && !pair ? 'sameApp' : role || exactDeployment ? 'settings' : 'create'
   );
   const settingsOnly = !!role || updateMode === 'settings';
   const retainedSameApp = Boolean(replaceCartItemId && deployedConfig && isWin32CartItem(deployedConfig) && deployedConfig.updateMode === 'sameApp' && deployedConfig.targetIntuneAppId);
@@ -308,9 +310,10 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   );
 
   const copiedAssignments = deployedConfig?.assignmentsSource === 'carryOver';
-  // Assignment configuration state - pre-fill from deployed config
+  // A background refresh must never advance the baseline of an open draft.
+  const [baselineAssignments] = useState(() => deployedConfig?.assignments ?? []);
   const [assignments, setAssignments] = useState<PackageAssignment[]>(
-    deployedConfig?.assignments || []
+    baselineAssignments
   );
   const deployedAllowAvailableUninstall =
     deployedConfig && isWin32CartItem(deployedConfig)
@@ -380,10 +383,11 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   // Settings update mutation (for deployed apps with known Intune app ID)
   const { updateSettings, isUpdating } = useUpdateAppSettings();
   const [settingsSuccess, setSettingsSuccess] = useState(false);
+  const [pairedSuccess, setPairedSuccess] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
-  const mixedSplitAssignments = !!role && !sameApp && mixesUpdateOnly(assignments);
+  const mixedSplitAssignments = !!role && !pair && !sameApp && mixesUpdateOnly(assignments);
   const invalidSplitAssignments = mixedSplitAssignments ||
-    (role === 'standard' && !sameApp && assignments.some(assignment => assignment.intent === 'updateOnly'));
+    (role === 'standard' && !pair && !sameApp && assignments.some(assignment => assignment.intent === 'updateOnly'));
   const canSetAllowAvailableUninstallOnCreate =
     process.env.NEXT_PUBLIC_HOSTED_ALLOW_AVAILABLE_UNINSTALL === 'true' ||
     !process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -394,12 +398,12 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
 
   const { comparableAssignments, hasAssignmentChanges } = useMemo(() => {
     const comparableAssignments = withoutAssignmentGroupNames(assignments);
-    const deployedAssignments = withoutAssignmentGroupNames(deployedConfig?.assignments);
+    const deployedAssignments = withoutAssignmentGroupNames(pair ? baselineAssignments : deployedConfig?.assignments);
     return {
       comparableAssignments,
       hasAssignmentChanges: !copiedAssignments && JSON.stringify(comparableAssignments) !== JSON.stringify(deployedAssignments),
     };
-  }, [assignments, copiedAssignments, deployedConfig]);
+  }, [assignments, copiedAssignments, deployedConfig, pair, baselineAssignments]);
 
   const selectedScope = resolveApplicationInstallScope(effectiveWingetId, requestedScope);
   const selectionScope = resolveApplicationInstallerSelectionScope(effectiveWingetId, selectedScope);
@@ -765,7 +769,9 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     setSettingsError(null);
     setSettingsSuccess(false);
     try {
-      await updateSettings({
+      const result = await updateSettings({
+        pair,
+        baselineAssignments: pair ? baselineAssignments : undefined,
         intuneAppId,
         wingetId: exactDeployment ? pkg.id : effectiveWingetId,
         assignments: hasAssignmentChanges ? assignments : undefined,
@@ -777,6 +783,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
             ? allowAvailableUninstall === true
             : undefined,
       });
+      setPairedSuccess(!!pair && !result?.standard?.unchanged && !result?.companion?.unchanged);
       setSettingsSuccess(true);
       setTimeout(() => onClose(), 1200);
     } catch (err) {
@@ -899,8 +906,20 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                 <RefreshCw className="w-5 h-5 text-accent-cyan flex-shrink-0 mt-0.5" />
                 <div className="text-sm">
                   <p className="text-accent-cyan font-medium">Editing deployed configuration</p>
-                  {role === 'standard' && <p><T>Standard app. Changes apply only to this app.</T></p>}
-                  {role === 'companion' && <p><T>Update only app. Changes apply only to this app.</T></p>}
+                  {pair && !sameApp && <p><T>Update Only assignments go to the Update Only app. All other assignments go to the standard app. Category and uninstall setting changes apply to both. Relationships apply only to the app you opened.</T></p>}
+                  {pair && !sameApp && pairDifferences?.categories && (
+                    <p><T>These apps have different categories. Changing categories replaces both lists.</T></p>
+                  )}
+                  {pair && !sameApp && pairDifferences?.uninstall && (
+                    <p><T>These apps have different uninstall settings.</T></p>
+                  )}
+                  {pair && !sameApp && (pairDifferences?.categories || pairDifferences?.uninstall) && (
+                    <p>{role === 'companion'
+                      ? <T>To copy a setting shown here, reopen the standard app and change that setting to match.</T>
+                      : <T>To copy a setting shown here, reopen the Update Only app and change that setting to match.</T>}</p>
+                  )}
+                  {(!pair || sameApp) && role === 'standard' && <p><T>Standard app. Changes apply only to this app.</T></p>}
+                  {(!pair || sameApp) && role === 'companion' && <p><T>Update only app. Changes apply only to this app.</T></p>}
                   {role && !canReplaceContent && <p><T>Only settings can be changed here, so use the Updates page to update this split app.</T></p>}
                   <p className="text-accent-cyan/70 mt-1">
                     {!canUpdateSettings
@@ -2062,12 +2081,12 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                 onToggle={() => toggleSection('assignment')}
               >
                 {copiedAssignments ? (
-                  <p className="text-sm text-text-secondary"><T>Assignments were copied from the previous version. IntuneGet does not have the list. You can change assignments in the Intune portal.</T></p>
+                  <p className="text-sm text-text-secondary"><T>This update was set to copy assignments from the previous version. IntuneGet does not know the current list. Change assignments in the Intune portal.</T></p>
                 ) : <AssignmentConfig
                   assignments={assignments}
                   onChange={setAssignments}
                   supportsAutoUpdateSuperseded={!isStoreApp}
-                  separateUpdateOnlyApp={separateUpdateOnlyApp}
+                  separateUpdateOnlyApp={!!pair || separateUpdateOnlyApp}
                   onSeparateUpdateOnlyAppChange={!isStoreApp && !role ? setSeparateUpdateOnlyApp : undefined}
                 />}
                 {showAllowAvailableUninstallToggle && (
@@ -2448,12 +2467,12 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
         {/* Footer */}
         <div className="flex-shrink-0 border-t border-overlay/10 p-4 bg-bg-surface/95 space-y-2">
           {copiedAssignments && !sameApp && !settingsOnly && (
-            <p className="text-sm text-text-secondary"><T>The new app will not include the assignments copied from the previous version. Add any assignments you need in the cart before deploying.</T></p>
+            <p className="text-sm text-text-secondary"><T>The new app will not include assignments from the previous version. Add any assignments you need in the cart before deploying.</T></p>
           )}
           {settingsSuccess && (
             <div className="flex items-center gap-2 p-2 bg-green-500/10 border border-green-500/20 rounded-lg text-sm text-green-400">
               <Check className="w-4 h-4" />
-              Settings updated successfully
+              {pairedSuccess ? <T>Settings saved for the standard and Update Only apps.</T> : 'Settings updated successfully'}
             </div>
           )}
           {settingsError && (

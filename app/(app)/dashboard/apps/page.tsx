@@ -84,16 +84,16 @@ const SORT_OPTIONS = [
   { key: 'newest', label: 'Newest', icon: Clock },
 ] as const;
 
-function SavedConfigurationError({ onClose, onRetry, isFetching, missing }: { missing: boolean; onClose: () => void; onRetry: () => void; isFetching: boolean }) {
+function SavedConfigurationError({ onClose, onRetry, isFetching, missing, historyUnavailable }: { historyUnavailable?: boolean; missing: boolean; onClose: () => void; onRetry: () => void; isFetching: boolean }) {
   const focusRef = useFocusTrap<HTMLDivElement>();
   return (<div ref={focusRef} tabIndex={-1} className="fixed inset-0 z-50 overflow-hidden" role="dialog" aria-modal="true" aria-label="Saved configuration unavailable">
           <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} aria-hidden="true" />
           <div className="absolute right-0 top-0 bottom-0 w-full max-w-2xl bg-bg-surface border-l border-overlay/5 shadow-2xl flex items-center justify-center">
             <div role="alert" className="text-center px-6">
               <h3 className="text-text-primary font-medium mb-2"><T>Could not load saved configuration</T></h3>
-              <p className="text-text-secondary text-sm mb-4">{missing ? <T>No saved configuration was found for this app.</T> : <T>Your saved settings could not be loaded. Retry before editing this app.</T>}</p>
+              <p className="text-text-secondary text-sm mb-4">{historyUnavailable ? <T>The deployment history needed to load these settings is unavailable.</T> : missing ? <T>No saved configuration was found for this app.</T> : <T>Your saved settings could not be loaded. Retry before editing this app.</T>}</p>
               <div className="flex justify-center gap-3">
-                <button type="button" onClick={onRetry} disabled={isFetching} className="rounded-lg bg-accent-cyan px-4 py-2 text-sm text-white disabled:opacity-50"><T>Retry</T></button>
+                {!missing && !historyUnavailable && <button type="button" onClick={onRetry} disabled={isFetching} className="rounded-lg bg-accent-cyan px-4 py-2 text-sm text-white disabled:opacity-50"><T>Retry</T></button>}
                 <button type="button" onClick={onClose} className="rounded-lg border border-overlay/10 bg-bg-elevated px-4 py-2 text-sm text-text-primary"><T>Close</T></button>
               </div>
             </div>
@@ -274,7 +274,7 @@ export default function AppCatalogPage() {
 
   const isSelectedDeployed = selectedPackage ? !!targetAppId || deployedSet.has(selectedPackage.id) : false;
   const {
-    deployedConfig, intuneAppId, contentReplacementUnavailable, scopeKey: configScopeKey,
+    deployedConfig, intuneAppId, pair, pairDifferences, historyUnavailable, contentReplacementUnavailable, scopeKey: configScopeKey,
     isPending: isDeployedConfigPending, isError: isDeployedConfigError,
     isFetching: isFetchingDeployedConfig, refetch: refetchDeployedConfig,
   } = useDeployedConfig(
@@ -1093,7 +1093,9 @@ export default function AppCatalogPage() {
 
       {selectedPackage && ((isSelectedStoreApp && !isLoadingStoreManifest) || (!isSelectedStoreApp && !isLoadingInstallers && selectedInstallers.length > 0)) && !isDeployedConfigBlocked && (
         <PackageConfig
-          key={targetAppId ? configScopeKey : undefined}
+          key={targetAppId ? JSON.stringify([configScopeKey, pair]) : undefined}
+          pair={pair}
+          pairDifferences={pairDifferences}
           package={selectedPackage}
           installers={selectedInstallers}
           versions={selectedVersions}
@@ -1106,7 +1108,7 @@ export default function AppCatalogPage() {
           configurationRefreshNotice={isSelectedDeployed && openedConfigScope === configScopeKey && isDeployedConfigError ? (
             <div role="alert" className="rounded-lg border border-status-warning/30 bg-bg-surface p-4">
               <p><T>Could not refresh saved configuration. Your unsaved edits are kept.</T></p>
-              <button type="button" onClick={() => void refetchDeployedConfig()} disabled={isFetchingDeployedConfig} className="mt-2 text-accent-cyan disabled:opacity-50"><T>Retry</T></button>
+              {!historyUnavailable && <button type="button" onClick={() => void refetchDeployedConfig()} disabled={isFetchingDeployedConfig} className="mt-2 text-accent-cyan disabled:opacity-50"><T>Retry</T></button>}
             </div>
           ) : null}
           storeManifest={storeManifestData}
@@ -1129,7 +1131,7 @@ export default function AppCatalogPage() {
       )}
 
       {selectedPackage && ((isSelectedStoreApp && !isLoadingStoreManifest) || (!isSelectedStoreApp && !isLoadingInstallers && selectedInstallers.length > 0)) && isSelectedDeployed && (missingConfig || isDeployedConfigError) && isDeployedConfigBlocked && (
-        <SavedConfigurationError missing={missingConfig} onClose={handleCloseConfig} onRetry={() => void refetchDeployedConfig()} isFetching={isFetchingDeployedConfig} />
+        <SavedConfigurationError historyUnavailable={historyUnavailable} missing={missingConfig} onClose={handleCloseConfig} onRetry={() => void refetchDeployedConfig()} isFetching={isFetchingDeployedConfig} />
       )}
 
 
