@@ -124,8 +124,9 @@ describe('batch deployments', () => {
     const write = vi.fn();
     const progress = vi.fn();
     const create = vi.fn(async job => job);
+    const update = vi.fn();
     const get = vi.fn();
-    vi.mocked(getDatabase).mockReturnValue({ jobs: { create, update: vi.fn() }, curatedLicenceAttestations: { get } } as unknown as ReturnType<typeof getDatabase>);
+    vi.mocked(getDatabase).mockReturnValue({ jobs: { create, update }, curatedLicenceAttestations: { get } } as unknown as ReturnType<typeof getDatabase>);
     vi.mocked(verifyTenantConsent).mockReset().mockResolvedValue({ verified: false, error: 'network_error' });
     getCatalogSourceMock.mockReturnValue({
       getAppDescription: async () => 'App',
@@ -143,7 +144,7 @@ describe('batch deployments', () => {
       };
       return query;
     } } as unknown as ReturnType<typeof createServerClient>);
-    return { write, progress, create, batch, get };
+    return { write, progress, create, update, batch, get };
   }
 
   afterEach(() => {
@@ -161,6 +162,60 @@ describe('batch deployments', () => {
     vi.mocked(isQaMaintenanceMode).mockReturnValue(true);
     return state;
   }
+
+  it.each(['interrupted', 'cancelled', 'completed', 'archived', 'taken over', 'writes fail', 'lost response'])(
+    'tracks a single batch dispatch: %s', async mode => {
+      const { write, create, update } = ready();
+      const row: Record<string, unknown> = { status: 'queued' };
+      let starts = 0;
+      update.mockImplementation(async (_id, patch, guards = {}) => {
+        if (patch.status) {
+          starts++;
+          if (mode === 'writes fail') throw new Error('unavailable');
+        }
+        if (!Object.entries(guards).every(([key, value]) => (row[key] ?? null) === value)) return null;
+        Object.assign(row, patch);
+        if (mode === 'lost response' && starts === 1 && patch.status) throw new Error('response lost');
+        return row;
+      });
+      let signalLookup!: () => void;
+      const lookup = new Promise<void>(resolve => { signalLookup = resolve; });
+      vi.mocked(triggerPackagingWorkflow).mockImplementationOnce(async (_, __, options) => {
+        await options?.beforeDispatch?.('a'.repeat(64));
+        await options?.beforeRunCapture?.();
+        signalLookup();
+        if (mode === 'interrupted') return new Promise(() => {});
+        if (mode === 'cancelled') Object.assign(row, { status: 'cancelled', cancelled_at: 'now' });
+        if (mode === 'completed') Object.assign(row, { status: 'completed', callback_run_id: '42' });
+        if (mode === 'archived') row.archived_at = 'now';
+        if (mode === 'taken over') row.packaging_started_at = 'new-owner';
+        return { success: true, runId: 42, runUrl: 'https://example.test/42' };
+      });
+      const pending = processPendingBatches();
+      await lookup;
+      expect(triggerPackagingWorkflow).toHaveBeenCalledOnce();
+      expect(write).toHaveBeenCalledWith(expect.objectContaining({
+        status: 'in_progress', packaging_job_id: create.mock.calls[0][0].id,
+      }));
+      if (mode === 'interrupted') {
+        expect(row).toMatchObject({ status: 'packaging', packaging_started_at: expect.any(String) });
+        return;
+      }
+      expect(await pending).toMatchObject({ itemsStarted: 1, errors: [] });
+      expect(write).toHaveBeenCalledTimes(1);
+      if (mode === 'writes fail') {
+        expect(starts).toBe(3);
+        expect(row).toEqual({ status: 'queued' });
+      } else if (mode === 'lost response') {
+        expect(starts).toBeGreaterThan(1);
+        expect(row.github_run_id).toBe('42');
+      } else {
+        expect(row.status).toBe(['cancelled', 'completed'].includes(mode) ? mode : 'packaging');
+        expect(row.github_run_id).toBeUndefined();
+        if (mode === 'taken over') expect(row.packaging_started_at).toBe('new-owner');
+      }
+    },
+  );
 
   function curated(appId = 'winscp', size = 1, withdrawn = false) {
     const state = ready(size);

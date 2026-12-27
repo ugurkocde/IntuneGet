@@ -916,11 +916,11 @@ describe('POST /api/updates/trigger', () => {
   });
 
 
-  it.each(['lost', 'won', 'claim error', '503', 'custom 503', 'custom queued 503 delayed', '429', '429 no pin', '429 invalid pin', 'custom 429', '429 lost', '400', 'queued', 'lookup interrupted', 'first write fails', 'both early writes fail', 'gate stale',
+  it.each(['lost', 'won', 'claim error', '503', 'custom 503', 'custom queued 503 delayed', '429', '429 no pin', '429 invalid pin', 'custom 429', '429 lost', '400', 'queued', 'lookup interrupted', 'first write fails', 'both early writes fail', 'lost start response', 'gate stale',
     'callback', 'cancel', 'resume', 'write failure', 'write throws', 'local', 'custom success', 'sameApp'])('guards the manual dispatch claim: %s', async mode => {
     const policy = { id: 'policy-1', user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Microsoft.Edge',
       policy_type: 'auto_update', is_enabled: true, deployment_config: {} } as AppUpdatePolicy;
-    const queued = ['queued', 'lookup interrupted', 'first write fails', 'both early writes fail', 'custom queued 503 delayed', 'callback', 'cancel', 'write failure', 'write throws', 'local', 'custom success', 'sameApp'].includes(mode);
+    const queued = ['queued', 'lookup interrupted', 'first write fails', 'both early writes fail', 'lost start response', 'custom queued 503 delayed', 'callback', 'cancel', 'write failure', 'write throws', 'local', 'custom success', 'sameApp'].includes(mode);
     const row: Record<string, unknown> = { id: '11111111-2222-3333-4444-555555555555', user_id: 'user-1', tenant_id: 'tenant-1',
       auto_update_policy_id: 'policy-1', is_auto_update: true, status: queued ? 'queued' : 'awaiting_qa',
       package_config: mode.startsWith('custom ') ? { sourceType: 'custom' } : mode === 'sameApp'
@@ -952,6 +952,7 @@ describe('POST /api/updates/trigger', () => {
             const won = predicates.every(f => f());
             writes.push({ patch, filters, won });
             if (won) Object.assign(row, patch);
+            if (mode === 'lost start response' && writes.length === 1) throw new Error('response lost');
             return { data: won ? { id: row.id } : null, error: null };
           },
         };
