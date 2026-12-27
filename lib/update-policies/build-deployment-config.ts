@@ -16,7 +16,6 @@ import { getApprovedCuratedRelease } from '@/lib/curated-catalog/server';
 import { buildCuratedCartItem } from '@/lib/curated-catalog/package';
 import { normalizeInstaller } from '@/lib/manifest-api';
 import { incompatibleInstaller, resolveUpdateInstallerScopes } from '@/lib/auto-update/installer-scope';
-import { selectWingetInstaller } from '@/lib/qa/candidate';
 import {
   generateDetectionRules,
   generateInstallCommand,
@@ -25,7 +24,7 @@ import {
 import type { DeploymentConfig } from '@/types/update-policies';
 import type { IntuneAppCategorySelection, PackageAssignment } from '@/types/upload';
 import type { AppRelationship, DetectionRule, RequirementRule } from '@/types/intune';
-import type { NormalizedInstaller, WingetInstaller } from '@/types/winget';
+import type { NormalizedInstaller } from '@/types/winget';
 import { parseAllowAvailableUninstallFromRecord } from '@/lib/allow-available-uninstall';
 
 export interface PackageConfigWithAssignments {
@@ -309,19 +308,10 @@ async function buildCatalogConfig(wingetId: string, latestVersion: string): Prom
   // Resolve architecture and scope together. WinGet can publish separate x64
   // user and machine entries whose URLs and hashes are identical but whose
   // vendor switches differ.
-  const manifestInstallers = Array.isArray(versionInfo.installers)
-    ? versionInfo.installers as WingetInstaller[]
-    : [];
-  const { runScope, selectionScope, scopeMismatch } = resolveUpdateInstallerScopes(
-    wingetId, versionInfo.installer_scope
-  );
-  const selectedManifestInstaller = selectWingetInstaller(
-    manifestInstallers,
-    'x64',
-    selectionScope,
-    wingetId,
-  ) as WingetInstaller | null;
-  if (!selectedManifestInstaller && ((selectionScope && manifestInstallers.length > 0) || scopeMismatch)) {
+  const { runScope, selectionScope, scopeMismatch, selected: selectedManifestInstaller } =
+    resolveUpdateInstallerScopes(wingetId, versionInfo);
+  const hasEntries = Array.isArray(versionInfo.installers) && versionInfo.installers.length > 0;
+  if (!selectedManifestInstaller && ((selectionScope && hasEntries) || scopeMismatch)) {
     return { status: 'unavailable', failure: incompatibleInstaller(wingetId, latestVersion, 'x64', selectionScope) };
   }
   const rowType = versionInfo.installer_type?.trim().toLowerCase();

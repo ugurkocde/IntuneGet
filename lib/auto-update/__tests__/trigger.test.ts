@@ -5,6 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AutoUpdateTrigger, getLatestInstallerInfo } from '../trigger';
 import { buildDefaultDeploymentConfig, buildDeploymentConfigFromAdapter } from '@/lib/update-policies/build-deployment-config';
+import { APPLICATION_PACKAGING_ADAPTERS } from '@/lib/packaging-adapters';
 import { triggerSqliteAutoUpdate } from '../sqlite';
 import { createClient } from '@supabase/supabase-js';
 import { handleAutoUpdateJobCompletion } from '../cleanup';
@@ -271,6 +272,109 @@ describe('update installer scopes', () => {
     });
   });
 
+
+  function promoted(scope: string, architecture = 'x64') {
+    const row = catalog([scope], architecture, 'exe');
+    const entry = { ...row.installers[0], InstallerSwitches: undefined, InstallerSha256: 'a'.repeat(64) };
+    const version = { ...row, installer_scope: scope, silent_args: '/row', installers: [entry] };
+    getVersionInstallerInfoMock.mockResolvedValue(version);
+    return version;
+  }
+
+  it.each([
+    ['Logitech.Presentation', 'x86', 'machine', 'HKEY_LOCAL_MACHINE'],
+    ['AppiumDevelopers.AppiumInspector', 'x64', 'user', 'HKEY_CURRENT_USER'],
+  ])('keeps the promoted switch and run scope for %s', async (id, arch, scope, hive) => {
+    promoted(scope, arch);
+    const expected = { installScope: scope, installCommand: '"setup.exe" /row',
+      uninstallCommand: 'REGISTRY_UNINSTALL:Example',
+      detectionRules: [{ keyPath: expect.stringContaining(hive) }] };
+    expect(await getLatestInstallerInfo({} as never, id, arch, scope)).toMatchObject({
+      ok: true, info: { ...expected, silentSwitches: '/row' },
+    });
+    expect(await buildDefaultDeploymentConfig({} as never, id, '2.0')).toMatchObject({
+      ...expected, architecture: arch,
+    });
+  });
+
+  it.each(APPLICATION_PACKAGING_ADAPTERS.filter(a =>
+    a.reviewedInstallerSelectionScope && a.reviewedInstallerSelectionScope !== a.requiredInstallScope
+  ))('accepts both publisher and promoted labels for $wingetId', async adapter => {
+    const { wingetId, requiredInstallScope, reviewedInstallerSelectionScope } = adapter;
+    for (const label of [reviewedInstallerSelectionScope!, requiredInstallScope!]) {
+      promoted(label);
+      expect(await getLatestInstallerInfo({} as never, wingetId, 'x64')).toMatchObject({
+        ok: true, info: { installScope: requiredInstallScope },
+      });
+      expect(await buildDefaultDeploymentConfig({} as never, wingetId, '2.0')).toMatchObject({
+        installScope: requiredInstallScope,
+      });
+    }
+  });
+
+  it.each(['multiple', 'url', 'hash', 'scope', 'architecture', 'same scope'])('rejects invalid promotion: %s', async kind => {
+    const id = kind === 'same scope' ? 'xAI.GrokBot' : 'Logitech.Presentation';
+    const row = promoted('machine');
+    const entry = row.installers[0];
+    if (kind === 'multiple') row.installers.push(entry);
+    if (kind === 'url') entry.InstallerUrl += '.other';
+    if (kind === 'hash') entry.InstallerSha256 = 'b'.repeat(64);
+    if (kind === 'scope') row.installer_scope = 'user';
+    if (kind === 'architecture') entry.Architecture = 'arm64';
+    expect(await getLatestInstallerInfo({} as never, id, 'x64')).toMatchObject({
+      ok: false, failure: { reason: 'no_compatible_installer' },
+    });
+    expect(await buildDefaultDeploymentConfig({} as never, id, '2.0')).toBeNull();
+  });
+
+  it('respects an explicit architecture for promoted entries', async () => {
+    promoted('machine', 'x86');
+    expect(await getLatestInstallerInfo({} as never, 'Logitech.Presentation', 'x64')).toMatchObject({
+      ok: false, failure: { reason: 'no_compatible_installer' },
+    });
+  });
+
+  it('retains the promoted scope and switch without entries or a requested architecture', async () => {
+    promoted('user').installers = [];
+    const id = 'AppiumDevelopers.AppiumInspector';
+    expect(await getLatestInstallerInfo({} as never, id)).toMatchObject({
+      ok: true, info: { installScope: 'user', silentSwitches: '/row' },
+    });
+    expect(await buildDefaultDeploymentConfig({} as never, id, '2.0')).toMatchObject({
+      installScope: 'user', installCommand: '"setup.exe" /row',
+    });
+  });
+
+  it.each([
+    ['VNGCorp.Zalo', 'x86', 'machine'],
+    ['OWASP.ThreatDragon', 'x64', 'user'],
+  ])('runs an unlabelled %s installer as user', async (id, arch, saved) => {
+    const row = catalog([''], arch);
+    getVersionInstallerInfoMock.mockResolvedValue({ ...row, installers: [{ ...row.installers[0], Scope: undefined }] });
+    expect(await getLatestInstallerInfo({} as never, id, arch, saved)).toMatchObject({
+      ok: true, info: { installScope: 'user', detectionRules: [{ keyPath: expect.stringMatching(/^HKEY_CURRENT_USER\\/) }] },
+    });
+  });
+
+  it.each(['VNGCorp.Zalo', 'Example.App'])('preserves custom rules on older SQLite policies for %s', async wingetId => {
+    const marker = { type: 'registry' as const, keyPath: 'HKEY_LOCAL_MACHINE\\SOFTWARE\\IntuneGet\\Apps\\' + wingetId.replace('.', '_'),
+      valueName: 'Version', detectionType: 'version' as const, operator: 'greaterThanOrEqual' as const,
+      detectionValue: '1.0', check32BitOn64System: false };
+    const custom = { ...marker, keyPath: 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Vendor' };
+    const create = vi.fn().mockResolvedValue({ id: 'job' });
+    const db = { jobs: { create, getApprovalFailures: getApprovalFailuresMock }, updatePolicies: { update: vi.fn() },
+      autoUpdateHistory: { create: vi.fn().mockResolvedValue({ id: 'history' }), update: vi.fn() } };
+    const policy = { ...makePolicy({ architecture: 'x86', installScope: 'machine', detectionRules: [marker, custom] }),
+      winget_id: wingetId, consecutive_failures: 0 };
+    await triggerSqliteAutoUpdate(db as never, policy, {
+      ...UPDATE_INFO, wingetId, currentIntuneAppId: null, uninstallCommand: 'remove.exe',
+    }, { skipRateLimits: true, skipPriorDeploymentCheck: true, catalogDescriptions: new Map() });
+    expect(create.mock.calls[0][0].install_scope).toBe('user');
+    expect(create.mock.calls[0][0].detection_rules).toEqual([
+      wingetId === 'Example.App' ? marker : { ...marker, detectionValue: '2.0.0',
+        keyPath: marker.keyPath.replace('HKEY_LOCAL_MACHINE', 'HKEY_CURRENT_USER') }, custom,
+    ]);
+  });
 
   it('queues the x86 user entry for Logitech as a machine installation on SQLite', async () => {
     catalog(['user'], 'x86');

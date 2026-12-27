@@ -28,10 +28,7 @@ import { buildCuratedCartItem, curatedWorkflowInput } from '@/lib/curated-catalo
 import { testedCuratedSettings } from '@/lib/curated-catalog/settings';
 import { assertCuratedLicenceAccepted, CuratedLicenceError } from '@/lib/curated-catalog/licence';
 import type { CuratedLicenceAcceptanceSnapshot } from '@/lib/curated-catalog/types';
-import {
-  normalizeInstallerSha256,
-  selectWingetInstaller,
-} from '@/lib/qa/candidate';
+import { normalizeInstallerSha256 } from '@/lib/qa/candidate';
 import { ensureQaDemand, type QaDemandResult } from '@/lib/qa/demand';
 import { knownUnavailableDisposition } from '@/lib/unsupported-dependency';
 import { extractSilentSwitches } from '@/lib/msp/silent-switches';
@@ -1469,33 +1466,25 @@ export async function getLatestInstallerInfo(
   let installerType = versionInfo.installer_type;
   let nestedInstallerType: string | undefined;
   let nestedInstallerPath: string | undefined;
-  let selectedManifestInstaller: WingetInstaller | null = null;
-  const { runScope, selectionScope, scopeMismatch } = resolveUpdateInstallerScopes(
-    wingetId, versionInfo.installer_scope, installScope
+  const { runScope, selectionScope, scopeMismatch, selected: selectedManifestInstaller } = resolveUpdateInstallerScopes(
+    wingetId, versionInfo, architecture ?? 'x64', installScope
   );
 
   // The installers JSONB uses PascalCase from WinGet manifests.
   if (Array.isArray(versionInfo.installers) && versionInfo.installers.length > 0) {
-    const selectedInstaller = selectWingetInstaller(
-      versionInfo.installers,
-      architecture,
-      selectionScope,
-      wingetId,
-    );
-    if (!selectedInstaller) {
+    if (!selectedManifestInstaller) {
       return {
         ok: false,
         failure: incompatibleInstaller(wingetId, latestVersion, architecture, selectionScope),
       };
     }
-    installerUrl = selectedInstaller.InstallerUrl || installerUrl;
-    installerSha256 = selectedInstaller.InstallerSha256 || installerSha256;
-    installerType = selectedInstaller.InstallerType || installerType;
-    nestedInstallerType = selectedInstaller.NestedInstallerType || undefined;
-    nestedInstallerPath = Array.isArray(selectedInstaller.NestedInstallerFiles)
-      ? selectedInstaller.NestedInstallerFiles[0]?.RelativeFilePath
+    installerUrl = selectedManifestInstaller.InstallerUrl || installerUrl;
+    installerSha256 = selectedManifestInstaller.InstallerSha256 || installerSha256;
+    installerType = selectedManifestInstaller.InstallerType || installerType;
+    nestedInstallerType = selectedManifestInstaller.NestedInstallerType || undefined;
+    nestedInstallerPath = Array.isArray(selectedManifestInstaller.NestedInstallerFiles)
+      ? selectedManifestInstaller.NestedInstallerFiles[0]?.RelativeFilePath
       : undefined;
-    selectedManifestInstaller = selectedInstaller as WingetInstaller;
   } else if (architecture) {
     return {
       ok: false,
