@@ -4,6 +4,7 @@ import { NextRequest } from 'next/server';
 const state = vi.hoisted(() => ({
   sqlite: false,
   conflict: false,
+  revision: 0,
   writes: [] as Array<Record<string, unknown>>,
   storedConfig: null as Record<string, unknown> | null,
 }));
@@ -30,9 +31,17 @@ vi.mock('@/lib/update-policies/build-deployment-config', () => ({
 }));
 
 const stored = () => ({
-  updated_at: '2026-01-01T00:00:00Z', id: 'pol-1', user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Contoso.App', policy_type: 'auto_update',
+  updated_at: new Date(Date.UTC(2026, 0, 1) + state.revision).toISOString(), id: 'pol-1', user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Contoso.App', policy_type: 'auto_update',
   pinned_version: null, deployment_config: state.storedConfig, is_enabled: true,
 });
+
+function stale(expected: unknown) {
+  if (state.conflict) {
+    state.conflict = false;
+    state.revision++;
+  }
+  return expected !== stored().updated_at;
+}
 
 vi.mock('@/lib/db', () => ({
   isSqliteMode: () => state.sqlite,
@@ -41,7 +50,7 @@ vi.mock('@/lib/db', () => ({
       getById: async () => stored(),
       getByKey: async () => stored(),
       update: async (_id: string, _user: string, data: Record<string, unknown>, expected?: string) => {
-        if (state.conflict && expected === stored().updated_at) return null;
+        if (expected && stale(expected)) return null;
         state.writes.push(data);
         return { ...stored(), ...data };
       },
@@ -55,7 +64,7 @@ function supabaseFake() {
     const c: Record<string, unknown> = {};
     for (const method of ['select', 'order', 'limit']) c[method] = () => c;
     c.eq = (column: string, value: string) => {
-      if (state.conflict && column === 'updated_at' && value === stored().updated_at) result = { data: null, error: null };
+      if (column === 'updated_at' && stale(value)) result = { data: null, error: null };
       return c;
     };
     c.maybeSingle = async () => result;
@@ -102,9 +111,17 @@ describe.each([['hosted Supabase', false], ['self-hosted SQLite', true]] as cons
       vi.clearAllMocks();
       state.sqlite = sqlite;
       state.conflict = false;
+      state.revision = 0;
       state.writes = [];
       state.storedConfig = null;
       mocks.parseAccessToken.mockResolvedValue({ userId: 'user-1', tenantId: 'tenant-1' });
+    });
+
+    it('re-reads a changed policy for a PATCH without deployment_config', async () => {
+      state.storedConfig = { architecture: 'x64' };
+      state.conflict = true;
+      expect((await patch(undefined)).status).toBe(200);
+      expect(state.writes.at(-1)).not.toHaveProperty('deployment_config');
     });
 
     it('returns a conflict if settings changed after PATCH read the policy', async () => {

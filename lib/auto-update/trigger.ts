@@ -77,6 +77,7 @@ interface TriggerResult {
   skipped?: boolean;
   skipReason?: string;
   code?:
+    | 'POLICY_CHANGED'
     | 'UNINSTALL_DETECTION_INVALID'
     | 'ARCHITECTURE_UNAVAILABLE'
     | 'VERSION_UNAVAILABLE'
@@ -534,14 +535,8 @@ export class AutoUpdateTrigger {
       }
       const hostedAllowAvailableUninstallSupported =
         getFeatureFlags().localPackager || isHostedAllowAvailableUninstallEnabled();
-      if (!hostedAllowAvailableUninstallSupported && deploymentConfig.updateOnlyCompanion?.allowAvailableUninstall) {
-        return {
-          success: false,
-          skipped: true,
-          code: 'INTUNE_SETTINGS_UNVERIFIED',
-          skipReason: 'The Update Only app has "Allow available uninstall" enabled. Hosted updates will retry automatically when this setting is supported.',
-        };
-      }
+      const skipCompanion = !hostedAllowAvailableUninstallSupported &&
+        deploymentConfig.updateOnlyCompanion?.allowAvailableUninstall === true;
       if (allowAvailableUninstallResolution.value === true && !hostedAllowAvailableUninstallSupported) {
         return {
           success: false,
@@ -573,12 +568,16 @@ export class AutoUpdateTrigger {
         hostedAllowAvailableUninstallSupported ? allowAvailableUninstallResolution.value : undefined,
         hostedAllowAvailableUninstallSupported ? allowAvailableUninstallResolution.source : undefined,
         options?.catalogDescriptions,
-        relationships
+        relationships,
+        skipCompanion
       );
 
       // Update history with job reference
       await this.updateHistoryRecord(historyRecord.id, {
         packaging_job_id: packagingJob.id,
+        ...(skipCompanion ? {
+          error_message: 'Hosted updates skipped the Update Only app. Turn off "Allow available uninstall" on the Update Only app to include it in future updates.',
+        } : {}),
         status: qaDemand.state === 'passed'
           ? 'packaging'
           : qaDemand.state === 'waiting'
@@ -600,7 +599,7 @@ export class AutoUpdateTrigger {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
 
       if (error instanceof PolicyChangedError) {
-        return { success: false, skipped: true, skipReason: 'The policy changed. The update will retry automatically.' };
+        return { success: false, skipped: true, code: 'POLICY_CHANGED', skipReason: 'The policy changed. Try again.' };
       }
       if (!historyId && error instanceof CuratedCatalogError) {
         return { success: false, skipped: true, skipReason: error.message, code: error.code };
@@ -1107,7 +1106,8 @@ export class AutoUpdateTrigger {
     resolvedAllowAvailableUninstall?: boolean,
     resolvedAllowAvailableUninstallSource?: AllowAvailableUninstallSource,
     catalogDescriptions?: ReadonlyMap<string, string>,
-    relationships?: DeploymentConfig['relationships']
+    relationships?: DeploymentConfig['relationships'],
+    skipCompanion = false
   ): Promise<{ id: string; companionPackagingJobId?: string }> {
     const config = policy.deployment_config as DeploymentConfig;
     const companion = config.updateOnlyCompanion;
@@ -1247,7 +1247,7 @@ export class AutoUpdateTrigger {
       throw new Error(`Failed to create packaging job: ${error.message}`);
     }
 
-    if (!companion) return data;
+    if (!companion || skipCompanion) return data;
 
     const { data: companionJob, error: companionError } = await this.supabase
       .from('packaging_jobs')

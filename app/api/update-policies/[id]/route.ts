@@ -11,7 +11,7 @@ import { sanitizePolicyDeploymentConfig } from '@/lib/x64-only';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getDatabase, isSqliteMode } from '@/lib/db';
-import { parseAccessToken } from '@/lib/auth-utils';
+import { parseAccessToken, type TokenUserInfo } from '@/lib/auth-utils';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import type { AppUpdatePolicy, DeploymentConfig, UpdatePolicyType } from '@/types/update-policies';
 import type { Database } from '@/types/database';
@@ -43,7 +43,7 @@ interface PolicyPatchBody {
  * SQLite (self-hosted) implementation of PATCH. Mirrors the Supabase path's
  * validation and field selection through the database adapter.
  */
-async function patchPolicySqlite(id: string, userId: string, body: PolicyPatchBody): Promise<NextResponse> {
+async function patchPolicySqlite(id: string, userId: string, body: PolicyPatchBody, attempt = 1): Promise<NextResponse> {
   const database = getDatabase();
   const existing = await database.updatePolicies.getById(id, userId);
   if (!existing) {
@@ -100,6 +100,9 @@ async function patchPolicySqlite(id: string, userId: string, body: PolicyPatchBo
   }
 
   const policy = await database.updatePolicies.update(id, userId, updateData, existing.updated_at);
+  if (!policy && body.deployment_config === undefined && attempt < 3) {
+    return patchPolicySqlite(id, userId, body, attempt + 1);
+  }
   if (!policy) return policyConflict();
   return NextResponse.json({ policy });
 }
@@ -201,8 +204,19 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       );
     }
 
-    const supabase = createServerClient();
+    return await patchPolicyHosted(id, user, body);
+  } catch {
+    return NextResponse.json(
+      { error: 'Internal server error' },
+      { status: 500 }
+    );
+  }
+}
 
+async function patchPolicyHosted(id: string, user: TokenUserInfo, body: PolicyPatchBody) {
+  const supabase = createServerClient();
+  const attempts = body.deployment_config === undefined ? 3 : 1;
+  for (let attempt = 0; attempt < attempts; attempt++) {
     // Verify policy exists and belongs to user
     const { data: existingPolicy, error: fetchError } = await supabase
       .from('app_update_policies')
@@ -311,17 +325,13 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
         { status: 500 }
       );
     }
-    if (!policy) return policyConflict();
+    if (!policy) continue;
 
     return NextResponse.json({
       policy: policy as AppUpdatePolicy,
     });
-  } catch {
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    );
   }
+  return policyConflict();
 }
 
 /**

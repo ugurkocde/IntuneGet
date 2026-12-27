@@ -29,6 +29,7 @@ function query(table: string) {
   const filters: Array<(row: Row) => boolean> = [];
   let mode: 'select' | 'delete' = 'select';
   let single = false;
+  let changes: Row | undefined;
   let limit: number | null = null;
   let orderBy: string | null = null;
   let inFilterChars = 0;
@@ -49,6 +50,7 @@ function query(table: string) {
     }
     if (table === 'upload_history' && single) state.uploadLookup(eqPairs);
     const matched = rows().filter((row) => filters.every((filter) => filter(row)));
+    if (changes) matched.forEach(row => Object.assign(row, changes));
     if (mode === 'delete') {
       state.tables[table] = rows().filter((row) => !matched.includes(row));
       return { data: null, error: null };
@@ -69,11 +71,23 @@ function query(table: string) {
         : {}),
     }));
     state.afterSelect?.(table);
-    return { data: single ? copies[0] ?? null : copies, error: null };
+    return { count: matched.length, data: single ? copies[0] ?? null : copies, error: null };
   };
 
   const builder = {
     select: (columns: string) => { projection = columns; return builder; },
+    insert: (value: Row) => {
+      const id = table + '-' + rows().length;
+      rows().push({ id, ...value });
+      return builder.eq('id', id);
+    },
+    update: (value: Row) => { changes = value; return builder; },
+    single: () => builder.maybeSingle(),
+    or: () => { filters.push(row => row.status === 'awaiting_qa'); return builder; },
+    gte: (column: string, value: string) => {
+      filters.push(row => String(row[column]) >= value);
+      return builder;
+    },
     delete: () => {
       mode = 'delete';
       return builder;
@@ -158,6 +172,12 @@ vi.mock('@/lib/db', () => ({
   getDatabase: () => ({ dependencyRewires: { list: async () => [] } }),
 }));
 vi.mock('@/lib/auto-update/sqlite', () => ({ runSqliteUpdateCheck: vi.fn() }));
+vi.mock('@/lib/qa/demand', () => ({
+  ensureQaDemand: async () => ({ state: 'passed', candidateId: 'candidate', identity: {} }),
+}));
+vi.mock('@/lib/db/supabase-adapter', () => ({
+  supabaseDb: { jobs: { getApprovalFailures: async () => [], hasX64OnlyDeployment: async () => false } },
+}));
 vi.mock('@/lib/auto-update/trigger', () => ({
   AutoUpdateTrigger: class {
     isRateLimited = state.isRateLimited;
@@ -458,18 +478,82 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     }
   });
 
-  it('logs invalid uninstall detection without tenant details', async () => {
+  describe('hosted split updates', () => {
+    const companion = {
+      currentIntuneAppId: 'second', uploadHistoryId: 'second-upload', deployedVersion: '1.0.0',
+      intuneDisplayName: 'App (Update Only)', assignments: [{ type: 'allDevices', intent: 'updateOnly' }],
+      allowAvailableUninstall: true,
+    };
+    beforeEach(async () => {
+      vi.stubEnv('HOSTED_ALLOW_AVAILABLE_UNINSTALL_ENABLED', 'false');
+      vi.stubEnv('NEXT_PUBLIC_HOSTED_ALLOW_AVAILABLE_UNINSTALL', 'false');
+      const { AutoUpdateTrigger } = await vi.importActual<typeof import('@/lib/auto-update/trigger')>('@/lib/auto-update/trigger');
+      const trigger = new AutoUpdateTrigger('https://example.test', 'fixture');
+      state.triggerAutoUpdate.mockImplementation(trigger.triggerAutoUpdate.bind(trigger));
+      state.tables.tenant_consent = [{ tenant_id: 'tenant-1', is_active: true }];
+      state.tables.app_update_policies = [{
+        id: 'policy-auto', user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Own.Outdated',
+        policy_type: 'auto_update', is_enabled: true, original_upload_history_id: 'h1', consecutive_failures: 0, updated_at: recent(),
+        deployment_config: { architecture: 'x64', installerType: 'exe', installScope: 'machine', psadtConfig: { ...(await import('@/types/psadt')).DEFAULT_PSADT_CONFIG },
+          allowAvailableUninstall: false, updateOnlyCompanion: structuredClone(companion) },
+      }];
+      state.getLatestInstallerInfo.mockImplementation(async () => ({ ok: true, info: {
+        wingetId: 'Own.Outdated', latestVersion: state.catalog[0].latest_version, displayName: 'App',
+        installerType: 'exe', installerUrl: 'https://example.test/setup.exe', installerSha256: 'a'.repeat(64),
+      } }));
+    });
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it('queues only the standard app and explains the remedy in update history', async () => {
+      const result = await runCron();
+      await expect(state.triggerAutoUpdate.mock.results[0].value).resolves.toMatchObject({ success: true });
+      expect(result.autoUpdates).toMatchObject({ triggered: 1, failed: 0 });
+      expect(state.tables.packaging_jobs).toMatchObject([{ status: 'awaiting_qa',
+        package_config: { sourceIntuneAppId: 'intune-outdated' } }]);
+      expect(state.tables.auto_update_history).toMatchObject([{ packaging_job_id: state.tables.packaging_jobs[0].id,
+        error_message: expect.stringMatching(/turn off "Allow available uninstall" on the Update Only app/i) }]);
+      expect(state.tables.app_update_policies[0]).toMatchObject({ consecutive_failures: 0,
+        last_auto_update_version: '2.0.0', deployment_config: { updateOnlyCompanion: companion } });
+    });
+
+    it('does not repeat the standard update or warning on the next scheduled run', async () => {
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+      state.tables.packaging_jobs[0].status = 'deployed';
+      state.tables.upload_history[0].version = '2.0.0';
+      expect((await runCron()).autoUpdates.triggered).toBe(0);
+      expect(state.tables.packaging_jobs).toHaveLength(1);
+      expect(state.tables.auto_update_history).toHaveLength(1);
+    });
+
+    it('uses the preserved companion source on the next release after uninstall is turned off', async () => {
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+      state.tables.packaging_jobs[0].status = 'deployed';
+      state.tables.upload_history[0].version = '2.0.0';
+      state.tables.auto_update_history[0].triggered_at = '2026-01-01T00:00:00Z';
+      const config = state.tables.app_update_policies[0].deployment_config as { updateOnlyCompanion: typeof companion };
+      config.updateOnlyCompanion.allowAvailableUninstall = false;
+      state.catalog[0].latest_version = '3.0.0';
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+      expect(state.tables.packaging_jobs).toHaveLength(3);
+      expect(state.tables.packaging_jobs[2]).toMatchObject({ version: '3.0.0', package_config: {
+        updateOnlyCompanion: true, sourceIntuneAppId: 'second', assignments: companion.assignments,
+      } });
+    });
+  });
+
+  it.each(['POLICY_CHANGED', 'UNINSTALL_DETECTION_INVALID'])('logs %s without tenant details', async code => {
     state.tables.app_update_policies = [{
       id: 'policy-auto', user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Own.Outdated',
       policy_type: 'auto_update', is_enabled: true, deployment_config: {},
     }];
     state.getLatestInstallerInfo.mockResolvedValue({ ok: true, info: { version: '2.0.0' } });
     state.triggerAutoUpdate.mockResolvedValue({ success: false, skipped: true,
-      code: 'UNINSTALL_DETECTION_INVALID', skipReason: 'Invalid registered version.' });
+      code, skipReason: 'Private detail.' });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       expect((await runCron()).autoUpdates.skipped).toBe(1);
-      expect(warn).toHaveBeenCalledWith('[auto-update] Own.Outdated skipped (UNINSTALL_DETECTION_INVALID)');
+      expect(warn).toHaveBeenCalledWith(code === 'POLICY_CHANGED'
+        ? '[auto-update] Skipped update (POLICY_CHANGED)' : '[auto-update] Own.Outdated skipped (UNINSTALL_DETECTION_INVALID)');
     } finally {
       warn.mockRestore();
     }

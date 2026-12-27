@@ -1,5 +1,7 @@
 import type { Json } from '@/types/database';
 import { isSqliteMode } from '@/lib/db';
+import { getLatestSupabaseUpload } from '@/lib/db/supabase-upload-history';
+import type { DeploymentConfig } from '@/types/update-policies';
 import type { getServerClientOrNull } from '@/lib/supabase';
 
 // Content jobs replace the installer but omit settings kept by Intune. A later
@@ -104,6 +106,24 @@ export async function readDeployedApp(
         .eq('package_config->>updateOnlyCompanionOf', sourceId).limit(1).maybeSingle().throwOnError()).data
       : (await import('@/lib/db/sqlite')).sqliteDeployedConfig.hasCompanion(userId, tenantId, wingetId, sourceId);
     if (hasCompanion) config.separateUpdateOnlyApp = true;
+    else if (job.intune_app_id) {
+      // A skipped or failed companion insert leaves no linked job. Only the
+      // current standard source of the split policy needs the same protection.
+      const policy = supabase
+        ? (await supabase.from('app_update_policies').select('deployment_config')
+          .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId)
+          .maybeSingle().throwOnError()).data
+        : await (await import('@/lib/db/sqlite')).sqliteDb.updatePolicies.getByKey(userId, tenantId, wingetId);
+      const deployment = policy?.deployment_config as DeploymentConfig | null;
+      const companionId = deployment?.updateOnlyCompanion?.currentIntuneAppId;
+      if (companionId && companionId !== job.intune_app_id && !deployment?.pendingStandard) {
+        const filter = { intuneDisplayName: deployment?.intuneDisplayName ?? null };
+        const source = supabase
+          ? await getLatestSupabaseUpload(supabase, userId, tenantId, wingetId, filter)
+          : await (await import('@/lib/db/sqlite')).sqliteDb.uploadHistory.getLatest(userId, tenantId, wingetId, filter);
+        if (source?.intune_app_id === job.intune_app_id) config.separateUpdateOnlyApp = true;
+      }
+    }
   }
   return { ...job, rawPackageConfig: raw, package_config: config };
 }

@@ -542,19 +542,22 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
     expect(config.assignmentsSource).toBe('settings');
   });
 
-  it('uses only saved exclusions even when the previous app has groups to copy', async () => {
+  it.each([true, false])('keeps exclusion-only assignments (settings marker: %s)', async marked => {
     const { parsePackageAssignments } = await import('@/lib/update-policies/build-deployment-config');
     const insert = vi.fn();
     const trigger = makeTrigger(createSupabaseMock({
       packaging_jobs: { insertSpy: insert, singleResult: { data: { id: 'job' }, error: null } },
     }));
     const saved = [{ type: 'exclusionGroup', intent: 'required', groupId: 'excluded' }];
-    const policy = makePolicy({ assignments: parsePackageAssignments({ assignments: saved }), assignmentsSource: 'settings',
+    const policy = makePolicy({ assignments: parsePackageAssignments({ assignments: saved }), assignmentsSource: marked ? 'settings' : undefined,
       assignmentMigration: { carryOverAssignments: true, removeAssignmentsFromPreviousApp: false } });
     await trigger['createPackagingJob'](policy, { ...UPDATE_INFO, currentIntuneAppId: 'previous' }, 'history');
     expect(insert.mock.calls[0][0].package_config).toMatchObject({
-      assignments: saved, assignmentMigration: { carryOverAssignments: false },
+      assignments: saved,
     });
+    const config = insert.mock.calls[0][0].package_config;
+    expect(config.assignmentsSource).not.toBe('carryOver');
+    if (marked) expect(config.assignmentMigration.carryOverAssignments).toBe(false);
   });
 
   it('keeps explicit policy assignments with carry over enabled', async () => {
@@ -1486,7 +1489,7 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
         ...UPDATE_INFO, wingetId: 'Zoom.Zoom.VDI', latestVersion: '7.0.27050', displayName: 'Zoom VDI Workplace',
         installerUrl: 'https://zoom.example/ZoomInstallerVDI.msi', installerType: 'msi', installScope: 'machine',
       }, { skipRateLimits: true, skipPriorDeploymentCheck: true });
-      expect(result).toMatchObject({ skipped: true, skipReason: expect.stringMatching(/policy changed/i) });
+      expect(result).toMatchObject({ skipped: true, code: 'POLICY_CHANGED', skipReason: expect.stringMatching(/policy changed.*try again/i) });
       expect(ensureQaDemandMock).not.toHaveBeenCalled();
     });
 

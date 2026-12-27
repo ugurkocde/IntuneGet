@@ -450,6 +450,16 @@ describe('settings after content replacement', () => {
     expect((await sqliteDb.jobs.getById(first.id))?.package_config).toMatchObject({ assignments, categories: [] });
   });
 
+  it('protects the current standard source even when no companion job was inserted', async () => {
+    const job = await create({ package_config: { ...original, autoUpdateHistoryId: 'history' } });
+    await sqliteDb.uploadHistory.create({ user_id: 'fixture-owner', intune_tenant_id: 'fixture-tenant',
+      winget_id: 'Fixture.App', version: '1.0', display_name: 'Fixture app', intune_app_id: 'fixture-app', packaging_job_id: job.id });
+    await sqliteDb.updatePolicies.upsert({ user_id: 'fixture-owner', tenant_id: 'fixture-tenant', winget_id: 'Fixture.App',
+      policy_type: 'auto_update', deployment_config: { updateOnlyCompanion: { currentIntuneAppId: 'other', assignments } } as never });
+    expect((await call({ wingetId: 'Fixture.App', assignments: [{ type: 'allDevices', intent: 'updateOnly' }] })).status).toBe(400);
+    expect(state.assign).not.toHaveBeenCalled();
+  });
+
   it.each(['failed', 'packaging'])('protects the standard half while the companion is %s', async status => {
     const base = await create({ package_config: { ...original, autoUpdateHistoryId: 'history' } });
     await create({ status, intune_app_id: 'other', package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: base.id } });
