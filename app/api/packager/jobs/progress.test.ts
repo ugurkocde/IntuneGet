@@ -62,7 +62,7 @@ it.each([
     ...(fields.status === 'deployed'
       ? { status: 'deployed', completed_at: expect.any(String), intune_app_id: 'app', intune_app_url: fields.intuneAppUrl }
       : {}),
-  }, { packager_id: 'worker' });
+  }, { packager_id: 'worker', ...(fields.status === 'deployed' ? { status: 'packaging' } : {}) });
   expect(state.history).toHaveBeenCalledTimes(fields.status === 'deployed' ? 1 : 0);
 });
 

@@ -1,0 +1,5 @@
+{
+  "title": "More reliable deployment results from local packagers",
+  "summary": "Local packagers retry final results when the connection drops. Queue recovery leaves active and completed jobs alone and clears old progress when a job returns to the queue.",
+  "type": "fixed"
+}
