@@ -605,7 +605,7 @@ describe('POST /api/package (workflow dispatch)', () => {
     ['wrong app id', true, 200, 409, 'SAME_APP_TARGET_MISSING'],
     ['wrong user history', true, 200, 409, 'SAME_APP_TARGET_NOT_DEPLOYED'],
     ['wrong tenant history', true, 200, 409, 'SAME_APP_TARGET_NOT_DEPLOYED'],
-    ['archived history', true, 200, 409, 'SAME_APP_TARGET_NOT_DEPLOYED'],
+    ['archived history', true, 200, 200, undefined],
     ['Graph network error', true, 200, 503, 'SAME_APP_TARGET_UNAVAILABLE'],
     ['valid binding', true, 200, 200, undefined],
   ])('reauthorizes same-app admission and retry: %s', async (scenario, history, graphStatus, status, code) => {
@@ -620,9 +620,9 @@ describe('POST /api/package (workflow dispatch)', () => {
       expect(response.status).toBe(status);
       if (code) expect(await response.json()).toMatchObject({ code });
       expect(getLatestDeployedMock).toHaveBeenCalledWith('user-1', 'tenant-1', 'Test.App', target.toLowerCase());
-      if (!history || scenario.endsWith('history')) expect(graph).not.toHaveBeenCalled();
+      if (!history || scenario.startsWith('wrong') && scenario.endsWith('history')) expect(graph).not.toHaveBeenCalled();
       else expect(acquireGraphToken).toHaveBeenCalledWith('tenant-1');
-      if (scenario === 'valid binding') {
+      if (status === 200) {
         expect(createMock).toHaveBeenCalled();
         expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(expect.objectContaining({ updateMode: 'sameApp', targetIntuneAppId: target.toLowerCase(), assignments: undefined, categories: undefined, relationships: undefined }), undefined, expect.anything());
       } else {
@@ -1733,6 +1733,20 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(body.jobs).toEqual([expect.objectContaining({ status: 'awaiting_qa' })]);
     expect(body.errors).toBeUndefined();
   });
+  it('binds the run when the start was stored but its response was lost', async () => {
+    updateMock.mockRejectedValueOnce(new Error('response lost')).mockResolvedValue(null);
+    triggerPackagingWorkflowMock.mockImplementationOnce(async (_input, _config, options) => {
+      await options.beforeDispatch('b'.repeat(64));
+      await options.beforeRunCapture();
+      return { success: true, runId: 42, runUrl: 'https://example.test/42' };
+    });
+    await postSingleItem();
+    expect(triggerPackagingWorkflowMock).toHaveBeenCalledOnce();
+    const [id, start, guards] = updateMock.mock.calls[0];
+    expect(updateMock).toHaveBeenLastCalledWith(id, { github_run_id: '42', github_run_url: 'https://example.test/42' },
+      { ...guards, status: 'packaging', packaging_started_at: start.packaging_started_at });
+  });
+
   it.each([1, 2])('binds the run after %i failed start writes without dispatching again', async failures => {
     for (let i = 0; i < failures; i++) updateMock.mockRejectedValueOnce(new Error('temporary'));
     updateMock.mockResolvedValueOnce({ id: 'job' });

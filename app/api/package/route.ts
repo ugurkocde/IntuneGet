@@ -14,6 +14,7 @@ import { logValue } from '@/lib/server-log';
 import { readDeployedApp } from '@/lib/db/deployed-app';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getDatabase } from '@/lib/db';
+import { trackQueuedDispatch } from '@/lib/packaging-dispatch-tracking';
 import { dispatchRateLimitHold, WorkflowDispatchRateLimitError, WorkflowDispatchUnconfirmedError, DISPATCH_IDENTITY_KEY, UNCONFIRMED_AT_KEY } from '@/lib/workflow-dispatch-rate-limit';
 import {
   isGitHubActionsConfigured,
@@ -500,7 +501,7 @@ export async function POST(request: NextRequest) {
         const deployed = await db.jobs.getLatestDeployed(userId, tenantId, item.wingetId, target);
         if (!deployed || deployed.user_id !== userId || deployed.tenant_id !== tenantId ||
             deployed.winget_id !== item.wingetId || deployed.status !== 'deployed' ||
-            deployed.archived_at != null || deployed.intune_app_id?.toLowerCase() !== target) {
+            deployed.intune_app_id?.toLowerCase() !== target) {
           return NextResponse.json({ error: 'Update target is not an active deployment for this user and tenant',
             code: 'SAME_APP_TARGET_NOT_DEPLOYED' }, { status: 409 });
         }
@@ -1305,36 +1306,15 @@ export async function POST(request: NextRequest) {
               curatedReleaseId: item.curatedReleaseId,
             };
 
-            const guards = { github_run_id: null, callback_run_id: null, cancelled_at: null, archived_at: null };
-            let startedAt: string | undefined;
-            const recordStart = async (afterLookup = false) => {
-              const start = dispatchTimes.get(jobId);
-              if (!start) return;
-              const write = () => db.jobs.update(jobId, {
-                status: 'packaging', packaging_started_at: start,
-              }, { ...guards, status: 'queued' });
-              try {
-                const won = afterLookup ? await write() : await write().catch(write);
-                if (won) startedAt = start;
-              } catch {
-                if (afterLookup || isBatch) console.error('[Package] Could not record confirmed packaging dispatch.');
-              }
-            };
+            const tracking = trackQueuedDispatch(db.jobs, jobId, () => dispatchTimes.get(jobId), isBatch);
             const triggerResult = await triggerPackagingWorkflow(
               workflowInputs,
               undefined,
-              { skipRunCapture: isBatch, beforeRunCapture: recordStart, newJobAdmission: item.sourceType !== 'custom',
+              { skipRunCapture: isBatch, beforeRunCapture: tracking.beforeRunCapture, newJobAdmission: item.sourceType !== 'custom',
                 beforeDispatch: async identity => { dispatchIdentities.set(jobId, identity); dispatchTimes.set(jobId, new Date().toISOString()); } }
             );
 
-            if (!startedAt) await recordStart(!isBatch);
-            if (startedAt && triggerResult.runId) {
-              await db.jobs.update(jobId, {
-                github_run_id: String(triggerResult.runId), github_run_url: triggerResult.runUrl,
-              }, { ...guards, status: 'packaging', packaging_started_at: startedAt }).catch(() => {
-                console.error('[Package] Could not record packaging run ID.');
-              });
-            }
+            await tracking.finish(triggerResult);
 
             return { item, jobId, createdAt, triggerResult };
           })

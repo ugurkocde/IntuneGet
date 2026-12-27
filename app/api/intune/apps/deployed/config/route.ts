@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerClientOrNull } from '@/lib/supabase';
 import { getAppConfig } from '@/lib/config';
-import { readDeployedApp } from '@/lib/db/deployed-app';
+import { DeploymentHistoryUnavailable, readDeployedApp, readDeploymentPair } from '@/lib/db/deployed-app';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 
@@ -41,13 +41,20 @@ export async function GET(request: NextRequest) {
     }
 
     const job = await readDeployedApp(supabase, user.userId, tenantResolution.tenantId, wingetId, intuneAppId);
+    const combined = intuneAppId
+      ? await readDeploymentPair(supabase, user.userId, tenantResolution.tenantId, wingetId, job) : null;
     return NextResponse.json({
       ...(job && getAppConfig().packager.mode === 'local' ? { contentReplacementUnavailable: true } : {}),
-      config: job?.package_config ?? null,
+      pair: combined?.pair,
+      pairDifferences: combined?.pairDifferences,
+      config: combined?.config ?? job?.package_config ?? null,
       deployedAt: job?.completed_at ?? null,
       intuneAppId: job?.intune_app_id || null,
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof DeploymentHistoryUnavailable) {
+      return NextResponse.json({ error: 'Deployment history is unavailable.', code: 'HISTORY_UNAVAILABLE' }, { status: 409 });
+    }
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }

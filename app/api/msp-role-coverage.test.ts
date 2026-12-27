@@ -102,6 +102,7 @@ describe('MSP role coverage of write routes', () => {
     ['app/api/mappings/route.ts', 'DELETE', 'deploy_apps'],
     ['app/api/intune/esp-profiles/add-app/route.ts', 'POST', 'deploy_apps'],
     ['app/api/intune/apps/[id]/settings/route.ts', 'PATCH', 'deploy_apps'],
+    ['app/api/intune/apps/[id]/paired-settings/route.ts', 'PATCH', 'deploy_apps'],
     ['app/api/updates/trigger/route.ts', 'POST', 'deploy_apps'],
     ['app/api/update-policies/route.ts', 'POST', 'manage_policies'],
     ['app/api/update-policies/[id]/route.ts', 'PATCH', 'manage_policies'],

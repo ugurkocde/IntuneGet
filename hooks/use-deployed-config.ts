@@ -4,8 +4,12 @@ import { useQuery } from '@tanstack/react-query';
 import { useMicrosoftAuth } from './useMicrosoftAuth';
 import { useMspOptional } from './useMspOptional';
 import type { CartItem } from '@/types/upload';
+import type { DeploymentPair, PairDifferences } from '@/lib/split-app';
 
 interface DeployedConfigResponse {
+  historyUnavailable?: boolean;
+  pair?: DeploymentPair;
+  pairDifferences?: PairDifferences;
   contentReplacementUnavailable?: boolean;
   config: CartItem | null;
   deployedAt: string | null;
@@ -22,7 +26,7 @@ export function useDeployedConfig(wingetId: string | null, intuneAppId?: string 
 
   const query = useQuery<DeployedConfigResponse>({
     queryKey: ['catalog', 'deployed-config', ...scope],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const token = await getAccessToken();
       if (!token) {
         throw new Error('Not authenticated');
@@ -31,6 +35,7 @@ export function useDeployedConfig(wingetId: string | null, intuneAppId?: string 
       const response = await fetch(
         `/api/intune/apps/deployed/config?wingetId=${encodeURIComponent(wingetId!)}${intuneAppId ? `&intuneAppId=${encodeURIComponent(intuneAppId)}` : ''}`,
         {
+          ...(intuneAppId ? { signal } : {}),
           headers: {
             Authorization: `Bearer ${token}`,
             ...(isMspUser && selectedTenantId
@@ -42,24 +47,33 @@ export function useDeployedConfig(wingetId: string | null, intuneAppId?: string 
 
       if (!response.ok) {
         const errorBody = await response.json().catch(() => ({}));
+        if (errorBody.code === 'HISTORY_UNAVAILABLE') {
+          return { historyUnavailable: true, config: null, intuneAppId: null, deployedAt: null };
+        }
         throw new Error(errorBody.error || 'Failed to fetch deployed config');
       }
 
       return response.json();
     },
     enabled: isAuthenticated && !isInitializing && !!wingetId,
-    staleTime: 2 * 60 * 1000,
+    staleTime: intuneAppId ? 0 : 2 * 60 * 1000,
   });
 
+  // The editor initializes its draft once. Wait for this opening's read even
+  // when another deployment of the pair left a cached result behind.
+  const awaitingExactRead = !!intuneAppId && !query.isFetchedAfterMount;
   return {
+    pairDifferences: query.data?.pairDifferences,
+    historyUnavailable: query.data?.historyUnavailable,
+    pair: query.data?.pair,
     contentReplacementUnavailable: query.data?.contentReplacementUnavailable,
     scopeKey: JSON.stringify(scope),
     deployedConfig: query.data?.config ?? null,
     deployedAt: query.data?.deployedAt ?? null,
     intuneAppId: query.data?.intuneAppId ?? null,
     isLoading: query.isLoading,
-    isPending: query.isPending,
-    isError: query.isError,
+    isPending: query.isPending || awaitingExactRead,
+    isError: !awaitingExactRead && (query.isError || !!query.data?.historyUnavailable),
     isFetching: query.isFetching,
     refetch: query.refetch,
     error: query.error,
