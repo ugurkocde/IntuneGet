@@ -239,3 +239,20 @@ describe('dependency replacement completion', () => {
       .toMatchObject({ relationships: [saved] });
   });
 });
+
+it('does not interpret the callback rewire as an edit to parent settings', async () => {
+  const record = await managedParent(parent, { categories: [] });
+  await sqliteDb.jobs.update(record.id, { completed_at: '2026-12-20T10:00:00Z', updated_at: '2026-12-20T10:00:00Z' });
+  const upload = await sqliteDb.uploadHistory.create({ packaging_job_id: record.id, intune_app_id: parent,
+    user_id: record.user_id, intune_tenant_id: tenant, winget_id: record.winget_id, display_name: 'App', version: '1' });
+  const categories = [{ id: 'policy', displayName: 'Policy' }];
+  const policy = await sqliteDb.updatePolicies.upsert({ user_id: record.user_id, tenant_id: tenant,
+    winget_id: record.winget_id, original_upload_history_id: upload.id, is_enabled: true, policy_type: 'auto_update',
+    deployment_config: { categories } as import('@/types/update-policies').DeploymentConfig });
+  vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
+  expect((await complete()).status).toBe(200);
+  expect((await sqliteDb.jobs.getById(record.id))?.package_config).toMatchObject({ relationships: [{ targetId: replacement }] });
+  const { repairSavedSettings } = await import('../repair-saved-settings');
+  expect(await repairSavedSettings(null, policy, parent)).toBe(true);
+  expect(policy.deployment_config?.categories).toEqual(categories);
+});

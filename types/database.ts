@@ -1057,6 +1057,7 @@ export interface Database {
           packaging_started_at: string | null;
           packaging_completed_at: string | null;
           upload_started_at: string | null;
+          packager_heartbeat_at: string | null;
           completed_at: string | null;
           cancelled_at: string | null;
           cancelled_by: string | null;
@@ -1113,6 +1114,7 @@ export interface Database {
           packaging_started_at?: string | null;
           packaging_completed_at?: string | null;
           upload_started_at?: string | null;
+          packager_heartbeat_at?: string | null;
           completed_at?: string | null;
           cancelled_at?: string | null;
           cancelled_by?: string | null;
@@ -1170,6 +1172,7 @@ export interface Database {
           packaging_started_at?: string | null;
           packaging_completed_at?: string | null;
           upload_started_at?: string | null;
+          packager_heartbeat_at?: string | null;
           completed_at?: string | null;
           cancelled_at?: string | null;
           cancelled_by?: string | null;

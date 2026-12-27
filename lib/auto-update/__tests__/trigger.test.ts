@@ -2488,3 +2488,47 @@ describe('unfinished hosted auto-updates', () => {
     expect(failures).not.toHaveBeenCalled();
   });
 });
+
+describe('hosted saved settings repair', () => {
+  it.each(['edit', 'heartbeat', 'read error', 'conflict'])('handles %s before building the next job', async scenario => {
+    const insertSpy = vi.fn();
+    const updateSpy = vi.fn();
+    const assignments = [{ type: 'allUsers', intent: 'required' }] as const;
+    const updated_at = '2026-12-20T10:10:00Z';
+    const tables = {
+      upload_history: { maybeSingleResult: { data: { packaging_job_id: 'prior' }, error: scenario === 'read error' ? {} : null } },
+      packaging_jobs: { insertSpy, singleResult: { data: { id: 'new' }, error: null },
+        maybeSingleResult: { data: { id: 'prior', package_config: { assignments: [] },
+          completed_at: '2026-12-20T10:00:00Z', updated_at,
+          packager_heartbeat_at: scenario === 'heartbeat' ? updated_at : null }, error: null } },
+      app_update_policies: { updateSpy, conflict: scenario === 'conflict' },
+    };
+    const client = createSupabaseMock(tables);
+    const trigger = makeTrigger(client);
+    const policy = { ...makePolicy({ assignments: [...assignments], displayName: 'App', psadtConfig: DEFAULT_PSADT_CONFIG,
+      allowAvailableUninstall: false }), original_upload_history_id: 'upload', consecutive_failures: 0 };
+    vi.spyOn(trigger as never, 'verifyTenantConsent').mockResolvedValue(true as never);
+    const backfill = vi.spyOn(trigger as never, 'ensurePsadtConfig').mockResolvedValue(true as never);
+    const failure = vi.spyOn(trigger as never, 'incrementFailureCount');
+    vi.spyOn(trigger as never, 'ensureCurrentPackageDefaults').mockResolvedValue(undefined as never);
+    vi.spyOn(trigger as never, 'createHistoryRecord').mockResolvedValue({ id: 'history' } as never);
+    vi.spyOn(trigger as never, 'updateHistoryRecord').mockResolvedValue(undefined as never);
+    vi.spyOn(trigger as never, 'updatePolicyTracking').mockResolvedValue(undefined as never);
+    ensureQaDemandMock.mockResolvedValue({ state: 'passed', identity: { executionProfileSha256: 'A'.repeat(64) } });
+    const run = () => trigger.triggerAutoUpdate(policy, { ...UPDATE_INFO, currentIntuneAppId: 'app' }, { skipRateLimits: true });
+    if (scenario === 'read error' || scenario === 'conflict') {
+      expect(await run()).toMatchObject({ skipped: true });
+      expect(backfill).not.toHaveBeenCalled();
+      expect(failure).not.toHaveBeenCalled();
+      expect(insertSpy).not.toHaveBeenCalled();
+      tables.upload_history.maybeSingleResult.error = null;
+      tables.app_update_policies.conflict = false;
+    }
+    expect(await run()).toMatchObject({ success: true });
+    expect(insertSpy).toHaveBeenCalledTimes(1);
+    expect(insertSpy.mock.calls[0][0].package_config).toMatchObject(scenario === 'heartbeat'
+      ? { assignments } : { assignments: [], assignmentsSource: 'settings' });
+    if (scenario === 'heartbeat') expect(updateSpy).not.toHaveBeenCalled();
+    else expect(updateSpy.mock.invocationCallOrder[0]).toBeLessThan(backfill.mock.invocationCallOrder[0]);
+  });
+});

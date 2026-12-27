@@ -18,6 +18,7 @@
  * dispatch. Those remain hosted behaviour.
  */
 
+import { repairSavedSettings } from './repair-saved-settings';
 import type { DatabaseAdapter, UploadHistoryRecord } from '@/lib/db/types';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import type { Json } from '@/types/database';
@@ -170,10 +171,14 @@ export async function triggerSqliteAutoUpdate(
 const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.auto_update_scope, updateInfo.currentVersion, updateInfo.latestVersion);
     if (scopeReason) return { success: false, skipped: true, code: 'UPDATE_SCOPE_HELD', skipReason: scopeReason };
 
-        let config = policy.deployment_config as DeploymentConfig | null;
+    let config = policy.deployment_config as DeploymentConfig | null;
     if (!config || config.pendingStandard) {
       return { success: false, error: 'No deployment configuration saved for this policy' };
     }
+    if (!(await repairSavedSettings(null, policy, updateInfo.currentIntuneAppId))) {
+      return { success: false, skipped: true, skipReason: 'Saved app settings could not be verified. The update will retry automatically.' };
+    }
+    config = policy.deployment_config!;
     if (config.psadtConfig?.customDetection) {
       return { success: false, skipped: true, skipReason: customDetectionUpdateHold(updateInfo.latestVersion) };
     }
