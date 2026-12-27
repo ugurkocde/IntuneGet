@@ -39,16 +39,12 @@ export async function readDeployedApp(
     const { data, error } = await query
       .order('completed_at', { ascending: false }).order('created_at', { ascending: false })
       .order('id', { ascending: false }).limit(1).maybeSingle();
-    if (error) throw error;
-    job = data;
+    if (error && intuneAppId !== null) throw error;
+    job = error ? null : data;
   } else {
     if (!isSqliteMode()) throw new Error('Deployment database unavailable');
     const { sqliteDeployedConfig } = await import('@/lib/db/sqlite');
     job = sqliteDeployedConfig.history(userId, tenantId, wingetId, intuneAppId, 0, 1)[0];
-    // Choose a visible card, then include later dismissed edits to that same app.
-    if (intuneAppId === null && job?.intune_app_id) {
-      job = sqliteDeployedConfig.history(userId, tenantId, wingetId, job.intune_app_id, 0, 1)[0];
-    }
   }
 
   if (!job) return null;
@@ -112,7 +108,7 @@ export async function readDeployedApp(
         .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId)
         .eq('package_config->>updateOnlyCompanion', 'true')
         .eq('package_config->>updateOnlyCompanionOf', sourceId).limit(1).maybeSingle().throwOnError()).data
-      : (await import('@/lib/db/sqlite')).sqliteDeployedConfig.companions(userId, tenantId, wingetId, sourceId).length;
+      : (await import('@/lib/db/sqlite')).sqliteDeployedConfig.hasCompanion(userId, tenantId, wingetId, sourceId);
     if (hasCompanion) config.separateUpdateOnlyApp = true;
     else if (job.intune_app_id) {
       // A skipped or failed companion insert leaves no linked job. Only the

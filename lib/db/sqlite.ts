@@ -166,7 +166,7 @@ export const sqliteDeployedConfig = {
       SELECT id, package_config, is_auto_update, completed_at, intune_app_id, updated_at, packager_heartbeat_at, archived_at, version, architecture, install_scope, installer_type
       FROM packaging_jobs
       WHERE user_id = ? AND tenant_id = ? AND winget_id = ? AND status = 'deployed'
-        ${appId !== null ? 'AND intune_app_id = ?' : 'AND archived_at IS NULL'}
+        ${appId !== null ? 'AND intune_app_id = ?' : ''}
       ORDER BY completed_at DESC, created_at DESC, id DESC LIMIT ? OFFSET ?
     `).all(...values, limit, offset) as Record<string, unknown>[];
     return rows.map(parseJobRow);

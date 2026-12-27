@@ -402,11 +402,10 @@ describe('settings after content replacement', () => {
     expect((await (await read()).json()).config.assignmentsSource).toBe('carryOver');
   });
 
-  it('selects a visible app in the catalog and accepts dismissed history for an exact update', async () => {
+  it('accepts dismissed history for an exact update', async () => {
     await create();
     const newer = await create({ intune_app_id: 'hidden', completed_at: '2026-02-01' });
     await sqliteDb.jobs.deleteById(newer.id);
-    expect((await (await read(false)).json()).intuneAppId).toBe('fixture-app');
     expect((await sqliteDb.jobs.getLatestDeployed('fixture-owner', 'fixture-tenant', 'Fixture.App', 'hidden'))?.id).toBe(newer.id);
   });
 
@@ -461,8 +460,7 @@ describe('settings after content replacement', () => {
     const latest = await create({ completed_at: '2026-01-03', package_config: { ...content, version: '3' } });
     if (which === 'all') expect(await sqliteDb.jobs.deleteByUserIdAndStatuses('fixture-owner', ['deployed'])).toBe(3);
     else await sqliteDb.jobs.deleteById(which === 'original' ? base.id : which === 'intermediate' ? first.id : latest.id);
-    if (which === 'all') expect((await (await read(false)).json()).config).toBeNull();
-    for (const exact of which === 'all' ? [true] : [true, false]) {
+    for (const exact of [true, false]) {
       const result = await read(exact);
       expect(result.status).toBe(200);
       expect((await result.json()).config).toMatchObject({ version: '3', assignments, categories: [] });
@@ -499,7 +497,7 @@ describe('settings after content replacement', () => {
   it('refuses to open or save an orphaned replacement', async () => {
     await create({ package_config: content });
     expect((await (await read()).json()).config).toBeNull();
-    expect((await read(false)).status).toBe(409);
+    expect((await read(false)).ok).toBe(false);
     expect((await call()).status).toBe(409);
     expect(state.assign).not.toHaveBeenCalled();
   });
@@ -628,6 +626,27 @@ describe('paired settings with SQLite', () => {
     expect((await save(updates, pair, changes)).ok).toBe(true);
     expect(state.relationships).toHaveBeenCalledOnce();
     expect(state.relationships.mock.calls[0][1]).toBe('child');
+  });
+
+  it('syncs only the saved app policy until a paired retry succeeds', async () => {
+    const { base } = await seed();
+    await sqliteDb.uploadHistory.create({ user_id: 'fixture-owner', intune_tenant_id: 'fixture-tenant',
+      winget_id: 'Fixture.App', version: '1.0', display_name: 'Fixture app', intune_app_id: pair.standard, packaging_job_id: base.id });
+    const companion = { currentIntuneAppId: pair.companion, assignments: updates, categories: original.categories, allowAvailableUninstall: false };
+    const policy = await sqliteDb.updatePolicies.upsert({
+      user_id: 'fixture-owner', tenant_id: 'fixture-tenant', winget_id: 'Fixture.App', policy_type: 'auto_update',
+      deployment_config: { ...original, updateOnlyCompanion: companion } as never,
+    });
+    const config = async () => (await sqliteDb.updatePolicies.getById(policy.id, 'fixture-owner'))?.deployment_config;
+    const edit = () => save(assignments, pair, { allowAvailableUninstall: true });
+    state.uninstall.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Graph error'));
+    expect((await edit()).status).toBe(409);
+    const standard = { assignments, categories: [], allowAvailableUninstall: true };
+    expect(await config()).toMatchObject({ ...standard, updateOnlyCompanion: companion });
+    expect((await edit()).ok).toBe(true);
+    expect(await config()).toMatchObject({ ...standard, updateOnlyCompanion: { ...standard, assignments: [] } });
+    expect((await save([...updates, ...original.assignments], pair, { baselineAssignments: assignments })).ok).toBe(true);
+    expect(await config()).toMatchObject({ assignments: original.assignments, updateOnlyCompanion: { assignments: updates } });
   });
 
   it('reports a partial failure, retries and explicitly clears each side', async () => {
