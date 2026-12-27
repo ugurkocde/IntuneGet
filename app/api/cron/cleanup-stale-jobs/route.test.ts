@@ -14,6 +14,8 @@ const state = vi.hoisted(() => ({
   getWorkflowRunAttemptJobs: vi.fn(),
   getCheckRunAnnotations: vi.fn(),
   staleJobs: [] as Array<Record<string, unknown>>,
+  runnerJobs: [] as Array<{ tenant_id: string; callback_run_id: string | null }>,
+  runnerError: false,
   executingJobs: [] as Array<Record<string, unknown>>,
   queries: [] as Array<{ kind: 'select' | 'update'; filters: Filter[]; data?: Record<string, unknown> }>,
   updateErrorOwner: undefined as string | undefined,
@@ -63,6 +65,13 @@ vi.mock('@supabase/supabase-js', () => ({
           if (entry.filters.some(([op, column]) => op === 'is' && column === 'github_run_id')) return resolve({ data: state.missingJobs, count: state.missingJobs.length, error: null });
           if (entry.filters.some(([op, column]) => op === 'eq' && column === 'github_run_id')) return resolve({ data: state.recentJobs.filter(j => j.github_run_id === entry.filters.find(([op, column]) => op === 'eq' && column === 'github_run_id')?.[2]).map(j => ({ id: j.id })), error: null });
           if (entry.filters.some(([op, column]) => op === 'not' && column === 'github_run_id')) return resolve({ data: state.recentJobs, error: null });
+          if (entry.filters.some(([op, column]) => op === 'gte' && column === 'updated_at') &&
+              !entry.filters.some(([, column]) => column === 'tenant_id')) {
+            if (state.runnerError) return resolve({ data: null, error: { message: 'runner lookup failed' } });
+            const requiresCallback = entry.filters.some(([op, column, operator, value]) =>
+              op === 'not' && column === 'callback_run_id' && operator === 'is' && value === null);
+            return resolve({ data: state.runnerJobs.filter(job => !requiresCallback || job.callback_run_id !== null), error: null });
+          }
           const isExecutingLookup = entry.filters.some(([op, column]) => op === 'in' && column === 'tenant_id');
           return resolve({ data: isExecutingLookup ? state.executingJobs : state.staleJobs, error: null });
         };
@@ -102,6 +111,8 @@ describe('cleanup stale jobs cron', () => {
     state.findPackagingWorkflowRun.mockReset().mockResolvedValue(null);
     state.getWorkflowRunAttemptJobs.mockReset();
     state.getCheckRunAnnotations.mockReset();
+    state.runnerJobs = [];
+    state.runnerError = false;
     state.executingJobs = [];
     state.getWorkflowRun.mockReset();
     state.cancelWorkflowRun.mockReset();
@@ -128,6 +139,7 @@ describe('cleanup stale jobs cron', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ cleaned: empty ? 0 : 1, deploymentWaiting: { inserted: 2 } });
     expect(state.waitingNotices).toHaveBeenCalledOnce();
+    if (empty) expect(state.queries.flatMap(q => q.filters)).not.toContainEqual(['not', 'callback_run_id', 'is', null]);
   });
 
   it.each([false, true])('preserves cleanup success when notices throw and stale collection is empty: %s', async empty => {
@@ -429,6 +441,35 @@ describe('cleanup stale jobs cron', () => {
     expect((await call()).status).toBe(500);
     expect(state.cleanup).toHaveBeenCalledTimes(1);
     expect(state.cleanup).toHaveBeenCalledWith('stuck', 'failed', expect.any(String));
+  });
+
+  it('keeps a queued run while another tenant is using a shared runner', async () => {
+    state.runnerJobs = [{ tenant_id: 'tenant-b', callback_run_id: '43' }];
+    expect(await (await call()).json()).toMatchObject({ cleaned: 0 });
+    const lookup = state.queries.find(q => q.filters.some(([op, column]) => op === 'not' && column === 'callback_run_id'));
+    const tenantLookup = state.queries.find(q => q.filters.some(([op, column]) => op === 'in' && column === 'tenant_id'));
+    const cutoff = tenantLookup?.filters.find(([op, column]) => op === 'gte' && column === 'updated_at')?.[2];
+    expect(lookup?.filters).toEqual(expect.arrayContaining([
+      ['in', 'status', ['packaging', 'uploading']], ['gte', 'updated_at', cutoff], ['limit', 1],
+    ]));
+    expect(state.cancelWorkflowRun).not.toHaveBeenCalled();
+    expect(state.queries.some(q => q.kind === 'update')).toBe(false);
+  });
+
+  it('does not count a dispatch for another tenant without a callback as runner activity', async () => {
+    state.runnerJobs = [{ tenant_id: 'tenant-b', callback_run_id: null }];
+    expect(await (await call()).json()).toMatchObject({ cleaned: 1 });
+    expect(state.cancelWorkflowRun).toHaveBeenCalledWith('37642391824');
+    expect(state.queries.find(q => q.kind === 'update')?.data).toMatchObject({ status: 'failed' });
+  });
+
+  it('stops before cancellation or updates when the shared runner lookup fails', async () => {
+    state.runnerError = true;
+    const response = await call();
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({ details: 'runner lookup failed' });
+    expect(state.cancelWorkflowRun).not.toHaveBeenCalled();
+    expect(state.queries.some(q => q.kind === 'update')).toBe(false);
   });
 
   it('keeps a queued run waiting behind a tenant job that is making progress', async () => {

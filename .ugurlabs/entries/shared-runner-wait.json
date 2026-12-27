@@ -1,0 +1,5 @@
+{
+  "title": "Deployments stay queued when packaging is busy",
+  "summary": "Deployments waiting for an available packaging runner can now stay in the queue for up to 24 hours without being marked as failed after 75 minutes.",
+  "type": "fixed"
+}

@@ -75,9 +75,26 @@ describe('keepActuallyStaleJobs', () => {
     expect(github.cancelWorkflowRun).not.toHaveBeenCalled();
   });
 
-  it('fails and cancels a run stuck in queued while nothing runs for its tenant', async () => {
+  it.each(['queued', 'pending', 'waiting', 'requested'])('keeps a %s run while another tenant uses a runner', async status => {
+    github.getWorkflowRun.mockResolvedValue({ status });
+    expect(await keepActuallyStaleJobs([job()], {
+      tenantsWithExecutingJobs: new Set(), sharedRunnerBusy: true,
+    })).toEqual([]);
+    expect(github.cancelWorkflowRun).not.toHaveBeenCalled();
+  });
+
+  it('fails and cancels after 24 hours even while a shared runner is busy', async () => {
     github.getWorkflowRun.mockResolvedValue({ status: 'queued' });
-    const result = await keepActuallyStaleJobs([job()], { tenantsWithExecutingJobs: new Set(['tenant-b']) });
+    const waiting = job({ updated_at: new Date(Date.now() - 25 * 60 * 60_000).toISOString() });
+    expect(await keepActuallyStaleJobs([waiting], {
+      tenantsWithExecutingJobs: new Set(), sharedRunnerBusy: true,
+    })).toEqual([waiting]);
+    expect(github.cancelWorkflowRun).toHaveBeenCalledWith('42');
+  });
+
+  it('fails and cancels a queued run when no runner shows progress', async () => {
+    github.getWorkflowRun.mockResolvedValue({ status: 'queued' });
+    const result = await keepActuallyStaleJobs([job()], { tenantsWithExecutingJobs: new Set(['tenant-b']), sharedRunnerBusy: false });
     expect(result).toHaveLength(1);
     expect(github.cancelWorkflowRun).toHaveBeenCalledWith('42');
   });

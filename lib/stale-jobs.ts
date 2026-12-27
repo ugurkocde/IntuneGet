@@ -16,6 +16,9 @@ import { storeStaleJobFailureFields } from '@/lib/store-deploy-recovery';
 // propagation time before classifying a job as stale.
 export const STALE_JOB_TIMEOUT_MINUTES = 75;
 
+// GitHub drops jobs queued for a self-hosted runner after 24 hours.
+export const MAX_RUNNER_WAIT_MS = 24 * 60 * 60 * 1000;
+
 export const INTERMEDIATE_STATES = ['queued', 'packaging', 'uploading'];
 
 const STALE_JOB_ERROR_MESSAGE = `Job timed out after ${STALE_JOB_TIMEOUT_MINUTES} minutes without progress. This may indicate a callback delivery failure or workflow crash.`;
@@ -103,23 +106,21 @@ interface ReconciliableJob {
 
 interface StaleJobOptions {
   /**
-   * Tenants with a job that is packaging or uploading and has reported
-   * progress within the timeout window. The workflow runs one job per tenant
-   * at a time, so a queued run is only legitimately waiting while its tenant
-   * has an executing job. Without this set, queued runs are never treated as
-   * stale.
+   * Workflows run one job per tenant at a time. Keep queued runs behind
+   * recent tenant activity. Omit this set to skip queued-run cleanup.
    */
   tenantsWithExecutingJobs?: ReadonlySet<string>;
+  /** A recent callback from any tenant indicates shared runner activity. */
+  sharedRunnerBusy?: boolean;
 }
 
 /**
  * Exclude jobs whose GitHub workflow is still queued or running. When GitHub is
  * temporarily unavailable, defer failure until a second timeout window.
  *
- * A run that stays queued past the timeout while nothing else runs for its
- * tenant is stuck on GitHub's side (seen as runs that reject cancellation with
- * "has not been queued yet"). Those jobs are failed and their run is cancelled
- * on a best-effort basis.
+ * Unstarted runs can wait for their tenant's executing job or for a shared
+ * runner. Allow the latter until GitHub's queue limit, then apply the usual
+ * tenant check. Cancel stuck runs on a best-effort basis.
  */
 export async function keepActuallyStaleJobs<T extends ReconciliableJob>(
   jobs: T[],
@@ -144,6 +145,7 @@ export async function keepActuallyStaleJobs<T extends ReconciliableJob>(
 
       const executing = options.tenantsWithExecutingJobs;
       if (!executing || !job.tenant_id || executing.has(job.tenant_id)) return null;
+      if (options.sharedRunnerBusy && now - Date.parse(job.updated_at) < MAX_RUNNER_WAIT_MS) return null;
       const result = await cancelWorkflowRun(runId);
       if (result.status === 'error') {
         console.warn(`Could not cancel stuck workflow run ${runId}: ${result.message}`);
