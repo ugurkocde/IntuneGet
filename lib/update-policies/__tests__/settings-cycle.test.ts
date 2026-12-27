@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { repairSavedSettings } from '@/lib/auto-update/repair-saved-settings';
 import { companionUpdatePackageConfig } from '@/lib/auto-update/update-only-companion';
 import { closeSqliteDb, sqliteDb } from '@/lib/db/sqlite';
 import { saveAssignmentList } from '@/lib/intune/assignment-settings';
@@ -25,7 +26,9 @@ const cleared = { assignments: [], categories: [], allowAvailableUninstall: fals
 
 async function setup(mode: string) {
   const identity = { user_id: args.userId, tenant_id: args.tenantId, winget_id: args.wingetId };
-  const job = { ...identity, id: 'job', display_name: 'App', version: '2', installer_type: 'exe',
+  const completion = { status: 'deployed' as const, intune_app_id: 'new',
+    completed_at: '2026-12-27T12:00:00Z', updated_at: '2026-12-27T12:10:00Z' };
+  const job = { ...identity, ...completion, id: 'job', display_name: 'App', version: '2', installer_type: 'exe',
     installer_url: 'https://example.test/app.exe', package_config: {} as Record<string, unknown> };
   const upload = { id: 'upload', user_id: args.userId, intune_tenant_id: args.tenantId, winget_id: args.wingetId,
     display_name: 'App', version: '2', packaging_job_id: 'job', intune_app_id: 'new' };
@@ -37,9 +40,11 @@ async function setup(mode: string) {
   if (state.sqlite) {
     vi.stubEnv('DATABASE_PATH', ':memory:');
     await sqliteDb.jobs.create(job);
+    await sqliteDb.jobs.update(job.id, completion);
     await sqliteDb.uploadHistory.create(upload);
     await sqliteDb.updatePolicies.upsert({ ...policy, policy_type: 'auto_update', is_enabled: true, original_upload_history_id: null });
     return {
+      readPolicy: async () => (await sqliteDb.updatePolicies.getByKey(args.userId, args.tenantId, args.wingetId))!,
       read: async () => (await sqliteDb.updatePolicies.getByKey(args.userId, args.tenantId, args.wingetId))!.deployment_config!,
       saveJob: (package_config: Record<string, unknown>) => sqliteDb.jobs.update(job.id, { package_config }),
     };
@@ -65,6 +70,7 @@ async function setup(mode: string) {
     return query;
   } };
   return {
+    readPolicy: async () => structuredClone(policy) as import('@/types/update-policies').AppUpdatePolicy,
     read: async () => structuredClone(policy.deployment_config),
     saveJob: async (config: Record<string, unknown>) => { job.package_config = config; },
   };
@@ -84,7 +90,7 @@ const complete = (separateUpdateOnlyApp = false) => ensureUpdatePolicy({
 describe.each(['hosted', 'SQLite'])('%s policy completion', mode => {
   it.each(['required', 'clear', 'legacy', 'edit during update', 'clear during update', 'redeploy'])(
     'keeps companion settings through two dispatches (%s)', async scenario => {
-      const { read, saveJob } = await setup(mode);
+      const { read, readPolicy, saveJob } = await setup(mode);
       const save = async (edit: typeof settings | typeof cleared) => {
         expect(await syncAppSettings(state.sqlite ? null : state.client as never,
           { ...args, ...edit, intuneAppId: 'old', isCompanion: true })).toBe(true);
@@ -97,7 +103,9 @@ describe.each(['hosted', 'SQLite'])('%s policy completion', mode => {
       const latest = scenario === 'edit during update' ? settings : cleared;
       if (scenario.endsWith('during update') || scenario === 'redeploy') await save(latest);
       expect(await complete(scenario === 'redeploy')).toEqual({ status: 'saved' });
-      const stored = (await read()).updateOnlyCompanion!;
+      const policy = await readPolicy();
+      expect(await repairSavedSettings(state.sqlite ? null : state.client as never, policy)).toBe(true);
+      const stored = policy.deployment_config!.updateOnlyCompanion!;
       expect(stored).toMatchObject({ currentIntuneAppId: 'new', uploadHistoryId: 'upload', deployedVersion: '2' });
       const next = dispatch('3', stored);
       if (scenario === 'legacy') {

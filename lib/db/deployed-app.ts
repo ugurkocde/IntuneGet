@@ -29,7 +29,7 @@ export async function readDeployedApp(
 ) {
   let job;
   if (supabase) {
-    let query = supabase.from('packaging_jobs').select('id, package_config, is_auto_update, completed_at, intune_app_id, updated_at, version, architecture, install_scope, installer_type')
+    let query = supabase.from('packaging_jobs').select('id, package_config, is_auto_update, completed_at, intune_app_id, updated_at, packager_heartbeat_at, archived_at, version, architecture, install_scope, installer_type')
       .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId).eq('status', 'deployed');
     if (intuneAppId !== null) query = query.eq('intune_app_id', intuneAppId);
     const { data, error } = await query
