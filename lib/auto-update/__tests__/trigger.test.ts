@@ -532,7 +532,7 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
     expect(config.assignments).toEqual([]);
     expect(config.assignedGroups).toBeUndefined();
     expect(config.assignmentMigration.carryOverAssignments).toBe(false);
-    expect(config.assignmentsSource).not.toBe('carryOver');
+    expect(config.assignmentsSource).toBe('settings');
   });
 
   it('keeps explicit policy assignments with carry over enabled', async () => {

@@ -198,7 +198,14 @@ export async function PATCH(
 
     // Relationship edits require a saved deployment bound to this user, tenant and exact app.
     // Persist this phase before any legacy assignment/category writes can fail.
-    if (relationships !== undefined) {
+    // A retry after a later phase failed may already have saved these edges.
+    // Graph refreshes display names and versions on save.
+    const relationshipValues = (items: AppRelationship[]) => items.map(item =>
+      [item?.relationshipType, item?.targetId, item?.dependencyType, item?.supersedenceType]);
+    const alreadySaved = deployment && Array.isArray(relationships) && Array.isArray(baselineRelationships) &&
+      Array.isArray(deployment.relationships ?? []) && JSON.stringify(relationshipValues(relationships)) ===
+        JSON.stringify(relationshipValues((deployment.relationships ?? []) as unknown as AppRelationship[]));
+    if (relationships !== undefined && !alreadySaved) {
       if (typeof wingetId !== 'string' || !wingetId) return NextResponse.json({ error: 'A matching deployed package is required.' }, { status: 400 });
       const config = source?.package_config;
       if (!source || !config || typeof config !== 'object' || Array.isArray(config)) return NextResponse.json({ error: 'Refresh the matching deployed package before updating relationships.' }, { status: 409 });

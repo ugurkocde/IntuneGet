@@ -509,7 +509,7 @@ describe('sqlite auto-update check', () => {
     });
     const jobs = await db.jobs.getByTenantId('t1');
     const standard = jobs.find(job => job.id === result.packagingJobId)!;
-    expect(standard.package_config).toMatchObject({ assignments: [], categories, assignmentMigration: { carryOverAssignments: false } });
+    expect(standard.package_config).toMatchObject({ assignments: [], assignmentsSource: 'settings', categories, assignmentMigration: { carryOverAssignments: false } });
     expect(standard.package_config).not.toHaveProperty('assignedGroups');
     expect(jobs.find(job => job.id !== standard.id)?.package_config).toMatchObject({ assignments: [], categories: [] });
   });

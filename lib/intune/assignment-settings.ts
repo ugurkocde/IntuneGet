@@ -1,11 +1,11 @@
 import type { Json } from '@/types/database';
 import type { PackageAssignment } from '@/types/upload';
 
-// A settings clear on an automatic job must be distinguishable from the
-// empty dispatch list used to request a copy from the previous version.
+// A policy rebuilt from any deployed job must distinguish a settings clear
+// from an empty dispatch list that requests a copy from the previous version.
 export function saveAssignmentList(config: Record<string, Json | undefined>, assignments: PackageAssignment[]) {
   config.assignments = assignments as unknown as Json;
-  if (config.sourceIntuneAppId) config.assignmentsSource = 'settings';
+  config.assignmentsSource = 'settings';
 }
 
 /** Omit the display label when checking for assignment edits. */

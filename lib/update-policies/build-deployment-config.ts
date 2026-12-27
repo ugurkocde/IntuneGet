@@ -438,6 +438,8 @@ function assembleDeploymentConfigFromJob(job: {
     installScope: job.install_scope || 'system',
     detectionRules: parseDetectionRules(job.detection_rules),
     assignments: parsedAssignments,
+    ...(isObject(packageConfig) && packageConfig.assignmentsSource === 'settings'
+      ? { assignmentsSource: 'settings' as const } : {}),
     categories: parsedCategories,
     requirementRules: parsedRequirementRules,
     relationships: parsedRelationships.length > 0 ? parsedRelationships : undefined,

@@ -46,7 +46,7 @@ describe('hosted deployed config selection', () => {
       body: JSON.stringify({ wingetId: 'Fixture.App', assignments }),
     }), { params: Promise.resolve({ id: 'older-app' }) });
     expect(response.status).toBe(200);
-    expect(records['older-job']).toEqual({ ...original, assignments });
+    expect(records['older-job']).toEqual({ ...original, assignments, assignmentsSource: 'settings' });
     expect(records['newer-job']).toEqual(original);
     const write = fetchMock.mock.calls.find(([, init]) => init?.method === 'PATCH');
     const query = new URL(String(write![0])).searchParams;
@@ -246,7 +246,7 @@ it.each(['original', 'intermediate', 'newest', 'all'])('keeps hosted settings af
   }
   expect((await patchTarget([], { relationships: [], baselineRelationships: relationships })).status).toBe(200);
   expect(writes[1]).toEqual({ ...content, relationships: [] });
-  expect(rows[0].package_config).toEqual({ ...content, assignments: [], relationships: [] });
+  expect(rows[0].package_config).toEqual({ ...content, assignments: [], assignmentsSource: 'settings', relationships: [] });
   expect((await (await readTarget()).json()).config).toMatchObject({ assignments: [], categories: [], relationships: [] });
 });
 

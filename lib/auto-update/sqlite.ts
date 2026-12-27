@@ -331,7 +331,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
           curatedLicenceAcceptance: curatedLicenceAcceptance ?? undefined,
           assignments,
           ...(sourceIntuneAppId && migration?.carryOverAssignments && !assignments.length
-            ? { assignmentsSource: 'carryOver' } : {}),
+            ? { assignmentsSource: 'carryOver' } : cleared ? { assignmentsSource: 'settings' } : {}),
           categories: config.categories ?? [],
           assignedGroups: companion || cleared ? undefined : config.assignedGroups,
           requirementRules: companion ? removeUpdateOnlyRequirementRules(config.requirementRules, updateInfo.productCode)

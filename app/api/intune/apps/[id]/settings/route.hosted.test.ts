@@ -36,7 +36,7 @@ vi.mock('@/lib/supabase', () => ({ getServerClientOrNull: () => ({
   },
 }) }));
 import { PATCH } from './route';
-const call = (body = { wingetId: 'Fixture.App', relationships: [], baselineRelationships: [] } as Record<string, unknown>) => PATCH(new NextRequest('https://fixture.invalid/api/settings', { method: 'PATCH',
+const call = (body = { wingetId: 'Fixture.App', relationships: [{ targetId: 'dependency' }], baselineRelationships: [] } as Record<string, unknown>) => PATCH(new NextRequest('https://fixture.invalid/api/settings', { method: 'PATCH',
   headers: { Authorization: 'Bearer fixture' }, body: JSON.stringify(body) }),
 { params: Promise.resolve({ id: '11111111-1111-4111-8111-111111111111' }) });
 describe('hosted relationship persistence', () => {

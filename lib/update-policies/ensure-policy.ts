@@ -71,11 +71,15 @@ export async function ensureUpdatePolicy(args: {
         if (built.status !== 'ok') return unavailable;
 
         if (args.updateOnlyCompanion) {
-          const { intuneDisplayName, assignments, requirementRules } = built.deploymentConfig;
+          const { intuneDisplayName, assignments, categories, allowAvailableUninstall, requirementRules } = built.deploymentConfig;
           if (!intuneDisplayName || !args.intuneAppId || !built.originalUploadHistoryId) return unavailable;
           companion = {
             intuneDisplayName,
-            assignments: assignments?.filter(assignment => assignment.intent === 'updateOnly') ?? [],
+            // Split jobs already contain only this app's assignments.
+            assignments: assignments ?? [],
+            // Older automatic jobs inherited the standard categories at dispatch.
+            ...(args.separateUpdateOnlyApp || storedCompanion?.categories ? { categories } : {}),
+            allowAvailableUninstall,
             requirementRules,
             currentIntuneAppId: args.intuneAppId,
             uploadHistoryId: built.originalUploadHistoryId,
