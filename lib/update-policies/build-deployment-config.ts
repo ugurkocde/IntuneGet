@@ -67,7 +67,8 @@ export function parsePackageAssignments(packageConfig: unknown): PackageAssignme
       if (
         type !== 'allUsers' &&
         type !== 'allDevices' &&
-        type !== 'group'
+        type !== 'group' &&
+        type !== 'exclusionGroup'
       ) {
         return false;
       }
@@ -81,7 +82,7 @@ export function parsePackageAssignments(packageConfig: unknown): PackageAssignme
         return false;
       }
 
-      if (type === 'group') {
+      if (type === 'group' || type === 'exclusionGroup') {
         return typeof assignment.groupId === 'string' && assignment.groupId.length > 0;
       }
 

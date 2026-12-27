@@ -157,10 +157,14 @@ export async function PATCH(
           : 'No matching local deployment configuration was found. Refresh before updating Intune settings.',
       }, { status: 409 });
     }
+    const role = splitAppRole(deployment);
+    if (role === 'standard' && assignments?.some(assignment => assignment.intent === 'updateOnly')) {
+      return NextResponse.json({ error: 'Use the separate Update only app for Update only assignments.' }, { status: 400 });
+    }
     if (assignments && deployment?.assignmentsSource === 'carryOver') {
       return NextResponse.json({ error: 'IntuneGet does not have the assignment list. Change assignments in the Intune portal.' }, { status: 409 });
     }
-    if (mixed && splitAppRole(source?.package_config)) {
+    if (mixed && role) {
       return NextResponse.json({ error: 'You cannot mix Update only with other assignments on a split app. Edit each app separately.' }, { status: 400 });
     }
 
@@ -342,7 +346,7 @@ export async function PATCH(
       phase = 'policy-sync';
       const synced = await syncAppSettings(supabase, {
         userId: user.userId, tenantId, wingetId, intuneAppId, assignments, categories,
-        isCompanion: splitAppRole(deployment) === 'companion',
+        isCompanion: role === 'companion',
         allowAvailableUninstall: validatedAllowAvailableUninstall, requirementRules: requirementRules ?? undefined,
       });
       if (!synced) {

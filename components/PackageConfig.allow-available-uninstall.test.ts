@@ -38,7 +38,9 @@ vi.mock('@/components/AppIcon', () => ({ AppIcon: () => null }));
 vi.mock('gt-next', () => ({ T: ({ children }: { children: string }) => children }));
 vi.mock('@/components/AssignmentConfig', () => ({
   AssignmentConfig: ({ onChange }: { onChange: (value: unknown[]) => void }) =>
-    createElement('button', { onClick: () => onChange([{ intent: 'updateOnly' }, { intent: 'required' }]) }, 'Mix assignments'),
+    createElement('div', null,
+      createElement('button', { onClick: () => onChange([{ intent: 'updateOnly' }, { intent: 'required' }]) }, 'Mix assignments'),
+      createElement('button', { onClick: () => onChange([{ intent: 'updateOnly' }]) }, 'Only updates')),
 }));
 vi.mock('@/components/CategoryConfig', () => ({ CategoryConfig: () => null }));
 vi.mock('@/components/DependencyConfig', () => ({ DependencyConfig: () => null }));
@@ -263,6 +265,9 @@ it.each([
   await render({ isDeployed: true, intuneAppId: 'app', deployedConfig: { ...deployedWin32, ...markers } });
   if (role) expect(document.body.textContent).toContain(role);
   await act(async () => button('Assignment Configuration')!.click());
+  await act(async () => button('Only updates')!.click());
+  expect(button('Update Settings')!.disabled).toBe(role === 'Standard app');
+  if (role === 'Standard app') expect(document.body.textContent).toContain('Use the separate Update only app');
   await act(async () => button('Mix assignments')!.click());
   expect(button('Update Settings')!.disabled).toBe(Boolean(role));
   if (role) {

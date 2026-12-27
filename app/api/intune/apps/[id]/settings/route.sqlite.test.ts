@@ -355,7 +355,16 @@ describe('mixed assignment protection', () => {
       const result = await GET(new NextRequest('https://example.test/config?wingetId=Fixture.App&intuneAppId=fixture-app'));
       expect((await result.json()).config.separateUpdateOnlyApp).toBe(true);
     }
-    const result = await call({ wingetId: 'Fixture.App', assignments: [...assignments, { type: 'allDevices', intent: 'updateOnly' }] });
+    const updateOnly = { type: 'allDevices', intent: 'updateOnly' };
+    if ('separateUpdateOnlyApp' in markers || 'autoUpdateHistoryId' in markers) {
+      const before = await sqliteDb.jobs.getById(job.id);
+      const response = await call({ wingetId: 'Fixture.App', assignments: [updateOnly], categories: [] });
+      expect(response.status).toBe(400);
+      expect(state.assign).not.toHaveBeenCalled();
+      expect(state.categories).not.toHaveBeenCalled();
+      expect(await sqliteDb.jobs.getById(job.id)).toEqual(before);
+    }
+    const result = await call({ wingetId: 'Fixture.App', assignments: [...assignments, updateOnly] });
     expect(result.status).toBe(status);
     expect(state.assign).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
   });

@@ -491,12 +491,12 @@ describe('sqlite auto-update check', () => {
     expect(updatedPolicy?.last_auto_update_version).toBe('1.1.0');
   });
 
-  it('keeps a cleared standard list separate from companion settings during dispatch', async () => {
+  it.each([false, true])('disables carry-over for saved split assignments (filtered: %s)', async filtered => {
     const { db, triggerSqliteAutoUpdate } = await load();
     const policy = await seedDeployment(db);
     const categories = [{ id: 'category', displayName: 'Category' }];
     policy.deployment_config = {
-      ...deploymentConfig, assignments: [], assignmentsSource: 'settings', categories,
+      ...deploymentConfig, assignments: filtered ? [{ type: 'allUsers', intent: 'updateOnly' }] : [], assignmentsSource: 'settings', categories,
       assignedGroups: [{ groupId: 'old', groupName: 'Old', assignmentType: 'required' }],
       assignmentMigration: { carryOverAssignments: true, removeAssignmentsFromPreviousApp: false },
       updateOnlyCompanion: {
