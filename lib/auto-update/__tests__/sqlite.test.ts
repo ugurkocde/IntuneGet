@@ -749,3 +749,132 @@ it.each(['minor', 'major'] as const)('SQLite scope %s holds before history, jobs
   expect(history).not.toHaveBeenCalled();
   expect(acquireGraphTokenMock).not.toHaveBeenCalled();
 });
+
+describe('saved settings on older deployments', () => {
+  const identity = { user_id: 'u1', tenant_id: 't1', winget_id: 'Vendor.App' };
+  const assignments = [{ type: 'allUsers', intent: 'required' }, { type: 'exclusionGroup', intent: 'required', groupId: 'excluded' }];
+  const categories = [{ id: 'new', displayName: 'New' }];
+  const previous = [{ id: 'old', displayName: 'Old' }];
+  const info = { ...installerResolution().info, currentVersion: '1.0.0', currentIntuneAppId: 'app-1' };
+  const completed_at = '2026-12-20T10:00:00Z';
+  const updated_at = '2026-12-20T10:10:00Z';
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  async function fixture(config = {}, raw = {}, changes = {}, history = {}) {
+    vi.stubEnv('DATABASE_MODE', 'sqlite');
+    const { db, triggerSqliteAutoUpdate } = await load();
+    async function deploy(id: string, app: string, package_config: Record<string, unknown>, patch = {}, upload = {}) {
+      const job = await db.jobs.create({ ...identity, version: '1', display_name: 'App', installer_type: 'exe',
+        installer_url: 'https://example.test/a.exe', package_config });
+      await db.jobs.update(job.id, { status: 'deployed', completed_at, updated_at, intune_app_id: app, ...patch });
+      await db.uploadHistory.create({ id, packaging_job_id: job.id, user_id: 'u1', intune_tenant_id: 't1',
+        winget_id: 'Vendor.App', version: '1', display_name: 'App', intune_app_id: app, ...upload });
+      return job.id;
+    }
+    await deploy('upload', 'app-1', raw, changes, history);
+    const policy = await db.updatePolicies.upsert({ ...identity, policy_type: 'auto_update', is_enabled: true,
+      original_upload_history_id: 'upload', deployment_config: { ...deploymentConfig, ...config } });
+    const read = async () => (await db.updatePolicies.getById(policy.id, 'u1'))!;
+    const run = async () => triggerSqliteAutoUpdate(db, await read(), info, { skipRateLimits: true });
+    const next = async () => {
+      const result = await run();
+      expect(result.success).toBe(true);
+      return (await db.jobs.getById(result.packagingJobId!))!.package_config;
+    };
+    return { db, deploy, policy, run, next, read };
+  }
+
+  it('uses the post-heartbeat edit immediately, removes legacy groups and writes only once', async () => {
+    const { read, next } = await fixture({ assignedGroups: [{ groupId: 'old' }] }, { assignments },
+      { packager_heartbeat_at: '2026-12-20T10:07:59Z' });
+    expect(await next()).toMatchObject({ assignments, assignmentsSource: 'settings' });
+    const saved = await read();
+    expect(saved.deployment_config).not.toHaveProperty('assignedGroups');
+    const { sqliteDeployedConfig } = await import('@/lib/db/sqlite');
+    const write = vi.spyOn(sqliteDeployedConfig, 'savePolicySettings');
+    const { repairSavedSettings } = await import('../repair-saved-settings');
+    expect(await repairSavedSettings(null, saved, 'app-1')).toBe(true);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('keeps an explicit clear even when the policy used to migrate assignments', async () => {
+    const { next } = await fixture({ assignments, assignmentMigration: { carryOverAssignments: true } }, { assignments: [] });
+    expect(await next()).toMatchObject({ assignments: [], assignmentsSource: 'settings' });
+  });
+
+  it('documents the accepted risk: an unrelated later job save wins over a direct policy PATCH', async () => {
+    const { next } = await fixture({ categories: previous }, { categories, allowAvailableUninstall: true });
+    expect(await next()).toMatchObject({ categories });
+  });
+
+  const companion = { currentIntuneAppId: 'second', uploadHistoryId: 'other', deployedVersion: '1',
+    intuneDisplayName: 'App (Update Only)', assignments };
+  it('preserves inherited companion categories and marked standard assignments', async () => {
+    const { next, read } = await fixture({ assignmentsSource: 'settings', assignments, categories: previous,
+      updateOnlyCompanion: companion }, { assignments: [], categories: [] });
+    expect(await next()).toMatchObject({ assignments, categories: [] });
+    expect((await read()).deployment_config?.updateOnlyCompanion?.categories).toEqual(previous);
+  });
+
+  it.each([{ assignments: [] }, { categories: [] }, { assignments: [{ type: 'allUsers', intent: 'updateOnly' }] }])(
+    'repairs the companion independently %j', async patch => {
+      const { db, deploy, run, read } = await fixture({ updateOnlyCompanion: { ...companion, categories } });
+      await deploy('other', 'second', { updateOnlyCompanion: true, ...patch });
+      const result = await run();
+      expect((await db.jobs.getById(result.companionPackagingJobId!))?.package_config)
+        .toMatchObject({ assignments, categories, ...patch });
+      const saved = (await read()).deployment_config!;
+      expect(saved.assignmentsSource).toBeUndefined();
+      if (patch.assignments?.length) expect(saved.updateOnlyCompanion?.requirementRules).toHaveLength(1);
+    });
+
+  it.each([
+    { completed_at: '2026-12-27T11:42:00Z', updated_at: '2026-12-28T12:00:00Z' },
+    { completed_at: '2026-12-27T11:43:00Z', updated_at: '2026-12-28T12:00:00Z' },
+    { completed_at: null }, { completed_at: 'invalid' }, { updated_at: 'invalid' },
+    { updated_at: completed_at }, { updated_at: '2026-12-20T10:02:00Z' },
+    { packager_heartbeat_at: updated_at }, { packager_heartbeat_at: 'invalid' },
+    { archived_at: updated_at }, { status: 'failed' }, { user_id: 'other' }, { tenant_id: 'other' },
+    { winget_id: 'Other.App' }, { intune_app_id: 'other' },
+  ])('does not trust a job with %j', async changes => {
+    const { next, policy, read } = await fixture({ assignments, categories }, { assignments: [], categories: [] }, changes);
+    expect(await next()).toMatchObject({ assignments, categories });
+    expect((await read()).deployment_config).toEqual(policy.deployment_config);
+  });
+
+  it.each([{ user_id: 'other' }, { intune_tenant_id: 'other' }, { winget_id: 'Other.App' }, { intune_app_id: 'other' }])(
+    'requires a matching upload %j', async history => {
+      const { next } = await fixture({ categories }, { categories: [] }, {}, history);
+      expect(await next()).toMatchObject({ categories });
+    });
+
+  it('skips a superseded source', async () => {
+    const { deploy, next } = await fixture({ categories }, { categories: [] });
+    await deploy('newer', 'app-1', { categories: [] }, { completed_at: '2026-12-20T10:01:00Z' });
+    expect(await next()).toMatchObject({ categories });
+  });
+
+  it.each([
+    { assignments: [], sourceIntuneAppId: 'old', carryOverAssignments: true },
+    { assignments: [], assignmentsSource: 'settings' },
+    { assignments: 'invalid' },
+    { assignments: assignments.map(a => ({ ...a, autoUpdateSupersededApps: false })), categories: [{ ...categories[0], extra: true }] },
+    { assignments: [], categories: [], relationships: [{ relationshipType: 'dependency' }] },
+  ])('leaves protected or equivalent lists alone %j', async raw => {
+    const { next, read, policy } = await fixture({ assignments, categories }, raw, { is_auto_update: true });
+    expect(await next()).toMatchObject({ assignments, categories });
+    expect((await read()).deployment_config).toEqual(policy.deployment_config);
+  });
+
+  it('skips a stale policy and retries without failures or duplicate jobs', async () => {
+    const { db, policy, next } = await fixture({}, { assignments });
+    await db.updatePolicies.update(policy.id, 'u1', { updated_at: '2026-12-28T12:00:00Z' });
+    const { triggerSqliteAutoUpdate } = await import('../sqlite');
+    expect(await triggerSqliteAutoUpdate(db, policy, info)).toMatchObject({ skipped: true });
+    expect(await db.jobs.getByTenantId('t1')).toHaveLength(1);
+    expect(await next()).toMatchObject({ assignments });
+    expect(await db.jobs.getByTenantId('t1')).toHaveLength(2);
+    expect((await db.updatePolicies.getById(policy.id, 'u1'))?.consecutive_failures).toBe(0);
+  });
+});

@@ -144,13 +144,26 @@ function buildSetClause(
 }
 
 export const sqliteDeployedConfig = {
+  uploadJob(policy: AppUpdatePolicy, uploadId: string, appId: string) {
+    const row = getDb().prepare(`SELECT packaging_job_id FROM upload_history
+      WHERE id = ? AND user_id = ? AND intune_tenant_id = ? AND winget_id = ? AND intune_app_id = ?`)
+      .get(uploadId, policy.user_id, policy.tenant_id, policy.winget_id, appId) as { packaging_job_id: string | null } | undefined;
+    return row?.packaging_job_id;
+  },
+
+  savePolicySettings(policy: AppUpdatePolicy, config: AppUpdatePolicy['deployment_config'], updatedAt: string) {
+    return getDb().prepare(`UPDATE app_update_policies SET deployment_config = ?, updated_at = ?
+      WHERE id = ? AND user_id = ? AND tenant_id = ? AND winget_id = ? AND updated_at = ?`)
+      .run(JSON.stringify(config), updatedAt, policy.id, policy.user_id, policy.tenant_id, policy.winget_id, policy.updated_at).changes === 1;
+  },
+
   // Dismissing a card changes visibility only. Both the latest row and the
   // settings inherited from earlier content updates use this same ordering.
   history(userId: string, tenantId: string, wingetId: string, appId: string | null, offset: number, limit: number) {
     const values = [userId, tenantId, wingetId];
     if (appId !== null) values.push(appId);
     const rows = getDb().prepare(`
-      SELECT id, package_config, is_auto_update, completed_at, intune_app_id, updated_at, version, architecture, install_scope, installer_type
+      SELECT id, package_config, is_auto_update, completed_at, intune_app_id, updated_at, packager_heartbeat_at, archived_at, version, architecture, install_scope, installer_type
       FROM packaging_jobs
       WHERE user_id = ? AND tenant_id = ? AND winget_id = ? AND status = 'deployed'
         ${appId !== null ? 'AND intune_app_id = ?' : ''}
