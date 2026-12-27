@@ -112,6 +112,7 @@ interface PackagingJob {
   package_config?: {
     assignments?: PackageAssignment[];
     appSource?: string;
+    sourceType?: string;
     updateOnlyCompanion?: true;
     separateUpdateOnlyApp?: true;
   };
@@ -813,6 +814,7 @@ export default function UploadsPage() {
                 key={job.id}
                 job={job}
                 currentUserId={user?.id}
+                activeTenantId={isMspUser && selectedTenantId ? selectedTenantId : user?.tenantId}
                 index={index}
                 isHighlighted={highlightedJobIds.includes(job.id)}
                 onCancel={handleCancelJob}
@@ -857,6 +859,7 @@ export default function UploadsPage() {
 function UploadJobCard({
   job,
   currentUserId,
+  activeTenantId,
   index,
   isHighlighted,
   onCancel,
@@ -871,6 +874,7 @@ function UploadJobCard({
 }: {
   job: PackagingJob;
   currentUserId?: string;
+  activeTenantId?: string;
   index: number;
   isHighlighted?: boolean;
   onCancel: (jobId: string, dismiss?: boolean) => void;
@@ -992,6 +996,11 @@ function UploadJobCard({
   // Allow cancelling active jobs or dismissing completed/failed jobs
   const isCancellable = ACTIVE_DEPLOYMENT_STATUSES.includes(job.status);
   const isDismissable = ['qa_failed', 'completed', 'failed', 'duplicate_skipped', 'deployed'].includes(job.status);
+  const editHref = currentUserId && job.user_id === currentUserId && activeTenantId && job.tenant_id === activeTenantId &&
+    job.status === 'deployed' && job.intune_app_id && job.winget_id && !/^(Custom|IntuneGet\.Curated)\./i.test(job.winget_id) &&
+    job.app_source !== 'store' && job.package_config?.appSource !== 'store' && job.package_config?.sourceType !== 'custom'
+    ? `/dashboard/apps?deploy=${encodeURIComponent(job.winget_id)}&intuneAppId=${encodeURIComponent(job.intune_app_id)}`
+    : null;
   const canRemove = !!currentUserId && job.user_id === currentUserId && (isCancellable || isDismissable);
 
   const itemVariants = {
@@ -1436,18 +1445,24 @@ function UploadJobCard({
           })()}
 
           {/* Success - deployed to Intune */}
-          {job.intune_app_url && job.status !== 'duplicate_skipped' && (
+          {(job.intune_app_url || editHref) && job.status !== 'duplicate_skipped' && (
             <div className="mt-4 p-3 bg-status-success/[0.05] border border-status-success/10 rounded-lg">
-              <a
+              {job.intune_app_url && <a
                 href={job.intune_app_url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 text-accent-cyan hover:text-accent-cyan-bright text-sm font-medium transition-colors"
+                className="me-4 inline-flex items-center gap-2 text-accent-cyan hover:text-accent-cyan-bright text-sm font-medium transition-colors"
               >
                 <ExternalLink className="w-4 h-4" />
                 <T>View in Intune Portal</T>
                 <ChevronRight className="w-4 h-4" />
-              </a>
+              </a>}
+              {editHref && (
+                <Link href={editHref} className="inline-flex items-center gap-2 text-accent-cyan hover:text-accent-cyan-bright text-sm font-medium">
+                  <T>Edit app in IntuneGet</T>
+                  <ChevronRight className="w-4 h-4" />
+                </Link>
+              )}
               {job.intune_app_id && job.status === 'deployed' && (
                 <EspProfileSelector mode="post-deploy" intuneAppId={job.intune_app_id} />
               )}

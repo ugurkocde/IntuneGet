@@ -6,18 +6,22 @@ import { useMspOptional } from './useMspOptional';
 import type { CartItem } from '@/types/upload';
 
 interface DeployedConfigResponse {
+  contentReplacementUnavailable?: boolean;
   config: CartItem | null;
   deployedAt: string | null;
   intuneAppId: string | null;
 }
 
-export function useDeployedConfig(wingetId: string | null) {
-  const { getAccessToken, isAuthenticated, isInitializing } = useMicrosoftAuth();
+export function useDeployedConfig(wingetId: string | null, intuneAppId?: string | null) {
+  const { getAccessToken, isAuthenticated, isInitializing, user } = useMicrosoftAuth();
   const { isMspUser, selectedTenantId } = useMspOptional();
   const tenantKey = isMspUser ? selectedTenantId || 'primary' : 'self';
 
+  const scope = [wingetId, tenantKey];
+  if (intuneAppId) scope.push(intuneAppId, user?.tenantId ?? null, user?.id ?? null);
+
   const query = useQuery<DeployedConfigResponse>({
-    queryKey: ['catalog', 'deployed-config', wingetId, tenantKey],
+    queryKey: ['catalog', 'deployed-config', ...scope],
     queryFn: async () => {
       const token = await getAccessToken();
       if (!token) {
@@ -25,7 +29,7 @@ export function useDeployedConfig(wingetId: string | null) {
       }
 
       const response = await fetch(
-        `/api/intune/apps/deployed/config?wingetId=${encodeURIComponent(wingetId!)}`,
+        `/api/intune/apps/deployed/config?wingetId=${encodeURIComponent(wingetId!)}${intuneAppId ? `&intuneAppId=${encodeURIComponent(intuneAppId)}` : ''}`,
         {
           headers: {
             Authorization: `Bearer ${token}`,
@@ -48,7 +52,8 @@ export function useDeployedConfig(wingetId: string | null) {
   });
 
   return {
-    scopeKey: JSON.stringify([wingetId, tenantKey]),
+    contentReplacementUnavailable: query.data?.contentReplacementUnavailable,
+    scopeKey: JSON.stringify(scope),
     deployedConfig: query.data?.config ?? null,
     deployedAt: query.data?.deployedAt ?? null,
     intuneAppId: query.data?.intuneAppId ?? null,

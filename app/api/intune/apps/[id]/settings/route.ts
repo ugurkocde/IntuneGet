@@ -7,6 +7,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { syncAppRelationships, RelationshipUpdateError } from '@/lib/intune-relationships';
 import type { AppRelationship } from '@/types/intune';
 import { getServerClientOrNull } from '@/lib/supabase';
+import { readDeployedApp } from '@/lib/db/deployed-app';
+import { mixesUpdateOnly, splitAppRole } from '@/lib/split-app';
 import { getDatabase } from '@/lib/db';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { getServicePrincipalToken } from '@/lib/intune/graph-client';
@@ -137,6 +139,24 @@ export async function PATCH(
     const validatedAllowAvailableUninstall: boolean | undefined =
       typeof allowAvailableUninstall === 'boolean' ? allowAvailableUninstall : undefined;
 
+    const mixed = assignments && mixesUpdateOnly(assignments);
+    if (mixed && (typeof wingetId !== 'string' || !wingetId)) {
+      return NextResponse.json({ error: 'A matching deployed package is required.' }, { status: 400 });
+    }
+    phase = 'config-read';
+    const source = wingetId
+      ? await readDeployedApp(supabase, user.userId, tenantId, wingetId, intuneAppId)
+      : null;
+    if (wingetId && (!source?.package_config || typeof source.package_config !== 'object' || Array.isArray(source.package_config))) {
+      return NextResponse.json({
+        error: supabase ? 'Refresh the matching deployment before changing settings.'
+          : 'No matching local deployment configuration was found. Refresh before updating Intune settings.',
+      }, { status: 409 });
+    }
+    if (mixed && splitAppRole(source?.package_config)) {
+      return NextResponse.json({ error: 'You cannot mix Update only with other assignments on a split app. Edit each app separately.' }, { status: 400 });
+    }
+
     // Decide the requirement rules write before any Intune setting changes, so an
     // app type without a rules collection is refused without a partial update.
     phase = 'requirement-rules';
@@ -166,23 +186,13 @@ export async function PATCH(
     phase = 'local-config';
     // Validate the exact local deployment before changing its Intune settings.
     const localDb = wingetId && !supabase ? getDatabase() : null;
-    const localJob = localDb && wingetId
-      ? await localDb.jobs.getLatestDeployed(user.userId, tenantId, wingetId, intuneAppId)
-      : null;
+    const localJob = localDb ? source : null;
     const localConfig = localJob?.package_config;
-    if (localDb && (!localJob || !localConfig || typeof localConfig !== 'object' || Array.isArray(localConfig))) {
-      return NextResponse.json(
-        { error: 'No matching local deployment configuration was found. Refresh before updating Intune settings.' },
-        { status: 409 }
-      );
-    }
 
     // Relationship edits require a saved deployment bound to this user, tenant and exact app.
     // Persist this phase before any legacy assignment/category writes can fail.
     if (relationships !== undefined) {
       if (typeof wingetId !== 'string' || !wingetId) return NextResponse.json({ error: 'A matching deployed package is required.' }, { status: 400 });
-      const db = getDatabase();
-      const source = await db.jobs.getLatestDeployed(user.userId, tenantId, wingetId, intuneAppId);
       const config = source?.package_config;
       if (!source || !config || typeof config !== 'object' || Array.isArray(config)) return NextResponse.json({ error: 'Refresh the matching deployed package before updating relationships.' }, { status: 409 });
       if (!Array.isArray(baselineRelationships) || JSON.stringify(baselineRelationships) !== JSON.stringify(config.relationships ?? [])) {
@@ -197,10 +207,10 @@ export async function PATCH(
       } else {
         // Compare the source snapshot so a concurrent settings write is never overwritten.
         const { data: saved, error } = await supabase.from('packaging_jobs')
-          .update({ package_config: { ...config, relationships: savedRelationships } as unknown as Json })
+          .update({ package_config: { ...source.rawPackageConfig, relationships: savedRelationships } as unknown as Json })
           .eq('id', source.id).eq('user_id', user.userId).eq('tenant_id', tenantId)
           .eq('winget_id', wingetId).eq('intune_app_id', intuneAppId).eq('status', 'deployed')
-          .is('archived_at', null).eq('updated_at', source.updated_at).select('id').maybeSingle();
+          .eq('updated_at', source.updated_at).select('id').maybeSingle();
         if (error || !saved) throw new Error('Save failed');
       }
     }

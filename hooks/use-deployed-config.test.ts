@@ -4,10 +4,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cachedAccount, createMsalTestDouble } from '@/test-utils/msal-test-double';
-const state = vi.hoisted(() => ({ client: null as unknown as ReturnType<typeof import('@/test-utils/msal-test-double').createMsalTestDouble> }));
+const state = vi.hoisted(() => ({ tenant: null as string | null, client: null as unknown as ReturnType<typeof import('@/test-utils/msal-test-double').createMsalTestDouble> }));
 vi.mock('@azure/msal-react', () => ({ useMsal: () => state.client.context, useIsAuthenticated: () => state.client.context.accounts.length > 0 }));
 vi.mock('@/lib/msal-config', () => ({ graphScopes: ['fixture.read'], getAdminConsentUrl: vi.fn() }));
-vi.mock('./useMspOptional', () => ({ useMspOptional: () => ({ isMspUser: false, selectedTenantId: null }) }));
+vi.mock('./useMspOptional', () => ({ useMspOptional: () => ({ isMspUser: !!state.tenant, selectedTenantId: state.tenant }) }));
+import { useUpdateAppSettings } from './use-update-app-settings';
 import { useDeployedConfig } from './use-deployed-config';
 let root: Root;
 let host: HTMLDivElement;
@@ -16,13 +17,17 @@ let latest: ReturnType<typeof useDeployedConfig>;
 const saved = { displayName: 'Saved fixture configuration' };
 const response = (body: object, status = 200) => new Response(JSON.stringify(body), { status });
 const success = () => response({ config: saved, deployedAt: '2026-01-01T00:00:00Z', intuneAppId: 'fixture-app' });
+let target: string | undefined;
+let update: ReturnType<typeof useUpdateAppSettings>['updateSettings'];
 function Probe() {
-  const value = useDeployedConfig('Fixture.App');
-  useEffect(() => { latest = value; });
+  const { updateSettings } = useUpdateAppSettings();
+  const value = useDeployedConfig('Fixture.App', target);
+  useEffect(() => { latest = value; update = updateSettings; });
   return null;
 }
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  target = undefined; state.tenant = null;
   state.client = createMsalTestDouble();
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
@@ -66,4 +71,34 @@ it('exposes a cached refetch failure even though the saved configuration remains
 it('preserves a successful null configuration as a successful read', async () => {
   await ready(); vi.stubGlobal('fetch', vi.fn(async () => response({ config: null, deployedAt: null, intuneAppId: null })));
   await render(); expect(latest.isPending).toBe(false); expect(latest.isError).toBe(false); expect(latest.deployedConfig).toBeNull();
+});
+
+it('waits for startup, scopes the exact read and refetches it after a settings patch', async () => {
+  target = 'older&app';
+  state.client.context.accounts = [cachedAccount];
+  const fetch = vi.fn<(...args: unknown[]) => Promise<Response>>(async () => response({ config: saved, intuneAppId: target, success: true }));
+  vi.stubGlobal('fetch', fetch);
+  await render();
+  expect(fetch).not.toHaveBeenCalled();
+  await ready(); await render();
+  expect(fetch.mock.calls[0][0]).toBe('/api/intune/apps/deployed/config?wingetId=Fixture.App&intuneAppId=older%26app');
+  expect(client.getQueriesData({ queryKey: ['catalog', 'deployed-config', 'Fixture.App', 'self', target] })).toHaveLength(1);
+  expect(JSON.parse(latest.scopeKey)).toContain(target);
+  await act(async () => { await update({ wingetId: 'Fixture.App', intuneAppId: target! }); });
+  await settle();
+  expect(fetch.mock.calls[2]).toEqual(fetch.mock.calls[0]);
+});
+
+it('separates MSP tenants and multiple deployments of a package', async () => {
+  await ready();
+  const fetch = vi.fn<(...args: unknown[]) => Promise<Response>>(async () => response({ config: { displayName: state.tenant + target }, intuneAppId: target }));
+  vi.stubGlobal('fetch', fetch);
+  state.tenant = 'first'; target = 'older'; await render();
+  const oldScope = latest.scopeKey;
+  state.tenant = 'second'; await render();
+  expect(latest.scopeKey).not.toBe(oldScope);
+  expect(fetch.mock.calls[1][1]).toMatchObject({ headers: { 'X-MSP-Tenant-Id': 'second' } });
+  expect(latest.deployedConfig?.displayName).toBe('secondolder');
+  target = 'newer'; await render();
+  expect(latest.deployedConfig?.displayName).toBe('secondnewer');
 });

@@ -45,7 +45,8 @@ describe('hosted relationship persistence', () => {
     expect((await call()).status).toBe(200);
     expect(state.saved).toBe(true);
     expect(state.filters).toContainEqual(['updated_at', state.row.updated_at]);
-    for (const column of ['id', 'user_id', 'tenant_id', 'winget_id', 'intune_app_id', 'status', 'archived_at']) expect(state.filters.some(([name]) => name === column)).toBe(true);
+    for (const column of ['id', 'user_id', 'tenant_id', 'winget_id', 'intune_app_id', 'status']) expect(state.filters.some(([name]) => name === column)).toBe(true);
+    expect(state.filters.some(([name]) => name === 'archived_at')).toBe(false);
     expect(state.filters.some(([name]) => name === 'package_config')).toBe(false);
     expect(JSON.stringify(state.filters).length).toBeLessThan(1000);
   });

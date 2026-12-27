@@ -152,12 +152,12 @@ export function useSearchPackages(query: string, limit: number = 50, category?: 
   });
 }
 
-export function useCatalogPackage(packageId: string | null) {
+export function useCatalogPackage(packageId: string | null, resolveVariant = false) {
   return useQuery<CatalogPackageResponse>({
-    queryKey: ['packages', 'catalog-package', packageId],
+    queryKey: ['packages', 'catalog-package', packageId, resolveVariant],
     queryFn: async ({ signal }) => {
       const response = await fetch(
-        `/api/winget/catalog-package?id=${encodeURIComponent(packageId!)}`,
+        `/api/winget/catalog-package?id=${encodeURIComponent(packageId!)}${resolveVariant ? '&resolveVariant=1' : ''}`,
         { signal },
       );
       if (!response.ok) {

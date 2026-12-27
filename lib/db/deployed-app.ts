@@ -1,0 +1,90 @@
+import type { Json } from '@/types/database';
+import { isSqliteMode } from '@/lib/db';
+import type { getServerClientOrNull } from '@/lib/supabase';
+
+// Content jobs replace the installer but omit settings kept by Intune. A later
+// settings patch can write any of these fields onto a content job, including [].
+const retainedFields = [
+  'assignments', 'assignedGroups', 'categories', 'relationships', 'espProfiles',
+  'allowAvailableUninstall', 'allowAvailableUninstallSource', 'assignmentMigration', 'updatePolicy',
+  'separateUpdateOnlyApp', 'updateOnlyCompanion', 'updateOnlyCompanionOf', 'intuneDisplayName',
+];
+
+export async function readDeployedApp(
+  supabase: ReturnType<typeof getServerClientOrNull>,
+  userId: string, tenantId: string, wingetId: string, intuneAppId: string | null
+) {
+  let job;
+  if (supabase) {
+    let query = supabase.from('packaging_jobs').select('id, package_config, completed_at, intune_app_id, updated_at, version, architecture, install_scope, installer_type')
+      .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId).eq('status', 'deployed');
+    if (intuneAppId !== null) query = query.eq('intune_app_id', intuneAppId);
+    const { data, error } = await query
+      .order('completed_at', { ascending: false }).order('created_at', { ascending: false })
+      .order('id', { ascending: false }).limit(1).maybeSingle();
+    if (error && intuneAppId !== null) throw error;
+    job = error ? null : data;
+  } else {
+    if (!isSqliteMode()) throw new Error('Deployment database unavailable');
+    const { sqliteDeployedConfig } = await import('@/lib/db/sqlite');
+    job = sqliteDeployedConfig.history(userId, tenantId, wingetId, intuneAppId, 0, 1)[0];
+  }
+
+  if (!job) return null;
+  const raw = job.package_config;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...job, rawPackageConfig: null };
+  const config: Record<string, Json | undefined> = { ...raw };
+  config.version ??= job.version;
+  config.architecture ??= job.architecture ?? undefined;
+  config.installScope ??= job.install_scope ?? undefined;
+  config.installerType ??= job.installer_type ?? undefined;
+
+  let sourceId = job.id;
+  let automatic = !!config.autoUpdateHistoryId;
+  if (config.updateMode === 'sameApp') {
+    const appId = job.intune_app_id;
+    const pageSize = 25;
+    const maxRows = 200;
+    let found = false;
+    history: for (let offset = 0; appId && !found && offset < maxRows; offset += pageSize) {
+      const rows = supabase
+        ? (await supabase.from('packaging_jobs').select('id, package_config')
+          .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId)
+          .eq('intune_app_id', appId).eq('status', 'deployed')
+          .order('completed_at', { ascending: false }).order('created_at', { ascending: false })
+          .order('id', { ascending: false }).range(offset, offset + pageSize - 1).throwOnError()).data
+        : (await import('@/lib/db/sqlite')).sqliteDeployedConfig.history(userId, tenantId, wingetId, appId, offset, pageSize);
+      if (!offset && rows[0]?.id !== job.id) throw new Error('Deployment changed during lookup');
+      for (const row of rows) {
+        const prior = row.package_config;
+        if (!prior || typeof prior !== 'object' || Array.isArray(prior)) break history;
+        for (const field of retainedFields) {
+          if (config[field] == null && field in prior) config[field] = prior[field];
+        }
+        if (prior.updateMode !== 'sameApp') {
+          sourceId = row.id;
+          automatic = !!prior.autoUpdateHistoryId;
+          found = true;
+          break;
+        }
+      }
+      if (rows.length < pageSize) break;
+    }
+    if (!found) {
+      if (intuneAppId === null) throw new Error('Deployment settings unavailable');
+      return null;
+    }
+  }
+
+  // Automatic updates mark only the companion with its standard job ID.
+  if (automatic && !config.separateUpdateOnlyApp && !config.updateOnlyCompanion) {
+    const hasCompanion = supabase
+      ? (await supabase.from('packaging_jobs').select('id')
+        .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId)
+        .eq('status', 'deployed').eq('package_config->>updateOnlyCompanion', 'true')
+        .eq('package_config->>updateOnlyCompanionOf', sourceId).limit(1).maybeSingle().throwOnError()).data
+      : (await import('@/lib/db/sqlite')).sqliteDeployedConfig.hasCompanion(userId, tenantId, wingetId, sourceId);
+    if (hasCompanion) config.separateUpdateOnlyApp = true;
+  }
+  return { ...job, rawPackageConfig: raw, package_config: config };
+}
