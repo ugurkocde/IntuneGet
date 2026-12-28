@@ -267,8 +267,14 @@ export async function GET(request: Request) {
       };
 
       const converter = item?.sourceType !== 'custom' && isUnityHubConverter(job.winget_id, job.installer_url || item?.installerUrl);
-      const replaceConverter = converter && (skipCandidateQa ||
-        (candidate?.phase !== 'publishing' && (candidateStatus === 'failed' || candidateStatus === 'error')));
+      const canDeferCandidate = (status?: string | null) => !job.is_auto_update &&
+        isDeferredCustomerQaEnabled() && !!status && ['queued', 'dispatched', 'running'].includes(status);
+      if (converter && candidate?.phase === 'publishing') {
+        waiting++;
+        continue;
+      }
+      const replaceConverter = converter &&
+        (skipCandidateQa || candidateStatus === 'failed' || candidateStatus === 'error' || canDeferCandidate(candidateStatus));
       if (replaceConverter || (!skipCandidateQa && (!candidate || candidateStatus === 'superseded'))) {
         // A waiting job can outlive the catalog metadata and packager revision
         // that created it. Reconcile the exact version against the trusted live
@@ -761,8 +767,7 @@ export async function GET(request: Request) {
         continue;
       }
       let qaDeferred = customRetry || skipCustomerQa || securityHoldSkipped;
-      if (!qaDeferred && !job.is_auto_update && isDeferredCustomerQaEnabled() &&
-          candidateStatus && ['queued', 'dispatched', 'running'].includes(candidateStatus)) {
+      if (!qaDeferred && canDeferCandidate(candidateStatus)) {
         // A live retest must earn its own pass even if the window opened after relinking.
         if (!candidate?.id || candidate.id !== observed.qa_candidate_id ||
             !candidate.winget_id || candidate.winget_id !== job.winget_id ||

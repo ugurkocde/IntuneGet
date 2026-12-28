@@ -3,6 +3,7 @@
  * Handles automated app update deployments based on configured policies
  */
 
+import { unityHubUpdateSkip } from '@/lib/unity-hub-msix';
 import { repairSavedSettings, savedSettingsUnverified } from './repair-saved-settings';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { ACTIVE_DEPLOYMENT_STATUSES } from '@/lib/deployment-status-groups';
@@ -82,6 +83,7 @@ interface TriggerResult {
     | 'POLICY_CHANGED'
     | 'SAVED_SETTINGS_UNVERIFIED'
     | 'UNINSTALL_DETECTION_INVALID'
+    | 'INSTALLER_OVERRIDE_UNSUPPORTED'
     | 'ARCHITECTURE_UNAVAILABLE'
     | 'VERSION_UNAVAILABLE'
     | 'PACKAGE_UNAVAILABLE'
@@ -381,6 +383,9 @@ export class AutoUpdateTrigger {
       if (policy.deployment_config.psadtConfig?.customDetection) {
         return { success: false, skipped: true, skipReason: customDetectionUpdateHold(updateInfo.latestVersion) };
       }
+
+      const skip = unityHubUpdateSkip(updateInfo, policy.deployment_config);
+      if (skip) return skip;
 
       // Policies created by older IntuneGet releases can contain generated
       // defaults that were never valid at runtime (for example an MSI

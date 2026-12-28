@@ -94,6 +94,16 @@ describe('Unity Hub installer lifecycle', () => {
     }))).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/remove.*deploy again/i) });
   });
 
+  it.each(['REGISTRY_UNINSTALL', 'REGISTRY_UNINSTALL_KEY', 'REGISTRY_UNINSTALL_PRODUCT'])(
+    'replaces generated %s markers after a display name change', async marker => {
+      getLiveInstallersMock.mockResolvedValueOnce(entries.map(i => normalizeInstaller(i)));
+      const { item } = await reconcileCatalogInstaller(operaItem({
+        ...request, displayName: 'Unity Hub (Contoso)', installerUrl: entries[0].InstallerUrl,
+        installCommand: '/S', uninstallCommand: marker + ':Unity Technologies - Hub:Unity Hub',
+      }));
+      expect(item.uninstallCommand).toBe('MSIX_UNINSTALL:UnityTechnologies.UnityHub');
+    });
+
   it.each([{ installCommand: 'custom.exe /quiet' }, { uninstallCommand: 'remove.exe' }])(
     'rejects a legacy converter command outside PSADT %j', async command => {
       getLiveInstallersMock.mockResolvedValueOnce(entries.map(i => normalizeInstaller(i)));

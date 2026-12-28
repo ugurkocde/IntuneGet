@@ -209,12 +209,17 @@ describe('GET /api/cron/qa-resume', () => {
     expect(maxDuration * 1_000).toBeGreaterThanOrEqual(LATEST_CHECK_START_MS + DEFAULT_TOTAL_TIMEOUT_MS + DISPATCH_RESERVE_MS);
   });
 
-  it.each(['failed', 'error', 'publishing', 'registry', 'missing', 'bad hash', 'no family', 'maintenance', 'hold skip', 'command'])(
+  it.each(['failed', 'error', 'publishing', 'registry', 'missing', 'bad hash', 'no family', 'maintenance', 'hold skip', 'command', 'queued', 'running', 'dispatched', 'running publishing'])(
     'handles a stored Unity converter: %s', async mode => {
       const { reconcileCatalogInstaller } = await vi.importActual<typeof import('@/lib/catalog-installer-reconciliation')>(
         '@/lib/catalog-installer-reconciliation');
       vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '');
       if (mode === 'maintenance') process.env.QA_MAINTENANCE_MODE = 'true';
+      const deferred = ['queued', 'running', 'dispatched'].includes(mode);
+      const publishing = mode.endsWith('publishing');
+      if (deferred || publishing) {
+        vi.stubEnv('QA_DEFERRED_CUSTOMER_UPLOADS_UNTIL', new Date(Date.now() + 86400000).toISOString());
+      }
       const stub = { architecture: 'x64', type: 'nullsoft', sha256: 'A'.repeat(64),
         url: 'https://example.test/UnityHubSetup-4.0.4-x64-msix-converter.exe' } as const;
       const msix = { architecture: 'x64', type: 'msix', sha256: mode === 'bad hash' ? '' : 'B'.repeat(64),
@@ -238,8 +243,9 @@ describe('GET /api/cron/qa-resume', () => {
           ...job, job_id: job.id, skipped_at: job.updated_at,
         } : null });
         if (table === 'qa_candidates') return candidateQuery([
-          { id: 'old', status: mode === 'hold skip' ? 'queued' : ['error', 'publishing'].includes(mode) ? 'error' : 'failed',
-            phase: mode === 'publishing' ? 'publishing' : null, github_run_id: '123456789' },
+          { ...job, id: 'old', enqueued_at: job.updated_at, status: mode === 'running publishing' ? 'running'
+            : deferred ? mode : mode === 'hold skip' ? 'queued' : ['error', 'publishing'].includes(mode) ? 'error' : 'failed',
+            phase: publishing ? 'publishing' : null, github_run_id: '123456789' },
           { id: 'native', status: 'queued' },
         ]);
         return chain({ data: null, error: null });
@@ -250,7 +256,7 @@ describe('GET /api/cron/qa-resume', () => {
         vi.mocked(getLiveInstallers).mockReset();
         vi.unstubAllEnvs();
       }
-      if (mode === 'publishing') {
+      if (publishing) {
         expect(store.row.status).toBe('awaiting_qa');
         expect(reconcileCatalogInstallerMock).not.toHaveBeenCalled();
         expect(ensureQaDemandMock).not.toHaveBeenCalled();
@@ -265,6 +271,7 @@ describe('GET /api/cron/qa-resume', () => {
         }));
         expect(store.row).toMatchObject({ qa_candidate_id: 'native', installer_url: msix.url, installer_sha256: msix.sha256 });
         expect(JSON.stringify(store.row.detection_rules)).toContain('Get-AppxProvisionedPackage');
+        if (deferred) expect(store.row.status).toBe('awaiting_qa');
         if (mode === 'maintenance') expect(store.row.status).toBe('queued');
         if (mode === 'maintenance') expect(enforceQaGateMock).toHaveBeenCalledWith(expect.objectContaining({
           installerSha256: msix.sha256, qaOverride: true,

@@ -1,3 +1,4 @@
+import { unityHubMsixConflict } from '@/lib/unity-hub-msix';
 import { resolveUninstallDetection, UninstallDetectionError } from '@/lib/uninstall-detection';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { reconcileCuratedCartItem } from '@/lib/curated-catalog/server';
@@ -137,29 +138,11 @@ export function selectTrustedCatalogInstaller(
 }
 
 function validateConverterSettings(item: Win32CartItem, converter?: NormalizedInstaller) {
-  const config = item.psadtConfig;
-  if (config?.uninstallRegistryDetection) {
-    throw new InstallerPreflightError('UNINSTALL_DETECTION_INVALID',
-      'Unity Hub MSIX does not support uninstall registry detection. Turn off "Detect installed versions in the uninstall registry" and deploy again.');
-  }
-
-  // PSADT command fields are explicit edits. Older jobs may have only the
-  // generated full command, its switch tail, or an uninstall identity on the row.
   const install = item.installCommand?.trim();
-  const uninstall = item.uninstallCommand?.trim();
-  const generated = converter && generateInstallCommand(converter, item.installScope);
-  const generatedInstall = !install || install === generated || install === converter?.silentArgs ||
-    /^(?:(?:"setup\.exe"|setup\.exe) )?\/S$/.test(install);
-  const generatedUninstall = !uninstall || uninstall === 'REGISTRY_UNINSTALL:' + item.displayName ||
-    uninstall === 'REGISTRY_UNINSTALL_KEY:UnityHub' ||
-    (converter && uninstall === generateUninstallCommand(converter, item.displayName));
-  const override = config?.installCommand?.trim() || !generatedInstall ? 'install command'
-    : config?.uninstallCommand?.trim() || !generatedUninstall ? 'uninstall command'
-    : config?.customDetection ? 'custom detection rule' : null;
-  if (override) {
-    throw new InstallerPreflightError('INSTALLER_OVERRIDE_UNSUPPORTED',
-      `Unity Hub MSIX cannot use the EXE ${override}. Remove the ${override} and deploy again.`);
-  }
+  const conflict = unityHubMsixConflict(item,
+    !!converter && (install === generateInstallCommand(converter, item.installScope) || install === converter.silentArgs),
+    !!converter && item.uninstallCommand?.trim() === generateUninstallCommand(converter, item.displayName));
+  if (conflict) throw new InstallerPreflightError(conflict.code, conflict.message);
 }
 
 export async function reconcileCatalogInstaller(
