@@ -2553,8 +2553,31 @@ foreach ($dependency in @($PackageDependencies | Sort-Object order)) {
         '    if (-not (Test-Path -LiteralPath $dependencyPath -PathType Leaf)) {'
         "        throw 'Bundled dependency file is missing: $dependencyIdEscaped'"
         '    }'
-        "    Write-ADTLogEntry -Message 'Installing bundled dependency [$dependencyIdEscaped] version [$dependencyVersionEscaped].' -Severity 'Info' -Source 'Install-ADTDeployment'"
     )
+    $isWebView2Dependency = $dependency.packageIdentifier -eq 'Microsoft.EdgeWebView2Runtime'
+    $installIndent = '    '
+    if ($isWebView2Dependency -and -not $IsUserScope) {
+        $dependencyInstallLines += @(
+            '    $webView2Satisfied = $false'
+            '    $webView2Client = ''Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'''
+            '    foreach ($key in @("HKLM:\SOFTWARE\WOW6432Node\$webView2Client", "HKLM:\SOFTWARE\$webView2Client")) {'
+            '        try { $pv = Get-ItemPropertyValue -LiteralPath $key -Name pv -ErrorAction Stop }'
+            '        catch { continue }'
+            '        $installedVersion = $requiredVersion = $null'
+            '        if ([version]::TryParse([string]$pv, [ref]$installedVersion) -and'
+            "            [version]::TryParse('$dependencyVersionEscaped', [ref]`$requiredVersion) -and"
+            '            $installedVersion -gt [version]''0.0.0.0'' -and $installedVersion -ge $requiredVersion) {'
+            '            $webView2Satisfied = $true'
+            '            break'
+            '        }'
+            '    }'
+            '    if ($webView2Satisfied) {'
+            "        Write-ADTLogEntry -Message 'Bundled dependency [$dependencyIdEscaped] version [$dependencyVersionEscaped] is already satisfied.' -Severity 'Success' -Source 'Install-ADTDeployment'"
+            '    } else {'
+        )
+        $installIndent = '        '
+    }
+    $dependencyInstallLines += "${installIndent}Write-ADTLogEntry -Message 'Installing bundled dependency [$dependencyIdEscaped] version [$dependencyVersionEscaped].' -Severity 'Info' -Source 'Install-ADTDeployment'"
     if ($dependencyInstallerType -in @('msi', 'wix')) {
         $dependencyInstallLines += @(
             "    `$dependencyArgumentList = '/i `"{0}`" {1}' -f `$dependencyPath, '$dependencyArgumentsEscaped'"
@@ -2625,13 +2648,17 @@ foreach ($dependency in @($PackageDependencies | Sort-Object order)) {
         } else {
             " -ArgumentList '$dependencyArgumentsEscaped'"
         }
-        $dependencyInstallLines += "    `$dependencyResult = Start-ADTProcess -FilePath `$dependencyPath$dependencyArgumentListFragment -WindowStyle Hidden -WaitForMsiExec -Timeout (New-TimeSpan -Minutes 10) -TimeoutAction Stop -SuccessExitCodes @($dependencySuccessLiteral) -RebootExitCodes @($dependencyRebootLiteral) -PassThru"
+        $dependencyTimeout = if ($isWebView2Dependency) { $MainInstallerTimeoutMinutes } else { 10 }
+        $dependencyInstallLines += "${installIndent}`$dependencyResult = Start-ADTProcess -FilePath `$dependencyPath$dependencyArgumentListFragment -WindowStyle Hidden -WaitForMsiExec -Timeout (New-TimeSpan -Minutes $dependencyTimeout) -TimeoutAction Stop -SuccessExitCodes @($dependencySuccessLiteral) -RebootExitCodes @($dependencyRebootLiteral) -PassThru"
     }
     $dependencyInstallLines += @(
-        "    if (`$dependencyResult.ExitCode -in @($dependencyRebootLiteral)) {"
-        '        $script:DependencyRebootExitCode = 3010'
-        '    }'
+        "${installIndent}if (`$dependencyResult.ExitCode -in @($dependencyRebootLiteral)) {"
+        "${installIndent}    `$script:DependencyRebootExitCode = 3010"
+        "${installIndent}}"
     )
+    if ($isWebView2Dependency -and -not $IsUserScope) {
+        $dependencyInstallLines += '    }'
+    }
 }
 
 # Only ARP-backed installers can establish a current installation this way.
