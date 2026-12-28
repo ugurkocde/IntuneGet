@@ -3353,6 +3353,7 @@ describe('PSADT offline dependency contract', () => {
       expect(generated).toContain(
         'Install offline WinGet dependency: Microsoft.VCRedist.2015+.x64 14.51.36210.0'
       );
+      expect(generated).not.toContain('F3017226-FE2A-4295-8BDF-00C3A9A7E4C5');
       expect(generated).toContain(
         "-Timeout (New-TimeSpan -Minutes 10) -TimeoutAction Stop -SuccessExitCodes @(-2147023258, 0, 1638) -RebootExitCodes @(1641, 3010)"
       );
@@ -3434,6 +3435,47 @@ describe('PSADT offline dependency contract', () => {
         '-SuccessExitCodes @(-2147219416, -2147219187, 0) -RebootExitCodes @(1641, 3010)'
       );
       expect(generated).toContain('/silent /install');
+      const block = generated.slice(
+        generated.indexOf('# Install offline WinGet dependency: Microsoft.EdgeWebView2Runtime'),
+        generated.indexOf('# Snapshot uninstall entries')
+      );
+      const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
+$ErrorActionPreference = 'Stop'
+$adtSession = @{ DirFiles = $PWD.Path }
+function Test-Path { return $true }
+function Get-ItemPropertyValue {
+    param($LiteralPath, $Name, $ErrorAction)
+    if ($Name -ne 'pv') { throw 'Unexpected registry value' }
+    if ($LiteralPath -eq $registration -and $null -ne $pv) { return $pv }
+    throw 'Missing registry key or value'
+}
+function Write-ADTLogEntry { param($Message, $Source, $Severity) if ($Message -match 'already satisfied') { $script:satisfied = $true } }
+function Start-ADTProcess {
+    param($FilePath, $ArgumentList, $WindowStyle, [switch]$WaitForMsiExec, $Timeout, $TimeoutAction,
+          $SuccessExitCodes, $RebootExitCodes, [switch]$PassThru)
+    if ($ArgumentList -ne '/silent /install' -or $TimeoutAction -ne 'Stop') { throw 'Unexpected installer options' }
+    $script:minutes += $Timeout.TotalMinutes
+    return @{ ExitCode = 3010 }
+}
+$client = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+function Test-Dependency($registration, $pv) {
+    $script:minutes = 0
+    $script:satisfied = $false
+    $script:DependencyRebootExitCode = $null
+    ${block}
+    "$minutes/$satisfied/$script:DependencyRebootExitCode"
+}
+Test-Dependency "HKLM:\SOFTWARE\WOW6432Node\$client" '159.0.4402.55'
+Test-Dependency "HKLM:\SOFTWARE\$client" '159.0.4402.100'
+foreach ($value in @('159.0.4402.9', $null, '', '0.0.0.0', 'invalid')) {
+    Test-Dependency "HKLM:\SOFTWARE\WOW6432Node\$client" $value
+}
+Test-Dependency "HKCU:\SOFTWARE\$client" '160.0.0.0'
+`], { encoding: 'utf8' });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim().split(/\r?\n/)).toEqual([
+        '0/True/', '0/True/', ...Array(6).fill('55/False/3010'),
+      ]);
       expect(generated.indexOf('Install offline WinGet dependency')).toBeLessThan(
         generated.indexOf('# Snapshot uninstall entries')
       );

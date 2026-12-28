@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
+import { isMsixInstallerPath, isMsixPackageName, isMsixVersion, MSIX_URL_ERROR, MSIX_VERSION_ERROR } from '@/lib/custom-msix';
 import { useCartStore } from '@/stores/cart-store';
 import { useFocusTrap } from '@/hooks/use-focus-trap';
 import {
@@ -28,6 +29,7 @@ interface CustomAppModalProps {
 
 const INSTALLER_TYPE_OPTIONS: { value: CustomInstallerType; label: string }[] = [
   { value: 'exe', label: 'EXE (generic installer)' },
+  { value: 'msix', label: 'MSIX (.msix and .msixbundle)' },
   { value: 'msi', label: 'MSI (Windows Installer)' },
   { value: 'inno', label: 'Inno Setup' },
   { value: 'nullsoft', label: 'Nullsoft (NSIS)' },
@@ -46,6 +48,8 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
   const [version, setVersion] = useState('');
   const [installerUrl, setInstallerUrl] = useState('');
   const [installerType, setInstallerType] = useState<CustomInstallerType>('exe');
+  const msix = installerType === 'msix';
+  const [packageName, setPackageName] = useState('');
   const [architecture, setArchitecture] = useState<WingetArchitecture>('x64');
   const [installScope, setInstallScope] = useState<WingetScope>('machine');
   const [sha256, setSha256] = useState('');
@@ -87,6 +91,11 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
 
   const handleInstallerTypeChange = (type: CustomInstallerType) => {
     setInstallerType(type);
+    if (type === 'msix' || msix) {
+      setPackageName('');
+      setUninstallCommand('');
+      for (const field of ['packageName', 'silentSwitches', 'version', 'installerUrl']) clearError(field);
+    }
     // Pre-fill silent switches with the per-type default (same defaults the catalog uses)
     setSilentSwitches(CUSTOM_SILENT_SWITCH_DEFAULTS[type]);
   };
@@ -96,10 +105,16 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
     if (!displayName.trim()) nextErrors.displayName = 'Display name is required';
     if (!publisher.trim()) nextErrors.publisher = 'Publisher is required';
     if (!version.trim()) nextErrors.version = 'Version is required';
+    if (msix) {
+      if (!isMsixPackageName(packageName.trim())) nextErrors.packageName = 'Enter a valid package name or package family name.';
+      if (!isMsixVersion(version.trim())) nextErrors.version = MSIX_VERSION_ERROR;
+    }
     if (!installerUrl.trim()) {
       nextErrors.installerUrl = 'Installer URL is required';
     } else if (!isValidInstallerUrl(installerUrl.trim())) {
       nextErrors.installerUrl = 'Must be a valid HTTPS URL';
+    } else if (msix && !isMsixInstallerPath(installerUrl.trim())) {
+      nextErrors.installerUrl = MSIX_URL_ERROR;
     }
     if (sha256.trim() && !isValidSha256(sha256.trim())) {
       nextErrors.sha256 = 'Must be a 64-character hexadecimal string';
@@ -119,6 +134,7 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
     setVersion('');
     setInstallerUrl('');
     setInstallerType('exe');
+    setPackageName('');
     setArchitecture('x64');
     setInstallScope('machine');
     setSilentSwitches(CUSTOM_SILENT_SWITCH_DEFAULTS.exe);
@@ -144,6 +160,7 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
         version,
         installerUrl,
         installerType,
+        packageName,
         architecture,
         installScope,
         silentSwitches,
@@ -208,9 +225,10 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
         {/* Content */}
         <div className="flex-1 overflow-y-auto">
           <div className="p-6 space-y-6">
-            <SavedCustomApps definition={() => parseCustomAppDefinition({ displayName, publisher, installerType, architecture, installScope, silentSwitches, uninstallCommand, description, iconUrl })} onLoad={definition => {
+            <SavedCustomApps definition={() => parseCustomAppDefinition({ displayName, publisher, installerType, architecture, installScope, ...(msix ? { packageName } : { silentSwitches, uninstallCommand }), description, iconUrl })} onLoad={definition => {
               const input = customAppVersionInput(definition);
               setDisplayName(input.displayName); setPublisher(input.publisher);
+              setPackageName(input.packageName ?? '');
               setInstallerType(input.installerType); setArchitecture(input.architecture); setInstallScope(input.installScope);
               setSilentSwitches(input.silentSwitches ?? ''); setUninstallCommand(input.uninstallCommand ?? '');
               setDescription(input.description ?? ''); setIconUrl(input.iconUrl ?? '');
@@ -268,6 +286,10 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
                 placeholder="1.0.0"
                 className={inputClassName}
               />
+              {msix && <p className="text-xs text-text-muted mt-1">
+                For .msix, use the Identity version. For .msixbundle, use the bundle version from AppxBundleManifest.xml
+                per machine or the version of the app package inside per user.
+              </p>}
               {errors.version && (
                 <p className="text-xs text-status-error mt-1">{errors.version}</p>
               )}
@@ -380,6 +402,20 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
             <div className="border-t border-overlay/10 pt-6 space-y-6">
               <h3 className="text-sm font-semibold text-text-primary">Installer options</h3>
 
+              {msix ? (
+                <div>
+                  <label htmlFor="custom-app-package-name" className="block text-sm font-medium text-text-muted mb-2">
+                    Package name or package family name
+                  </label>
+                  <Input id="custom-app-package-name" required value={packageName} className={inputClassName}
+                    aria-invalid={Boolean(errors.packageName)}
+                    onChange={event => { setPackageName(event.target.value); clearError('packageName'); }} />
+                  <p className="text-xs text-text-muted mt-1">
+                    Use the Identity Name in AppxManifest.xml or the package family name. Dependency packages are not included.
+                  </p>
+                  {errors.packageName && <p className="text-xs text-status-error mt-1">{errors.packageName}</p>}
+                </div>
+              ) : <>
               {/* Silent Switches */}
               <div>
                 <label htmlFor="custom-app-silent-switches" className="block text-sm font-medium text-text-muted mb-2">
@@ -425,6 +461,8 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
                   className={cn(inputClassName, 'font-mono')}
                 />
               </div>
+
+              </>}
 
               {/* Description */}
               <div>

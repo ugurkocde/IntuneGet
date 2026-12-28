@@ -37,6 +37,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { cn } from '@/lib/utils';
+import { MSIX_UPDATE_ERROR } from '@/lib/custom-msix';
 import { AssignmentConfig } from '@/components/AssignmentConfig';
 import { withoutAssignmentGroupNames } from '@/lib/intune/assignment-settings';
 import { CartUpdatePolicyPicker, type CartUpdatePolicyValue } from '@/components/updates/CartUpdatePolicyPicker';
@@ -105,6 +106,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
   const isWin32 = isWin32CartItem(item);
   const sameApp = isWin32 && item.updateMode === 'sameApp';
   const isCurated = isWin32 && item.sourceType === 'curated';
+  const customMsix = isWin32 && item.sourceType === 'custom' && item.installerType === 'msix';
   const isEditableWin32 = isWin32 && !isCurated;
   const [curatedSettingsMode, setCuratedSettingsMode] = useState<'tested-defaults' | 'custom'>(
     isCurated ? item.curatedSettingsMode || 'custom' : 'custom'
@@ -328,7 +330,13 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
     setExpandedSection(expandedSection === section ? null : section);
   };
 
+  const invalidMsixAssignment = customMsix && assignments.some(a => a.intent === 'updateOnly');
+
   const handleSave = async () => {
+    if (invalidMsixAssignment) {
+      setExpandedSection('assignment');
+      return;
+    }
     const customName = normalizeIntuneDisplayName(intuneDisplayName);
     if (!customName.ok) {
       setIntuneDisplayNameError(INTUNE_DISPLAY_NAME_RULE_MESSAGE);
@@ -425,6 +433,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
         const savedConfig = installOptionsForSave(sanitizedProcesses
           ? { ...config, processesToClose: sanitizedProcesses.processes }
           : config, skipSupported);
+        if (customMsix) savedConfig.verifyInstall = false;
         updateItem(item.id, {
           installScope: selectedScope,
           ...(editableDetection ? { detectionRules } : {}),
@@ -444,7 +453,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
           uninstallCommand,
           description: description.trim() || item.description,
           updatePolicy: sameApp ? undefined : updatePolicy,
-          separateUpdateOnlyApp: !sameApp && separateUpdateOnlyApp ? true : undefined,
+          separateUpdateOnlyApp: !customMsix && !sameApp && separateUpdateOnlyApp ? true : undefined,
           assignmentMigration:
             !sameApp && updatePolicy === 'auto_update'
               ? {
@@ -591,7 +600,10 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                 <span>Customize deployment behaviour<span className="mt-1 block text-xs text-text-secondary">Changed execution settings require their own automatic QA pass before deployment.</span></span>
               </label>
             </fieldset>}
-            {isEditableWin32 && (
+            {customMsix && <p className="text-sm text-text-secondary">
+              Install scope is fixed to {selectedScope === 'machine' ? 'per machine' : 'per user'}. Remove the app and add it again to change scope.
+            </p>}
+            {isEditableWin32 && !customMsix && (
               <div>
                 <label className="block text-sm font-medium text-text-muted mb-2">Install Scope</label>
                 <div className="flex gap-2">
@@ -725,14 +737,14 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                   {isCurated && <InstallTitleFields config={config} onChange={setConfig} />}
 
                   {/* Verify Install Toggle */}
-                  <ToggleOption
+                  {!customMsix && <ToggleOption
                     label="Verify installation before marking as installed"
                     description="After the installer finishes, checks Add/Remove Programs for the application and fails the deployment if it is not found. Prevents false success from installers that exit without installing."
                     checked={config.verifyInstall || false}
                     onChange={(checked) => updateConfig({ verifyInstall: checked })}
-                  />
+                  />}
 
-                  {isEditableWin32 && !editableDetection && <div>
+                  {isEditableWin32 && !customMsix && !editableDetection && <div>
                     <label className="block text-sm font-medium text-text-secondary mb-1.5">
                       Detection marker registry path
                     </label>
@@ -1482,7 +1494,9 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                 expanded={expandedSection === 'assignment'}
                 onToggle={() => toggleSection('assignment')}
               >
+                {invalidMsixAssignment && <p role="alert" className="text-sm text-status-error">{MSIX_UPDATE_ERROR}</p>}
                 <AssignmentConfig
+                  disableUpdateOnly={customMsix}
                   assignments={assignments}
                   onChange={setAssignments}
                   supportsAutoUpdateSuperseded={!isStore}
@@ -1694,6 +1708,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                     </p>
                   </div>
 
+                  {!customMsix && <>
                   {/* Custom Install Command */}
                   <div>
                     <label className="block text-sm font-medium text-text-secondary mb-2">
@@ -1723,6 +1738,8 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                     />
                     <p className="text-text-muted text-xs mt-1">Override the auto-generated uninstall command</p>
                   </div>
+
+                  </>}
 
                   <PowerShellHooksConfig config={config} onChange={updateConfig} />
 

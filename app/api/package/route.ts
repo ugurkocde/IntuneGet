@@ -31,6 +31,7 @@ import {
   hasStoredX64OnlyOptIn, isX64Architecture, validateX64Only,
   X64_ONLY_ARCHITECTURE_MISMATCH_MESSAGE, X64_ONLY_SAME_APP_REVERT_MESSAGE,
 } from '@/lib/x64-only';
+import { isMsixInstallerPath, isMsixVersion, MSIX_URL_ERROR, MSIX_VERSION_ERROR, MSIX_UPDATE_ERROR } from '@/lib/custom-msix';
 import { isValidInstallerUrl, isValidSha256 } from '@/lib/custom-app';
 import { verifyTenantConsent } from '@/lib/msp/consent-verification';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
@@ -664,6 +665,16 @@ export async function POST(request: NextRequest) {
           },
           { status: 400 }
         );
+      }
+      if (isCustom && item.installerType === 'msix') {
+        if (typeof item.uninstallCommand !== 'string' || !/^MSIX_UNINSTALL:[A-Za-z0-9.-]{3,50}$/.test(item.uninstallCommand)) {
+          return NextResponse.json({ error: 'Invalid MSIX uninstall marker. Add the app again with a valid package name.' }, { status: 400 });
+        }
+        if (!isMsixVersion(item.version)) return NextResponse.json({ error: MSIX_VERSION_ERROR }, { status: 400 });
+        if (!isMsixInstallerPath(item.installerUrl)) return NextResponse.json({ error: MSIX_URL_ERROR }, { status: 400 });
+        if (item.assignments?.some(a => a.intent === 'updateOnly') || item.separateUpdateOnlyApp) {
+          return NextResponse.json({ error: MSIX_UPDATE_ERROR }, { status: 400 });
+        }
       }
       const installerSha256 = item.installerSha256?.trim() || '';
       if (installerSha256 && !isValidSha256(installerSha256)) {

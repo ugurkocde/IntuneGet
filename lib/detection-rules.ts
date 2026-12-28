@@ -14,6 +14,7 @@ import type {
   ScriptDetectionRule,
 } from '@/types/intune';
 import type { NormalizedInstaller, WingetInstallerType, WingetScope } from '@/types/winget';
+import { isMsixVersion, MSIX_VERSION_ERROR } from './custom-msix';
 import { resolveInstallerFileName } from '@/lib/installer-filename';
 import { normalizeMarkerPath } from '@/lib/registry-marker';
 import { psCommentContent, psDoubleQuotedContent } from '@/lib/powershell-encoding';
@@ -43,7 +44,8 @@ export function generateDetectionRules(
   displayName: string,
   wingetId?: string,
   version?: string,
-  markerPath?: string
+  markerPath?: string,
+  options?: { minimumMsixVersion?: string }
 ): DetectionRule[] {
   // A ZIP is only the transport when WinGet declares a nested installer. Use
   // the nested engine for lifecycle-specific detection so an archived AppX is
@@ -69,7 +71,7 @@ export function generateDetectionRules(
     case 'msix':
     case 'appx':
       // MSIX: Must use script detection with Package Family Name
-      return generateMsixDetectionRules(installer, displayName);
+      return generateMsixDetectionRules(installer, displayName, options?.minimumMsixVersion);
 
     case 'exe':
     case 'inno':
@@ -189,7 +191,8 @@ function generateMsiDetectionRules(
  */
 function generateMsixDetectionRules(
   installer: NormalizedInstaller,
-  displayName: string
+  displayName: string,
+  minimumVersion?: string
 ): DetectionRule[] {
   // A package family name is printable ASCII. Anything else is not embedded
   // in a detection script that Windows PowerShell may decode as ANSI.
@@ -199,7 +202,8 @@ function generateMsixDetectionRules(
         type: 'script',
         scriptContent: generateMsixDetectionScript(
           installer.packageFamilyName,
-          installer.scope
+          installer.scope,
+          minimumVersion
         ),
         enforceSignatureCheck: false,
         runAs32Bit: false,
@@ -278,7 +282,8 @@ function getBasePath(scope?: WingetScope, architecture?: string): string {
  */
 export function generateMsixDetectionScript(
   packageFamilyName: string,
-  scope?: WingetScope
+  scope?: WingetScope,
+  minimumVersion?: string
 ): string {
   // Extract the package name (before the underscore in family name)
   const packageName = psDoubleQuotedContent(packageFamilyName.split('_')[0]);
@@ -290,6 +295,30 @@ export function generateMsixDetectionScript(
           `if (-not $package -and $runningAsSystem) { $package = Get-AppxPackage -Name "${packageName}" -AllUsers }`,
         ].join('\n')
       : `$package = Get-AppxPackage -Name "${packageName}" -AllUsers`;
+
+  if (minimumVersion !== undefined) {
+    if (!isMsixVersion(minimumVersion)) throw new Error(MSIX_VERSION_ERROR);
+    const parts = minimumVersion.split('.').map(Number);
+    while (parts.length < 4) parts.push(0);
+    return [
+      '$ErrorActionPreference = "SilentlyContinue"',
+      scope === 'user' ? packageLookup
+        : `$package = Get-AppxProvisionedPackage -Online | Where-Object { $_.DisplayName -eq "${packageName}" }`,
+      '$minimum = $null',
+      `if (-not [version]::TryParse('${parts.join('.')}', [ref]$minimum)) { exit 1 }`,
+      'foreach ($match in $package) {',
+      '    $installed = $null',
+      '    if (-not [version]::TryParse([string]$match.Version, [ref]$installed)) { continue }',
+      // System.Version uses -1 for an omitted build or revision.
+      '    $normalized = [version]::new($installed.Major, $installed.Minor, [Math]::Max(0, $installed.Build), [Math]::Max(0, $installed.Revision))',
+      '    if ($normalized -ge $minimum) {',
+      '        Write-Output "Installed"',
+      '        exit 0',
+      '    }',
+      '}',
+      'exit 1',
+    ].join('\n');
+  }
 
   const lines = [
     '# MSIX Detection Script',

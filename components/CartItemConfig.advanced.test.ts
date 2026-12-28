@@ -12,6 +12,8 @@ vi.mock('@/components/DependencyConfig', () => ({ DependencyConfig: () => null }
 vi.mock('@/components/EspProfileSelector', () => ({ EspProfileSelector: () => null }));
 vi.mock('@/components/updates/CartUpdatePolicyPicker', () => ({ CartUpdatePolicyPicker: () => null }));
 import { withUninstallDetection } from '@/lib/uninstall-detection';
+import { CustomAppModal } from './CustomAppModal';
+vi.mock('./SavedCustomApps', () => ({ SavedCustomApps: () => null }));
 import { CartItemConfig } from './CartItemConfig';
 import { useCartStore } from '@/stores/cart-store';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
@@ -414,5 +416,55 @@ describe('cart detection', () => {
       await save();
       expect(savedItem().detectionRules).toMatchObject([{ keyPath: 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Company\\Fixture_App' }]);
     }
+  });
+});
+
+describe('custom MSIX', () => {
+  it('requires identity and clears incompatible fields on type changes', async () => {
+    const node = document.createElement('div'); document.body.append(node); root = createRoot(node);
+    await act(async () => root.render(createElement(CustomAppModal, { onClose: vi.fn() })));
+    const field = (name: string) => document.querySelector<HTMLInputElement>('#custom-app-' + name)!;
+    const select = (value: string) => act(async () => {
+      const el = field('installer-type');
+      el.value = value;
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await type(field('uninstall'), 'old');
+    await select('msix');
+    expect(field('silent-switches')).toBeNull();
+    expect(field('uninstall')).toBeNull();
+    await type(field('version'), '1.bad');
+    await act(async () => button('Add to Cart').click());
+    expect(document.body.textContent).toContain('Enter a valid package name');
+    expect(document.body.textContent).toContain('65535');
+    await type(field('package-name'), 'Vendor.App');
+    await select('exe');
+    expect(field('package-name')).toBeNull();
+    expect(field('uninstall').value).toBe('');
+    await select('msix');
+    expect(field('package-name').value).toBe('');
+  });
+
+  const msix = (): Win32CartItem => {
+    const detectionRules: DetectionRule[] = [{ type: 'script', scriptContent: 'exit 1', enforceSignatureCheck: false, runAs32Bit: false }];
+    return { ...item(), sourceType: 'custom', installerType: 'msix', uninstallCommand: 'MSIX_UNINSTALL:Vendor.App',
+      detectionRules, psadtConfig: { ...item().psadtConfig, detectionRules, verifyInstall: true } };
+  };
+  it('fixes scope and commands and preserves both script copies on save', async () => {
+    const cart = msix();
+    await render(cart);
+    expect(document.body.textContent).toContain('scope is fixed');
+    expect(document.body.textContent).not.toContain('Verify installation');
+    await act(async () => button('Advanced Options').click());
+    expect(document.body.textContent).not.toContain('command override');
+    await type(descriptionField(), 'Changed');
+    await save();
+    expect(useCartStore.getState().items[0]).toMatchObject({ description: 'Changed', uninstallCommand: cart.uninstallCommand,
+      detectionRules: cart.detectionRules, psadtConfig: { detectionRules: cart.detectionRules, verifyInstall: false } });
+  });
+  it('blocks saving Update Only assignments', async () => {
+    await render({ ...msix(), assignments: [{ type: 'allUsers', intent: 'updateOnly' }] });
+    await save();
+    expect(document.body.textContent).toContain('Update Only is unavailable');
   });
 });

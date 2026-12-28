@@ -32,6 +32,7 @@ import type { EntraIDGroup, IntuneAssignmentFilter } from '@/types/intune';
 interface AssignmentConfigProps {
   assignments: PackageAssignment[];
   onChange: (assignments: PackageAssignment[]) => void;
+  disableUpdateOnly?: boolean;
   supportsAutoUpdateSuperseded?: boolean;
   separateUpdateOnlyApp?: boolean;
   onSeparateUpdateOnlyAppChange?: (enabled: boolean) => void;
@@ -44,7 +45,7 @@ function getAssignmentGroupId(assignment: PackageAssignment) {
 }
 
 export function AssignmentConfig({
-  assignments, onChange, supportsAutoUpdateSuperseded = false, separateUpdateOnlyApp, onSeparateUpdateOnlyAppChange,
+  assignments, onChange, disableUpdateOnly = false, supportsAutoUpdateSuperseded = false, separateUpdateOnlyApp, onSeparateUpdateOnlyAppChange,
 }: AssignmentConfigProps) {
   const [enabled, setEnabled] = useState(() => assignments.length > 0);
   const [searchQuery, setSearchQuery] = useState('');
@@ -52,6 +53,7 @@ export function AssignmentConfig({
   const [selectedGroupIds, setSelectedGroupIds] = useState(new Set<string>());
   const [isSearching, setIsSearching] = useState(false);
   const [showDropdown, setShowDropdown] = useState(false);
+  const [blockedPreset, setBlockedPreset] = useState<string | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [assignmentMode, setAssignmentMode] = useState<'include' | 'exclude'>('include');
   const [newGroupIntent, setNewGroupIntent] = useState<AssignmentIntent>('required');
@@ -281,6 +283,7 @@ export function AssignmentConfig({
 
   function changeAssignmentMode(mode: typeof assignmentMode) {
     if (mode === assignmentMode) return;
+    setBlockedPreset(null);
     setAssignmentMode(mode);
     setSelectedGroupIds(new Set());
   }
@@ -299,10 +302,15 @@ export function AssignmentConfig({
       const intent = preset !== null && ASSIGNMENT_INTENT_OPTIONS.some((option) => option.value === preset)
         ? preset
         : newGroupIntent;
+      if (disableUpdateOnly && intent === 'updateOnly') {
+        setBlockedPreset(group.displayName);
+        return;
+      }
       additions.push(buildGroupAssignment(group, assignmentMode, intent));
     }
     if (additions.length === 0) return;
 
+    setBlockedPreset(null);
     onChange([...assignments, ...additions]);
     setSelectedGroupIds(new Set());
     setSearchQuery('');
@@ -539,7 +547,7 @@ export function AssignmentConfig({
                     >
                       {ASSIGNMENT_INTENT_OPTIONS.map((option) => (
                         <option
-                          key={option.value}
+                          key={option.value} disabled={disableUpdateOnly && option.value === 'updateOnly'}
                           value={option.value}
                           className="bg-bg-elevated text-text-primary"
                         >
@@ -566,6 +574,7 @@ export function AssignmentConfig({
                     setSearchQuery(e.target.value);
                     setSelectedGroupIds(new Set());
                     setSearchResults([]);
+                    setBlockedPreset(null);
                     setSearchError(null);
                     setIsSearching(e.target.value.length >= 2);
                     setShowDropdown(true);
@@ -613,6 +622,7 @@ export function AssignmentConfig({
                               checked={!isDisabled && selectedGroupIds.has(id)}
                               disabled={isDisabled}
                               onChange={(event) => {
+                                setBlockedPreset(null);
                                 const checked = event.currentTarget.checked;
                                 setSelectedGroupIds((prev) => {
                                   const next = new Set(prev);
@@ -649,6 +659,9 @@ export function AssignmentConfig({
                       })
                     )}
                   </div>
+                  {blockedPreset && <p role="alert" className="px-4 py-2 text-sm text-status-error">
+                    {blockedPreset} defaults to Update Only, which is unavailable for custom MSIX apps. Change the preset or selection.
+                  </p>}
                   {selectedGroups.length > 0 && (
                     <div className="flex justify-end border-t border-overlay/15 bg-bg-elevated px-3 py-2">
                       <button
@@ -733,7 +746,7 @@ export function AssignmentConfig({
                             >
                               {ASSIGNMENT_INTENT_OPTIONS.map((option) => (
                                 <option
-                                  key={option.value}
+                                  key={option.value} disabled={disableUpdateOnly && option.value === 'updateOnly'}
                                   value={option.value}
                                   className="bg-bg-elevated text-text-primary"
                                 >
@@ -939,7 +952,7 @@ export function AssignmentConfig({
           )}
 
           {/* Update Only Info Banner */}
-          {assignments.some((a) => a.intent === 'updateOnly') && (
+          {!disableUpdateOnly && assignments.some((a) => a.intent === 'updateOnly') && (
             <div className="p-3 bg-amber-500/10 rounded-lg border border-amber-500/20 space-y-2">
               <p className="text-amber-400 text-sm">
                 <span className="font-medium">Update Only:</span>{' '}
