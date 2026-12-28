@@ -33,7 +33,7 @@ export async function readDeployedApp(
 ) {
   let job;
   if (supabase) {
-    let query = supabase.from('packaging_jobs').select('id, package_config, is_auto_update, completed_at, intune_app_id, updated_at, packager_heartbeat_at, archived_at, version, architecture, install_scope, installer_type')
+    let query = supabase.from('packaging_jobs').select('id, package_config, is_auto_update, completed_at, intune_app_id, updated_at, packager_heartbeat_at, archived_at, version, architecture, install_scope, installer_type, uninstall_command')
       .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId).eq('status', 'deployed');
     if (intuneAppId !== null) query = query.eq('intune_app_id', intuneAppId);
     const { data, error } = await query
@@ -55,6 +55,7 @@ export async function readDeployedApp(
   config.architecture ??= job.architecture ?? undefined;
   config.installScope ??= job.install_scope ?? undefined;
   config.installerType ??= job.installer_type ?? undefined;
+  if (config.installerType === 'msix') config.uninstallCommand ??= job.uninstall_command ?? undefined;
 
   let sourceId = job.id;
   let automatic = !!job.is_auto_update || !!config.autoUpdateHistoryId;
