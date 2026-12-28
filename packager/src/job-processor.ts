@@ -1922,10 +1922,12 @@ ${appxLookup}
             param([string]$packagePath)
             $ErrorActionPreference = 'Stop'
             $regionParams = @{}
-            if ((Get-Command Add-AppxProvisionedPackage).Parameters.ContainsKey('Regions') -and
-                (Get-ItemPropertyValue -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\ProductOptions' -Name ProductType -ErrorAction SilentlyContinue) -eq 'WinNT') {
-                $regionParams.Regions = 'all'
-            }
+            try {
+                if ((Get-Command Add-AppxProvisionedPackage).Parameters.ContainsKey('Regions') -and
+                    (Get-ItemPropertyValue -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\ProductOptions' -Name ProductType) -eq 'WinNT') {
+                    $regionParams.Regions = 'all'
+                }
+            } catch { $regionParams = @{} }
             Add-AppxProvisionedPackage -Online -PackagePath $packagePath -SkipLicense @regionParams -ErrorAction Stop | Out-Null
         } -ArgumentList $msixPath
         try {
