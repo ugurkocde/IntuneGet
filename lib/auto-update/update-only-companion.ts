@@ -10,7 +10,10 @@ export function companionUpdatePackageConfig(
   standard: { autoUpdateHistoryId: string; [key: string]: unknown },
   companion: UpdateOnlyCompanionConfig,
   standardJobId: string,
-  update: { displayName: string; installerType: string; version: string; productCode?: string; supersede: boolean }
+  update: {
+    displayName: string; installerType: string; version: string; productCode?: string; supersede: boolean;
+    wingetId?: string; uninstallCommand?: string; installScope?: string | null;
+  }
 ) {
   const {
     autoUpdateHistoryId: _historyId, assignmentsSource: _assignmentsSource,
@@ -30,7 +33,7 @@ export function companionUpdatePackageConfig(
       allowAvailableUninstallSource: 'explicit_config',
     } : {}),
     requirementRules: refreshUpdateOnlyRequirementRules(
-      update.displayName, update.installerType, update.version, true, companion.requirementRules, update.productCode,
+      update.displayName, update.installerType, update.version, true, companion.requirementRules, update.productCode, update,
     ),
     forceCreate: true,
     sourceIntuneAppId: companion.currentIntuneAppId,

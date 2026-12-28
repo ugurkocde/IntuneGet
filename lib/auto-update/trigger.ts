@@ -1202,7 +1202,8 @@ export class AutoUpdateTrigger {
           updateInfo.latestVersion,
           assignments.some((assignment) => assignment.intent === 'updateOnly'),
           config.requirementRules,
-          updateInfo.productCode
+          updateInfo.productCode,
+          { wingetId: updateInfo.wingetId, uninstallCommand: config.uninstallCommand, installScope: updateInfo.installScope || config.installScope }
         ),
         // App relationships (dependencies/supersedence) from the original
         // deployment are read from package_config by the packager
@@ -1280,6 +1281,7 @@ export class AutoUpdateTrigger {
         ...jobData,
         package_config: companionUpdatePackageConfig(jobData.package_config, { ...companion, assignments: split.companion }, data.id, {
           displayName: jobData.display_name, installerType: jobData.installer_type,
+          wingetId: jobData.winget_id, uninstallCommand: jobData.uninstall_command, installScope: jobData.install_scope,
           version: jobData.version, productCode: updateInfo.productCode, supersede: supersedePreviousApp,
         }),
       })

@@ -37,7 +37,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { cn } from '@/lib/utils';
-import { MSIX_UPDATE_ERROR } from '@/lib/custom-msix';
+import { isCustomPackage } from '@/lib/custom-package';
 import { AssignmentConfig } from '@/components/AssignmentConfig';
 import { withoutAssignmentGroupNames } from '@/lib/intune/assignment-settings';
 import { CartUpdatePolicyPicker, type CartUpdatePolicyValue } from '@/components/updates/CartUpdatePolicyPicker';
@@ -106,7 +106,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
   const isWin32 = isWin32CartItem(item);
   const sameApp = isWin32 && item.updateMode === 'sameApp';
   const isCurated = isWin32 && item.sourceType === 'curated';
-  const customMsix = isWin32 && item.sourceType === 'custom' && item.installerType === 'msix';
+  const customMsix = isWin32 && isCustomPackage(item) && item.installerType === 'msix';
   const isEditableWin32 = isWin32 && !isCurated;
   const [curatedSettingsMode, setCuratedSettingsMode] = useState<'tested-defaults' | 'custom'>(
     isCurated ? item.curatedSettingsMode || 'custom' : 'custom'
@@ -330,13 +330,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
     setExpandedSection(expandedSection === section ? null : section);
   };
 
-  const invalidMsixAssignment = customMsix && assignments.some(a => a.intent === 'updateOnly');
-
   const handleSave = async () => {
-    if (invalidMsixAssignment) {
-      setExpandedSection('assignment');
-      return;
-    }
     const customName = normalizeIntuneDisplayName(intuneDisplayName);
     if (!customName.ok) {
       setIntuneDisplayNameError(INTUNE_DISPLAY_NAME_RULE_MESSAGE);
@@ -422,7 +416,8 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
               item.installerType,
               msiProductCode,
               sameApp ? [] : assignments,
-              item.version
+              item.version,
+              item
             )
           : undefined;
 
@@ -453,7 +448,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
           uninstallCommand,
           description: description.trim() || item.description,
           updatePolicy: sameApp ? undefined : updatePolicy,
-          separateUpdateOnlyApp: !customMsix && !sameApp && separateUpdateOnlyApp ? true : undefined,
+          separateUpdateOnlyApp: !sameApp && separateUpdateOnlyApp ? true : undefined,
           assignmentMigration:
             !sameApp && updatePolicy === 'auto_update'
               ? {
@@ -1494,9 +1489,12 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                 expanded={expandedSection === 'assignment'}
                 onToggle={() => toggleSection('assignment')}
               >
-                {invalidMsixAssignment && <p role="alert" className="text-sm text-status-error">{MSIX_UPDATE_ERROR}</p>}
+                {customMsix && item.installScope !== 'user' && assignments.some(a => a.intent === 'updateOnly') && (
+                  <p className="text-sm text-text-secondary">
+                    Only devices where the package is provisioned for all users are updated. Copies installed by a single user are skipped.
+                  </p>
+                )}
                 <AssignmentConfig
-                  disableUpdateOnly={customMsix}
                   assignments={assignments}
                   onChange={setAssignments}
                   supportsAutoUpdateSuperseded={!isStore}

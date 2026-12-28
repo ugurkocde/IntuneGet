@@ -1,5 +1,5 @@
 import { isCustomPackage } from '@/lib/catalog-description';
-import { MSIX_UPDATE_ERROR } from '@/lib/custom-msix';
+import { isMsixVersion, msixPackageFromMarker } from '@/lib/custom-msix';
 import { NextResponse } from 'next/server';
 import { syncAppRelationships, RelationshipUpdateError } from '@/lib/intune-relationships';
 import type { AppRelationship } from '@/types/intune';
@@ -19,7 +19,7 @@ import {
 } from '@/lib/intune-api';
 import { isRulesCapableAppType } from '@/lib/intune-app-types';
 import { logAllowAvailableUninstallDecision } from '@/lib/allow-available-uninstall';
-import { buildCartItemRequirementRules } from '@/lib/requirement-rules';
+import { buildCartItemRequirementRules, isManagedRequirementScript } from '@/lib/requirement-rules';
 import type { PackageAssignment, IntuneAppCategorySelection } from '@/types/upload';
 import type { Json } from '@/types/database';
 
@@ -94,11 +94,18 @@ export async function applyAppSettings(
       }, { status: 409 });
     }
     const updateOnly = assignments?.some(assignment => assignment.intent === 'updateOnly');
-    if (updateOnly && deployment?.installerType === 'msix' && isCustomPackage({
-      sourceType: typeof deployment.sourceType === 'string' ? deployment.sourceType : undefined,
-      wingetId: typeof deployment.wingetId === 'string' ? deployment.wingetId : wingetId,
-    })) {
-      return NextResponse.json({ error: MSIX_UPDATE_ERROR }, { status: 400 });
+    const identity = {
+      sourceType: typeof deployment?.sourceType === 'string' ? deployment.sourceType : undefined,
+      wingetId: typeof deployment?.wingetId === 'string' ? deployment.wingetId : wingetId,
+      uninstallCommand: deployment?.uninstallCommand,
+      installScope: deployment?.installScope,
+    };
+    const customMsix = updateOnly && deployment?.installerType === 'msix' && isCustomPackage(identity);
+    if (customMsix && (!msixPackageFromMarker(identity.uninstallCommand) || !isMsixVersion(deployment.version) ||
+        (identity.installScope !== 'user' && identity.installScope !== 'machine' && identity.installScope !== 'system'))) {
+      return NextResponse.json({
+        error: 'The saved MSIX settings are incomplete or invalid. Please deploy the app again with Update Only.',
+      }, { status: 400 });
     }
     const role = splitAppRole(deployment);
     if (role === 'standard' && updateOnly) {
@@ -118,17 +125,26 @@ export async function applyAppSettings(
     const requirementRules = assignments
       ? buildCartItemRequirementRules(
           existingApp.displayName,
-          productCode ? 'msi' : 'exe',
+          customMsix ? 'msix' : productCode ? 'msi' : 'exe',
           productCode,
           assignments,
-          existingApp.displayVersion
+          customMsix ? deployment.version as string : existingApp.displayVersion,
+          identity
         )
       : null;
-    // Skip when the app already carries requirement rules so repeated
-    // settings updates do not stack duplicates onto the rules array.
     const existingRules = existingApp.rules ?? [];
-    const hasRequirementRule = existingRules.some((rule) => rule.ruleType === 'requirement');
-    const needsRulesWrite = Boolean(requirementRules && !hasRequirementRule);
+    let retainedRules = existingRules;
+    let needsRulesWrite = false;
+    if (customMsix && requirementRules) {
+      // Graph may return extra fields. Compare only the fields we write.
+      const managed = existingRules.filter(rule => isManagedRequirementScript(rule));
+      retainedRules = existingRules.filter(rule => !managed.includes(rule));
+      needsRulesWrite = managed.length !== 1 || Object.entries(requirementRules[0]).some(
+        ([key, value]) => Reflect.get(managed[0], key) !== value
+      );
+    } else {
+      needsRulesWrite = Boolean(requirementRules && !existingRules.some(rule => rule.ruleType === 'requirement'));
+    }
     const appType = existingApp['@odata.type'];
     if (needsRulesWrite && !isRulesCapableAppType(appType)) {
       return NextResponse.json(
@@ -196,7 +212,7 @@ export async function applyAppSettings(
       if (needsRulesWrite && requirementRules && isRulesCapableAppType(appType)) {
         phase = 'set-rules';
         await setAppRules(graphToken, intuneAppId, appType, [
-          ...existingRules,
+          ...retainedRules,
           ...requirementRules,
         ]);
       }

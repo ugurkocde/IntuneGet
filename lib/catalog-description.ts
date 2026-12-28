@@ -11,6 +11,7 @@
  * generic text.
  */
 
+import { isCustomPackage } from '@/lib/custom-package';
 import { getCatalogSource } from '@/lib/catalog';
 import { withWingetMarker } from '@/lib/intune-description';
 
@@ -43,15 +44,7 @@ export interface CatalogDescriptionSubject {
   updateMode?: string;
 }
 
-/**
- * True for a user-supplied package: an explicit custom source type, or the
- * "Custom." id prefix the cart gives them. One rule for the package route and
- * the description lookup, so a custom id never reaches the catalog.
- */
-export function isCustomPackage(item: { sourceType?: string; wingetId?: string }): boolean {
-  return item.sourceType === 'custom'
-    || (typeof item.wingetId === 'string' && item.wingetId.startsWith('Custom.'));
-}
+export { isCustomPackage } from '@/lib/custom-package';
 
 /** True when the description is missing and the item may have a catalog entry. */
 export function needsCatalogDescription(
