@@ -542,7 +542,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const configSnapshot = JSON.stringify({
     storeInstallExperience, selectedVersion, selectedArch, selectedScope,
     selectedLocale, config, description, assignments: comparableAssignments, separateUpdateOnlyApp, allowAvailableUninstall, x64Only, categories,
-    espProfiles, relationships,
+    espProfiles, relationships, updatePolicy, carryOverAssignments, updateMode,
   });
   const latestSnapshotRef = useRef(configSnapshot);
   latestSnapshotRef.current = configSnapshot;

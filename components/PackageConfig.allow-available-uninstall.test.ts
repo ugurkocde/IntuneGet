@@ -51,7 +51,6 @@ vi.mock('@/components/CategoryConfig', () => ({ CategoryConfig: ({ onChange }: {
     createElement('button', { onClick: () => onChange([{ id: 'old' }]) }, 'Restore categories')) }));
 vi.mock('@/components/DependencyConfig', () => ({ DependencyConfig: () => null }));
 vi.mock('@/components/EspProfileSelector', () => ({ EspProfileSelector: () => createElement('button', null, 'Choose ESP') }));
-vi.mock('@/components/updates/CartUpdatePolicyPicker', () => ({ CartUpdatePolicyPicker: () => null }));
 
 import { PackageConfig } from './PackageConfig';
 import { useCartStore } from '@/stores/cart-store';
@@ -283,6 +282,29 @@ it.each([
     expect(document.body.textContent).not.toContain('Create a new app');
   }
 });
+it.each(['policy', 'carry over', 'deployment method', 'untouched'])(
+  'guards split app Retry and close for %s', async choice => {
+    const onClose = vi.fn();
+    await render({ isDeployed: true, intuneAppId: 'app', onRetryPair: vi.fn(), onClose,
+      deployedConfig: { ...deployedWin32, separateUpdateOnlyApp: true, updatePolicy: 'auto_update' } });
+    await act(async () => button('App Updates')!.click());
+    expect(button('Retry')).toBeTruthy();
+    if (choice === 'policy') await act(async () => button('Ignore')!.click());
+    if (choice === 'carry over') {
+      const label = [...document.querySelectorAll('label')].find(l => l.textContent?.includes('Carry over assignments'));
+      await act(async () => label!.querySelector('input')!.click());
+    }
+    if (choice === 'deployment method') {
+      await act(async () => document.querySelector<HTMLInputElement>('input[value="sameApp"]')!.click());
+    }
+    const changed = choice !== 'untouched';
+    expect.soft(Boolean(button('Retry'))).toBe(!changed);
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Close configuration"]')!.click());
+    expect(Boolean(button('Discard Changes'))).toBe(changed);
+    expect(onClose).toHaveBeenCalledTimes(changed ? 0 : 1);
+  }
+);
+
 it('offers a pair retry only before editing a split app', async () => {
   const onRetryPair = vi.fn();
   const props = { isDeployed: true, intuneAppId: 'app', onRetryPair };

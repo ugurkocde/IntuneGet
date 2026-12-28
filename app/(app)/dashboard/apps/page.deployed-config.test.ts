@@ -23,7 +23,7 @@ vi.mock('next/dynamic', () => ({ default: () => function Editor(props: { isDeplo
 vi.mock('gt-next', () => ({ T: ({ children }: { children: ReactNode }) => children, Var: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/components/providers/UserSettingsProvider', () => ({ useUserSettings: () => ({ settings: { viewMode: 'grid' }, setViewMode: vi.fn() }) }));
 vi.mock('@/hooks/use-near-viewport', () => ({ useNearViewport: () => ({ ref: { current: null }, near: false }) }));
-vi.mock('@/hooks/use-deployed-packages', () => ({ useDeployedPackages: () => ({ deployedSet: new Set(state.deployed ? ['Fixture.App'] : []) }) }));
+vi.mock('@/hooks/use-deployed-packages', () => ({ useDeployedPackages: () => ({ deployedSet: new Set(state.deployed ? [state.pkg.id] : []) }) }));
 vi.mock('@/hooks/use-tenant-deployments', () => ({ useTenantDeployments: () => ({ tenantDeployments: new Map() }) }));
 vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ isAuthenticated: true, getAccessToken: async () => 'fixture' }) }));
 vi.mock('@/hooks/useMspOptional', () => ({ useMspOptional: () => ({ isMspUser: false }) }));
@@ -220,26 +220,65 @@ it('only offers Close when deployment history is unavailable', async () => {
   expect(editor()).toBeNull();
 });
 
-it('waits for a fresh pair when retrying a failed catalog lookup', async () => {
-  state.real = true;
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const config = { separateUpdateOnlyApp: true, assignments: [] };
-  let finish!: (response: Response) => void;
-  vi.stubGlobal('fetch', vi.fn()
-    .mockResolvedValueOnce(Response.json({ config, intuneAppId: 'main', pairUnavailable: true }))
-    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })));
-  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
-  await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(AppCatalogPage))));
-  await act(async () => [...host.querySelectorAll('button')].find(x => x.textContent === 'Edit fixture app')!.click());
-  await settle();
-  await act(async () => { state.editor.mock.calls.at(-1)![0].onRetryPair(); });
-  await settle();
-  expect(editor()).toBeNull();
-  finish(Response.json({ config, intuneAppId: 'main', pair: linked }));
-  await settle();
-  expect(state.editor.mock.calls.at(-1)![0]).toMatchObject({ pair: linked, onRetryPair: undefined });
-  client.clear();
-});
+it.each(['first opening', 'reopened', 'lookup fails again', 'request fails', 'switch package'])(
+  'waits for a fresh pair on catalog Retry: %s', async scenario => {
+    state.real = true;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const half = { config: { separateUpdateOnlyApp: true, assignments: [] }, intuneAppId: 'main' };
+    const unavailable = { ...half, pairUnavailable: true };
+    const paired = { ...half, pair: linked };
+    let finish!: (response: Response) => void;
+    const fetch = vi.fn();
+    if (scenario !== 'first opening') fetch.mockResolvedValueOnce(Response.json(paired));
+    fetch.mockResolvedValueOnce(Response.json(unavailable))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(Response.json({ ...half, intuneAppId: 'other' }));
+    vi.stubGlobal('fetch', fetch);
+    const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+    const open = async () => {
+      await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(AppCatalogPage))));
+      await act(async () => [...host.querySelectorAll('button')].find(x => x.textContent === 'Edit fixture app')!.click());
+      await settle();
+    };
+    const props = () => state.editor.mock.calls.at(-1)![0];
+    const loading = () => host.querySelector('[aria-label="Loading package details"]');
+    if (scenario !== 'first opening') {
+      await open();
+      expect(props().pair).toEqual(linked);
+      await act(async () => editor()!.querySelector('button')!.click());
+    }
+    await open();
+    await act(async () => { props().onRetryPair(); });
+    await settle();
+    expect(editor()).toBeNull();
+    expect(loading()).toBeTruthy();
+    if (scenario === 'switch package') {
+      await act(async () => loading()!.querySelector<HTMLElement>('[aria-hidden="true"]')!.click());
+      const previous = state.pkg;
+      try {
+        state.pkg = { ...previous, id: 'Other.App' };
+        await open();
+        expect(props().intuneAppId).toBe('other');
+      } finally {
+        state.pkg = previous;
+      }
+    }
+    finish(scenario === 'request fails' ? Response.json({}, { status: 503 }) :
+      Response.json(scenario === 'lookup fails again' ? unavailable : paired));
+    await settle();
+    expect(loading()).toBeNull();
+    if (scenario === 'request fails') {
+      expect(alert()?.textContent).toContain('Retry');
+      expect(editor()).toBeNull();
+    } else {
+      expect(editor()).toBeTruthy();
+      if (scenario === 'switch package') expect(props().intuneAppId).toBe('other');
+      else if (scenario === 'lookup fails again') expect(props().onRetryPair).toBeTypeOf('function');
+      else expect(props()).toMatchObject({ pair: linked, onRetryPair: undefined });
+    }
+    client.clear();
+  }
+);
 
 it.each([
   [200, 200, 'main'], [409, 200, 'main'], [200, 503, 'main'],
