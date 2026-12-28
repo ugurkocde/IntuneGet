@@ -389,6 +389,7 @@ export async function PATCH(request: NextRequest) {
           expectedPolicy: transitioned ? undefined : pendingPackagerPolicy,
           deployedVersion: job.version,
           packagingJobId: job.id,
+          ...(job.is_auto_update ? { isAutoUpdate: true } : {}),
           ...(variant?.separateUpdateOnlyApp === true ? { separateUpdateOnlyApp: true } : {}),
           ...(variant?.updateOnlyCompanion === true ? { updateOnlyCompanion: true, intuneAppId: appId } : {}),
         });

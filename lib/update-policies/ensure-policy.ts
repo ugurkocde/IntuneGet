@@ -37,6 +37,7 @@ export async function ensureUpdatePolicy(args: {
   packagingJobId?: string;
   /** A delayed local result may only apply to the policy seen at deployment. */
   expectedPolicy?: string;
+  isAutoUpdate?: boolean;
   separateUpdateOnlyApp?: boolean;
   updateOnlyCompanion?: boolean;
   intuneAppId?: string;
@@ -60,6 +61,27 @@ export async function ensureUpdatePolicy(args: {
           args.expectedPolicy !== (existing ? existing.id + ':' + existing.updated_at : 'absent')) {
         return { status: 'skipped', reason: 'no_policy_change' };
       }
+      const previousUpdateTime = existing ? Date.parse(existing.updated_at) : NaN;
+      const updatedAt = new Date(Math.max(Date.now(), (previousUpdateTime || 0) + 1)).toISOString();
+
+      // Automatic jobs carry a dispatch snapshot, not a new policy choice.
+      // Only advance the standard upload, retrying against the latest settings.
+      if (args.isAutoUpdate && !args.updateOnlyCompanion) {
+        if (!existing) return { status: 'skipped', reason: 'no_policy_change' };
+        if (!packagingJobId) return unavailable;
+        const upload = await database.uploadHistory.getLatest(userId, tenantId, wingetId, { packagingJobId });
+        if (!upload?.id) return unavailable;
+        const config = existing.deployment_config?.pendingStandard ? { ...existing.deployment_config } : undefined;
+        if (config) delete config.pendingStandard;
+        const written = await policies.update(existing.id, userId, {
+          original_upload_history_id: upload.id,
+          ...(config ? { deployment_config: config } : {}),
+          updated_at: updatedAt,
+        }, existing.updated_at);
+        if (written) return { status: 'saved' };
+        continue;
+      }
+
       const storedCompanion = existing?.deployment_config?.updateOnlyCompanion;
       if (!storedCompanion && (isUnsplitNotify || (args.updateOnlyCompanion && !args.separateUpdateOnlyApp))) {
         return { status: 'skipped', reason: 'no_policy_change' };
@@ -96,8 +118,6 @@ export async function ensureUpdatePolicy(args: {
         }
       }
 
-      const previousUpdateTime = existing ? Date.parse(existing.updated_at) : NaN;
-      const updatedAt = new Date(Math.max(Date.now(), (previousUpdateTime || 0) + 1)).toISOString();
       // A settings save can race dispatch or this write. On every retry merge
       // the completed deployment metadata with the latest saved choices.
       let savedCompanion = companion ?? (args.separateUpdateOnlyApp ? storedCompanion : undefined);

@@ -30,7 +30,7 @@ import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { splitAssignments } from '@/lib/split-app';
-import { companionUpdatePackageConfig } from './update-only-companion';
+import { companionAlreadyDeployed, companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { retryPendingDependencyRewires } from './parent-dependency-rewire';
 import { parseAssignmentMigration, parsePackageAssignments } from '@/lib/update-policies/build-deployment-config';
@@ -316,6 +316,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       });
 
       const companion = config.updateOnlyCompanion;
+      const reuseCompanion = companionAlreadyDeployed(companion, updateInfo.latestVersion);
       const split = companion && splitAssignments(requirementAssignments, companion.assignments);
       const assignments = split?.standard ?? (updateOnly ? requirementAssignments : config.assignments ?? []);
       const jobData = {
@@ -335,6 +336,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
         detection_rules: (config.detectionRules ?? []) as unknown as Json,
         package_config: {
           ...(config.intuneDisplayName ? { intuneDisplayName: config.intuneDisplayName } : {}),
+          ...(reuseCompanion ? { separateUpdateOnlyApp: true } : {}),
           sourceType: updateInfo.sourceType || config.sourceType,
           curatedReleaseId: updateInfo.curatedReleaseId,
           curatedLicenceAcceptance: curatedLicenceAcceptance ?? undefined,
@@ -388,7 +390,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       const job = await db.jobs.create({ ...jobData, package_config: jobData.package_config as unknown as Json });
       packagingJobId = job.id;
 
-      if (companion && split) {
+      if (companion && split && !reuseCompanion) {
         try {
           const companionJob = await db.jobs.create({
             ...jobData,
