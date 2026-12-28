@@ -18,7 +18,7 @@ vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ from: (table: s
     } };
   } }) };
   if (table !== 'packaging_jobs') throw new Error('Unexpected fixture table');
-  const builder = { eq: (...args: unknown[]) => { state.predicates.push(args); return builder; },
+  const builder = { is: () => builder, eq: (...args: unknown[]) => { state.predicates.push(args); return builder; },
     order: () => builder, limit: async () => ({ data: [state.job], error: null }),
     select: () => builder, single: async () => ({ data: state.job, error: null }),
     maybeSingle: async () => ({ data: state.writeError ? null : { id: state.job.id }, error: state.writeError ? { message: 'Synthetic write failure' } : null }) };

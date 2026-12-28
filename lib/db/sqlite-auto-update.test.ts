@@ -94,7 +94,7 @@ describe('SQLite auto-update completion', () => {
 describe('SQLite claim release', () => {
   const old = '2020-01-01T00:00:00.000Z';
   const progress = { progress_percent: 65, progress_message: 'Working', status_message: 'Working' };
-  it.each([{ status: 'deployed' }, { packager_id: 'other' }, { packager_heartbeat_at: new Date().toISOString() }] as const)(
+  it.each([{ archived_at: old }, { cancelled_at: old }, { status: 'deployed' }, { packager_id: 'other' }, { packager_heartbeat_at: new Date().toISOString() }] as const)(
     'preserves a concurrent change after stale detection %o', async change => {
       const { job } = await seed();
       await db.jobs.update(job.id, { ...progress, packager_heartbeat_at: old });
