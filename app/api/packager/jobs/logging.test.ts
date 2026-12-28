@@ -115,6 +115,15 @@ describe('local packager job lifecycle logging', () => {
     expect(infoSpy).not.toHaveBeenCalled();
   });
 
+  it('redacts a database error before formatting the update failure message', async () => {
+    state.update.mockRejectedValueOnce(Object.assign(new Error('private'), { code: '42501', details: 'private', hint: null }));
+
+    const response = await patch({ status: 'failed', error: 'x' });
+
+    expect(response.status).toBe(500);
+    expect(errorSpy.mock.calls).toEqual([['[Packager Jobs API] Failed to update job: database error (code: 42501)']]);
+  });
+
   it('logs unexpected update errors instead of only returning 500', async () => {
     state.update.mockRejectedValue(new Error('database is locked'));
 

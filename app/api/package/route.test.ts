@@ -1700,6 +1700,47 @@ describe('POST /api/package (workflow dispatch)', () => {
   });
 
 
+  it.each(['create', 'dispatch'])('keeps database messages out of the %s failure summary', async stage => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const error = Object.assign(new Error('private message'), { code: '23505', details: 'private', hint: null });
+      const operation = stage === 'create' ? createMock : triggerPackagingWorkflowMock;
+      operation.mockRejectedValueOnce(error);
+
+      const response = await postSingleItem();
+
+      expect((await response.json()).errors).toEqual([{ wingetId: 'Test.App', error: 'private message' }]);
+      expect(log.mock.calls).toEqual([['[Package] Deployment of Test.App failed: database error (code: 23505)']]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('logs only the database code when a failed dispatch cannot be saved', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      triggerPackagingWorkflowMock.mockRejectedValueOnce(new Error('Dispatch failed'));
+      updateMock.mockRejectedValueOnce({
+        code: '42501', message: 'Access denied', hint: 'Check permissions',
+        details: 'email=admin@example.test tenant_id=11111111-1111-4111-8111-111111111111',
+      });
+
+      const response = await postSingleItem();
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        success: false, jobs: [], errors: [{ wingetId: 'Test.App', error: 'Dispatch failed' }],
+        message: '0 job(s) processed, 1 failed',
+      });
+      expect(log.mock.calls).toEqual([
+        [expect.stringMatching(/^Failed to mark dispatch .+ as failed:$/), 'database error (code: 42501)'],
+        ['[Package] Deployment of Test.App failed: Dispatch failed'],
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('records a security verdict at the dispatch gate as a validation block with its reason', async () => {
     triggerPackagingWorkflowMock.mockRejectedValueOnce(new QaSecurityGateError({
       wingetId: 'Test.App',

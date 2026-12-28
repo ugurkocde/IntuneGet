@@ -15,7 +15,7 @@ import { logValue } from '@/lib/server-log';
 import { readDeployedApp } from '@/lib/db/deployed-app';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getDatabase } from '@/lib/db';
-import { errorForLog } from '@/lib/db/error-log';
+import { databaseErrorText, errorForLog } from '@/lib/db/error-log';
 import { trackQueuedDispatch } from '@/lib/packaging-dispatch-tracking';
 import { dispatchRateLimitHold, WorkflowDispatchRateLimitError, WorkflowDispatchUnconfirmedError, DISPATCH_IDENTITY_KEY, UNCONFIRMED_AT_KEY } from '@/lib/workflow-dispatch-rate-limit';
 import {
@@ -842,6 +842,8 @@ export async function POST(request: NextRequest) {
     // Store results already have their own redacted log line (#2245). The generic loop below
     // would add the job id, version, status or the customer message, so it skips these entries.
     const storeLogged = new Set<object>();
+    // Keep database diagnostics out of logs without changing the response.
+    const databaseFailures = new Map<object, string>();
 
     // ========================================================================
     // Handle Store apps - deploy synchronously via Graph API (no packaging)
@@ -1237,10 +1239,13 @@ export async function POST(request: NextRequest) {
               });
             }
           } catch (error) {
-            errors.push({
+            const failure = {
               wingetId: item.wingetId,
               error: error instanceof Error ? error.message : 'Unknown error',
-            });
+            };
+            const text = databaseErrorText(error);
+            if (text) databaseFailures.set(failure, text);
+            errors.push(failure);
           }
         }
 
@@ -1401,7 +1406,7 @@ export async function POST(request: NextRequest) {
                 })
                 : db.jobs.update(dispatch.jobId, failurePatch);
               await failureUpdate.catch((updateError) => {
-                console.error(`Failed to mark dispatch ${dispatch.jobId} as failed:`, updateError);
+                console.error(`Failed to mark dispatch ${dispatch.jobId} as failed:`, errorForLog(updateError));
               });
             }
             if (reputationHold && dispatch) {
@@ -1411,11 +1416,14 @@ export async function POST(request: NextRequest) {
                 status: 'awaiting_qa', package_config: dispatch.item, created_at: dispatch.createdAt });
               continue;
             }
-            errors.push({
+            const failure = {
               wingetId: dispatch?.item.wingetId || 'unknown',
               error: dispatchError,
               ...(uncertainCode ? { code: uncertainCode } : {}),
-            });
+            };
+            const text = databaseErrorText(result.reason);
+            if (text) databaseFailures.set(failure, text);
+            errors.push(failure);
           }
         }
       }
@@ -1431,7 +1439,7 @@ export async function POST(request: NextRequest) {
     }
     for (const failure of errors) {
       if (storeLogged.has(failure)) continue;
-      console.error(`[Package] Deployment of ${logValue(failure.wingetId)} failed: ${logValue(failure.error)}`);
+      console.error(`[Package] Deployment of ${logValue(failure.wingetId)} failed: ${logValue(databaseFailures.get(failure) ?? failure.error)}`);
     }
 
     // Return results

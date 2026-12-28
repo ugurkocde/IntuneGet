@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { logValue } from '@/lib/server-log';
 import { getDatabase, isSqliteMode, verifyPackagerApiKey } from '@/lib/db';
+import { databaseErrorText, errorForLog } from '@/lib/db/error-log';
 import { rewireParentsAfterDeployment } from '@/lib/auto-update/parent-dependency-rewire';
 import { isSupabaseServerConfigured } from '@/lib/supabase';
 import { enforceQaGate, describeQaGateError, isQaGateError } from '@/lib/qa/gate';
@@ -66,7 +67,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({ jobs: (jobs || []).map(withoutTenantCompanyMarkerInJob) });
   } catch (error) {
-    console.error(`[Packager Jobs API] Failed to list jobs: ${logValue(error instanceof Error ? error.message : String(error))}`);
+    console.error(`[Packager Jobs API] Failed to list jobs: ${logValue(databaseErrorText(error) ?? (error instanceof Error ? error.message : String(error)))}`);
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }
@@ -170,7 +171,7 @@ export async function POST(request: NextRequest) {
       job: withoutTenantCompanyMarkerInJob(job),
     });
   } catch (error) {
-    console.error(`[Packager Jobs API] Failed to claim job: ${logValue(error instanceof Error ? error.message : String(error))}`);
+    console.error(`[Packager Jobs API] Failed to claim job: ${logValue(databaseErrorText(error) ?? (error instanceof Error ? error.message : String(error)))}`);
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }
@@ -394,7 +395,8 @@ export async function PATCH(request: NextRequest) {
         job = claimed;
         if (policyResult.status !== 'saved' &&
             !(policyResult.status === 'skipped' && policyResult.reason === 'no_policy_change')) {
-          console.warn(`[Packager Jobs API] Update policy not saved for job ${job.id}:`, policyResult);
+          console.warn(`[Packager Jobs API] Update policy not saved for job ${job.id}:`,
+            policyResult.status === 'error' ? { ...policyResult, error: errorForLog(policyResult.error) } : policyResult);
         }
         break;
       }
@@ -410,7 +412,7 @@ export async function PATCH(request: NextRequest) {
 
     return NextResponse.json({ updated: true, job: withoutTenantCompanyMarkerInJob(job) });
   } catch (error) {
-    console.error(`[Packager Jobs API] Failed to update job: ${logValue(error instanceof Error ? error.message : String(error))}`);
+    console.error(`[Packager Jobs API] Failed to update job: ${logValue(databaseErrorText(error) ?? (error instanceof Error ? error.message : String(error)))}`);
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }
