@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MSIX_UPDATE_ERROR } from '@/lib/custom-msix';
 import { NextRequest } from 'next/server';
 
 const state = vi.hoisted(() => ({
+  rules: [] as Record<string, unknown>[],
+  setRules: vi.fn(),
   appType: '#microsoft.graph.win32LobApp',
   row: {
     id: 'job-1',
@@ -30,11 +31,11 @@ vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => ({ userId: 'o
 vi.mock('@/lib/msp/tenant-resolution', () => ({ resolveTargetTenantId: async () => ({ tenantId: 'tenant-1', errorResponse: null }) }));
 vi.mock('@/lib/intune/graph-client', () => ({ getServicePrincipalToken: async () => 'fixture-token' }));
 vi.mock('@/lib/intune-api', () => ({
-  getApp: async () => ({ id: '11111111-1111-4111-8111-111111111111', '@odata.type': state.appType, displayName: 'Contoso' }),
+  getApp: async () => ({ rules: state.rules, displayVersion: '9.9', id: '11111111-1111-4111-8111-111111111111', '@odata.type': state.appType, displayName: 'Contoso' }),
   syncAppCategories: async () => undefined,
   assignToGroups: async () => undefined,
   convertToGraphAssignments: () => [],
-  setAppRules: async () => undefined,
+  setAppRules: state.setRules,
   updateWin32AllowAvailableUninstall: state.updateAllowAvailableUninstall,
 }));
 vi.mock('@/lib/intune-relationships', () => ({
@@ -120,6 +121,8 @@ function call(body: Record<string, unknown>) {
 
 describe('PATCH /api/intune/apps/[id]/settings allowAvailableUninstall', () => {
   beforeEach(() => {
+    state.rules = [];
+    state.setRules.mockClear();
     state.row.package_config = { description: 'Contoso', assignments: [] };
     state.appType = '#microsoft.graph.win32LobApp';
     state.conflictOnce = false;
@@ -137,16 +140,39 @@ describe('PATCH /api/intune/apps/[id]/settings allowAvailableUninstall', () => {
   it.each([
     { sourceType: 'custom', wingetId: 'Contoso.App' },
     { wingetId: 'Custom.Contoso.App' },
-  ])('refuses Update Only before changing custom MSIX settings %j', async config => {
+    { wingetId: 'Custom.App', installScope: 'user', version: '2.0', uninstallCommand: 'MSIX_UNINSTALL:Bad name' },
+    { wingetId: 'Custom.App', installScope: 'user', version: 'bad', uninstallCommand: 'MSIX_UNINSTALL:Vendor.App' },
+    { wingetId: 'Custom.App', installScope: 'unknown', version: '2.0', uninstallCommand: 'MSIX_UNINSTALL:Vendor.App' },
+  ])('refuses incomplete custom MSIX settings %j', async config => {
     state.row.package_config = { ...config, installerType: 'msix' };
     const response = await call({
       wingetId: config.wingetId, allowAvailableUninstall: true,
       assignments: [{ type: 'allUsers', intent: 'updateOnly' }],
     });
     expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ error: MSIX_UPDATE_ERROR });
+    expect((await response.json()).error).toContain('deploy the app again with Update Only');
+    expect(state.setRules).not.toHaveBeenCalled();
     expect(state.updateAllowAvailableUninstall).not.toHaveBeenCalled();
     expect(state.jobUpdates).toHaveLength(0);
+  });
+
+  it('keeps detection and unrelated requirements and writes the saved package rule only on change', async () => {
+    const body = { wingetId: 'Custom.App', assignments: [{ type: 'allUsers', intent: 'updateOnly' }] };
+    state.row.package_config = { installerType: 'msix', version: '2.0', installScope: 'user',
+      uninstallCommand: 'MSIX_UNINSTALL:Vendor.App' };
+    const other = [{ ruleType: 'detection' }, { ruleType: 'requirement', keyPath: 'other' }];
+    state.rules = other;
+    expect((await call(body)).status).toBe(200);
+    state.rules = state.setRules.mock.calls[0][3];
+    expect(state.rules).toEqual([...other, expect.objectContaining({ runAsAccount: 'user' })]);
+    const script = Buffer.from(String(state.rules[2].scriptContent), 'base64').toString();
+    expect(script).toContain("Get-AppxPackage -Name 'Vendor.App'");
+    expect(script).toContain('2.0.0.0');
+    expect((await call(body)).status).toBe(200);
+    expect(state.setRules).toHaveBeenCalledOnce();
+    state.row.package_config.version = '3.0';
+    expect((await call(body)).status).toBe(200);
+    expect(state.setRules.mock.calls[1][3]).toEqual([...other, expect.objectContaining({ runAsAccount: 'user' })]);
   });
 
   const edit = { wingetId: 'Contoso.App', assignments: [{ type: 'allUsers', intent: 'available' }], categories: [] };

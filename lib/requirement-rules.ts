@@ -1,9 +1,11 @@
 /**
- * Update Only assigns the app as required, with an uninstall registry rule
+ * Update Only assigns the app as required, with a requirement rule
  * that checks whether an existing installation is eligible for the update.
  * This also covers installations without the IntuneGet detection marker.
  */
 
+import { isCustomPackage } from '@/lib/custom-package';
+import { isMsixPackageName, isMsixVersion, msixPackageFromMarker } from '@/lib/custom-msix';
 import type {
   RequirementRule,
   RegistryRequirementRule,
@@ -13,18 +15,33 @@ import type {
 import type { PackageAssignment } from '@/types/upload';
 import { psAsciiStringExpression, psCommentContent } from '@/lib/powershell-encoding';
 
+interface PackageIdentity {
+  wingetId?: string;
+  sourceType?: string;
+  uninstallCommand?: unknown;
+  installScope?: unknown;
+}
+
+function customMsixTarget(installerType: string, item?: PackageIdentity) {
+  if (installerType !== 'msix' || !item || !isCustomPackage(item)) return;
+  const name = msixPackageFromMarker(item.uninstallCommand);
+  if (!isMsixPackageName(name)) throw new Error('Invalid MSIX package name');
+  return { name, user: item.installScope === 'user' };
+}
+
 export function buildCartItemRequirementRules(
   displayName: string,
   installerType: string,
   productCode: string | undefined,
   assignments: PackageAssignment[] | undefined,
-  version?: string
+  version?: string,
+  item?: PackageIdentity
 ): RequirementRule[] | undefined {
   if (!assignments?.some((assignment) => assignment.intent === 'updateOnly')) {
     return undefined;
   }
 
-  return generateRequirementRules(displayName, installerType, productCode, version);
+  return generateRequirementRules(displayName, installerType, productCode, version, false, item);
 }
 
 const MSI_UNINSTALL_KEY = 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\';
@@ -36,8 +53,11 @@ function generateRequirementRules(
   installerType: string,
   productCode: string | undefined,
   version: string | undefined,
-  refreshing = false
+  refreshing = false,
+  item?: PackageIdentity
 ): RequirementRule[] {
+  const msix = customMsixTarget(installerType, item);
+  if (msix) return [generateMsixRule(msix.name, msix.user, version)];
   const msiProductCode = installerType === 'msi' || installerType === 'wix' ? productCode : undefined;
   // Read the whole first numeric run so a version with more than four parts stays invalid.
   const parts = (typeof version === 'string' ? version : '').match(/\d+(?:\.\d+)*/)?.[0].split('.') ?? [];
@@ -61,14 +81,16 @@ export function refreshUpdateOnlyRequirementRules(
   version: string,
   updateOnly: boolean,
   previousRules: RequirementRule[] | undefined,
-  productCode?: string
+  productCode?: string,
+  item?: PackageIdentity
 ): RequirementRule[] | undefined {
-  const otherRules = removeUpdateOnlyRequirementRules(previousRules, productCode, updateOnly);
+  const customMsix = installerType === 'msix' && item && isCustomPackage(item);
+  const otherRules = removeUpdateOnlyRequirementRules(previousRules, productCode, updateOnly, !customMsix);
   if (!updateOnly && otherRules === previousRules) return previousRules;
 
   const rules = generateRequirementRules(
     displayName, installerType, productCode ?? findManagedMsiRule(previousRules, productCode)?.keyPath.slice(MSI_UNINSTALL_KEY.length),
-    version, true
+    version, true, item
   );
   return [...(otherRules ?? []), ...rules];
 }
@@ -81,18 +103,21 @@ function findManagedMsiRule(previousRules: RequirementRule[] | undefined, produc
   );
 }
 
+export function isManagedRequirementScript(rule: { ruleType: string; '@odata.type': string }, includeLegacy = true) {
+  if (rule.ruleType !== 'requirement' || rule['@odata.type'] !== '#microsoft.graph.win32LobAppPowerShellScriptRule' ||
+      !('scriptContent' in rule) || typeof rule.scriptContent !== 'string') return false;
+  const script = Buffer.from(rule.scriptContent, 'base64').toString('utf8');
+  return script.startsWith(VERSION_HEADER) || (includeLegacy && script.startsWith(EXISTENCE_HEADER));
+}
+
 export function removeUpdateOnlyRequirementRules(
   previousRules: RequirementRule[] | undefined,
   productCode?: string,
-  includeLegacy = true
+  includeLegacy = true,
+  includeMsi = true
 ): RequirementRule[] | undefined {
-  const managedScripts = previousRules?.filter((rule) => {
-    if (rule['@odata.type'] !== '#microsoft.graph.win32LobAppPowerShellScriptRule' ||
-        typeof rule.scriptContent !== 'string') return false;
-    const script = Buffer.from(rule.scriptContent, 'base64').toString('utf8');
-    return script.startsWith(VERSION_HEADER) || (includeLegacy && script.startsWith(EXISTENCE_HEADER));
-  });
-  const managedMsiRule = includeLegacy && !managedScripts?.length ? findManagedMsiRule(previousRules, productCode) : undefined;
+  const managedScripts = previousRules?.filter(rule => isManagedRequirementScript(rule, includeLegacy));
+  const managedMsiRule = includeMsi && includeLegacy && !managedScripts?.length ? findManagedMsiRule(previousRules, productCode) : undefined;
   if (!managedMsiRule && !managedScripts?.length) return previousRules;
   const rules = previousRules?.filter((rule) => rule !== managedMsiRule && !managedScripts?.includes(rule));
   return rules?.length ? rules : undefined;
@@ -185,8 +210,10 @@ function generateUninstallRegistryScriptRule(
   ];
 
   const scriptContent = scriptLines.join('\r\n');
-  const base64Script = Buffer.from(scriptContent, 'utf-8').toString('base64');
+  return scriptRequirement(displayName, Buffer.from(scriptContent, 'utf-8').toString('base64'), 'system');
+}
 
+function scriptRequirement(displayName: string, base64Script: string, account: 'system' | 'user'): ScriptRequirementRule {
   return {
     '@odata.type': '#microsoft.graph.win32LobAppPowerShellScriptRule',
     ruleType: 'requirement',
@@ -194,11 +221,36 @@ function generateUninstallRegistryScriptRule(
     scriptContent: base64Script,
     enforceSignatureCheck: false,
     runAs32Bit: false,
-    runAsAccount: 'system',
+    runAsAccount: account,
     operationType: 'boolean',
     operator: 'equal',
     comparisonValue: 'True',
   };
+}
+
+function generateMsixRule(name: string, user: boolean, version?: string): ScriptRequirementRule {
+  if (!isMsixVersion(version)) throw new Error('Invalid MSIX version');
+  const target = [...version.split('.').map(Number), 0, 0].slice(0, 4).join('.');
+  const lookup = user
+    ? `Get-AppxPackage -Name '${name}' -ErrorAction Stop`
+    : `Get-AppxProvisionedPackage -Online -ErrorAction Stop | Where-Object { $_.DisplayName -eq '${name}' }`;
+  const script = [
+    VERSION_HEADER,
+    'try {',
+    '    $target = $null',
+    `    if (-not [version]::TryParse('${target}', [ref]$target)) { Write-Output "False"; exit 0 }`,
+    `    $packages = @(${lookup})`,
+    '    foreach ($package in $packages) {',
+    '        $installed = $null',
+    '        if (-not [version]::TryParse([string]$package.Version, [ref]$installed)) { continue }',
+    '        $normalized = [version]::new($installed.Major, $installed.Minor, [Math]::Max(0, $installed.Build), [Math]::Max(0, $installed.Revision))',
+    '        if ($normalized -ge $target) { Write-Output "False"; exit 0 }',
+    '    }',
+    '    Write-Output ($packages.Count -gt 0)',
+    '} catch { Write-Output "False" }',
+    'exit 0',
+  ].join('\r\n');
+  return scriptRequirement(name, Buffer.from(script, 'ascii').toString('base64'), user ? 'user' : 'system');
 }
 
 export function validUninstallVersion(version: string): boolean {

@@ -103,8 +103,7 @@ describe.each(['hosted', 'self-hosted'])('%s automatic update packaging', (backe
     mocks.readWin32AllowAvailableUninstall.mockResolvedValue({ status: 'not_found' });
   });
 
-  const runUpdate = async (policy: AppUpdatePolicy) => {
-    const info = makeUpdateInfo();
+  const runUpdate = async (policy: AppUpdatePolicy, info: UpdateInfo = makeUpdateInfo()) => {
     const insertedJobs: Array<Record<string, unknown>> = [];
     const updateHistory = vi.fn();
     if (backend === 'hosted') {
@@ -130,6 +129,25 @@ describe.each(['hosted', 'self-hosted'])('%s automatic update packaging', (backe
     const result = await triggerSqliteAutoUpdate(db as never, policy, info, { skipRateLimits: true });
     return { result, insertedJobs, updateHistory };
   };
+
+  it.each([false, true])('refreshes custom MSIX by saved id (split %s)', async split => {
+    const msix = { installerType: 'msix', uninstallCommand: 'MSIX_UNINSTALL:Vendor.App', installScope: 'user' } as const;
+    const assignments = [{ type: 'allUsers' as const, intent: 'updateOnly' as const }];
+    const policy = makePolicy({ ...msix, assignments: split ? [{ type: 'allDevices', intent: 'required' }] : assignments,
+      updateOnlyCompanion: split ? { intuneDisplayName: 'App (Update Only)', assignments,
+        currentIntuneAppId: 'old', uploadHistoryId: 'upload', deployedVersion: '1.0' } : undefined });
+    policy.winget_id = 'Custom.App';
+    const { result, insertedJobs } = await runUpdate(policy, {
+      ...makeUpdateInfo(), ...msix, installerUrl: 'https://example.test/app.msix', wingetId: policy.winget_id,
+    });
+    expect(result.success).toBe(true);
+    expect(insertedJobs).toHaveLength(split ? 2 : 1);
+    if (split) expect(sentConfig(insertedJobs[0]).requirementRules).toBeUndefined();
+    const [rule] = sentConfig(insertedJobs[split ? 1 : 0]).requirementRules as { scriptContent: string }[];
+    const script = Buffer.from(rule.scriptContent, 'base64').toString();
+    expect(script).toContain("Get-AppxPackage -Name 'Vendor.App'");
+    expect(script).toContain('2.0.0.0');
+  });
 
   it.each(['assignments', 'assignedGroups'] as const)('regenerates the Update Only requirement from %s', async (field) => {
     const assignments = [{ type: 'group', groupId: 'target-group', groupName: 'Target group', intent: 'updateOnly' }] as const;

@@ -31,7 +31,7 @@ import {
   hasStoredX64OnlyOptIn, isX64Architecture, validateX64Only,
   X64_ONLY_ARCHITECTURE_MISMATCH_MESSAGE, X64_ONLY_SAME_APP_REVERT_MESSAGE,
 } from '@/lib/x64-only';
-import { hasMsixExtension, isMsixInstallerPath, isMsixVersion, MSIX_URL_ERROR, MSIX_VERSION_ERROR, MSIX_UPDATE_ERROR } from '@/lib/custom-msix';
+import { hasMsixExtension, isMsixInstallerPath, isMsixVersion, MSIX_URL_ERROR, MSIX_VERSION_ERROR, msixPackageFromMarker } from '@/lib/custom-msix';
 import { isCustomInstallerType, isValidInstallerUrl, isValidSha256 } from '@/lib/custom-app';
 import { verifyTenantConsent } from '@/lib/msp/consent-verification';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
@@ -324,6 +324,12 @@ export async function POST(request: NextRequest) {
       if (!isStoreCartItem(item) && isCustomPackage(item) && !isCustomInstallerType(item.installerType)) {
         return NextResponse.json({ error: 'Unsupported custom installer type. Choose a type supported by Add Custom App.' }, { status: 400 });
       }
+      if (!isStoreCartItem(item) && isCustomPackage(item) && item.installerType === 'msix') {
+        if (!msixPackageFromMarker(item.uninstallCommand)) {
+          return NextResponse.json({ error: 'Invalid MSIX uninstall marker. Add the app again with a valid package name.' }, { status: 400 });
+        }
+        if (!isMsixVersion(item.version)) return NextResponse.json({ error: MSIX_VERSION_ERROR }, { status: 400 });
+      }
       const binding = item as unknown as Record<string, unknown>;
       // Custom Intune app name (#2162). Blank keeps the catalog name. It is stored
       // in package_config for the owner's retries; the tenant-wide job list
@@ -553,7 +559,8 @@ export async function POST(request: NextRequest) {
           item.version,
           updateOnly,
           existingRequirements,
-          item.detectionRules?.find((rule) => rule.type === 'msi')?.productCode ?? app.msiInformation?.productCode
+          item.detectionRules?.find((rule) => rule.type === 'msi')?.productCode ?? app.msiInformation?.productCode,
+          item
         );
         const managedRequirement = refreshedRequirements !== existingRequirements;
         item.updateOnlyRequirement = managedRequirement || undefined;
@@ -673,14 +680,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Choose MSIX as the installer type for an MSIX package or bundle.' }, { status: 400 });
       }
       if (isCustom && item.installerType === 'msix') {
-        if (typeof item.uninstallCommand !== 'string' || !/^MSIX_UNINSTALL:[A-Za-z0-9.-]{3,50}$/.test(item.uninstallCommand)) {
-          return NextResponse.json({ error: 'Invalid MSIX uninstall marker. Add the app again with a valid package name.' }, { status: 400 });
-        }
-        if (!isMsixVersion(item.version)) return NextResponse.json({ error: MSIX_VERSION_ERROR }, { status: 400 });
         if (!isMsixInstallerPath(item.installerUrl)) return NextResponse.json({ error: MSIX_URL_ERROR }, { status: 400 });
-        if (item.assignments?.some(a => a.intent === 'updateOnly') || item.separateUpdateOnlyApp) {
-          return NextResponse.json({ error: MSIX_UPDATE_ERROR }, { status: 400 });
-        }
         item.psadtConfig = { ...item.psadtConfig, verifyInstall: false };
       }
       const installerSha256 = item.installerSha256?.trim() || '';
@@ -1197,13 +1197,20 @@ export async function POST(request: NextRequest) {
               continue;
             }
 
+            if (item.installerType === 'msix' && isCustomPackage(item) &&
+                item.assignments?.some(assignment => assignment.intent === 'updateOnly')) {
+              item.requirementRules = refreshUpdateOnlyRequirementRules(
+                item.displayName, item.installerType, item.version, true, item.requirementRules, productCode, item,
+              );
+            }
+
             const variants = split ? [
               { id: jobId, item: { ...item, assignments: standardAssignments,
                 requirementRules: removeUpdateOnlyRequirementRules(item.requirementRules, productCode) } },
               { id: crypto.randomUUID(), item: { ...item, assignments: updateAssignments,
                 intuneDisplayName: companionName, updateOnlyCompanion: true, updateOnlyCompanionOf: jobId,
                 requirementRules: refreshUpdateOnlyRequirementRules(
-                  item.displayName, item.installerType, item.version, true, item.requirementRules, productCode,
+                  item.displayName, item.installerType, item.version, true, item.requirementRules, productCode, item,
                 ),
               } },
             ] : [{ id: jobId, item: companionRetry ? { ...item, ...companionRetry } : item }];

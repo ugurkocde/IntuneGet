@@ -1,0 +1,5 @@
+{
+  "title": "Update Only for custom MSIX apps",
+  "summary": "You can now update a custom MSIX app only where an older copy is installed. For machine deployments, the package must be provisioned for all users.",
+  "type": "new"
+}

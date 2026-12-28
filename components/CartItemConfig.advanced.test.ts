@@ -462,9 +462,17 @@ describe('custom MSIX', () => {
     expect(useCartStore.getState().items[0]).toMatchObject({ description: 'Changed', uninstallCommand: cart.uninstallCommand,
       detectionRules: cart.detectionRules, psadtConfig: { detectionRules: cart.detectionRules, verifyInstall: false } });
   });
-  it('blocks saving Update Only assignments', async () => {
-    await render({ ...msix(), assignments: [{ type: 'allUsers', intent: 'updateOnly' }] });
+  it('saves the package requirement and split choice', async () => {
+    await render({ ...msix(), separateUpdateOnlyApp: true, assignments: [
+      { type: 'allUsers', intent: 'updateOnly' }, { type: 'allDevices', intent: 'required' },
+    ] });
+    await act(async () => button('Assignment Configuration').click());
+    expect(document.body.textContent).toContain('provisioned for all users');
     await save();
-    expect(document.body.textContent).toContain('Update Only is unavailable');
+    const saved = useCartStore.getState().items[0] as Win32CartItem;
+    expect(saved.separateUpdateOnlyApp).toBe(true);
+    const rule = saved.requirementRules?.[0];
+    expect(rule && 'scriptContent' in rule && Buffer.from(rule.scriptContent, 'base64').toString())
+      .toContain('Get-AppxProvisionedPackage');
   });
 });

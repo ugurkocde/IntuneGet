@@ -24,12 +24,14 @@ const required = [
 const settings = { assignments: required, categories: [{ id: 'comp', displayName: 'Comp' }], allowAvailableUninstall: true };
 const cleared = { assignments: [], categories: [], allowAvailableUninstall: false };
 
-async function setup(mode: string) {
+async function setup(mode: string, msix = false) {
   const identity = { user_id: args.userId, tenant_id: args.tenantId, winget_id: args.wingetId };
   const completion = { status: 'deployed' as const, intune_app_id: 'new',
     completed_at: '2026-12-27T12:00:00Z', updated_at: '2026-12-27T12:10:00Z' };
   const job = { ...identity, ...completion, id: 'job', display_name: 'App', version: '2', installer_type: 'exe',
     installer_url: 'https://example.test/app.exe', package_config: {} as Record<string, unknown> };
+  if (msix) Object.assign(job, { version: '2.0', installer_type: 'msix', winget_id: 'Custom.App',
+    completed_at: '2026-12-26T12:00:00Z' });
   const upload = { id: 'upload', user_id: args.userId, intune_tenant_id: args.tenantId, winget_id: args.wingetId,
     display_name: 'App', version: '2', packaging_job_id: 'job', intune_app_id: 'new' };
   const policy = { ...identity, id: 'policy', updated_at: new Date().toISOString(), deployment_config: {
@@ -75,6 +77,20 @@ async function setup(mode: string) {
     saveJob: async (config: Record<string, unknown>) => { job.package_config = config; },
   };
 }
+
+it('repairs a custom MSIX policy using the saved package identity', async () => {
+  const { readPolicy, saveJob } = await setup('hosted', true);
+  const policy = await readPolicy();
+  policy.winget_id = 'Custom.App';
+  policy.original_upload_history_id = 'upload';
+  const msix = { uninstallCommand: 'MSIX_UNINSTALL:Vendor.App', installScope: 'machine', installerType: 'msix' };
+  Object.assign(policy.deployment_config!, msix, { displayName: 'App', updateOnlyCompanion: undefined });
+  await saveJob({ ...msix, assignments: [{ type: 'allUsers', intent: 'updateOnly' }] });
+  expect(await repairSavedSettings(state.client as never, policy, 'new')).toBe(true);
+  const rule = policy.deployment_config!.requirementRules?.[0];
+  expect(rule && 'scriptContent' in rule && Buffer.from(rule.scriptContent, 'base64').toString())
+    .toContain('Get-AppxProvisionedPackage');
+});
 
 function dispatch(version: string, companion: UpdateOnlyCompanionConfig) {
   return companionUpdatePackageConfig({
