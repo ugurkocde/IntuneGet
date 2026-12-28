@@ -79,10 +79,10 @@ export function useDeployedConfig(wingetId: string | null, intuneAppId?: string 
     }
   };
 
-  // The editor initializes its draft once. Wait for this opening's read even
-  // when another deployment of the pair left a cached result behind.
-  const awaitingRead = retrying?.scopeKey === scopeKey ||
-    (needsFreshRead(query.data) && !query.isFetchedAfterMount);
+  // Wait for the opening fetch, including a refresh of expired ordinary data.
+  // Expiry alone starts no request. The page keeps an already opened draft
+  // through background fetches and exposes a paused read via Retry and Close.
+  const awaitingRead = retrying?.scopeKey === scopeKey || query.isFetching || !query.isEnabled;
   return {
     pairDifferences: query.data?.pairDifferences,
     historyUnavailable: query.data?.historyUnavailable,
@@ -95,8 +95,8 @@ export function useDeployedConfig(wingetId: string | null, intuneAppId?: string 
     deployedAt: query.data?.deployedAt ?? null,
     intuneAppId: query.data?.intuneAppId ?? null,
     isLoading: query.isLoading,
-    isPending: query.isPending || awaitingRead,
-    isError: !awaitingRead && (query.isError || !!query.data?.historyUnavailable),
+    isPending: !query.isPaused && (query.isPending || awaitingRead),
+    isError: query.isPaused || (!awaitingRead && (query.isError || !!query.data?.historyUnavailable)),
     isFetching: query.isFetching,
     refetch: query.refetch,
     error: query.error,

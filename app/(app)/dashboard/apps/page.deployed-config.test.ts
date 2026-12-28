@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useUpdateAppSettings } from '@/hooks/use-update-app-settings';
 import { act, createElement, useState, type ReactNode, type InputEvent } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -58,7 +58,7 @@ beforeEach(() => {
   state.config = { pairUnavailable: undefined, retryPair: vi.fn(), scopeKey: 'fixture-self', deployedConfig: null, deployedAt: null, intuneAppId: null, isLoading: false, isFetching: false, isPending: false, isError: true, error: new Error('private config failure'), refetch: state.retry };
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); onlineManager.setOnline(true); vi.useRealTimers(); vi.unstubAllGlobals(); });
 const render = () => act(async () => root.render(createElement(AppCatalogPage)));
 const select = async () => { await render(); const b = [...host.querySelectorAll('button')].find(x => x.textContent === 'Edit fixture app')!; await act(async () => b.click()); };
 const editor = () => host.querySelector('[data-config-editor]');
@@ -337,4 +337,110 @@ it.each([
   }
   expect(JSON.parse(fetch.mock.calls.find(([, init]) => init.method === 'PATCH')![1].body as string).baselineAssignments).toEqual(initial);
   client.clear();
+});
+
+const ordinary = { intuneAppId: 'old-app', config: { displayName: 'Original' } };
+const replaced = { intuneAppId: 'new-app', config: { displayName: 'Replacement' } };
+const split = { intuneAppId: 'child', pair: linked, config: { updateOnlyCompanion: true } };
+
+async function openOrdinaryApp() {
+  state.real = true;
+  vi.useFakeTimers();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const fetch = vi.fn().mockImplementation(() => Promise.resolve(Response.json(ordinary)));
+  vi.stubGlobal('fetch', fetch);
+  let save!: ReturnType<typeof useUpdateAppSettings>['updateSettings'];
+  function Page() {
+    save = useUpdateAppSettings().updateSettings;
+    return createElement(AppCatalogPage);
+  }
+  const advance = (ms = 10) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const open = async () => {
+    await act(async () => [...host.querySelectorAll('button')].find(x => x.textContent === 'Edit fixture app')!.click());
+  };
+  const loading = () => host.querySelector('[aria-label="Loading package details"]');
+  const saveDraft = async () => {
+    const { intuneAppId, pair } = state.editor.mock.calls.at(-1)![0];
+    await act(async () => { await save({ wingetId: state.pkg.id, intuneAppId, pair, assignments: [] }); });
+    return fetch.mock.calls.find(([, init]) => init.method === 'PATCH')!;
+  };
+  await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Page))));
+  await open();
+  await advance();
+  expect(state.editor.mock.calls.at(-1)?.[0].intuneAppId).toBe('old-app');
+  await act(async () => editor()!.querySelector('button')!.click());
+  state.editor.mockClear();
+  return { open, advance, fetch, loading, saveDraft };
+}
+
+it.each([
+  [replaced, '/api/intune/apps/new-app/settings'],
+  [split, '/api/intune/apps/child/paired-settings'],
+] as const)('saves to the current deployment after cache expiry: %s', async (fresh, endpoint) => {
+  const { open, advance, fetch, saveDraft } = await openOrdinaryApp();
+  await advance(120_001);
+  fetch.mockResolvedValueOnce(Response.json(fresh));
+  await open();
+  await advance();
+  const [url, init] = await saveDraft();
+  expect(url).toBe(endpoint);
+  expect(JSON.parse(init.body).pair).toEqual('pair' in fresh ? linked : undefined);
+  expect(state.editor.mock.calls[0][0].deployedConfig).toEqual(fresh.config);
+});
+
+it('opens valid cache immediately and keeps the draft and target when it expires', async () => {
+  const { open, advance, fetch, loading, saveDraft } = await openOrdinaryApp();
+  await open();
+  const initial = editor();
+  expect(initial).toBeTruthy();
+  expect(loading()).toBeNull();
+  await typeDraft();
+  await advance(120_001);
+  expect(editor()).toBe(initial);
+  expect(loading()).toBeNull();
+  expect(host.querySelector<HTMLInputElement>('[data-draft]')?.value).toBe('Unsaved');
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect((await saveDraft())[0]).toBe('/api/intune/apps/old-app/settings');
+});
+
+it('blocks an expired configuration when the reopening read fails', async () => {
+  const { open, advance, fetch, loading } = await openOrdinaryApp();
+  await advance(120_001);
+  fetch.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+  await open();
+  await advance();
+  expect(state.editor).not.toHaveBeenCalled();
+  expect(loading()).toBeNull();
+  expect(alert()?.textContent).toContain('Retry');
+});
+
+it('blocks expired data while offline and opens the refreshed app on reconnect', async () => {
+  const { open, advance, fetch, loading } = await openOrdinaryApp();
+  await advance(120_001);
+  onlineManager.setOnline(false);
+  fetch.mockResolvedValueOnce(Response.json(replaced));
+  await open();
+  await advance();
+  expect(state.editor).not.toHaveBeenCalled();
+  expect(loading()).toBeNull();
+  expect(alert()?.textContent).toContain('Close');
+  await act(async () => onlineManager.setOnline(true));
+  await advance();
+  expect(state.editor.mock.calls[0][0].intuneAppId).toBe('new-app');
+});
+
+it('waits for the new opening if closed during an expired read', async () => {
+  const { open, advance, fetch, loading } = await openOrdinaryApp();
+  await advance(120_001);
+  let finish!: (response: Response) => void;
+  fetch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(Response.json(replaced));
+  await open();
+  await advance();
+  expect(loading()).toBeTruthy();
+  await act(async () => loading()!.querySelector<HTMLElement>('[aria-hidden="true"]')!.click());
+  await open();
+  finish(Response.json(ordinary));
+  await advance();
+  expect(state.editor.mock.calls[0][0].intuneAppId).toBe('new-app');
 });
