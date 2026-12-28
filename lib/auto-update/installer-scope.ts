@@ -4,6 +4,7 @@ import { normalizeInstallerSha256, selectWingetInstaller } from '@/lib/qa/candid
 import {
   hasReviewedInstallerScope,
   resolveApplicationInstallerSelectionScope,
+  resolveApplicationInstallerSelectionType,
   resolveApplicationInstallScope,
 } from '@/lib/packaging-adapters';
 
@@ -29,6 +30,17 @@ export function resolveUpdateInstallerScopes(
   let selected = select(selectionScope);
   let scopeMismatch = reviewed && !!scope && scope !== selectionScope;
   let runScope = reviewed ? requested : undefined;
+  const target = architecture || 'x64';
+  const requiredType = resolveApplicationInstallerSelectionType(wingetId,
+    installers.length ? installers : [{ architecture: target, url: row.installer_url ?? undefined }], target);
+  if (requiredType === 'msix') {
+    // Never let a flattened EXE row supply the URL or hash of an incomplete MSIX.
+    if (!selected?.InstallerUrl || !normalizeInstallerSha256(selected.InstallerSha256)) {
+      selected = null;
+      scopeMismatch = true;
+    }
+    runScope = requested;
+  }
 
   // Older QA promotions stored the run scope on both the row and its single validated installer.
   if (!selected && runScope && runScope !== selectionScope && scope === runScope) {

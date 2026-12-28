@@ -23,6 +23,7 @@ import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import {
   applyApplicationPackagingAdapter,
   stripCallerReviewedInstallFields,
+  isUnityHubConverter,
   resolveApplicationInstallScope,
   resolveApplicationInstallerSuccessCodes,
   resolveApplicationUninstallCommand,
@@ -258,6 +259,7 @@ export async function triggerPackagingWorkflow(
     effectiveInputs = { ...inputs, sourceType: 'curated', curatedReleaseId: approved.release.id };
     trustedInstallers = [approved.installer];
   } else if (inputs.sourceType !== 'custom') {
+    const converter = isUnityHubConverter(inputs.wingetId, inputs.installerUrl);
     const resolvedUninstallCommand = resolveApplicationUninstallCommand(
       inputs.wingetId,
       inputs.uninstallCommand,
@@ -301,13 +303,15 @@ export async function triggerPackagingWorkflow(
         requirementRules: [],
         psadtConfig: {
           ...(uninstallDetection ? { uninstallRegistryDetection: true } : {}),
-          installCommand: inputs.silentSwitches,
-          uninstallCommand: customerUninstallOverride,
+          // Generated converter switches and registry markers do not apply to the MSIX.
+          installCommand: converter ? settings?.installCommand : inputs.silentSwitches,
+          uninstallCommand: converter ? settings?.uninstallCommand : customerUninstallOverride,
         } as Win32CartItem['psadtConfig'],
       });
       effectiveInputs = {
         ...inputs,
-        ...(uninstallDetection ? {
+        ...(uninstallDetection || (reconciled.item.installerType === 'msix' &&
+          inputs.wingetId.toLowerCase() === 'unity.unityhub' && !settings?.customDetection) ? {
           detectionRules: JSON.stringify(reconciled.item.detectionRules),
           psadtConfig: JSON.stringify({ ...settings, detectionRules: reconciled.item.detectionRules }),
         } : {}),
@@ -323,7 +327,7 @@ export async function triggerPackagingWorkflow(
       };
       trustedInstallers = reconciled.trustedInstallers;
     } catch (error) {
-      if (!(error instanceof InstallerPreflightError && error.retryable)) {
+      if (converter || !(error instanceof InstallerPreflightError && error.retryable)) {
         throw error;
       }
       console.warn(`Live installer reconciliation unavailable for ${inputs.wingetId} ${inputs.version}; using the catalog tuple.`);

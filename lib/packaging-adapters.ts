@@ -2111,14 +2111,27 @@ export function resolveApplicationInstallerSelectionScope(
     executionScope;
 }
 
+export function isUnityHubConverter(wingetId: string, url?: string | null): boolean {
+  return wingetId.trim().toLowerCase() === 'unity.unityhub' &&
+    /\/UnityHubSetup-[^/?#]+-msix-converter\.exe(?:[?#]|$)/i.test(url ?? '');
+}
+
 /**
  * Return an app-specific trusted manifest installer type. A reviewed type is a
  * strict lifecycle requirement: callers must fail closed rather than fall back
  * to a different wrapper when the requested type is absent.
  */
 export function resolveApplicationInstallerSelectionType(
-  wingetId: string
+  wingetId: string,
+  entries: readonly { Architecture?: string; InstallerUrl?: string; architecture?: string; url?: string }[] = [],
+  architecture = 'x64',
 ): WingetInstallerType | undefined {
+  // Older Unity Hub releases also publish MSIX alongside a working NSIS installer.
+  // Only the converter wrapper requires the native package for this architecture.
+  if (entries.some(entry =>
+    (entry.Architecture ?? entry.architecture)?.trim().toLowerCase() === architecture.trim().toLowerCase() &&
+    isUnityHubConverter(wingetId, entry.InstallerUrl ?? entry.url)
+  )) return 'msix';
   return applicationPackagingAdapter(wingetId)?.reviewedInstallerSelectionType;
 }
 

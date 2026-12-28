@@ -387,6 +387,30 @@ describe('triggerPackagingWorkflow hash validation payload', () => {
     },
   );
 
+  it('refreshes generated Unity converter settings before dispatch', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const detectionRules = [{ type: 'script', scriptContent: 'Get-AppxPackage -AllUsers' }];
+    reconcileCatalogInstallerMock.mockImplementationOnce(async item => ({
+      item: { ...item, installerType: 'msix', installerUrl: 'https://example.test/UnityHubSetup-4.0.4-x64.msix',
+        installerSha256: 'B'.repeat(64), detectionRules,
+        installCommand: item.psadtConfig.installCommand || 'Add-AppxPackage -Path "UnityHubSetup-4.0.4-x64.msix"',
+        uninstallCommand: item.psadtConfig.uninstallCommand || 'MSIX_UNINSTALL:UnityTechnologies.UnityHub' },
+      trustedInstallers: [],
+    }));
+    await triggerPackagingWorkflow(workflowInputs({
+      wingetId: 'Unity.UnityHub', displayName: 'Unity Hub', sourceType: 'winget',
+      installerUrl: 'https://example.test/UnityHubSetup-4.0.4-x64-msix-converter.exe',
+      installerType: 'nullsoft', silentSwitches: '/S', uninstallCommand: 'REGISTRY_UNINSTALL_KEY:UnityHub',
+      installerSha256: 'A'.repeat(64), psadtConfig: '{}',
+    }), config, { skipRunCapture: true });
+    const payload = JSON.parse(String(fetchMock.mock.calls[0][1].body)).client_payload;
+    expect(payload.installer).toMatchObject({ type: 'msix', sha256: 'B'.repeat(64),
+      uninstallCommand: 'MSIX_UNINSTALL:UnityTechnologies.UnityHub' });
+    expect(payload.installer.silentSwitches).not.toBe('/S');
+    expect(JSON.parse(payload.config.detectionRules)).toEqual(detectionRules);
+  });
+
   it('preserves an explicit MSIX uninstall identity supplied by the customer', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchMock);

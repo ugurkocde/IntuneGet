@@ -2,6 +2,7 @@ import { resolveUninstallDetection, UninstallDetectionError } from '@/lib/uninst
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { reconcileCuratedCartItem } from '@/lib/curated-catalog/server';
 import {
+  generateDetectionRules,
   generateInstallCommand,
   generateUninstallCommand,
 } from '@/lib/detection-rules';
@@ -107,7 +108,7 @@ export function selectTrustedCatalogInstaller(
   const architectureCandidates = exactArchitecture.length > 0
     ? exactArchitecture
     : installers.filter((installer) => normalized(installer.architecture) === 'neutral');
-  const reviewedInstallerType = resolveApplicationInstallerSelectionType(input.wingetId);
+  const reviewedInstallerType = resolveApplicationInstallerSelectionType(input.wingetId, installers, requestedArchitecture);
   const typeCandidates = reviewedInstallerType
     ? architectureCandidates.filter(
         (installer) => normalized(installer.type) === reviewedInstallerType
@@ -199,7 +200,7 @@ export async function reconcileCatalogInstaller(
     }
   }
   if (!installer) {
-    const reviewedInstallerType = resolveApplicationInstallerSelectionType(item.wingetId);
+    const reviewedInstallerType = resolveApplicationInstallerSelectionType(item.wingetId, trustedInstallers, item.architecture);
     throw new InstallerPreflightError(
       reviewedInstallerType ? 'INSTALLER_TYPE_UNAVAILABLE' : 'INSTALL_SCOPE_UNAVAILABLE',
       reviewedInstallerType
@@ -214,6 +215,12 @@ export async function reconcileCatalogInstaller(
     );
   }
 
+  if (installer.type === 'msix' &&
+      item.wingetId.trim().toLowerCase() === 'unity.unityhub' &&
+      !item.psadtConfig?.customDetection && !item.psadtConfig?.uninstallRegistryDetection) {
+    const detectionRules = generateDetectionRules({ ...installer, scope: installScope }, item.displayName);
+    item = { ...item, detectionRules, psadtConfig: { ...item.psadtConfig, detectionRules } };
+  }
   const customInstallCommand = item.psadtConfig?.installCommand?.trim();
   const requestedUninstallCommand = item.psadtConfig?.uninstallCommand?.trim();
   // Hosted dispatch can pass a previously generated ARP identity through the
