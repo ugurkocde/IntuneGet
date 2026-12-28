@@ -46,6 +46,11 @@ function isError(error: PostgrestError | null): error is PostgrestError {
   return error !== null;
 }
 
+function logDatabaseError(message: string, error: PostgrestError | null): void {
+  const code = typeof error?.code === 'string' ? error.code.slice(0, 16) : 'unknown';
+  console.error(`${message} (code: ${code})`);
+}
+
 function isMissingArchiveColumn(error: PostgrestError | null): boolean {
   return Boolean(error?.message?.includes('archived_at'));
 }
@@ -205,7 +210,7 @@ export const supabaseDb: DatabaseAdapter = {
         .limit(limit);
 
       if (isError(error)) {
-        console.error('Error fetching jobs by status:', error);
+        logDatabaseError('Error fetching jobs by status', error);
         throw error;
       }
 
@@ -229,7 +234,7 @@ export const supabaseDb: DatabaseAdapter = {
           // Not found
           return null;
         }
-        console.error('Error fetching job by ID:', error);
+        logDatabaseError('Error fetching job by ID', error);
         throw error;
       }
 
@@ -297,7 +302,7 @@ export const supabaseDb: DatabaseAdapter = {
         .limit(limit);
 
       if (isError(error)) {
-        console.error('Error fetching jobs by user ID:', error);
+        logDatabaseError('Error fetching jobs by user ID', error);
         throw error;
       }
 
@@ -339,7 +344,7 @@ export const supabaseDb: DatabaseAdapter = {
         .limit(limit);
 
       if (isError(error)) {
-        console.error('Error fetching jobs by tenant ID:', error);
+        logDatabaseError('Error fetching jobs by tenant ID', error);
         throw error;
       }
 
@@ -440,7 +445,7 @@ export const supabaseDb: DatabaseAdapter = {
 
       if (isError(error)) {
         // The insert error can carry the tenant id and user email, so log only its code.
-        console.error(`Error creating job (code: ${typeof error.code === 'string' ? error.code.slice(0, 16) : 'unknown'})`);
+        logDatabaseError('Error creating job', error);
         throw error;
       }
 
@@ -479,7 +484,7 @@ export const supabaseDb: DatabaseAdapter = {
         if (error.code === 'PGRST116') {
           return null;
         }
-        console.error(`Error updating job (code: ${typeof error.code === 'string' ? error.code.slice(0, 16) : 'unknown'})`);
+        logDatabaseError('Error updating job', error);
         throw error;
       }
 
@@ -536,7 +541,7 @@ export const supabaseDb: DatabaseAdapter = {
         if (error.code === 'PGRST116') {
           return null;
         }
-        console.error('Error force releasing job:', error);
+        logDatabaseError('Error force releasing job', error);
         throw error;
       }
 
@@ -556,7 +561,7 @@ export const supabaseDb: DatabaseAdapter = {
         .lt('packager_heartbeat_at', staleThreshold.toISOString());
 
       if (isError(error)) {
-        console.error('Error fetching stale jobs:', error);
+        logDatabaseError('Error fetching stale jobs', error);
         throw error;
       }
 
@@ -613,7 +618,7 @@ export const supabaseDb: DatabaseAdapter = {
         .eq('id', id);
 
       if (isError(error)) {
-        console.error('Error archiving job:', error);
+        logDatabaseError('Error archiving job', error);
         throw error;
       }
 
@@ -635,7 +640,7 @@ export const supabaseDb: DatabaseAdapter = {
         .select('id');
 
       if (isError(error)) {
-        console.error('Error bulk-archiving jobs:', error);
+        logDatabaseError('Error bulk-archiving jobs', error);
         throw error;
       }
 
@@ -678,7 +683,7 @@ export const supabaseDb: DatabaseAdapter = {
         .single();
 
       if (isError(error)) {
-        console.error(`Error creating upload history (code: ${typeof error.code === 'string' ? error.code.slice(0, 16) : 'unknown'})`);
+        logDatabaseError('Error creating upload history', error);
         throw error;
       }
 
@@ -703,7 +708,7 @@ export const supabaseDb: DatabaseAdapter = {
         .limit(limit);
 
       if (isError(error)) {
-        console.error('Error fetching upload history:', error);
+        logDatabaseError('Error fetching upload history', error);
         throw error;
       }
 
@@ -724,7 +729,7 @@ export const supabaseDb: DatabaseAdapter = {
         .order('deployed_at', { ascending: false })
         .limit(limit);
       if (isError(error)) {
-        console.error('Error fetching upload history:', error);
+        logDatabaseError('Error fetching upload history', error);
         throw error;
       }
       return data ?? [];
@@ -740,7 +745,7 @@ export const supabaseDb: DatabaseAdapter = {
       }
       const { data, error } = await query.order('updated_at', { ascending: false });
       if (isError(error)) {
-        console.error('Error listing update policies:', error);
+        logDatabaseError('Error listing update policies', error);
         throw error;
       }
       return (data ?? []) as unknown as AppUpdatePolicy[];
@@ -755,7 +760,7 @@ export const supabaseDb: DatabaseAdapter = {
         .eq('user_id', userId)
         .maybeSingle();
       if (isError(error) && error.code !== 'PGRST116') {
-        console.error('Error fetching update policy:', error);
+        logDatabaseError('Error fetching update policy', error);
         throw error;
       }
       return (data as unknown as AppUpdatePolicy) ?? null;
@@ -771,7 +776,7 @@ export const supabaseDb: DatabaseAdapter = {
         .eq('winget_id', wingetId)
         .maybeSingle();
       if (isError(error) && error.code !== 'PGRST116') {
-        console.error('Error fetching update policy:', error);
+        logDatabaseError('Error fetching update policy', error);
         throw error;
       }
       return (data as unknown as AppUpdatePolicy) ?? null;
@@ -784,7 +789,7 @@ export const supabaseDb: DatabaseAdapter = {
         .select('*')
         .order('updated_at', { ascending: false });
       if (isError(error)) {
-        console.error('Error listing update policies:', error);
+        logDatabaseError('Error listing update policies', error);
         throw error;
       }
       return (data ?? []) as unknown as AppUpdatePolicy[];
@@ -815,7 +820,7 @@ export const supabaseDb: DatabaseAdapter = {
         .single();
 
       if (isError(error)) {
-        console.error('Error upserting update policy:', error);
+        logDatabaseError('Error upserting update policy', error);
         throw error;
       }
       if (!data) {
@@ -841,7 +846,7 @@ export const supabaseDb: DatabaseAdapter = {
       if (expectedUpdatedAt !== undefined) query = query.eq('updated_at', expectedUpdatedAt);
       const { data: updated, error } = await query.select().maybeSingle();
       if (isError(error) && error.code !== 'PGRST116') {
-        console.error('Error updating update policy:', error);
+        logDatabaseError('Error updating update policy', error);
         throw error;
       }
       return (updated as unknown as AppUpdatePolicy) ?? null;
@@ -855,7 +860,7 @@ export const supabaseDb: DatabaseAdapter = {
         .eq('id', id)
         .eq('user_id', userId);
       if (isError(error)) {
-        console.error('Error deleting update policy:', error);
+        logDatabaseError('Error deleting update policy', error);
         throw error;
       }
       return (count ?? 0) > 0;
@@ -884,7 +889,7 @@ export const supabaseDb: DatabaseAdapter = {
         .select()
         .single();
       if (isError(error)) {
-        console.error('Error creating auto-update history:', error);
+        logDatabaseError('Error creating auto-update history', error);
         throw error;
       }
       if (!data) {
@@ -902,7 +907,7 @@ export const supabaseDb: DatabaseAdapter = {
         .select()
         .maybeSingle();
       if (isError(error) && error.code !== 'PGRST116') {
-        console.error('Error updating auto-update history:', error);
+        logDatabaseError('Error updating auto-update history', error);
         throw error;
       }
       return (updated as unknown as AutoUpdateHistory) ?? null;
@@ -920,7 +925,7 @@ export const supabaseDb: DatabaseAdapter = {
 
       const { data: policies, error: policyError } = await policyQuery;
       if (isError(policyError)) {
-        console.error('Error fetching update policy ids:', policyError);
+        logDatabaseError('Error fetching update policy ids', policyError);
         throw policyError;
       }
       const policyIds = (policies ?? []).map((policy) => policy.id);
@@ -940,7 +945,7 @@ export const supabaseDb: DatabaseAdapter = {
 
       const { data, error } = await historyQuery;
       if (isError(error)) {
-        console.error('Error listing auto-update history:', error);
+        logDatabaseError('Error listing auto-update history', error);
         throw error;
       }
 
@@ -978,7 +983,7 @@ export const supabaseDb: DatabaseAdapter = {
       if (status) query = query.eq('status', status);
       const { count, error } = await query;
       if (isError(error)) {
-        console.error('Error counting auto-update history:', error);
+        logDatabaseError('Error counting auto-update history', error);
         throw error;
       }
       return count ?? 0;
@@ -1001,7 +1006,7 @@ export const supabaseDb: DatabaseAdapter = {
 
       const { data, error } = await builder.order('detected_at', { ascending: false });
       if (isError(error)) {
-        console.error('Error listing update check results:', error);
+        logDatabaseError('Error listing update check results', error);
         throw error;
       }
       return (data ?? []) as unknown as UpdateCheckResult[];
@@ -1026,7 +1031,7 @@ export const supabaseDb: DatabaseAdapter = {
         .eq('intune_app_id', record.intune_app_id)
         .maybeSingle();
       if (isError(selectError) && selectError.code !== 'PGRST116') {
-        console.error('Error reading update check result:', selectError);
+        logDatabaseError('Error reading update check result', selectError);
         throw selectError;
       }
 
@@ -1047,7 +1052,7 @@ export const supabaseDb: DatabaseAdapter = {
           .select()
           .single();
         if (isError(error)) {
-          console.error('Error updating update check result:', error);
+          logDatabaseError('Error updating update check result', error);
           throw error;
         }
         if (!data) throw new Error('No data returned from update');
@@ -1076,7 +1081,7 @@ export const supabaseDb: DatabaseAdapter = {
         .select()
         .single();
       if (isError(error)) {
-        console.error('Error inserting update check result:', error);
+        logDatabaseError('Error inserting update check result', error);
         throw error;
       }
       if (!data) throw new Error('No data returned from insert');
@@ -1092,7 +1097,7 @@ export const supabaseDb: DatabaseAdapter = {
         .eq('user_id', userId)
         .in('id', ids);
       if (isError(error)) {
-        console.error('Error dismissing update check results:', error);
+        logDatabaseError('Error dismissing update check results', error);
         throw error;
       }
       return count ?? 0;
@@ -1110,7 +1115,7 @@ export const supabaseDb: DatabaseAdapter = {
         .eq('user_id', userId)
         .eq('tenant_id', tenantId);
       if (isError(error)) {
-        console.error('Error reading update check results:', error);
+        logDatabaseError('Error reading update check results', error);
         throw error;
       }
       const keepSet = new Set(keep.map((entry) => `${entry.wingetId}:${entry.intuneAppId}`));
@@ -1124,7 +1129,7 @@ export const supabaseDb: DatabaseAdapter = {
         .delete()
         .in('id', staleIds);
       if (isError(deleteError)) {
-        console.error('Error deleting stale update check results:', deleteError);
+        logDatabaseError('Error deleting stale update check results', deleteError);
         throw deleteError;
       }
       return staleIds.length;
@@ -1146,7 +1151,7 @@ export const supabaseDb: DatabaseAdapter = {
         .eq('attestation_version', attestationVersion)
         .maybeSingle();
       if (isError(error)) {
-        console.error('Error reading licence acceptance:', error);
+        logDatabaseError('Error reading licence acceptance', error);
         throw error;
       }
       return (data as CuratedLicenceAttestationRecord | null) ?? null;
@@ -1160,7 +1165,7 @@ export const supabaseDb: DatabaseAdapter = {
         .eq('tenant_id', tenantId)
         .order('accepted_at', { ascending: false });
       if (isError(error)) {
-        console.error('Error listing licence acceptances:', error);
+        logDatabaseError('Error listing licence acceptances', error);
         throw error;
       }
       return (data ?? []) as CuratedLicenceAttestationRecord[];
@@ -1172,7 +1177,7 @@ export const supabaseDb: DatabaseAdapter = {
       // a repeated acceptance (unique violation) leaves it unchanged.
       const { error } = await supabase.from('curated_licence_attestations').insert(record);
       if (isError(error) && error.code !== '23505') {
-        console.error('Error recording licence acceptance:', error);
+        logDatabaseError('Error recording licence acceptance', error);
         throw error;
       }
       const stored = await supabaseDb.curatedLicenceAttestations.get(
@@ -1195,7 +1200,7 @@ export const supabaseDb: DatabaseAdapter = {
         .eq('discovered_app_id', claim.discovered_app_id)
         .maybeSingle();
       if (isError(readError)) {
-        console.error('Error reading claim:', readError);
+        logDatabaseError('Error reading claim', readError);
         throw readError;
       }
       const result = existing
@@ -1217,7 +1222,7 @@ export const supabaseDb: DatabaseAdapter = {
             .select()
             .single();
       if (isError(result.error) || !result.data) {
-        console.error('Error recording claim:', result.error);
+        logDatabaseError('Error recording claim', result.error);
         throw result.error ?? new Error('Failed to record claim');
       }
       return result.data as ClaimedAppRecord;
@@ -1231,7 +1236,7 @@ export const supabaseDb: DatabaseAdapter = {
         .eq('tenant_id', tenantId)
         .order('claimed_at', { ascending: false });
       if (isError(error)) {
-        console.error('Error listing claims:', error);
+        logDatabaseError('Error listing claims', error);
         throw error;
       }
       return (data ?? []) as ClaimedAppRecord[];
@@ -1251,7 +1256,7 @@ export const supabaseDb: DatabaseAdapter = {
         .select()
         .maybeSingle();
       if (isError(error)) {
-        console.error('Error updating claim:', error);
+        logDatabaseError('Error updating claim', error);
         throw error;
       }
       return (updated as ClaimedAppRecord | null) ?? null;
