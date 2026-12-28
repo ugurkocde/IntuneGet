@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
@@ -31,6 +32,8 @@ vi.mock('@/components/providers/UserSettingsProvider', () => ({
     savePackageDefaults: vi.fn(async () => undefined),
   }),
 }));
+vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ getAccessToken: async () => 'fixture' }) }));
+vi.mock('@/hooks/useMspOptional', () => ({ useMspOptional: () => ({ isMspUser: false }) }));
 vi.mock('@/hooks/use-update-app-settings', () => ({
   useUpdateAppSettings: () => ({ updateSettings: updateSettingsMock, isUpdating: false }),
 }));
@@ -42,7 +45,10 @@ vi.mock('@/components/AssignmentConfig', () => ({
       createElement('button', { onClick: () => onChange([{ intent: 'updateOnly' }, { intent: 'required' }]) }, 'Mix assignments'),
       createElement('button', { onClick: () => onChange([{ intent: 'updateOnly' }]) }, 'Only updates')),
 }));
-vi.mock('@/components/CategoryConfig', () => ({ CategoryConfig: () => null }));
+vi.mock('@/components/CategoryConfig', () => ({ CategoryConfig: ({ onChange }: { onChange: (value: unknown[]) => void }) =>
+  createElement('div', null,
+    createElement('button', { onClick: () => onChange([]) }, 'Clear categories'),
+    createElement('button', { onClick: () => onChange([{ id: 'old' }]) }, 'Restore categories')) }));
 vi.mock('@/components/DependencyConfig', () => ({ DependencyConfig: () => null }));
 vi.mock('@/components/EspProfileSelector', () => ({ EspProfileSelector: () => createElement('button', null, 'Choose ESP') }));
 vi.mock('@/components/updates/CartUpdatePolicyPicker', () => ({ CartUpdatePolicyPicker: () => null }));
@@ -380,4 +386,110 @@ it('warns when shared settings differ and identifies the other app to reopen', a
   expect(document.body.textContent).toContain('replaces both lists');
   expect(document.body.textContent).toContain('different uninstall settings');
   expect(document.body.textContent).toContain('reopen the standard app');
+});
+
+const pairedEditor = { isDeployed: true, exactDeployment: true, pair: { standard: 'main', companion: 'target' }, intuneAppId: 'target' };
+
+it('retries a failed side even after reverting its assignments', async () => {
+  const assignments = [{ intent: 'updateOnly' }];
+  await render({ ...pairedEditor, deployedConfig: { ...deployedWin32, updateOnlyCompanion: true, assignments } });
+  await act(async () => button('Assignment Configuration')!.click());
+  await act(async () => button('Mix assignments')!.click());
+  updateSettingsMock.mockRejectedValueOnce(Object.assign(new Error('Save failed'), { retryAssignments: ['standard'] }));
+  await act(async () => button('Update Settings')!.click());
+  await act(async () => button('Only updates')!.click());
+  expect(button('Update Settings')!.disabled).toBe(false);
+  await act(async () => button('Update Settings')!.click());
+  expect(updateSettingsMock).toHaveBeenLastCalledWith(expect.objectContaining({ assignments, retryAssignments: ['standard'] }));
+});
+
+it('retries shared edits after a refetch reflects the successful side', async () => {
+  const deployedConfig = { ...deployedWin32, updateOnlyCompanion: true, categories: [{ id: 'old' }], allowAvailableUninstall: true };
+  await render({ ...pairedEditor, deployedConfig });
+  await act(async () => button('Assignment Configuration')!.click());
+  await act(async () => switchByLabel('Allow available uninstall')!.click());
+  await act(async () => button('Category Configuration')!.click());
+  await act(async () => button('Clear categories')!.click());
+  updateSettingsMock.mockRejectedValueOnce(new Error('Connection lost'));
+  await act(async () => button('Update Settings')!.click());
+  await render({ ...pairedEditor, deployedConfig: { ...deployedConfig, categories: [], allowAvailableUninstall: false } });
+  expect(button('Update Settings')!.disabled).toBe(false);
+  await act(async () => button('Update Settings')!.click());
+  expect(updateSettingsMock).toHaveBeenCalledTimes(2);
+  expect(updateSettingsMock).toHaveBeenLastCalledWith(expect.objectContaining({ categories: [], allowAvailableUninstall: false, assignments: undefined }));
+});
+
+it.each([
+  ...[400, 401, 403, 409].map(status => [String(status), () => new Response('{}', { status }), []] as const),
+  ['rejected fetch', () => { throw new TypeError('Connection lost'); }, ['standard', 'companion']],
+  ['unreadable 200', () => new Response('{'), ['standard', 'companion']],
+  ['partial 409', () => Response.json({ standard: { success: true }, companion: { success: false } }, { status: 409 }), ['companion']],
+] as const)('sends only necessary fields after reverting paired edits following %s', async (_, result, retries) => {
+  const { useUpdateAppSettings } = await vi.importActual<typeof import('@/hooks/use-update-app-settings')>('@/hooks/use-update-app-settings');
+  const client = new QueryClient();
+  const fetch = vi.fn().mockImplementationOnce(result)
+    .mockResolvedValueOnce(new Response('{}', { status: 409 })).mockResolvedValueOnce(new Response('{}'));
+  vi.stubGlobal('fetch', fetch);
+  const assignments = [{ intent: 'updateOnly' }];
+  const categories = [{ id: 'old' }];
+  function Editor() {
+    const { updateSettings } = useUpdateAppSettings();
+    updateSettingsMock.mockImplementation(updateSettings as typeof updateSettingsMock);
+    return createElement(PackageConfig, {
+      package: pkg, installers: [installer], versions: ['1.0'], onClose: vi.fn(), ...pairedEditor,
+      deployedConfig: { ...deployedWin32, updateOnlyCompanion: true, assignments, categories, allowAvailableUninstall: true },
+    } as never);
+  }
+  try {
+    await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Editor))));
+    await act(async () => button('Assignment Configuration')!.click());
+    await act(async () => button('Mix assignments')!.click());
+    await act(async () => switchByLabel('Allow available uninstall')!.click());
+    await act(async () => button('Category Configuration')!.click());
+    await act(async () => button('Clear categories')!.click());
+    await act(async () => button('Update Settings')!.click());
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ categories: [], allowAvailableUninstall: false });
+    await act(async () => button('Restore categories')!.click());
+    await act(async () => button('Assignment Configuration')!.click());
+    await act(async () => switchByLabel('Allow available uninstall')!.click());
+    if (!retries.length) {
+      // Keep an assignment edit so we can inspect the next PATCH after a refusal.
+      await act(async () => button('Update Settings')!.click());
+      const body = JSON.parse(fetch.mock.calls[1][1].body);
+      expect.soft(body).not.toHaveProperty('categories');
+      expect(body).not.toHaveProperty('allowAvailableUninstall');
+      expect(body).not.toHaveProperty('retryAssignments');
+      return;
+    }
+    await act(async () => button('Only updates')!.click());
+    expect(button('Update Settings')!.disabled).toBe(false);
+    await act(async () => button('Update Settings')!.click());
+    const retry = { assignments, retryAssignments: retries, categories, allowAvailableUninstall: true };
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject(retry);
+    await act(async () => button('Update Settings')!.click());
+    expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject(retry);
+  } finally {
+    updateSettingsMock.mockReset();
+    vi.unstubAllGlobals();
+    client.clear();
+  }
+});
+
+it.each(['categories', 'uninstall'])('can undo a partial %s save after a settings reload', async field => {
+  const deployedConfig = { ...deployedWin32, updateOnlyCompanion: true, categories: [{ id: 'old' }], allowAvailableUninstall: true };
+  const category = field === 'categories';
+  await render({ ...pairedEditor, deployedConfig });
+  await act(async () => button(category ? 'Category Configuration' : 'Assignment Configuration')!.click());
+  await act(async () => (category ? button('Clear categories') : switchByLabel('Allow available uninstall'))!.click());
+  updateSettingsMock.mockRejectedValueOnce(new Error('Save failed'));
+  await act(async () => button('Update Settings')!.click());
+  const saved = category ? { categories: [] } : { allowAvailableUninstall: false };
+  expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining(saved));
+  await render({ ...pairedEditor, deployedConfig: { ...deployedConfig, ...saved } });
+  await act(async () => (category ? button('Restore categories') : switchByLabel('Allow available uninstall'))!.click());
+  expect(button('Update Settings')!.disabled).toBe(false);
+  await act(async () => button('Update Settings')!.click());
+  expect(updateSettingsMock).toHaveBeenLastCalledWith(expect.objectContaining({
+    categories: category ? deployedConfig.categories : undefined, allowAvailableUninstall: category ? undefined : true,
+  }));
 });

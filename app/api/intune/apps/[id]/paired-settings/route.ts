@@ -46,9 +46,10 @@ export async function PATCH(
     const { supabase, user, tenantId } = context;
     const { wingetId, assignments, categories, allowAvailableUninstall, pair } = body;
     const baseline = assignmentList.safeParse(body.baselineAssignments);
+    const retry = z.array(z.enum(['standard', 'companion'])).max(2).optional().safeParse(body.retryAssignments);
     const requested = assignmentList.optional().safeParse(assignments);
     if (typeof wingetId !== 'string' || !wingetId || !pair ||
-        !baseline.success || !requested.success ||
+        !baseline.success || !requested.success || !retry.success ||
         (categories !== undefined && !Array.isArray(categories)) ||
         (allowAvailableUninstall !== undefined && typeof allowAvailableUninstall !== 'boolean')) {
       return NextResponse.json({ error: 'Invalid paired settings.' }, { status: 400 });
@@ -113,7 +114,8 @@ export async function PATCH(
       // Supersedence targets and dependency baselines belong to the selected app.
       const relationships = id === intuneAppId ? body.relationships : undefined;
       // Compare with the opening baseline so a retry can still repair a stale policy.
-      const changed = desired && (assignmentKeys(desired[role]) !== assignmentKeys(opening[role]) ||
+      // A local write can fail after Graph accepted the list, even if the admin now reverts it.
+      const changed = desired && (retry.data?.includes(role) || assignmentKeys(desired[role]) !== assignmentKeys(opening[role]) ||
         assignmentKeys(desired[role]) !== assignmentKeys(saved.data[role]));
       const patch = {
         wingetId, categories, allowAvailableUninstall,

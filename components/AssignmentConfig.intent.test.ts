@@ -28,11 +28,11 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function render(assignments: PackageAssignment[], onChange: (next: PackageAssignment[]) => void) {
+async function render(assignments: PackageAssignment[], onChange: (next: PackageAssignment[]) => void, separateUpdateOnlyApp = false) {
   const node = document.createElement('div');
   document.body.append(node);
   root = createRoot(node);
-  await act(async () => root.render(createElement(AssignmentConfig, { assignments, onChange })));
+  await act(async () => root.render(createElement(AssignmentConfig, { assignments, onChange, separateUpdateOnlyApp })));
 }
 
 const intentSelect = () =>
@@ -147,4 +147,22 @@ describe('AssignmentConfig full group names', () => {
       expect(label.title).toBe(name);
     });
   });
+});
+
+it.each(['allUsers', 'allDevices'] as const)('removes just the standard %s target with the quick button', async type => {
+  const onChange = vi.fn();
+  const update = { type, intent: 'updateOnly' } as const;
+  await render([update, { type, intent: 'required' }], onChange, true);
+  const label = type === 'allUsers' ? 'All Users' : 'All Devices';
+  await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent === label)!.click());
+  expect(onChange).toHaveBeenCalledWith([update]);
+});
+
+it('gives the same group on both apps distinct row keys', async () => {
+  const errors = vi.spyOn(console, 'error');
+  try {
+    await render([{ type: 'group', groupId: 'same', intent: 'required' },
+      { type: 'group', groupId: 'same', intent: 'updateOnly' }], vi.fn(), true);
+    expect(errors.mock.calls.flat().join(' ')).not.toContain('same key');
+  } finally { errors.mockRestore(); }
 });

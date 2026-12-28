@@ -111,14 +111,32 @@ it('uses the paired endpoint and retains the draft on partial failure', async ()
   target = 'child';
   const pair = { standard: 'main', companion: target };
   const fetch = vi.fn().mockResolvedValueOnce(response({ config: saved, intuneAppId: target, pair }))
-    .mockResolvedValueOnce(response({ error: 'Standard app saved. Update Only app failed.' }, 409));
+    .mockResolvedValueOnce(response({ error: 'Standard app saved. Update Only app failed.', standard: { success: true }, companion: { success: false } }, 409));
   vi.stubGlobal('fetch', fetch);
   await render();
   expect(latest.pair).toEqual(pair);
   await act(async () => {
-    await expect(update({ wingetId: 'Fixture.App', intuneAppId: target!, pair, assignments: [] })).rejects.toThrow('Update Only app failed');
+    await expect(update({ wingetId: 'Fixture.App', intuneAppId: target!, pair, assignments: [] })).rejects.toMatchObject({ message: expect.stringContaining('Update Only app failed'), retryAssignments: ['companion'] });
   });
   expect(fetch.mock.calls[1][0]).toBe('/api/intune/apps/child/paired-settings');
   expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({ pair, assignments: [] });
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ['fetch throws', () => { throw new TypeError('Connection lost'); }, ['standard', 'companion']],
+  ['empty 500', async () => response({}, 500), ['standard', 'companion']],
+  ['non-JSON 502', async () => new Response('Bad gateway', { status: 502 }), ['standard', 'companion']],
+  ['partial 503', async () => response({ standard: { success: false } }, 503), ['standard']],
+  ...[400, 401, 403, 409].map(status => [String(status), async () => response({}, status), undefined] as const),
+] as const)('sets assignment retries for %s according to the save outcome', async (_, patch, expected) => {
+  await ready();
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(success()).mockImplementationOnce(patch));
+  await render();
+  await act(async () => {
+    const error = await update({ wingetId: 'Fixture.App', intuneAppId: 'main', pair: { standard: 'main', companion: 'child' }, assignments: [] })
+      .catch(reason => reason);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.retryAssignments).toEqual(expected);
+  });
 });
