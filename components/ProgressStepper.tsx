@@ -65,9 +65,13 @@ export function ProgressStepper({
   return (
     <div className="mt-5 space-y-3">
       {/* Stage Stepper - Two Row Layout */}
-      <div className="space-y-2">
+      <div
+        role="group"
+        aria-label="Deployment stages"
+        className="space-y-2 max-sm:-mx-1.5 max-sm:-mt-1.5 max-sm:mb-1.5 max-sm:overflow-x-auto max-sm:p-1.5"
+      >
         {/* Row 1: Circles and connector lines */}
-        <div className="flex items-center">
+        <div className="flex items-center max-sm:min-w-md">
           {stages.map((stage, index) => {
             const isCompleted = completedStages.includes(stage.id);
             const isCurrent = currentStage?.id === stage.id;
@@ -144,7 +148,7 @@ export function ProgressStepper({
         </div>
 
         {/* Row 2: Labels grid */}
-        <div className="grid" style={{ gridTemplateColumns: `repeat(${stages.length}, minmax(0, 1fr))` }}>
+        <div className="grid max-sm:min-w-md" style={{ gridTemplateColumns: `repeat(${stages.length}, minmax(0, 1fr))` }}>
           {stages.map((stage) => {
             const isCompleted = completedStages.includes(stage.id);
             const isCurrent = currentStage?.id === stage.id;
@@ -173,8 +177,8 @@ export function ProgressStepper({
       </div>
 
       {/* Status Message and Time */}
-      <div className="flex items-center justify-between text-sm">
-        <div className="flex min-w-0 items-center gap-2" aria-live="polite" aria-atomic="true">
+      <div className="flex items-center justify-between text-sm max-sm:flex-wrap max-sm:gap-2">
+        <div className="flex min-w-0 items-center gap-2 max-sm:flex-wrap max-sm:[overflow-wrap:anywhere]" aria-live="polite" aria-atomic="true">
           {isActive && !prefersReducedMotion && (
             <span className={cn(
               'w-2 h-2 rounded-full animate-pulse flex-shrink-0',

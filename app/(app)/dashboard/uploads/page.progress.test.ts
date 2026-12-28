@@ -2,12 +2,11 @@
 import { act, createElement, Suspense } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const f = vi.hoisted(() => ({ user: { id: 'owner', tenantId: 'primary' }, tenant: 'customer-b', jobTenant: 'customer-b', jobOwner: 'owner', suspend: false, ids: '', getToken: vi.fn(), fetch: vi.fn() }));
+const f = vi.hoisted(() => ({ user: { id: 'owner', tenantId: 'primary' }, tenant: 'customer-b', jobTenant: 'customer-b', jobOwner: 'owner', ids: '', getToken: vi.fn(), fetch: vi.fn() }));
 vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ user: f.user, getAccessToken: f.getToken, signIn: vi.fn() }) }));
 vi.mock('@/hooks/useMspOptional', () => ({ useMspOptional: () => ({ isMspUser: true, selectedTenantId: f.tenant, managedTenants: [{ tenant_id: 'customer-b', display_name: 'Customer B' }] }) }));
 vi.mock('next/navigation', () => ({ useSearchParams: () => ({ get: (key: string) => key === 'jobs' ? f.ids : null }), useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('gt-next', () => ({ T: ({ children }: { children: unknown }) => children, Var: ({ children }: { children: unknown }) => children, useGT: () => (text: string) => text, useLocale: () => 'en' }));
-vi.mock('@/components/ProgressStepper', () => ({ ProgressStepper: ({ statusMessage }: { statusMessage?: string }) => { if (f.suspend) throw new Promise(() => {}); return statusMessage; } }));
 vi.mock('framer-motion', async () => {
  const React = await import('react'); const cache = new Map();
  return { useReducedMotion: () => true, useInView: () => true, animate: () => ({ stop() {} }), AnimatePresence: ({ children }: { children: unknown }) => children,
@@ -26,7 +25,7 @@ const id = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12,'0'
 const job = (n: number, name = 'Fixture app ' + n) => ({ id: id(n), user_id: 'owner', tenant_id: 'customer-b', display_name: name, publisher: 'Example', winget_id: 'Example.App'+n, version: '1', architecture: 'x64', installer_type: 'msi', status: 'deployed', progress_percent: 100, created_at: '2026-11-13T00:00:00Z', updated_at: '2026-11-13T00:00:00Z' });
 const render = async () => { await act(async () => root.render(createElement(UploadsPage))); };
 const extraCalls = () => f.fetch.mock.calls.filter(([url]) => String(url).includes('?jobId='));
-beforeEach(() => { f.ids = ''; f.user = { id: 'owner', tenantId: 'primary' }; f.tenant = 'customer-b'; f.suspend = false; f.getToken.mockReset().mockResolvedValue('fixture-token'); f.fetch.mockReset(); vi.stubGlobal('fetch', f.fetch); const node = document.createElement('div'); document.body.append(node); root = createRoot(node); });
+beforeEach(() => { f.ids = ''; f.user = { id: 'owner', tenantId: 'primary' }; f.tenant = 'customer-b'; f.getToken.mockReset().mockResolvedValue('fixture-token'); f.fetch.mockReset(); vi.stubGlobal('fetch', f.fetch); const node = document.createElement('div'); document.body.append(node); root = createRoot(node); });
 afterEach(async () => { await act(async () => root.unmount()); document.body.innerHTML=''; vi.unstubAllGlobals(); vi.clearAllMocks(); vi.useRealTimers(); });
 it('renders a requested owned job beyond the ordinary fifty', async () => {
  f.ids=id(51); f.fetch.mockImplementation(async (url: string) => url.includes('?jobId=') ? Response.json({ job: job(51,'Older requested app') }) : Response.json({ jobs: Array.from({length:50},(_,i)=>job(i+1)) }));
@@ -357,6 +356,61 @@ it('filters independently of status and counts each status within the selected a
   expect(counters()).toEqual(['Total5', 'Active1', 'Completed2', 'Failed2']);
 });
 
+it('keeps Clear History available when Update Only hides the only finished job', async () => {
+  f.fetch.mockImplementation(async () => Response.json({ jobs: [
+    { ...job(1), package_config: standard },
+    { ...job(2), status: 'queued', package_config: companion },
+  ] }));
+  await render();
+  await click('Update Only apps');
+  expect(titles()).toEqual(['Fixture app 2']);
+  expect(button('Clear History')?.disabled).toBe(false);
+});
+
+it('hides the security hold icon only on narrow cards', async () => {
+  f.fetch.mockImplementation(async () => Response.json({ jobs: [
+    { ...job(1), status: 'qa_failed', qa_status: { category: 'installer_security_hold' } },
+  ] }));
+  await render();
+  const icon = document.querySelector('h3')?.closest('.min-w-0.flex-1')?.previousElementSibling;
+  expect(icon?.classList.contains('hidden')).toBe(true);
+  expect(icon?.classList.contains('sm:flex')).toBe(true);
+});
+
+it('scrolls only the stage rows on narrow cards', async () => {
+  f.fetch.mockImplementation(async () => Response.json({ jobs: [
+    { ...job(1), status: 'uploading', progress_percent: 75 },
+  ] }));
+  await render();
+  const bar = document.querySelector('[aria-label="Deployment progress"]')!;
+  const stepper = bar.parentElement!.parentElement!;
+  const stages = stepper.firstElementChild!;
+  expect(stages.getAttribute('role')).toBe('group');
+  expect(stages.getAttribute('aria-label')).toBe('Deployment stages');
+  expect(stages.classList.contains('max-sm:overflow-x-auto')).toBe(true);
+  for (const row of stages.children) {
+    expect(row.classList.contains('max-sm:min-w-md')).toBe(true);
+  }
+  expect(stepper.closest('[class*="overflow-x-auto"]')).toBeNull();
+});
+
+it('allows assignment rows to wrap and protects the status from shrinking', async () => {
+  const assignments = Array.from({ length: 9 }, (_, i) => ({
+    type: 'group', groupName: `Group ${i}`, intent: 'required',
+  }));
+  f.fetch.mockImplementation(async () => Response.json({ jobs: [
+    { ...job(1), package_config: { assignments } },
+  ] }));
+  await render();
+  const spans = [...document.querySelectorAll('span')];
+  const chip = spans.find(span => span.textContent === 'Group 0(required)');
+  const status = spans.find(span => span.textContent === 'Deployed');
+  expect.soft(chip?.parentElement?.classList.contains('flex-wrap')).toBe(true);
+  expect.soft(status?.parentElement?.parentElement?.classList.contains('sm:flex-wrap')).toBe(true);
+  expect.soft(status?.parentElement?.classList.contains('sm:shrink-0')).toBe(true);
+  expect(status?.classList.contains('sm:whitespace-nowrap')).toBe(true);
+});
+
 it('clears only the status filter when no loaded Update Only apps match it', async () => {
   f.fetch.mockImplementation(async () => Response.json({ jobs: [
     { ...job(1), status: 'failed', package_config: standard },
@@ -366,7 +420,9 @@ it('clears only the status filter when no loaded Update Only apps match it', asy
   await click('Update Only apps');
   await click('Failed');
   expect(document.body.textContent).toContain('No Update Only apps match this status');
+  button('Show all statuses')!.focus();
   await click('Show all statuses');
+  expect(document.activeElement === toggle()).toBe(true);
   expect(button('All')?.getAttribute('aria-selected')).toBe('true');
   expect(toggle()?.getAttribute('aria-pressed')).toBe('true');
   expect(titles()).toEqual(['Fixture app 2']);
@@ -386,7 +442,9 @@ it('keeps hidden active jobs live and lets users reset after polling removes the
   expect(toggle()?.getAttribute('aria-pressed')).toBe('true');
   expect(document.body.textContent).toContain('No Update Only apps in the loaded deployments');
   expect(document.body.textContent).not.toContain('No uploads yet');
+  button('Show all app types')!.focus();
   await click('Show all app types');
+  expect(document.activeElement === button('All')).toBe(true);
   expect(toggle()).toBeUndefined();
   expect(titles()).toEqual(['Fixture app 1']);
 });
