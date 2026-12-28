@@ -1,3 +1,4 @@
+import { databaseOperationError } from '@/lib/db/error-log';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/types/database';
 
@@ -77,7 +78,7 @@ export async function getCatalogExclusion(
     .limit(1)
     .maybeSingle();
   if (error) {
-    throw new Error(`Could not verify package availability: ${error.message}`);
+    throw databaseOperationError('Could not verify package availability', error);
   }
 
   return data ? { wingetId: data.winget_id, reason: data.reason } : null;
@@ -97,7 +98,7 @@ export async function getPackageEligibilityBlocks(
     .select('winget_id, block_code')
     .in('winget_id', ids);
   if (error) {
-    throw new Error(`Could not verify package availability: ${error.message}`);
+    throw databaseOperationError('Could not verify package availability', error);
   }
 
   return (data || []).map((row) => ({
@@ -140,7 +141,7 @@ export async function getPackageCompatibilityBlock(
     .eq('installer_sha256', installerSha256)
     .maybeSingle();
   if (error) {
-    throw new Error(`Could not verify package compatibility: ${error.message}`);
+    throw databaseOperationError('Could not verify package compatibility', error);
   }
 
   return data

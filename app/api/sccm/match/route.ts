@@ -3,6 +3,7 @@
  * Batch matching of SCCM applications to WinGet packages
  */
 
+import { errorForLog } from '@/lib/db/error-log';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@/lib/supabase';
 import { getAuthFromRequest } from '@/lib/auth/parse-token';
@@ -92,7 +93,7 @@ export async function POST(request: NextRequest) {
     const { data: apps, error: appsError } = await query as { data: SccmAppRow[] | null; error: Error | null };
 
     if (appsError) {
-      console.error('Error fetching apps:', appsError);
+      console.error('Error fetching apps:', errorForLog(appsError));
       return NextResponse.json(
         { error: 'Failed to fetch apps for matching' },
         { status: 500 }
@@ -216,7 +217,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ progress });
   } catch (error) {
-    console.error('Match POST error:', error);
+    console.error('Match POST error:', errorForLog(error));
     return NextResponse.json(
       { error: 'Failed to match SCCM applications' },
       { status: 500 }
@@ -296,7 +297,7 @@ export async function PATCH(request: NextRequest) {
       .single();
 
     if (updateError) {
-      console.error('Error updating app match:', updateError);
+      console.error('Error updating app match:', errorForLog(updateError));
       return NextResponse.json(
         { error: 'Failed to update app match' },
         { status: 500 }
@@ -323,7 +324,7 @@ export async function PATCH(request: NextRequest) {
 
     return NextResponse.json({ app: updated });
   } catch (error) {
-    console.error('Match PATCH error:', error);
+    console.error('Match PATCH error:', errorForLog(error));
     return NextResponse.json(
       { error: 'Failed to update app match' },
       { status: 500 }
@@ -403,7 +404,7 @@ export async function GET(request: NextRequest) {
     const { data: apps, count, error } = await query;
 
     if (error) {
-      console.error('Error fetching apps:', error);
+      console.error('Error fetching apps:', errorForLog(error));
       return NextResponse.json(
         { error: 'Failed to fetch apps' },
         { status: 500 }
@@ -417,7 +418,7 @@ export async function GET(request: NextRequest) {
       offset,
     });
   } catch (error) {
-    console.error('Match GET error:', error);
+    console.error('Match GET error:', errorForLog(error));
     return NextResponse.json(
       { error: 'Failed to fetch apps' },
       { status: 500 }

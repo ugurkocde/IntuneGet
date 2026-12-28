@@ -3,6 +3,7 @@
  * Utility for creating and managing in-app notifications
  */
 
+import { errorForLog } from '@/lib/db/error-log';
 import { createServerClient } from '@/lib/supabase';
 
 // ============================================
@@ -66,10 +67,10 @@ export async function createNotification(input: NotificationInput): Promise<void
       });
 
     if (error) {
-      console.error('Failed to create notification:', error);
+      console.error('Failed to create notification:', errorForLog(error));
     }
   } catch (error) {
-    console.error('Notification creation error:', error);
+    console.error('Notification creation error:', errorForLog(error));
   }
 }
 
@@ -96,10 +97,10 @@ export async function createBulkNotifications(
       .insert(rows);
 
     if (error) {
-      console.error('Failed to create bulk notifications:', error);
+      console.error('Failed to create bulk notifications:', errorForLog(error));
     }
   } catch (error) {
-    console.error('Bulk notification creation error:', error);
+    console.error('Bulk notification creation error:', errorForLog(error));
   }
 }
 
@@ -277,7 +278,7 @@ export async function getUserNotifications(
   const { data: notifications, error } = await query;
 
   if (error) {
-    console.error('Error fetching notifications:', error);
+    console.error('Error fetching notifications:', errorForLog(error));
     return { notifications: [], unread_count: 0 };
   }
 
@@ -308,7 +309,7 @@ export async function markNotificationsAsRead(
     .in('id', notificationIds);
 
   if (error) {
-    console.error('Error marking notifications as read:', error);
+    console.error('Error marking notifications as read:', errorForLog(error));
   }
 }
 
@@ -325,7 +326,7 @@ export async function markAllNotificationsAsRead(userId: string): Promise<void> 
     .is('read_at', null);
 
   if (error) {
-    console.error('Error marking all notifications as read:', error);
+    console.error('Error marking all notifications as read:', errorForLog(error));
   }
 }
 

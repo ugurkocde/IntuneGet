@@ -5,6 +5,7 @@
  * DELETE - Remove a managed tenant
  */
 
+import { databaseErrorText } from '@/lib/db/error-log';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@/lib/supabase';
 import { getMspCustomerConsentUrl } from '@/lib/msal-config';
@@ -399,7 +400,7 @@ export async function DELETE(request: NextRequest) {
     } catch (revocationError) {
       console.error(
         'Failed to disable update policies of a removed MSP tenant:',
-        revocationError instanceof Error ? revocationError.message : 'Unknown error'
+        databaseErrorText(revocationError) ?? (revocationError instanceof Error ? revocationError.message : 'Unknown error')
       );
     }
 

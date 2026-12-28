@@ -236,7 +236,7 @@ export async function POST(request: NextRequest) {
             sourceType: packageConfig.sourceType === 'custom' ? 'custom' : packageConfig.sourceType === 'curated' ? 'curated' : 'winget',
           }, actualHash, 'HASH_MISMATCH', data.message || 'The installer failed SHA256 verification');
         } catch (quarantineError) {
-          console.error('Could not persist installer quarantine from callback:', quarantineError);
+          console.error('Could not persist installer quarantine from callback:', errorForLog(quarantineError));
         }
       }
     }
@@ -292,11 +292,11 @@ export async function POST(request: NextRequest) {
     if (data.status === 'deployed' || data.status === 'failed' || data.status === 'duplicate_skipped') {
       const jobStatus = data.status === 'failed' ? 'failed' : 'completed';
       onJobCompleted(data.jobId, jobStatus, data.message).catch((err) => {
-        console.error('[Callback] Batch orchestrator error:', err);
+        console.error('[Callback] Batch orchestrator error:', errorForLog(err));
       });
 
       handleAutoUpdateJobCompletion(data.jobId, data.status, data.message).catch((err) => {
-        console.error('[Callback] Auto-update cleanup error:', err);
+        console.error('[Callback] Auto-update cleanup error:', errorForLog(err));
       });
     }
 

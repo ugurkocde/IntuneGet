@@ -8,6 +8,7 @@
  * policies off. They never touch policies of the customer's own users.
  */
 
+import { databaseErrorCode } from '@/lib/db/error-log';
 import type { createServerClient } from '@/lib/supabase';
 
 type Supabase = ReturnType<typeof createServerClient>;
@@ -24,7 +25,7 @@ async function disablePolicies(supabase: Supabase, userIds: string[], tenantIds:
     .select('id');
 
   if (error) {
-    console.error('Failed to disable update policies after MSP access ended:', error.message);
+    console.error('Failed to disable update policies after MSP access ended:', databaseErrorCode(error.code));
     return 0;
   }
   return data?.length ?? 0;
@@ -51,6 +52,7 @@ export interface PolicyAccessResult<T> {
   denied: T[];
   /** Set when access could not be checked. Every policy is then denied for this run. */
   error?: string;
+  logError?: string;
 }
 
 /**
@@ -78,7 +80,11 @@ export async function filterPoliciesByCurrentAccess<T extends { user_id: string;
       .select('user_id, msp_organization_id, user_tenant_id, msp_organizations!inner(primary_tenant_id)')
       .in('user_id', userIds);
     if (error) {
-      return { allowed: [], denied: policies, error: `Could not check MSP memberships: ${error.message}` };
+      return {
+        allowed: [], denied: policies,
+        error: `Could not check MSP memberships: ${error.message}`,
+        logError: `Could not check MSP memberships: database error (code: ${databaseErrorCode(error.code)})`,
+      };
     }
     for (const row of (data || []) as unknown as MembershipRow[]) {
       memberships.set(row.user_id, {
@@ -103,7 +109,11 @@ export async function filterPoliciesByCurrentAccess<T extends { user_id: string;
       .eq('consent_status', 'granted')
       .eq('is_active', true);
     if (error) {
-      return { allowed: [], denied: policies, error: `Could not check MSP tenant links: ${error.message}` };
+      return {
+        allowed: [], denied: policies,
+        error: `Could not check MSP tenant links: ${error.message}`,
+        logError: `Could not check MSP tenant links: database error (code: ${databaseErrorCode(error.code)})`,
+      };
     }
     for (const row of (data || []) as Array<{ msp_organization_id: string; tenant_id: string }>) {
       links.add(`${row.msp_organization_id}:${row.tenant_id}`);

@@ -20,6 +20,14 @@ describe('errorForLog', () => {
     expect(errorForLog({ code, details: null, hint: null })).toBe('database error (code: unknown)');
   });
 
+  it('hides gateway messages without Postgrest metadata', () => {
+    expect(errorForLog({ message: 'private' })).toBe('database error (code: unknown)');
+  });
+
+  it.each([{ message: 'ordinary', stack: 'trace' }, { message: 42 }])('preserves other objects', error => {
+    expect(errorForLog(error)).toBe(error);
+  });
+
   it('preserves ordinary errors', () => {
     const error = new Error('ordinary');
     expect(errorForLog(error)).toBe(error);

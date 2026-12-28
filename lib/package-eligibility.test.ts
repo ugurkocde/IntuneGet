@@ -1,3 +1,4 @@
+import { errorForLog } from './db/error-log';
 import { describe, expect, it, vi } from 'vitest';
 import {
   getCatalogExclusion,
@@ -42,6 +43,20 @@ function exactTupleQuery(result: { data: unknown; error: { message: string } | n
   builder.eq.mockReturnValue(builder);
   return builder;
 }
+
+it.each([
+  ['catalog', singleRowQuery, (client: never) => getCatalogExclusion(client, 'Example.App'), 'availability'],
+  ['batch', query, (client: never) => getPackageEligibilityBlocks(client, ['Example.App']), 'availability'],
+  ['tuple', exactTupleQuery, (client: never) => getPackageCompatibilityBlock(client, {
+    wingetId: 'Example.App', version: '1', architecture: 'x64', installerSha256: 'A'.repeat(64),
+  }), 'compatibility'],
+] as const)('preserves %s errors only for the caller', async (_, build, read, kind) => {
+  const error = { code: '42501', message: 'private@example.test', details: 'private tenant', hint: 'private hint' };
+  const result = await read({ from: () => build({ data: null, error }) } as never).catch(e => e);
+  expect(result).toBeInstanceOf(Error);
+  expect(result.message).toBe(`Could not verify package ${kind}: ${error.message}`);
+  expect(errorForLog(result)).toBe(`Could not verify package ${kind}: database error (code: 42501)`);
+});
 
 describe('getCatalogExclusion', () => {
   it('returns the canonical id and reason for a denylisted package', async () => {

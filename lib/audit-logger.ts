@@ -3,6 +3,7 @@
  * Utility for logging MSP organization actions
  */
 
+import { errorForLog } from '@/lib/db/error-log';
 import { createServerClient } from '@/lib/supabase';
 
 // ============================================
@@ -110,11 +111,11 @@ export async function createAuditLog(entry: AuditLogEntry): Promise<void> {
       });
 
     if (error) {
-      console.error('Failed to create audit log:', error);
+      console.error('Failed to create audit log:', errorForLog(error));
     }
   } catch (error) {
     // Don't throw - audit logging should not break main functionality
-    console.error('Audit logging error:', error);
+    console.error('Audit logging error:', errorForLog(error));
   }
 }
 
@@ -452,7 +453,7 @@ export async function queryAuditLogs(query: AuditLogQuery): Promise<AuditLogResu
   const { data: logs, error, count } = await dbQuery;
 
   if (error) {
-    console.error('Error querying audit logs:', error);
+    console.error('Error querying audit logs:', errorForLog(error));
     throw new Error('Failed to query audit logs');
   }
 

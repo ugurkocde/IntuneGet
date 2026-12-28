@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PostgrestError } from '@supabase/supabase-js';
+import { DELETE as removeMember } from '../members/[id]/route';
 import { NextRequest } from 'next/server';
 
 const { auth, client, createAuditLog } = vi.hoisted(() => ({
@@ -10,11 +12,13 @@ vi.mock('@/lib/auth-utils', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/auth-utils')>()),
   parseAccessToken: auth,
 }));
+vi.mock('@/lib/notification-service', () => ({ notifyMemberRemoved: vi.fn() }));
 vi.mock('@/lib/supabase', () => ({ createServerClient: client }));
 vi.mock('@/lib/msal-config', () => ({ getMspCustomerConsentUrl: () => 'https://login.example/adminconsent' }));
 vi.mock('@/lib/audit-logger', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/audit-logger')>()),
   createAuditLog,
+  logMemberRemoved: vi.fn(),
   logTenantCreated: vi.fn(async (ctx, id, name) => createAuditLog({ ...ctx, action: 'tenant.created', resource_id: id, details: { display_name: name } })),
   logTenantRemoved: vi.fn(async (ctx, id, name) => createAuditLog({ ...ctx, action: 'tenant.removed', resource_id: id, details: { display_name: name } })),
 }));
@@ -62,6 +66,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
@@ -90,6 +95,25 @@ describe('MSP tenant management needs the manage_tenants permission', () => {
     expect(response.status).toBe(201);
     expect(db.tables.msp_managed_tenants).toHaveLength(3);
     expect(createAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'tenant.created', organization_id: ORG, user_id: 'u1' }));
+  });
+
+  it.each(['member', 'tenant'])('logs only the database code when revoking %s policies', async kind => {
+    const db = world('owner');
+    const id = '11111111-1111-4111-8111-111111111111';
+    db.tables.msp_user_memberships[1].id = id;
+    const failure = new PostgrestError({ code: '42501', message: 'private@example.test', details: 'private tenant', hint: 'private hint' });
+    client.mockReturnValue({ from(table: string) {
+      if (table === 'app_update_policies') throw failure;
+      return db.client.from(table);
+    } });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const response = kind === 'member'
+      ? await removeMember(request('DELETE', 'https://app.example/api/msp/members/' + id), { params: Promise.resolve({ id }) })
+      : await DELETE(request('DELETE', 'https://app.example/api/msp/tenants?id=rec-1'));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ success: true, disabled_policies: 0 });
+    expect(log.mock.calls).toEqual([[`Failed to disable update policies of a removed MSP ${kind}:`, 'database error (code: 42501)']]);
   });
 
   it('removing a tenant switches off the team policies for it and nothing else', async () => {

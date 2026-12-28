@@ -3,6 +3,7 @@
  * Fetches detected apps from Intune and matches them to WinGet packages
  */
 
+import { databaseErrorText, errorForLog } from '@/lib/db/error-log';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient, isSupabaseConfigured } from '@/lib/supabase';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
@@ -223,7 +224,8 @@ async function tryStaleCacheFallback(
   supabase: ReturnType<typeof createServerClient>,
   tenantId: string,
   includeSystem: boolean,
-  failureSummary: string
+  failureSummary: string,
+  logSummary = failureSummary
 ): Promise<NextResponse | null> {
   const { data: cachedApps } = await supabase
     .from('discovered_apps_cache')
@@ -237,7 +239,7 @@ async function tryStaleCacheFallback(
 
   const lastSynced = cachedApps[0].last_synced;
   console.warn(
-    `Serving stale discovered apps cache for tenant ${tenantId}: ${failureSummary}`
+    `Serving stale discovered apps cache for tenant ${tenantId}: ${logSummary}`
   );
 
   return buildCachedAppsResponse(
@@ -702,7 +704,7 @@ export async function GET(request: NextRequest) {
         : {}),
     } as UnmanagedAppsResponse);
   } catch (error) {
-    console.error('Unmanaged apps API error:', error);
+    console.error('Unmanaged apps API error:', errorForLog(error));
 
     // Fall back to cached data (even if expired) before surfacing the error
     if (staleFallbackContext) {
@@ -710,7 +712,8 @@ export async function GET(request: NextRequest) {
         staleFallbackContext.supabase,
         staleFallbackContext.tenantId,
         staleFallbackContext.includeSystem,
-        error instanceof Error ? error.message : 'Failed to fetch unmanaged apps'
+        error instanceof Error ? error.message : 'Failed to fetch unmanaged apps',
+        databaseErrorText(error)
       ).catch(() => null);
       if (staleResponse) {
         return staleResponse;
@@ -815,7 +818,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(stats);
   } catch (error) {
-    console.error('Unmanaged apps stats API error:', error);
+    console.error('Unmanaged apps stats API error:', errorForLog(error));
     return NextResponse.json(
       { error: 'Failed to fetch stats' },
       { status: 500 }
