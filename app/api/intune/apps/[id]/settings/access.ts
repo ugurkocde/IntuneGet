@@ -17,7 +17,7 @@ export async function withSettingsAccess(
   request: NextRequest,
   params: Promise<{ id: string }>,
   resolveTenant: typeof resolveTargetTenantId,
-  save: (context: SettingsContext, id: string, body: SettingsPatch & { pair?: DeploymentPair; baselineAssignments?: unknown }) => Promise<NextResponse>
+  save: (context: SettingsContext, id: string, body: SettingsPatch & { pair?: DeploymentPair; baselineAssignments?: unknown; retryAssignments?: unknown }) => Promise<NextResponse>
 ) {
   let phase: 'params' | 'authentication' | 'tenant-resolution' | 'consent' | 'graph-token' | 'request-body' | 'settings' = 'params';
   try {

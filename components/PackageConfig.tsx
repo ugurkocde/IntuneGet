@@ -315,9 +315,13 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const [assignments, setAssignments] = useState<PackageAssignment[]>(
     baselineAssignments
   );
+  const [retryAssignments, setRetryAssignments] = useState<(keyof DeploymentPair)[]>([]);
+  const [openingConfig] = useState(deployedConfig);
+  const [retryShared, setRetryShared] = useState({ categories: false, uninstall: false });
+  const settingsBaseline = pair ? openingConfig : deployedConfig;
   const deployedAllowAvailableUninstall =
-    deployedConfig && isWin32CartItem(deployedConfig)
-      ? deployedConfig.allowAvailableUninstall
+    settingsBaseline && isWin32CartItem(settingsBaseline)
+      ? settingsBaseline.allowAvailableUninstall
       : undefined;
   const [allowAvailableUninstall, setAllowAvailableUninstall] = useState<boolean | undefined>(
     deployedAllowAvailableUninstall
@@ -401,14 +405,17 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     const deployedAssignments = withoutAssignmentGroupNames(pair ? baselineAssignments : deployedConfig?.assignments);
     return {
       comparableAssignments,
-      hasAssignmentChanges: !copiedAssignments && (!!pairDifferences?.exclusions ||
+      hasAssignmentChanges: !copiedAssignments && (!!pairDifferences?.exclusions || (!!pair && retryAssignments.length > 0) ||
         JSON.stringify(comparableAssignments) !== JSON.stringify(deployedAssignments)),
     };
-  }, [assignments, copiedAssignments, deployedConfig, pair, baselineAssignments, pairDifferences?.exclusions]);
+  }, [assignments, copiedAssignments, deployedConfig, pair, baselineAssignments, pairDifferences?.exclusions, retryAssignments]);
 
   const selectedScope = resolveApplicationInstallScope(effectiveWingetId, requestedScope);
   const selectionScope = resolveApplicationInstallerSelectionScope(effectiveWingetId, selectedScope);
 
+  const hasAllowAvailableUninstallChange = !isStoreApp && ((!!pair && retryShared.uninstall) ||
+    (allowAvailableUninstall === true) !== (deployedAllowAvailableUninstall === true));
+  const hasCategoryChanges = (!!pair && retryShared.categories) || JSON.stringify(categories) !== JSON.stringify(settingsBaseline?.categories || []);
   // Change detection: categorize modifications as Graph-patchable vs requires-redeploy
   const changeState = useMemo(() => {
     if (!isDeployed || !deployedConfig) {
@@ -416,11 +423,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     }
 
     // Graph-patchable: assignments + categories
-    const hasCategoryChanges =
-      JSON.stringify(categories) !== JSON.stringify(deployedConfig.categories || []);
     const hasRelationshipChanges = JSON.stringify(relationships) !== JSON.stringify(baselineRelationships);
-    const hasAllowAvailableUninstallChange =
-      !isStoreApp && (allowAvailableUninstall === true) !== (deployedAllowAvailableUninstall === true);
     const hasGraphChanges =
       hasAssignmentChanges ||
       hasCategoryChanges ||
@@ -445,7 +448,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       hasVersionChange || hasArchChange || hasScopeChange || hasLocaleChange || hasPsadtChange || hasDescriptionChange || hasX64OnlyChange;
 
     return { hasGraphChanges, hasRedeployChanges };
-  }, [isDeployed, isStoreApp, deployedConfig, hasAssignmentChanges, categories, allowAvailableUninstall, deployedAllowAvailableUninstall,
+  }, [isDeployed, deployedConfig, hasAssignmentChanges, hasCategoryChanges, hasAllowAvailableUninstallChange,
       selectedVersion, selectedArch, selectedScope, selectedLocale, config, description, pkg.description, relationships, baselineRelationships,
       showX64OnlyToggle, x64OnlyLocked, x64Only, deployedX64Only]);
 
@@ -772,22 +775,30 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     try {
       const result = await updateSettings({
         pair,
+        retryAssignments: pair && retryAssignments.length ? retryAssignments : undefined,
         baselineAssignments: pair ? baselineAssignments : undefined,
         intuneAppId,
         wingetId: exactDeployment ? pkg.id : effectiveWingetId,
         assignments: hasAssignmentChanges ? assignments : undefined,
-        categories: JSON.stringify(categories) !== JSON.stringify(deployedConfig?.categories || []) ? categories : undefined,
+        categories: hasCategoryChanges ? categories : undefined,
         relationships: JSON.stringify(relationships) !== JSON.stringify(baselineRelationships) ? relationships : undefined,
         baselineRelationships,
-        allowAvailableUninstall:
-          !isStoreApp && (allowAvailableUninstall === true) !== (deployedAllowAvailableUninstall === true)
-            ? allowAvailableUninstall === true
-            : undefined,
+        allowAvailableUninstall: hasAllowAvailableUninstallChange ? allowAvailableUninstall === true : undefined,
       });
+      if (pair) {
+        setRetryShared({ categories: false, uninstall: false });
+        setRetryAssignments([]);
+      }
       setPairedSuccess(!!pair && !result?.standard?.unchanged && !result?.companion?.unchanged);
       setSettingsSuccess(true);
       setTimeout(() => onClose(), 1200);
     } catch (err) {
+      if (pair && !(err instanceof Error && 'nothingWritten' in err)) {
+        setRetryShared({ categories: hasCategoryChanges, uninstall: hasAllowAvailableUninstallChange });
+        if (err instanceof Error && 'retryAssignments' in err && Array.isArray(err.retryAssignments)) {
+          setRetryAssignments(err.retryAssignments);
+        }
+      }
       setSettingsError(err instanceof Error ? err.message : 'Failed to update settings');
     }
   };

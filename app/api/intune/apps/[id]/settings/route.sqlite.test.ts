@@ -766,7 +766,7 @@ describe('paired settings with SQLite', () => {
     const second = await open(pair.companion);
     expect((await save(updates, pair, { baselineAssignments: first.config.assignments })).ok).toBe(true);
     vi.clearAllMocks();
-    const stale = await save(second.config.assignments, pair, { baselineAssignments: second.config.assignments, allowAvailableUninstall: true });
+    const stale = await save(second.config.assignments, pair, { baselineAssignments: second.config.assignments, allowAvailableUninstall: true, retryAssignments: ['standard'] });
     expect(stale.status).toBe(409);
     expect((await stale.json()).error).toContain('Reopen');
     expect(state.assign).not.toHaveBeenCalled();
@@ -888,6 +888,20 @@ describe('paired settings with SQLite', () => {
     for (const id of [base.id, child.id]) {
       expect((await sqliteDb.jobs.getById(id))?.package_config).toMatchObject({ allowAvailableUninstall: true, categories: [] });
     }
+  });
+
+  it('rewrites only the reverted side after Graph succeeds but storage fails', async () => {
+    await seed();
+    const write = vi.spyOn(sqliteDeployedConfig, 'mergeFields').mockReturnValueOnce(null);
+    try {
+      const partial = await save(updates, pair, { categories: undefined });
+      expect(await partial.json()).toMatchObject({ standard: { success: false }, companion: { unchanged: true } });
+    } finally { write.mockRestore(); }
+    expect(state.assign.mock.calls).toEqual([['fixture-token', pair.standard, []]]);
+    state.assign.mockClear();
+    const retry = await save([...original.assignments, ...updates], pair, { categories: undefined, retryAssignments: ['standard'] });
+    expect(retry.ok).toBe(true);
+    expect(state.assign.mock.calls).toEqual([['fixture-token', pair.standard, original.assignments]]);
   });
 
   it('rejects a forged partner before writing either app', async () => {
