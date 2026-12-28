@@ -11,6 +11,7 @@ import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { hasPermission, type MspRole } from '@/lib/msp-permissions';
 import { getDatabase } from '@/lib/db';
+import { databaseErrorText } from '@/lib/db/error-log';
 import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
 
 export const dynamic = 'force-dynamic';
@@ -65,7 +66,7 @@ export async function GET(request: NextRequest) {
       }),
     }, { headers: NO_STORE });
   } catch (error) {
-    console.error('Failed to read licence acceptances:', error instanceof Error ? error.message : 'Unknown error');
+    console.error('Failed to read licence acceptances:', databaseErrorText(error) ?? (error instanceof Error ? error.message : 'Unknown error'));
     return NextResponse.json({ error: 'Licence acceptances are temporarily unavailable.' }, { status: 503, headers: NO_STORE });
   }
 }
@@ -130,7 +131,7 @@ export async function POST(request: NextRequest) {
       acceptedAt: record.accepted_at, acceptedByEmail: record.accepted_by_email,
     }, { headers: NO_STORE });
   } catch (error) {
-    console.error('Failed to record licence acceptance:', error instanceof Error ? error.message : 'Unknown error');
+    console.error('Failed to record licence acceptance:', databaseErrorText(error) ?? (error instanceof Error ? error.message : 'Unknown error'));
     return NextResponse.json({ error: 'The licence acceptance could not be recorded. Please try again.' }, { status: 503, headers: NO_STORE });
   }
 }
