@@ -503,6 +503,24 @@ describe('enforceQaGate', () => {
     expect(getQaResultMock).not.toHaveBeenCalled();
   });
 
+  it('still blocks a failed package when detection timed out after installation', async () => {
+    const failed = { ...failedRow, phase_results: {
+      ...failedRow.phase_results,
+      detectionAfterInstall: { exitCode: -1, durationSeconds: 1, timedOut: true },
+      uninstall: { exitCode: 0, durationSeconds: 1, timedOut: false },
+    } };
+    getQaResultMock.mockResolvedValue(failed);
+    getPackageResultMock.mockResolvedValueOnce({ data: null, error: null })
+      .mockResolvedValueOnce({ data: failed, error: null })
+      .mockResolvedValueOnce({ data: null, error: null });
+    await expect(enforceQaGate({
+      wingetId: failed.winget_id, version: failed.tested_version, architecture: failed.architecture, installerSha256,
+    })).rejects.toMatchObject({
+      code: 'QA_FAILED_CURRENT_VERSION',
+      details: { classification: { signal: 'detection_timed_out', bucket: 'environment' } },
+    });
+  });
+
   it('blocks a failed exact version and architecture', async () => {
     getQaResultMock.mockResolvedValue(failedRow);
     getPackageResultMock.mockResolvedValueOnce({ data: null, error: null })

@@ -35,9 +35,26 @@ describe('classifyQaFailure', () => {
     });
   });
 
+  it.each([
+    ['detectionAfterInstall', 'install', -1],
+    ['detectionAfterUninstall', 'uninstall', -1],
+    ['detectionAfterUninstall', 'uninstall', 0],
+  ] as const)('reports an incomplete %s check after %s (exit %i)', (phase, step, exitCode) => {
+    const result = classifyQaFailure(phases({
+      [phase]: { exitCode, durationSeconds: 1, timedOut: true },
+    }), changes(20));
+    expect(result).toMatchObject({
+      signal: 'detection_timed_out', bucket: 'environment', confidence: 'medium',
+      evidence: expect.stringContaining(`after ${step}`),
+    });
+    expect(result.evidence).toContain('could not be evaluated');
+  });
+
   it('distinguishes a likely bad detection rule from a silent no-op', () => {
     const missed = phases({ detectionAfterInstall: { exitCode: 1, durationSeconds: 1, timedOut: false } });
-    expect(classifyQaFailure(missed, changes(20)).signal).toBe('detection_missed_after_install');
+    expect(classifyQaFailure(missed, changes(20))).toMatchObject({
+      signal: 'detection_missed_after_install', bucket: 'package_definition', confidence: 'high',
+    });
     expect(classifyQaFailure(missed, changes(1)).signal).toBe('silent_install_noop');
   });
 
