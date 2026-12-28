@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHmac } from 'node:crypto';
+import { NextRequest } from 'next/server';
+import { companionAlreadyDeployed } from '../update-only-companion';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -674,6 +677,110 @@ describe('sqlite auto-update trigger safety', () => {
     if (scenario === 'carryOver') expect(main.package_config).toHaveProperty('assignmentsSource', 'carryOver');
   });
 
+  it.each([
+    ['1.0', 'app', 'upload', false],
+    ['2.0', 'app', 'upload', true],
+    ['3.0', 'app', 'upload', false],
+    [' ', 'app', 'upload', false],
+    [undefined, 'app', 'upload', false],
+    ['2.0', '', 'upload', false],
+    ['2.0', 'app', '', false],
+  ] as const)('checks deployed companion version %s, app "%s", upload "%s"', (deployedVersion, currentIntuneAppId, uploadHistoryId, expected) => {
+    const companion = { intuneDisplayName: 'Updates', assignments: [], currentIntuneAppId, uploadHistoryId, deployedVersion };
+    expect(companionAlreadyDeployed(companion as Parameters<typeof companionAlreadyDeployed>[0], '2.0')).toBe(expected);
+  });
+
+  describe.each(['callback', 'packager'])('%s standard retry completion', route => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    });
+
+    it.each(['edited', 'deleted', 'disabled', 'concurrent save'])('respects a policy with state %s', async state => {
+      vi.stubEnv('DATABASE_MODE', 'sqlite');
+      vi.stubEnv('PACKAGER_MODE', 'local');
+      vi.stubEnv('PACKAGER_API_KEY', 'fixture');
+      vi.stubEnv('CALLBACK_SECRET', 'fixture');
+      const { db, triggerSqliteAutoUpdate } = await load();
+      vi.spyOn(await import('@/lib/db'), 'getDatabase').mockReturnValue(db);
+      vi.spyOn(await import('@/lib/auto-update/parent-dependency-rewire'), 'rewireParentsAfterDeployment').mockResolvedValue(undefined);
+      const policy = await seedDeployment(db);
+      const info = { ...installerResolution().info, currentVersion: '1.0.0', currentIntuneAppId: 'app-1' };
+      const config = {
+        ...deploymentConfig, notes: 'Saved notes', description: 'Saved description',
+        assignments: [{ type: 'allDevices', intent: 'required' } as const],
+        updateOnlyCompanion: {
+          intuneDisplayName: 'Updates', assignments: [], currentIntuneAppId: 'second',
+          uploadHistoryId: 'second-upload', deployedVersion: info.latestVersion,
+        },
+      };
+      const initial = await db.updatePolicies.upsert({ ...policy, deployment_config: config });
+      const { packagingJobId: jobId } = await triggerSqliteAutoUpdate(db, initial, info);
+      expect(jobId).toBeTruthy();
+      const assignments = [{ type: 'group', groupId: 'g-new', intent: 'required' } as const];
+      const categories = [{ id: 'new', displayName: 'New' }];
+      const { syncAppSettings } = await import('@/lib/update-policies/sync-app-settings');
+      const edit = (intuneAppId: string) => syncAppSettings(null, {
+        userId: 'u1', tenantId: 't1', wingetId: info.wingetId, intuneAppId, isCompanion: false, assignments, categories,
+      });
+      if (state === 'deleted') await db.updatePolicies.delete(policy.id, 'u1');
+      if (state === 'disabled') await db.updatePolicies.update(policy.id, 'u1', {
+        policy_type: 'ignore', is_enabled: false, deployment_config: { ...config, pendingStandard: true },
+      });
+      if (state === 'edited') expect(await edit('app-1')).toBe(true);
+      if (state === 'concurrent save') {
+        const update = db.updatePolicies.update.bind(db.updatePolicies);
+        vi.spyOn(db.updatePolicies, 'update').mockImplementationOnce(async (...args) => {
+          await edit('new-standard');
+          return update(...args);
+        });
+      }
+
+      const result = { jobId, status: 'deployed', intuneAppId: 'new-standard' };
+      if (route === 'callback') {
+        vi.spyOn(await import('@/lib/msp/batch-orchestrator'), 'onJobCompleted').mockResolvedValue(undefined);
+        vi.spyOn(await import('@/lib/auto-update/cleanup'), 'handleAutoUpdateJobCompletion').mockResolvedValue(undefined);
+        const { POST } = await import('@/app/api/package/callback/route');
+        await db.jobs.update(jobId!, { status: 'packaging' });
+        const body = JSON.stringify({ ...result, runId: '43' });
+        const signature = createHmac('sha256', 'fixture').update(body).digest('base64');
+        const response = await POST(new NextRequest('http://localhost/api/package/callback', {
+          method: 'POST', body, headers: { 'X-Signature': signature },
+        }));
+        expect(await response.json()).toMatchObject({ success: true });
+      } else {
+        const { PATCH } = await import('@/app/api/packager/jobs/route');
+        await db.jobs.claim(jobId!, 'worker');
+        const response = await PATCH(new NextRequest('http://localhost/api/packager/jobs', {
+          method: 'PATCH', body: JSON.stringify({ ...result, packagerId: 'worker' }),
+          headers: { authorization: 'Bearer fixture' },
+        }));
+        expect(await response.json()).toMatchObject({ updated: true });
+      }
+
+      const saved = await db.updatePolicies.getByKey('u1', 't1', info.wingetId);
+      if (state === 'deleted') {
+        expect(saved).toBeNull();
+        return;
+      }
+      const upload = await db.uploadHistory.getLatest('u1', 't1', info.wingetId, { packagingJobId: jobId });
+      expect(upload?.id).toBeTruthy();
+      expect(saved?.original_upload_history_id).toBe(upload!.id);
+      if (state === 'disabled') {
+        expect(saved).toMatchObject({ policy_type: 'ignore', is_enabled: false });
+        expect(saved?.deployment_config).toEqual(config);
+        return;
+      }
+      const settings = { assignments, categories, assignmentsSource: 'settings' };
+      expect(saved?.deployment_config).toEqual({ ...config, ...settings, updateOnlyCompanion: { ...config.updateOnlyCompanion, categories: [] } });
+      const next = await triggerSqliteAutoUpdate(db, saved!, {
+        ...info, currentVersion: info.latestVersion, latestVersion: '1.2.0', currentIntuneAppId: 'new-standard',
+      }, { skipRateLimits: true });
+      expect((await db.jobs.getById(next.packagingJobId!))?.package_config).toMatchObject(settings);
+      expect(next.companionPackagingJobId).toBeTruthy();
+    });
+  });
+
   it.each(['failed', 'never deployed'])('queues both jobs when the companion %s', async state => {
     const { db, triggerSqliteAutoUpdate } = await load();
     const policy = await seedDeployment(db);
@@ -731,7 +838,7 @@ describe('sqlite auto-update trigger safety', () => {
       });
       expect(await ensureUpdatePolicy({
         userId: 'u1', tenantId: 't1', wingetId: info.wingetId, deployedVersion: info.latestVersion,
-        policyType: null, packagingJobId: id, intuneAppId: app,
+        policyType: null, packagingJobId: id, intuneAppId: app, isAutoUpdate: job!.is_auto_update,
         separateUpdateOnlyApp: variant.separateUpdateOnlyApp, updateOnlyCompanion: variant.updateOnlyCompanion,
       })).toEqual({ status: 'saved' });
     }

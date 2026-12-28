@@ -277,6 +277,7 @@ export async function POST(request: NextRequest) {
           policyType: chosenPolicy,
           deployedVersion: currentJob.version,
           packagingJobId: currentJob.id,
+          ...(currentJob.is_auto_update ? { isAutoUpdate: true } : {}),
           ...(variant?.separateUpdateOnlyApp === true ? { separateUpdateOnlyApp: true } : {}),
           ...(variant?.updateOnlyCompanion === true ? { updateOnlyCompanion: true, intuneAppId: data.intuneAppId } : {}),
         });
