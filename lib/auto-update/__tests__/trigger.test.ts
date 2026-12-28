@@ -545,6 +545,71 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       }
     });
 
+  describe.each(['hosted', 'sqlite'])('Unity Hub updates via %s', backend => {
+    it.each([
+      'install command', 'uninstall command', 'custom switches', 'registry',
+      'generated', 'missing commands', 'already msix', 'ordinary app', 'legacy version',
+    ])('handles %s', async mode => {
+      const wingetId = mode === 'ordinary app' ? 'Other.App' : 'Unity.UnityHub';
+      const legacy = mode === 'legacy version';
+      const saved = mode === 'already msix' ? 'msix' : 'nullsoft';
+      const defaults = '"UnityHubSetup-3.22.6-x64.exe" /S';
+      const custom = defaults + ' /D=C:\\Unity';
+      const overrides = mode === 'registry' ? { uninstallRegistryDetection: true }
+        : mode === 'uninstall command' ? { uninstallCommand: 'remove.exe /quiet' }
+        : ['generated', 'custom switches', 'missing commands'].includes(mode) ? {}
+        : { installCommand: saved === 'msix' ? 'custom.ps1' : custom };
+      const policy = { ...makePolicy({
+        displayName: 'Hub', installerType: saved, installScope: 'machine',
+        installCommand: mode === 'custom switches' ? custom : defaults,
+        uninstallCommand: 'REGISTRY_UNINSTALL:Hub', detectionRules: [],
+        psadtConfig: { ...DEFAULT_PSADT_CONFIG, ...overrides },
+      }), winget_id: wingetId, consecutive_failures: 0 };
+      const info = {
+        wingetId, displayName: 'Hub', currentVersion: '3.22.6', currentIntuneAppId: null,
+        latestVersion: legacy ? '3.22.7' : '4.0.4', installerType: legacy ? 'nullsoft' : 'msix',
+        installerUrl: legacy ? 'https://example.test/hub.exe' : 'https://example.test/hub.msix',
+        installerSha256: 'A'.repeat(64), installScope: 'machine' as const,
+        installCommand: mode === 'missing commands' ? '' : legacy ? '"hub.exe" /S' : 'Add-AppxPackage -Path "hub.msix"',
+        uninstallCommand: legacy ? 'REGISTRY_UNINSTALL:Hub' : 'MSIX_UNINSTALL:UnityTechnologies.UnityHub',
+      };
+      const create = vi.fn().mockResolvedValue({ id: 'job' });
+      const db = { jobs: { create, getApprovalFailures: getApprovalFailuresMock }, updatePolicies: { update: vi.fn() },
+        autoUpdateHistory: { create: vi.fn().mockResolvedValue({ id: 'history' }), update: vi.fn() } };
+      const trigger = makeTrigger(createSupabaseMock({
+        packaging_jobs: { insertSpy: create, singleResult: { data: { id: 'job' }, error: null } },
+      }));
+      Object.assign(trigger, { verifyTenantConsent: async () => true,
+        createHistoryRecord: async () => ({ id: 'history' }), updateHistoryRecord: vi.fn(), updatePolicyTracking: vi.fn() });
+      const options = { skipRateLimits: true, skipPriorDeploymentCheck: true, catalogDescriptions: new Map() };
+      const result = backend === 'sqlite' ? await triggerSqliteAutoUpdate(db as never, policy, info, options)
+        : await trigger.triggerAutoUpdate(policy, info, options);
+      if (mode === 'missing commands') {
+        expect(result).toMatchObject({ skipped: true, code: 'PACKAGE_UNAVAILABLE' });
+        expect(create).not.toHaveBeenCalled();
+        expect(ensureQaDemandMock).not.toHaveBeenCalled();
+        return;
+      }
+      if (['install command', 'uninstall command', 'custom switches', 'registry'].includes(mode)) {
+        const registry = mode === 'registry';
+        expect(result).toMatchObject({ skipped: true,
+          code: registry ? 'UNINSTALL_DETECTION_INVALID' : 'INSTALLER_OVERRIDE_UNSUPPORTED',
+          skipReason: expect.stringMatching(registry ? /Unity Hub MSIX.*turn off.*uninstall registry.*deploy again/i
+            : mode === 'uninstall command' ? /Remove the uninstall command and deploy again/
+            : /Remove the install command and deploy again/) });
+        expect(create).not.toHaveBeenCalled();
+        expect(ensureQaDemandMock).not.toHaveBeenCalled();
+        return;
+      }
+      expect(result).toMatchObject({ success: true });
+      expect(create.mock.calls[0][0]).toMatchObject({ install_command: info.installCommand,
+        uninstall_command: info.uninstallCommand, package_config: { psadtConfig: overrides } });
+      if (backend === 'hosted' && mode === 'generated') {
+        expect(JSON.stringify(ensureQaDemandMock.mock.calls[0][1])).not.toContain('/S');
+      }
+    });
+  });
+
   it('queues SQLite uninstall detection with the current manifest version and scope', async () => {
     const create = vi.fn().mockResolvedValue({ id: 'job' });
     const db = { jobs: { create, getApprovalFailures: getApprovalFailuresMock }, updatePolicies: { update: vi.fn() },

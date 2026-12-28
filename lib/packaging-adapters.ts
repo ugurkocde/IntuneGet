@@ -2111,14 +2111,47 @@ export function resolveApplicationInstallerSelectionScope(
     executionScope;
 }
 
+export function isUnityHubMsix(wingetId: string, type?: string | null): boolean {
+  return wingetId.trim().toLowerCase() === 'unity.unityhub' && type?.trim().toLowerCase() === 'msix';
+}
+
+export function isUnityHubConverter(wingetId: string, url?: string | null): boolean {
+  return !!url && wingetId?.trim().toLowerCase() === 'unity.unityhub' &&
+    /\/UnityHubSetup-[^/?#]+-msix-converter\.exe(?:[?#]|$)/i.test(url);
+}
+
+// Preserve the caller's architecture order and first match for ordinary installers.
+export function firstCatalogInstaller<T extends {
+  architecture?: string; Architecture?: string; type?: string; InstallerType?: string;
+  url?: string; InstallerUrl?: string;
+}>(wingetId: string, entries: T[], architectures: string[]): T | null {
+  for (const architecture of architectures) {
+    const matches = entries.filter(i => (i.Architecture ?? i.architecture) === architecture);
+    if (!matches.length) continue;
+    if (resolveApplicationInstallerSelectionType(wingetId, matches, architecture) === 'msix') {
+      return matches.find(i => isUnityHubMsix(wingetId, i.InstallerType ?? i.type)) ?? null;
+    }
+    return matches[0];
+  }
+  return null;
+}
+
 /**
  * Return an app-specific trusted manifest installer type. A reviewed type is a
  * strict lifecycle requirement: callers must fail closed rather than fall back
  * to a different wrapper when the requested type is absent.
  */
 export function resolveApplicationInstallerSelectionType(
-  wingetId: string
+  wingetId: string,
+  entries: readonly { Architecture?: string; InstallerUrl?: string; architecture?: string; url?: string }[] = [],
+  architecture = 'x64',
 ): WingetInstallerType | undefined {
+  // Older Unity Hub releases also publish MSIX alongside a working NSIS installer.
+  // Only the converter wrapper requires the native package for this architecture.
+  if (entries.some(entry =>
+    (entry.Architecture ?? entry.architecture)?.trim().toLowerCase() === architecture.trim().toLowerCase() &&
+    isUnityHubConverter(wingetId, entry.InstallerUrl ?? entry.url)
+  )) return 'msix';
   return applicationPackagingAdapter(wingetId)?.reviewedInstallerSelectionType;
 }
 

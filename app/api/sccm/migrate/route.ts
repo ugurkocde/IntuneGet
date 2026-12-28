@@ -5,6 +5,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@/lib/supabase';
+import { firstCatalogInstaller, isUnityHubConverter, isUnityHubMsix } from '@/lib/packaging-adapters';
 import { getCatalogSource } from '@/lib/catalog';
 import { getAuthFromRequest } from '@/lib/auth/parse-token';
 import { logMigrationHistoryAsync, createSuccessEntry } from '@/lib/sccm/history-logger';
@@ -55,6 +56,8 @@ interface InstallerData {
   scope?: string;
   InstallerSwitches?: { Silent?: string };
   silentArgs?: string;
+  PackageFamilyName?: string;
+  packageFamilyName?: string;
   ProductCode?: string;
   productCode?: string;
 }
@@ -151,9 +154,7 @@ async function fetchBestInstaller(
   // Try to find x64 installer from installers array
   const installers = data.installers as InstallerData[] | null;
   if (installers && Array.isArray(installers)) {
-    const x64 = installers.find(
-      (i: InstallerData) => i.architecture === 'x64' || i.Architecture === 'x64'
-    );
+    const x64 = firstCatalogInstaller(pkg.id, installers, ['x64']);
     if (x64) {
       return {
         architecture: 'x64' as WingetArchitecture,
@@ -162,12 +163,18 @@ async function fetchBestInstaller(
         type: (x64.InstallerType || x64.type || 'exe').toLowerCase() as WingetInstallerType,
         scope: (x64.Scope || x64.scope) as WingetScope | undefined,
         silentArgs: x64.InstallerSwitches?.Silent || x64.silentArgs,
+        ...(isUnityHubMsix(pkg.id, x64.InstallerType ?? x64.type) && {
+          packageFamilyName: x64.PackageFamilyName ?? x64.packageFamilyName,
+        }),
         productCode: x64.ProductCode || x64.productCode,
       };
     }
 
     // Fall back to first installer
     const first = installers[0];
+    // A rejected x64 converter cannot fall back to another architecture.
+    if (installers.some(i => (i.Architecture ?? i.architecture) === 'x64')) return null;
+    if (first && isUnityHubConverter(pkg.id, first.InstallerUrl ?? first.url)) return null;
     if (first) {
       return {
         architecture: (first.Architecture || first.architecture || 'x64') as WingetArchitecture,
@@ -182,7 +189,7 @@ async function fetchBestInstaller(
   }
 
   // Fall back to single installer columns
-  if (data.installer_url && data.installer_sha256) {
+  if (data.installer_url && data.installer_sha256 && !isUnityHubConverter(pkg.id, data.installer_url)) {
     return {
       architecture: 'x64' as WingetArchitecture,
       url: data.installer_url,
