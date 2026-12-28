@@ -40,6 +40,7 @@ export function useUpdateAppSettings() {
       }
 
       let response: Response;
+      let errorBody;
       try {
         response = await fetch(
           `/api/intune/apps/${encodeURIComponent(intuneAppId)}/${pair ? 'paired-settings' : 'settings'}`,
@@ -56,6 +57,10 @@ export function useUpdateAppSettings() {
           }
         );
         if (response.ok) return await response.json();
+        // A 409 can follow a partial write, so an unreadable result leaves both apps uncertain.
+        errorBody = (pair && response.status === 409
+          ? await response.json()
+          : await response.json().catch(() => ({}))) ?? {};
       } catch (error) {
         if (!pair || !assignments) throw error;
         throw Object.assign(error instanceof Error ? error : new Error('Failed to update app settings'), {
@@ -63,7 +68,6 @@ export function useUpdateAppSettings() {
         });
       }
 
-      const errorBody = (await response.json().catch(() => ({}))) ?? {};
       const error = new Error(errorBody.error || 'Failed to update app settings');
       if (pair && response.status < 500 && !errorBody.standard && !errorBody.companion) {
         throw Object.assign(error, { nothingWritten: true });

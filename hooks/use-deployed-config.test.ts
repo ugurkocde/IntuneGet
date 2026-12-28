@@ -125,6 +125,7 @@ it('uses the paired endpoint and retains the draft on partial failure', async ()
 
 it.each([
   ['fetch throws', () => { throw new TypeError('Connection lost'); }, ['standard', 'companion']],
+  ['non-JSON 409', async () => new Response('Conflict', { status: 409 }), ['standard', 'companion']],
   ['empty 500', async () => response({}, 500), ['standard', 'companion']],
   ['non-JSON 502', async () => new Response('Bad gateway', { status: 502 }), ['standard', 'companion']],
   ['partial 503', async () => response({ standard: { success: false } }, 503), ['standard']],
@@ -138,5 +139,6 @@ it.each([
       .catch(reason => reason);
     expect(error).toBeInstanceOf(Error);
     expect(error.retryAssignments).toEqual(expected);
+    expect(error.nothingWritten).toBe(expected ? undefined : true);
   });
 });
