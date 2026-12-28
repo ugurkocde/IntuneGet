@@ -297,3 +297,106 @@ it('keeps the QA failure code and diagnostic for an installation failure', async
   expect(document.body.textContent).toContain('QA_FAILED_EXECUTION_PROFILE');
   expect(document.body.textContent).toContain('Installer exited with code 1603');
 });
+
+const companion = { updateOnlyCompanion: true };
+const standard = { separateUpdateOnlyApp: true };
+const button = (label: string) => [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === label);
+const toggle = () => button('Update Only apps');
+const click = async (label: string) => {
+  const target = button(label);
+  expect(target, label).toBeDefined();
+  await act(async () => target!.click());
+};
+const titles = () => [...document.querySelectorAll('h3')].map(h => h.textContent);
+const counters = () => [...document.querySelectorAll('[role="button"]')].map(card => card.textContent);
+
+it('marks only the separate companion when both apps have the same title', async () => {
+  f.fetch.mockImplementation(async () => Response.json({ jobs: [
+    { ...job(1, 'Pair'), package_config: standard },
+    { ...job(2, 'Pair'), package_config: companion },
+  ] }));
+  await render();
+  expect([...document.querySelectorAll('h3')].map(h => h.parentElement?.textContent))
+    .toEqual(['Pair', 'PairUpdate Only']);
+});
+
+it('hides the badge and toggle for standard, assignment-only, Store and unconfigured apps', async () => {
+  f.fetch.mockImplementation(async () => Response.json({ jobs: [
+    { ...job(1), package_config: standard },
+    { ...job(2), package_config: { assignments: [{ type: 'allDevices', intent: 'updateOnly' }] } },
+    { ...job(3), app_source: 'store' },
+    job(4),
+  ] }));
+  await render();
+  expect(titles()).toHaveLength(4);
+  expect(document.body.textContent).not.toContain('Update Only');
+  expect(toggle()).toBeUndefined();
+});
+
+it('filters independently of status and counts each status within the selected app type', async () => {
+  f.fetch.mockImplementation(async () => Response.json({ jobs: [
+    { ...job(1), package_config: standard },
+    { ...job(2), package_config: companion },
+    { ...job(3), status: 'failed', package_config: standard },
+    { ...job(4), status: 'failed', package_config: companion },
+    { ...job(5), status: 'queued', package_config: companion },
+  ] }));
+  await render();
+  expect(toggle()?.getAttribute('aria-pressed')).toBe('false');
+  expect(toggle()?.closest('[role="tablist"]')).toBeNull();
+  await click('Update Only apps');
+  expect(toggle()?.getAttribute('aria-pressed')).toBe('true');
+  expect(titles()).toEqual(['Fixture app 2', 'Fixture app 4', 'Fixture app 5']);
+  expect(counters()).toEqual(['Total3', 'Active1', 'Completed1', 'Failed1']);
+  await click('Failed');
+  expect(titles()).toEqual(['Fixture app 4']);
+  await click('Update Only apps');
+  expect(titles()).toEqual(['Fixture app 3', 'Fixture app 4']);
+  await click('All');
+  expect(titles()).toHaveLength(5);
+  expect(counters()).toEqual(['Total5', 'Active1', 'Completed2', 'Failed2']);
+});
+
+it('clears only the status filter when no loaded Update Only apps match it', async () => {
+  f.fetch.mockImplementation(async () => Response.json({ jobs: [
+    { ...job(1), status: 'failed', package_config: standard },
+    { ...job(2), package_config: companion },
+  ] }));
+  await render();
+  await click('Update Only apps');
+  await click('Failed');
+  expect(document.body.textContent).toContain('No Update Only apps match this status');
+  await click('Show all statuses');
+  expect(button('All')?.getAttribute('aria-selected')).toBe('true');
+  expect(toggle()?.getAttribute('aria-pressed')).toBe('true');
+  expect(titles()).toEqual(['Fixture app 2']);
+});
+
+it('keeps hidden active jobs live and lets users reset after polling removes the last companion', async () => {
+  vi.useFakeTimers();
+  const active = { ...job(1), status: 'queued', package_config: standard };
+  f.fetch.mockResolvedValueOnce(Response.json({ jobs: [active, { ...job(2), package_config: companion }] }))
+    .mockImplementation(async () => Response.json({ jobs: [active] }));
+  await render();
+  await click('Update Only apps');
+  expect(counters()).toContain('Active0');
+  expect(document.body.textContent).toContain('Live');
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  expect(f.fetch).toHaveBeenCalledTimes(2);
+  expect(toggle()?.getAttribute('aria-pressed')).toBe('true');
+  expect(document.body.textContent).toContain('No Update Only apps in the loaded deployments');
+  expect(document.body.textContent).not.toContain('No uploads yet');
+  await click('Show all app types');
+  expect(toggle()).toBeUndefined();
+  expect(titles()).toEqual(['Fixture app 1']);
+});
+
+it('marks another owner’s companion in tenant view without offering editing', async () => {
+  f.fetch.mockImplementation(async (url: string) => Response.json({ jobs: url.includes('scope=tenant') ? [
+    { ...job(1), user_id: 'other', intune_app_id: 'other-app', package_config: companion },
+  ] : [] }));
+  await render();
+  await click('All in tenant');
+  expect(document.querySelector('h3')?.parentElement?.textContent).toBe('Fixture app 1Update Only');
+  expect(document.body.textContent).not.toContain('Edit app in IntuneGet');
+});

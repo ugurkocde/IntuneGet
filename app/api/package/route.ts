@@ -1,3 +1,4 @@
+import { companionActive, companionAttempts, companionInProgress } from '@/lib/auto-update/companion-retry';
 import { mixesUpdateOnly, splitAssignments } from '@/lib/split-app';
 import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
 import { CuratedCatalogError, isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
@@ -262,6 +263,11 @@ export async function POST(request: NextRequest) {
             !(job.status === 'qa_failed' && stored?.updateMode === 'sameApp')) ||
           stored?.updateOnlyCompanion !== true || (stored.updateMode !== 'sameApp' && !stored.updateOnlyCompanionOf)) {
         return NextResponse.json({ error: 'The Update Only deployment could not be found for retry.' }, { status: 404 });
+      }
+      const attempts = await companionAttempts(supabaseServerConfigured ? createServerClient() : null,
+        { user_id: userId, tenant_id: tenantId, winget_id: job.winget_id }, job.version);
+      if (companionInProgress(attempts)) {
+        return NextResponse.json({ error: companionActive.skipReason }, { status: 409 });
       }
       // Content retries verify the target again below, including its current role.
       if (stored.updateMode !== 'sameApp' && stored.updateOnlyCompanionOf) {

@@ -696,7 +696,7 @@ describe('sqlite auto-update trigger safety', () => {
       vi.unstubAllEnvs();
     });
 
-    it.each(['edited', 'deleted', 'disabled', 'concurrent save'])('respects a policy with state %s', async state => {
+    it.each(['edited', 'deleted', 'disabled', 'concurrent save', 'pending save', 'pending only'])('respects a policy with state %s', async state => {
       vi.stubEnv('DATABASE_MODE', 'sqlite');
       vi.stubEnv('PACKAGER_MODE', 'local');
       vi.stubEnv('PACKAGER_API_KEY', 'fixture');
@@ -728,10 +728,20 @@ describe('sqlite auto-update trigger safety', () => {
         policy_type: 'ignore', is_enabled: false, deployment_config: { ...config, pendingStandard: true },
       });
       if (state === 'edited') expect(await edit('app-1')).toBe(true);
-      if (state === 'concurrent save') {
+      if (state === 'pending only') await db.updatePolicies.update(policy.id, 'u1', {
+        deployment_config: { pendingStandard: true, updateOnlyCompanion: config.updateOnlyCompanion } as typeof initial.deployment_config,
+      });
+      if (state === 'concurrent save' || state === 'pending save') {
+        if (state === 'pending save') await db.updatePolicies.update(policy.id, 'u1', { deployment_config: { ...config, pendingStandard: true } });
         const update = db.updatePolicies.update.bind(db.updatePolicies);
         vi.spyOn(db.updatePolicies, 'update').mockImplementationOnce(async (...args) => {
-          await edit('new-standard');
+          if (state === 'pending save') {
+            await update(policy.id, 'u1', {
+              deployment_config: { ...config, pendingStandard: true, assignments, categories, assignmentsSource: 'settings',
+                updateOnlyCompanion: { ...config.updateOnlyCompanion, categories: [] } },
+              updated_at: new Date(Date.now() + 1000).toISOString(),
+            });
+          } else await edit('new-standard');
           return update(...args);
         });
       }
@@ -763,6 +773,11 @@ describe('sqlite auto-update trigger safety', () => {
         expect(saved).toBeNull();
         return;
       }
+      if (state === 'pending only') {
+        expect(saved?.deployment_config?.pendingStandard).toBe(true);
+        expect(saved?.original_upload_history_id).toBe(policy.original_upload_history_id);
+        return;
+      }
       const upload = await db.uploadHistory.getLatest('u1', 't1', info.wingetId, { packagingJobId: jobId });
       expect(upload?.id).toBeTruthy();
       expect(saved?.original_upload_history_id).toBe(upload!.id);
@@ -779,6 +794,223 @@ describe('sqlite auto-update trigger safety', () => {
       expect((await db.jobs.getById(next.packagingJobId!))?.package_config).toMatchObject(settings);
       expect(next.companionPackagingJobId).toBeTruthy();
     });
+  });
+
+  async function failedSplit(status = 'failed', standardFailed = false) {
+    const { db, triggerSqliteAutoUpdate, runSqliteUpdateCheck } = await load();
+    const policy = await seedDeployment(db);
+    const info = { ...installerResolution().info, currentVersion: '1.0.0', currentIntuneAppId: 'app-1' };
+    const initial = await db.updatePolicies.upsert({ ...policy, deployment_config: {
+      ...deploymentConfig, updateOnlyCompanion: {
+        intuneDisplayName: 'Updates', assignments: [{ type: 'allUsers', intent: 'updateOnly' }],
+        currentIntuneAppId: 'second', uploadHistoryId: 'second-upload', deployedVersion: '1.0.0',
+      },
+    } });
+    const first = await triggerSqliteAutoUpdate(db, initial, info);
+    await db.autoUpdateHistory.update(first.historyId!, { triggered_at: '2020-01-01T00:00:00Z' });
+    await db.jobs.update(first.packagingJobId!, { status: standardFailed ? 'failed' : 'deployed' });
+    if (!standardFailed) await db.uploadHistory.create({
+      packaging_job_id: first.packagingJobId, user_id: 'u1', intune_tenant_id: 't1', winget_id: info.wingetId,
+      version: info.latestVersion, display_name: info.displayName, intune_app_id: 'new-standard',
+      deployed_at: '2030-01-01T00:00:00Z',
+    });
+    const child = await db.jobs.update(first.companionPackagingJobId!, { status });
+    await db.updatePolicies.update(policy.id, 'u1', { last_auto_update_at: null, consecutive_failures: 1 });
+    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: info.wingetId, latest_version: info.latestVersion }]);
+    getLatestInstallerInfoMock.mockResolvedValue(installerResolution());
+    return { db, first, child: child!, policy, run: () => runSqliteUpdateCheck(db) };
+  }
+
+  it.each(['packaging', 'completed', 'deployed', 'uncertain', 'cancelled'])('respects manual companion status %s', async status => {
+    const { db, child, run, policy } = await failedSplit();
+    const manual = await db.jobs.create({ ...child, id: crypto.randomUUID(), auto_update_policy_id: null });
+    await db.jobs.update(manual.id, {
+      status: status === 'uncertain' ? 'failed' : status,
+      ...(status === 'uncertain' && { error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED' }),
+      ...(status === 'cancelled' && { cancelled_at: new Date().toISOString(), cancelled_by: 'admin' }),
+    });
+    expect((await run()).triggered).toBe(0);
+    expect((await db.updatePolicies.getById(policy.id, 'u1'))?.last_auto_update_at).toBeNull();
+  });
+
+  it('creates both jobs on the next check after a history write rolls back queued jobs', async ({ onTestFinished }) => {
+    const { db, run } = await failedSplit('failed', true);
+    const write = vi.spyOn(db.autoUpdateHistory, 'update').mockRejectedValueOnce(new Error('History write failed'));
+    const archive = vi.spyOn(db.jobs, 'deleteById');
+    onTestFinished(() => { write.mockRestore(); archive.mockRestore(); });
+
+    expect(await run()).toMatchObject({ triggered: 0, errors: 1 });
+    expect(archive).toHaveBeenCalledTimes(2);
+    // Let the failed history entry age past the normal cooldown.
+    await db.autoUpdateHistory.update(write.mock.calls[0][0], { triggered_at: '2020-01-01T00:00:00Z' });
+    for (const [id] of archive.mock.calls) {
+      expect(await db.jobs.getById(id)).toMatchObject({ status: 'queued', archived_at: expect.any(String) });
+    }
+    expect(await db.jobs.getByStatus('queued')).toHaveLength(0);
+    expect((await run()).triggered).toBe(1);
+    const jobs = await db.jobs.getByStatus('queued');
+    expect(jobs).toHaveLength(2);
+    expect(jobs.map(job => job.package_config)).toContainEqual(expect.objectContaining({ updateOnlyCompanion: true }));
+  });
+
+  it('retries a rolled-back lone attempt and counts it toward the limit of three', async () => {
+    const { db, run, policy } = await failedSplit();
+    for (const expected of [1, 1, 0]) {
+      expect((await run()).triggered).toBe(expected);
+      const jobs = await db.jobs.getByStatus('queued');
+      expect(jobs).toHaveLength(expected);
+      if (!expected) break;
+      expect(jobs[0].package_config).toMatchObject({ updateOnlyCompanion: true });
+      await db.jobs.deleteById(jobs[0].id);
+      await db.updatePolicies.update(policy.id, 'u1', { last_auto_update_at: null });
+    }
+  });
+
+  it('retries the companion alone after a manual duplicate skip', async () => {
+    const { db, child, run } = await failedSplit();
+    await db.jobs.create({ ...child, id: crypto.randomUUID(), auto_update_policy_id: null, status: 'duplicate_skipped' });
+    expect((await run()).triggered).toBe(1);
+    expect(await db.jobs.getByStatus('queued')).toEqual([expect.objectContaining({
+      package_config: expect.objectContaining({ updateOnlyCompanion: true }),
+    })]);
+  });
+
+  it.each(['duplicate_skipped', 'unresolved'])('creates both jobs after a manual %s retry', async status => {
+    const { db, child, run } = await failedSplit('failed', true);
+    const manual = await db.jobs.create({ ...child, id: crypto.randomUUID(), auto_update_policy_id: null });
+    await db.jobs.update(manual.id, status === 'unresolved'
+      ? { status: 'failed', error_code: 'WORKFLOW_DISPATCH_UNRECONCILED' } : { status });
+    expect((await run()).triggered).toBe(1);
+    expect(await db.jobs.getByStatus('queued')).toHaveLength(2);
+  });
+
+  it('holds the standard update while a manual retry is active', async () => {
+    const { db, child, run, policy } = await failedSplit('failed', true);
+    await db.jobs.create({ ...child, id: crypto.randomUUID(), auto_update_policy_id: null, status: 'packaging' });
+    expect((await run()).triggered).toBe(0);
+    const { triggerSqliteAutoUpdate } = await load();
+    const saved = (await db.updatePolicies.getById(policy.id, 'u1'))!;
+    expect(await triggerSqliteAutoUpdate(db, saved, {
+      ...installerResolution().info, currentVersion: '1.0.0', currentIntuneAppId: 'app-1',
+    }, { skipRateLimits: true })).toMatchObject({
+      skipped: true, code: 'UPDATE_IN_PROGRESS', skipReason: expect.stringContaining('Check Deployments'),
+    });
+  });
+
+  it.each([true, false])('creates both jobs after cancellation by an admin (%s)', async byAdmin => {
+    const { db, child, run } = await failedSplit('cancelled', true);
+    await db.jobs.update(child.id, { cancelled_at: new Date().toISOString(), cancelled_by: byAdmin ? 'admin' : null });
+    expect((await run()).triggered).toBe(1);
+    expect(await db.jobs.getByStatus('queued')).toHaveLength(2);
+  });
+
+  it('retries a system cancellation even with two manual failures', async () => {
+    const { db, child, run } = await failedSplit('cancelled');
+    await db.jobs.update(child.id, { cancelled_at: new Date().toISOString() });
+    for (let i = 0; i < 2; i++) await db.jobs.create({
+      ...child, id: crypto.randomUUID(), auto_update_policy_id: null, status: 'failed',
+    });
+    expect((await run()).triggered).toBe(1);
+  });
+
+  it('claims a failed companion once across overlapping checks', async () => {
+    const { db, first, policy, run } = await failedSplit();
+    const results = await Promise.all([run(), run()]);
+    expect(results[0].triggered + results[1].triggered).toBe(1);
+    const jobs = await db.jobs.getByStatus('queued');
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].package_config).toMatchObject({ updateOnlyCompanion: true, updateOnlyCompanionOf: first.packagingJobId,
+      sourceIntuneAppId: 'second', assignments: [{ type: 'allUsers', intent: 'updateOnly' }] });
+    expect(jobs[0].package_config).not.toHaveProperty('autoUpdateHistoryId');
+    await db.jobs.update(jobs[0].id, { status: 'failed' });
+    expect((await run()).triggered).toBe(0);
+    expect(await db.updatePolicies.getById(policy.id, 'u1')).toMatchObject({
+      consecutive_failures: 1, is_enabled: true, last_auto_update_version: '1.1.0',
+    });
+  });
+
+  it('deploys the retry through the packager and keeps the standard upload', async ({ onTestFinished }) => {
+    vi.stubEnv('DATABASE_MODE', 'sqlite');
+    vi.stubEnv('PACKAGER_MODE', 'local');
+    vi.stubEnv('PACKAGER_API_KEY', 'fixture');
+    onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+    const { db, policy, run } = await failedSplit();
+    vi.spyOn(await import('@/lib/db'), 'getDatabase').mockReturnValue(db);
+    vi.spyOn(await import('@/lib/auto-update/parent-dependency-rewire'), 'rewireParentsAfterDeployment').mockResolvedValue(undefined);
+    const saved = (await db.updatePolicies.getById(policy.id, 'u1'))!;
+    const assignments = [{ type: 'group', groupId: 'edited', intent: 'updateOnly' } as const];
+    await db.updatePolicies.update(policy.id, 'u1', { deployment_config: {
+      ...saved.deployment_config!, updateOnlyCompanion: { ...saved.deployment_config!.updateOnlyCompanion!, assignments },
+    } });
+    expect((await run()).triggered).toBe(1);
+    const [job] = await db.jobs.getByStatus('queued');
+    expect(job.package_config).toMatchObject({ assignments });
+    const { PATCH } = await import('@/app/api/packager/jobs/route');
+    await db.jobs.claim(job.id, 'worker');
+    const response = await PATCH(new NextRequest('http://localhost/api/packager/jobs', {
+      method: 'PATCH', headers: { authorization: 'Bearer fixture' },
+      body: JSON.stringify({ jobId: job.id, status: 'deployed', intuneAppId: 'updated-child', packagerId: 'worker' }),
+    }));
+    expect(await response.json()).toMatchObject({ updated: true });
+    expect(await db.updatePolicies.getById(policy.id, 'u1')).toMatchObject({
+      original_upload_history_id: saved.original_upload_history_id, consecutive_failures: 1,
+      deployment_config: { updateOnlyCompanion: { currentIntuneAppId: 'updated-child', deployedVersion: '1.1.0', assignments } },
+    });
+  });
+
+  it('requires a successful attempt lookup only for split policies', async ({ onTestFinished }) => {
+    const { db, policy, run } = await failedSplit();
+    const { sqliteDeployedConfig } = await import('@/lib/db/sqlite');
+    const read = vi.spyOn(sqliteDeployedConfig, 'companionAttempts').mockImplementation(() => { throw new Error('read failed'); });
+    onTestFinished(() => read.mockRestore());
+    expect((await run()).errors).toBe(1);
+    expect(await db.jobs.getByStatus('queued')).toHaveLength(0);
+    await db.updatePolicies.update(policy.id, 'u1', { deployment_config: deploymentConfig });
+    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: policy.winget_id, latest_version: '1.2.0' }]);
+    getLatestInstallerInfoMock.mockResolvedValue({ ok: true, info: { ...installerResolution().info, latestVersion: '1.2.0' } });
+    expect((await run()).triggered).toBe(1);
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it('does not insert after a concurrent policy edit', async ({ onTestFinished }) => {
+    const { db, policy, run } = await failedSplit();
+    const update = db.updatePolicies.update.bind(db.updatePolicies);
+    const spy = vi.spyOn(db.updatePolicies, 'update').mockImplementationOnce(async (...args) => {
+      await update(policy.id, 'u1', { is_enabled: false, updated_at: new Date(Date.now() + 1000).toISOString() });
+      return update(...args);
+    });
+    onTestFinished(() => spy.mockRestore());
+    expect((await run()).triggered).toBe(0);
+    expect(spy).toHaveBeenCalledOnce();
+    expect(await db.jobs.getByStatus('queued')).toHaveLength(0);
+  });
+
+  it.each(['awaiting_qa', 'blocked_upstream', 'queued', 'packaging', 'uploading', 'completed', 'deployed', 'duplicate_skipped', 'cancelled', 'uncertain'])(
+    'holds a failed companion with %s', async status => {
+      const { db, child, run } = await failedSplit();
+      if (status === 'uncertain') await db.jobs.update(child.id, { error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED' });
+      else await db.jobs.create({ ...child, id: crypto.randomUUID(), status });
+      expect((await run()).triggered).toBe(0);
+    });
+
+  it('counts archived companion failures only for the target version', async () => {
+    const { db, child, run } = await failedSplit();
+    for (let i = 0; i < 2; i++) {
+      const job = await db.jobs.create({ ...child, id: crypto.randomUUID() });
+      await db.jobs.update(job.id, { archived_at: new Date().toISOString() });
+    }
+    expect((await run()).triggered).toBe(0);
+    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: child.winget_id, latest_version: '1.2.0' }]);
+    getLatestInstallerInfoMock.mockResolvedValue({ ok: true, info: { ...installerResolution().info, latestVersion: '1.2.0' } });
+    expect((await run()).triggered).toBe(1);
+    expect(await db.jobs.getByStatus('queued')).toHaveLength(2);
+  });
+
+  it.each(['queued', 'deployed'])('handles a %s companion during standard retry', async status => {
+    const { db, run } = await failedSplit(status, true);
+    expect((await run()).triggered).toBe(status === 'queued' ? 0 : 1);
+    const jobs = await db.jobs.getByStatus('queued');
+    expect(jobs).toHaveLength(status === 'queued' ? 1 : 2);
   });
 
   it.each(['failed', 'never deployed'])('queues both jobs when the companion %s', async state => {

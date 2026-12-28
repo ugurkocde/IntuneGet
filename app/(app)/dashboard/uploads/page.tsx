@@ -1,6 +1,7 @@
 'use client';
 
-import { hasDeploymentEditLink } from '@/lib/split-app';
+import { StatusBadge } from '@/components/ui/status-badge';
+import { hasDeploymentEditLink, splitAppRole } from '@/lib/split-app';
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
 import { installerSecurityReason } from '@/lib/qa/installer-security-holds';
 import { isIntuneApprovalFailure } from '@/lib/intune-approval';
@@ -170,6 +171,7 @@ export default function UploadsPage() {
   // the tenant so a team can avoid deploying the same app twice.
   const [viewScope, setViewScope] = useState<'mine' | 'tenant'>('mine');
   const [jobsSnapshotKey, setJobsSnapshotKey] = useState<string | null>(null);
+  const [updateOnly, setUpdateOnly] = useState(false);
   const [skipDialogJob, setSkipDialogJob] = useState<PackagingJob | null>(null);
   const [isSkippingSecurity, setIsSkippingSecurity] = useState(false);
   const [skipError, setSkipError] = useState<string | null>(null);
@@ -531,7 +533,9 @@ export default function UploadsPage() {
     }
   };
 
-  const filteredJobs = jobs.filter((job) => {
+  const companions = jobs.filter(job => splitAppRole(job.package_config) === 'companion');
+  const appJobs = updateOnly ? companions : jobs;
+  const filteredJobs = appJobs.filter((job) => {
     switch (filter) {
       case 'active':
         return ACTIVE_DEPLOYMENT_STATUSES.includes(job.status);
@@ -545,12 +549,12 @@ export default function UploadsPage() {
   });
 
   const stats = {
-    total: jobs.length,
-    active: jobs.filter((j) =>
+    total: appJobs.length,
+    active: appJobs.filter((j) =>
       ACTIVE_DEPLOYMENT_STATUSES.includes(j.status)
     ).length,
-    completed: jobs.filter((j) => SUCCEEDED_DEPLOYMENT_STATUSES.includes(j.status)).length,
-    failed: jobs.filter((j) => FAILED_DEPLOYMENT_STATUSES.includes(j.status)).length,
+    completed: appJobs.filter((j) => SUCCEEDED_DEPLOYMENT_STATUSES.includes(j.status)).length,
+    failed: appJobs.filter((j) => FAILED_DEPLOYMENT_STATUSES.includes(j.status)).length,
   };
 
   const filterButtons = ['all', 'active', 'completed', 'failed'] as const;
@@ -580,7 +584,7 @@ export default function UploadsPage() {
         description="Monitor your package deployments to Intune"
         gradient
         gradientColors="mixed"
-        badge={stats.active > 0 ? { text: <T>Live</T>, variant: 'success' as const } : undefined}
+        badge={jobs.some(job => ACTIVE_JOB_STATUSES.includes(job.status)) ? { text: <T>Live</T>, variant: 'success' as const } : undefined}
         actions={
           <div className="flex items-center gap-2">
             {jobs.some(job => TERMINAL_DEPLOYMENT_STATUSES.includes(job.status)) && (
@@ -751,30 +755,56 @@ export default function UploadsPage() {
         animate={{ opacity: 1 }}
         transition={{ delay: 0.2 }}
         className="flex flex-wrap gap-2"
-        role="tablist"
-        aria-label="Filter uploads by status"
       >
-        {filterButtons.map((f) => (
+        <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter uploads by status">
+          {filterButtons.map((f) => (
+            <button
+              key={f}
+              role="tab"
+              aria-selected={filter === f}
+              tabIndex={filter === f ? 0 : -1}
+              onClick={() => setFilter(f)}
+              className={cn(
+                'px-4 py-2 rounded-lg text-sm font-medium transition-[background-color,color,border-color] duration-200 focus-visible:ring-2 focus-visible:ring-accent-cyan focus-visible:outline-none',
+                filter === f
+                  ? 'bg-gradient-to-r from-accent-cyan to-accent-violet text-bg-elevated'
+                  : 'bg-overlay/5 text-text-secondary hover:text-text-primary hover:bg-overlay/10 border border-overlay/5'
+              )}
+            >
+              <T>{f.charAt(0).toUpperCase() + f.slice(1)}</T>
+            </button>
+          ))}
+        </div>
+        {(updateOnly || companions.length > 0) && (
           <button
-            key={f}
-            role="tab"
-            aria-selected={filter === f}
-            tabIndex={filter === f ? 0 : -1}
-            onClick={() => setFilter(f)}
+            type="button"
+            aria-pressed={updateOnly}
+            onClick={() => setUpdateOnly(current => !current)}
             className={cn(
-              'px-4 py-2 rounded-lg text-sm font-medium transition-[background-color,color,border-color] duration-200 focus-visible:ring-2 focus-visible:ring-accent-cyan focus-visible:outline-none',
-              filter === f
-                ? 'bg-gradient-to-r from-accent-cyan to-accent-violet text-bg-elevated'
-                : 'bg-overlay/5 text-text-secondary hover:text-text-primary hover:bg-overlay/10 border border-overlay/5'
+              'px-4 py-2 rounded-lg text-sm font-medium border focus-visible:ring-2 focus-visible:ring-accent-cyan focus-visible:outline-none',
+              updateOnly
+                ? 'bg-accent-cyan/10 border-accent-cyan text-text-primary'
+                : 'bg-overlay/5 border-overlay/5 text-text-secondary hover:text-text-primary hover:bg-overlay/10'
             )}
           >
-            <T>{f.charAt(0).toUpperCase() + f.slice(1)}</T>
+            <T>Update Only apps</T>
           </button>
-        ))}
+        )}
       </motion.div>
 
       {/* Jobs list */}
-      {filteredJobs.length === 0 ? (
+      {filteredJobs.length === 0 && updateOnly ? (
+        <AnimatedEmptyState
+          icon={Upload}
+          title={companions.length === 0
+            ? <T>No Update Only apps in the loaded deployments</T>
+            : <T>No Update Only apps match this status</T>}
+          action={companions.length === 0
+            ? { label: <T>Show all app types</T>, onClick: () => setUpdateOnly(false) }
+            : { label: <T>Show all statuses</T>, onClick: () => setFilter('all') }}
+          showOrbs={false}
+        />
+      ) : filteredJobs.length === 0 ? (
         <AnimatedEmptyState
           icon={Upload}
           title={filter === 'all' ? <T>No uploads yet</T> : <T>No {filter} uploads</T>}
@@ -1060,9 +1090,14 @@ function UploadJobCard({
 
         {/* Content */}
         <div className="flex-1 min-w-0">
-          <div className={cn('flex items-start justify-between gap-4', installerFindings && 'flex-col sm:flex-row')}>
-            <div>
-              <h3 className="text-text-primary text-[15px] font-semibold">{job.display_name}</h3>
+          <div className="flex flex-col sm:flex-row items-start justify-between gap-4">
+            <div className="min-w-0 max-w-full">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-text-primary text-[15px] font-semibold [overflow-wrap:anywhere]">{job.display_name}</h3>
+                {splitAppRole(job.package_config) === 'companion' && (
+                  <StatusBadge tone="neutral" className="text-text-secondary"><T>Update Only</T></StatusBadge>
+                )}
+              </div>
               <p className="text-text-secondary text-sm mt-0.5">
                 {job.publisher}
                 {job.app_source !== 'store' && job.installer_type && (

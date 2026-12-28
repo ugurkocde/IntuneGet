@@ -109,6 +109,7 @@ function buildSupabaseMock(opts: {
       for (const m of ['select', 'eq', 'is', 'not', 'contains', 'order', 'limit', 'gt', 'gte', 'in']) {
         builder[m] = vi.fn(chain);
       }
+      builder.then = (resolve: (result: unknown) => void) => resolve({ data: [], count: 0, error: null });
       let jobId: unknown;
       let excludeCompanions = false;
       let companionMarker = false;
