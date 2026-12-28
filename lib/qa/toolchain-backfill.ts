@@ -666,6 +666,12 @@ const ARVIS_USER_SCOPE_RELEASE_RETRY_TARGETS = [
 ] as const;
 
 const TOOLCHAIN_TERMINAL_RETRY_TARGETS: Readonly<Record<string, readonly string[]>> = {
+  get '4b775c4f6e508f9c3323b1a7efd4777b126c95d4'() {
+    return [
+      'NitroSoftware.NitroPro.NLS',
+      ...new Set(terminalToolchainRetryTargets('c527fd9f8831bf6d6e5e101912b39f4358342e3e')),
+    ];
+  },
   get 'c527fd9f8831bf6d6e5e101912b39f4358342e3e'() {
     return [
       'EPSON.EpsonScan2',
