@@ -171,6 +171,8 @@ export default function UploadsPage() {
   // the tenant so a team can avoid deploying the same app twice.
   const [viewScope, setViewScope] = useState<'mine' | 'tenant'>('mine');
   const [jobsSnapshotKey, setJobsSnapshotKey] = useState<string | null>(null);
+  const selectedStatus = useRef<HTMLButtonElement>(null);
+  const updateOnlyButton = useRef<HTMLButtonElement>(null);
   const [updateOnly, setUpdateOnly] = useState(false);
   const [skipDialogJob, setSkipDialogJob] = useState<PackagingJob | null>(null);
   const [isSkippingSecurity, setIsSkippingSecurity] = useState(false);
@@ -760,6 +762,7 @@ export default function UploadsPage() {
           {filterButtons.map((f) => (
             <button
               key={f}
+              ref={filter === f ? selectedStatus : null}
               role="tab"
               aria-selected={filter === f}
               tabIndex={filter === f ? 0 : -1}
@@ -778,6 +781,7 @@ export default function UploadsPage() {
         {(updateOnly || companions.length > 0) && (
           <button
             type="button"
+            ref={updateOnlyButton}
             aria-pressed={updateOnly}
             onClick={() => setUpdateOnly(current => !current)}
             className={cn(
@@ -800,8 +804,14 @@ export default function UploadsPage() {
             ? <T>No Update Only apps in the loaded deployments</T>
             : <T>No Update Only apps match this status</T>}
           action={companions.length === 0
-            ? { label: <T>Show all app types</T>, onClick: () => setUpdateOnly(false) }
-            : { label: <T>Show all statuses</T>, onClick: () => setFilter('all') }}
+            ? { label: <T>Show all app types</T>, onClick: () => {
+                setUpdateOnly(false);
+                selectedStatus.current?.focus();
+              } }
+            : { label: <T>Show all statuses</T>, onClick: () => {
+                setFilter('all');
+                updateOnlyButton.current?.focus();
+              } }}
           showOrbs={false}
         />
       ) : filteredJobs.length === 0 ? (
@@ -1069,7 +1079,7 @@ function UploadJobCard({
           className={cn(
             'w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0 shadow-sm relative',
             config.bg,
-            installerFindings && 'hidden sm:flex'
+            (installerFindings || securityBlocked) && 'hidden sm:flex'
           )}
         >
           <StatusIcon className={cn('w-6 h-6', config.color)} />
@@ -1090,8 +1100,8 @@ function UploadJobCard({
 
         {/* Content */}
         <div className="flex-1 min-w-0">
-          <div className="flex flex-col sm:flex-row items-start justify-between gap-4">
-            <div className="min-w-0 max-w-full">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 max-w-full sm:flex-1 sm:basis-40 [overflow-wrap:anywhere]">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-text-primary text-[15px] font-semibold [overflow-wrap:anywhere]">{job.display_name}</h3>
                 {splitAppRole(job.package_config) === 'companion' && (
@@ -1115,12 +1125,12 @@ function UploadJobCard({
               )}
               {/* Assignments */}
               {job.package_config?.assignments && job.package_config.assignments.length > 0 && (
-                <div className="flex items-center gap-2 mt-2">
+                <div className="flex flex-wrap items-center gap-2 mt-2">
                   {job.package_config.assignments.map((assignment, idx) => (
                     <span
                       key={idx}
                       className={cn(
-                        'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border',
+                        'inline-flex max-w-full items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border',
                         assignment.intent === 'required'
                           ? 'bg-accent-cyan/10 text-accent-cyan border-accent-cyan/20'
                           : assignment.intent === 'available'
@@ -1140,7 +1150,7 @@ function UploadJobCard({
                 </div>
               )}
             </div>
-            <div className={cn('flex items-center gap-2', installerFindings && 'flex-wrap')}>
+            <div className="flex max-w-full flex-wrap items-center gap-2 sm:shrink-0">
               {canRemove && (
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
@@ -1189,7 +1199,7 @@ function UploadJobCard({
               )}
               <span
                 className={cn(
-                  'px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 relative overflow-hidden',
+                  'max-w-full sm:whitespace-nowrap px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 relative overflow-hidden',
                   config.bg,
                   config.color
                 )}
@@ -1223,7 +1233,7 @@ function UploadJobCard({
 
           {/* Progress Stepper for active and failed jobs */}
           {(isActive || job.status === 'failed' || job.status === 'qa_failed') && (
-            <div className={installerFindings ? 'hidden sm:block' : 'contents'}>
+            <div className={installerFindings ? 'hidden sm:block' : 'overflow-x-auto sm:contents max-sm:[&>*]:min-w-md'}>
               <ProgressStepper
                 progress={job.progress_percent}
                 status={job.status}

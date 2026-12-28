@@ -357,6 +357,33 @@ it('filters independently of status and counts each status within the selected a
   expect(counters()).toEqual(['Total5', 'Active1', 'Completed2', 'Failed2']);
 });
 
+it('keeps Clear History available when Update Only hides the only finished job', async () => {
+  f.fetch.mockImplementation(async () => Response.json({ jobs: [
+    { ...job(1), package_config: standard },
+    { ...job(2), status: 'queued', package_config: companion },
+  ] }));
+  await render();
+  await click('Update Only apps');
+  expect(titles()).toEqual(['Fixture app 2']);
+  expect(button('Clear History')?.disabled).toBe(false);
+});
+
+it('allows assignment rows to wrap and protects the status from shrinking', async () => {
+  const assignments = Array.from({ length: 9 }, (_, i) => ({
+    type: 'group', groupName: `Group ${i}`, intent: 'required',
+  }));
+  f.fetch.mockImplementation(async () => Response.json({ jobs: [
+    { ...job(1), package_config: { assignments } },
+  ] }));
+  await render();
+  const spans = [...document.querySelectorAll('span')];
+  const chip = spans.find(span => span.textContent === 'Group 0(required)');
+  const status = spans.find(span => span.textContent === 'Deployed');
+  expect.soft(chip?.parentElement?.classList.contains('flex-wrap')).toBe(true);
+  expect.soft(status?.parentElement?.classList.contains('sm:shrink-0')).toBe(true);
+  expect(status?.classList.contains('sm:whitespace-nowrap')).toBe(true);
+});
+
 it('clears only the status filter when no loaded Update Only apps match it', async () => {
   f.fetch.mockImplementation(async () => Response.json({ jobs: [
     { ...job(1), status: 'failed', package_config: standard },
@@ -366,7 +393,9 @@ it('clears only the status filter when no loaded Update Only apps match it', asy
   await click('Update Only apps');
   await click('Failed');
   expect(document.body.textContent).toContain('No Update Only apps match this status');
+  button('Show all statuses')!.focus();
   await click('Show all statuses');
+  expect(document.activeElement === toggle()).toBe(true);
   expect(button('All')?.getAttribute('aria-selected')).toBe('true');
   expect(toggle()?.getAttribute('aria-pressed')).toBe('true');
   expect(titles()).toEqual(['Fixture app 2']);
@@ -386,7 +415,9 @@ it('keeps hidden active jobs live and lets users reset after polling removes the
   expect(toggle()?.getAttribute('aria-pressed')).toBe('true');
   expect(document.body.textContent).toContain('No Update Only apps in the loaded deployments');
   expect(document.body.textContent).not.toContain('No uploads yet');
+  button('Show all app types')!.focus();
   await click('Show all app types');
+  expect(document.activeElement === button('All')).toBe(true);
   expect(toggle()).toBeUndefined();
   expect(titles()).toEqual(['Fixture app 1']);
 });
