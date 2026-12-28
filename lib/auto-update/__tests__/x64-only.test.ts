@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@supabase/supabase-js', () => ({ createClient: vi.fn() }));
 vi.mock('@/lib/notification-service', () => ({ notifyAutoUpdatePaused: vi.fn() }));
 vi.mock('@/lib/qa/demand', () => ({ ensureQaDemand: mocks.ensureQaDemand }));
+vi.mock('@/lib/db/sqlite', () => ({ sqliteDeployedConfig: { companionAttempts: () => [], uploadJob: () => undefined } }));
 vi.mock('@/lib/db/supabase-adapter', () => ({
   supabaseDb: { jobs: {
     getApprovalFailures: mocks.getApprovalFailures,
@@ -65,6 +66,7 @@ function buildSupabaseMock(insertedJobs: Array<Record<string, unknown>>, updateH
       for (const m of ['select', 'eq', 'is', 'not', 'contains', 'order', 'limit', 'gt', 'gte', 'in']) {
         builder[m] = vi.fn(chain);
       }
+      builder.then = (resolve: (result: unknown) => void) => resolve({ data: [], count: 0, error: null });
       builder.or = vi.fn(() => { checkpoint = true; return builder; });
       builder.single = vi.fn(async () => {
         if (table === 'tenant_consent') return { data: { is_active: true }, error: null };

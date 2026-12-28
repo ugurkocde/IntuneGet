@@ -67,7 +67,9 @@ export async function ensureUpdatePolicy(args: {
       // Automatic jobs carry a dispatch snapshot, not a new policy choice.
       // Only advance the standard upload, retrying against the latest settings.
       if (args.isAutoUpdate && !args.updateOnlyCompanion) {
-        if (!existing) return { status: 'skipped', reason: 'no_policy_change' };
+        if (!existing || (existing.deployment_config?.pendingStandard && !existing.deployment_config.displayName)) {
+          return { status: 'skipped', reason: 'no_policy_change' };
+        }
         if (!packagingJobId) return unavailable;
         const upload = await database.uploadHistory.getLatest(userId, tenantId, wingetId, { packagingJobId });
         if (!upload?.id) return unavailable;

@@ -1,3 +1,5 @@
+import { NextRequest } from 'next/server';
+import { QaGateNotPassedError } from '@/lib/qa/gate';
 import { beforeEach, afterEach, onTestFinished, describe, expect, it, vi } from 'vitest';
 
 type Row = Record<string, unknown>;
@@ -11,11 +13,12 @@ const state = vi.hoisted(() => ({
   failPriorFetch: false,
   failUpsert: false,
   // Paged reads (ordered by id) filtered with this `column=value` pair fail.
-  failEq: null as string | null,
   // PostgREST returns at most this many rows per response (1000 by default).
   maxRows: 1000,
   // Called after every read, to simulate concurrent writes between pages.
   afterSelect: null as null | ((table: string) => void),
+  demand: vi.fn(),
+  dispatch: vi.fn(),
   isRateLimited: vi.fn(),
   uploadLookup: vi.fn(),
   triggerAutoUpdate: vi.fn(),
@@ -37,6 +40,7 @@ function query(table: string) {
   let orderBy: string | null = null;
   let inFilterChars = 0;
   let projection: string | undefined;
+  let exactCount = false;
   let matchesNamedJob = (row: Row) => row.intuneDisplayName != null;
   const eqPairs: string[] = [];
   const rows = () => (state.tables[table] ??= []);
@@ -46,7 +50,7 @@ function query(table: string) {
     const operation = inserting ? 'insert' : mode === 'delete' ? (inFilterChars ? 'stale' : 'cleanup')
       : table === 'auto_update_history' ? (inFilterChars ? 'count' : 'cooldown') : projection;
     if (state.failQuery === table + ':' + operation) return { data: null, error: state.failure };
-    if (inFilterChars > MAX_IN_FILTER_CHARS || (state.failEq && orderBy === 'id' && eqPairs.includes(state.failEq))) {
+    if (inFilterChars > MAX_IN_FILTER_CHARS) {
       return { data: null, error: { message: 'URI too long' } };
     }
     if (table === 'upload_history' && mode === 'select' && state.failDeployedFetch && inFilterChars > 0) {
@@ -73,25 +77,38 @@ function query(table: string) {
     const limited = matched.slice(0, Math.min(limit ?? state.maxRows, state.maxRows));
     const copies = limited.map(row => ({
       ...row,
+      ...(projection?.includes('companion_version:') ? {
+        companion_version: ((row.deployment_config as Row)?.updateOnlyCompanion as Row)?.deployedVersion,
+      } : {}),
       ...(table === 'upload_history' && projection?.includes('packaging_jobs(package_config)')
         ? { packaging_jobs: state.tables.packaging_jobs?.find(job => job.id === row.packaging_job_id) ?? null }
         : {}),
     }));
     state.afterSelect?.(table);
-    return { count: matched.length, data: single ? copies[0] ?? null : copies, error: null };
+    return { count: exactCount ? matched.length : null, data: single ? copies[0] ?? null : copies, error: null };
   };
 
   const builder = {
-    select: (columns: string) => { projection = columns; return builder; },
+    select: (columns: string, options?: { count?: string }) => {
+      projection = columns;
+      exactCount = options?.count === 'exact';
+      return builder;
+    },
     insert: (value: Row) => {
       inserting = true;
+      if (state.failQuery === table + ':insert') return builder;
       const id = table + '-' + rows().length;
       rows().push({ id, ...value });
       return builder.eq('id', id);
     },
     update: (value: Row) => { changes = value; return builder; },
     single: () => builder.maybeSingle(),
-    or: () => { filters.push(row => row.status === 'awaiting_qa'); return builder; },
+    or: (expression: string) => {
+      expect(expression).toContain('archived_at.is.null,cancelled_at.is.null,status.in.');
+      filters.push(row => row.archived_at == null && row.cancelled_at == null &&
+        ['awaiting_qa', 'blocked_upstream', 'queued', 'packaging', 'uploading'].includes(String(row.status)));
+      return builder;
+    },
     gte: (column: string, value: string) => {
       filters.push(row => String(row[column]) >= value);
       return builder;
@@ -102,12 +119,15 @@ function query(table: string) {
     },
     eq: (column: string, value: unknown) => {
       eqPairs.push(`${column}=${String(value)}`);
-      if (column !== 'companion_job.package_config->>updateOnlyCompanion') {
+      if (column === 'package_config->>updateOnlyCompanion') {
+        filters.push(row => String((row.package_config as Row)?.updateOnlyCompanion) === value);
+      } else if (column !== 'companion_job.package_config->>updateOnlyCompanion') {
         filters.push((row) => row[column] === value);
       }
       return builder;
     },
     is: (column: string, value: null) => {
+      if (table === 'packaging_jobs') { filters.push(row => row[column] == null); return builder; }
       expect(column).toBe('companion_job');
       expect(value).toBeNull();
       expect(projection).toContain('companion_job:packaging_jobs()');
@@ -193,11 +213,28 @@ vi.mock('@supabase/supabase-js', () => ({
 }));
 vi.mock('@/lib/db', () => ({
   isSqliteMode: () => false,
-  getDatabase: () => ({ dependencyRewires: { list: async () => [] } }),
+  getDatabase: () => ({
+    dependencyRewires: { list: async () => [] },
+    jobs: {
+      getById: async (id: string) => state.tables.packaging_jobs.find(job => job.id === id),
+      getApprovalFailures: async () => [],
+      create: async (job: Row) => { state.tables.packaging_jobs.push(job); return job; },
+    },
+  }),
 }));
+vi.mock('@/lib/msp/consent-cache', () => ({ checkStoredConsent: async () => true }));
+vi.mock('@/lib/package-eligibility', () => ({ getPackageEligibilityBlocks: async () => [] }));
+vi.mock('@/lib/catalog-installer-reconciliation', () => ({
+  reconcileCatalogInstaller: async (item: Row) => ({ item, trustedInstallers: [] }),
+}));
+vi.mock('@/lib/installer-preflight', () => ({ enforceInstallerPreflight: async () => ({ status: 'healthy' }) }));
 vi.mock('@/lib/auto-update/sqlite', () => ({ runSqliteUpdateCheck: vi.fn() }));
+vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: () => ({ userId: 'user-1', tenantId: 'tenant-1' }) }));
+vi.mock('@/lib/msp/tenant-resolution', () => ({ resolveTargetTenantId: () => ({ tenantId: 'tenant-1' }) }));
+vi.mock('@/lib/supabase', () => ({ createServerClient: () => ({ from: query }), isSupabaseServerConfigured: () => true }));
+vi.mock('@/lib/github-actions', () => ({ isGitHubActionsConfigured: () => true, triggerPackagingWorkflow: state.dispatch }));
 vi.mock('@/lib/qa/demand', () => ({
-  ensureQaDemand: async () => ({ state: 'passed', candidateId: 'candidate', identity: {} }),
+  ensureQaDemand: state.demand,
 }));
 vi.mock('@/lib/db/supabase-adapter', () => ({
   supabaseDb: { jobs: { getApprovalFailures: async () => [], hasX64OnlyDeployment: async () => false } },
@@ -298,7 +335,6 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     state.failPriorFetch = false;
     state.maxRows = 1000;
     state.failUpsert = false;
-    state.failEq = null;
     state.afterSelect = null;
     state.isRateLimited.mockReset().mockReturnValue(false);
     state.uploadLookup.mockReset();
@@ -493,7 +529,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
 
   it('logs every collected error once the run finishes', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-    state.failEq = 'policy_type=auto_update';
+    state.failQuery = 'app_update_policies:*';
 
     try {
       const body = await runCron();
@@ -549,6 +585,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       allowAvailableUninstall: true,
     };
     beforeEach(async () => {
+      state.demand.mockReset().mockResolvedValue({ state: 'passed', candidateId: 'candidate', identity: {} });
       vi.stubEnv('HOSTED_ALLOW_AVAILABLE_UNINSTALL_ENABLED', 'false');
       vi.stubEnv('NEXT_PUBLIC_HOSTED_ALLOW_AVAILABLE_UNINSTALL', 'false');
       const { AutoUpdateTrigger } = await vi.importActual<typeof import('@/lib/auto-update/trigger')>('@/lib/auto-update/trigger');
@@ -567,6 +604,261 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       } }));
     });
     afterEach(() => { vi.unstubAllEnvs(); });
+
+    function failedSplit(status = 'failed') {
+      const policy = state.tables.app_update_policies[0];
+      const config = policy.deployment_config as { updateOnlyCompanion: typeof companion };
+      config.updateOnlyCompanion.allowAvailableUninstall = false;
+      Object.assign(policy, { last_auto_update_version: '2.0.0', consecutive_failures: 1 });
+      Object.assign(state.tables.upload_history[0], { version: '2.0.0', packaging_job_id: 'main' });
+      state.tables.packaging_jobs = [{
+        id: 'old', winget_id: policy.winget_id, auto_update_policy_id: policy.id, user_id: policy.user_id, tenant_id: policy.tenant_id,
+        version: '2.0.0', status, package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: 'main' },
+      }];
+      return policy;
+    }
+
+    it('creates both jobs on the next manual update after the QA gate cancels dispatch', async () => {
+      const { POST } = await import('@/app/api/updates/trigger/route');
+      const policy = state.tables.app_update_policies[0];
+      ((policy.deployment_config as Row).updateOnlyCompanion as Row).allowAvailableUninstall = false;
+      state.tables.update_check_results = [updateRow('update', 'Own.Outdated', 'intune-outdated')];
+      const update = () => POST(new NextRequest('http://localhost/api/updates/trigger', {
+        method: 'POST', headers: { Authorization: 'Bearer fixture' },
+        body: JSON.stringify({ winget_id: policy.winget_id, tenant_id: policy.tenant_id }),
+      })).then(response => response.json());
+      state.dispatch.mockRejectedValueOnce(new QaGateNotPassedError({
+        wingetId: 'Own.Outdated', version: '2.0.0', architecture: 'x64',
+        installerSha256: 'a'.repeat(64), packageProfileSha256: 'b'.repeat(64), reason: 'missing',
+      })).mockResolvedValue({ success: true });
+      expect(await update()).toMatchObject({ failed: 1 });
+      expect(state.tables.packaging_jobs.map(job => job.status)).toEqual(['cancelled', 'cancelled']);
+      expect(await update()).toMatchObject({ triggered: 1 });
+      expect(state.tables.packaging_jobs.slice(2).map(job => (job.package_config as Row).updateOnlyCompanion))
+        .toEqual([undefined, true]);
+    });
+
+    it('creates both jobs after Retry safely skips a duplicate of the older companion', async () => {
+      const features = await import('@/lib/features');
+      const flags = vi.spyOn(features, 'getFeatureFlags').mockReturnValue({
+        ...features.getFeatureFlags(), pipeline: true, localPackager: false,
+      });
+      onTestFinished(() => flags.mockRestore());
+      const { POST } = await import('@/app/api/package/route');
+      const policy = failedSplit();
+      policy.last_auto_update_version = null;
+      state.tables.upload_history[0].version = '1.0.0';
+      const jobs = state.tables.packaging_jobs;
+      Object.assign(jobs[0], {
+        display_name: 'App', architecture: 'x64', installer_type: 'exe', install_scope: 'machine',
+        installer_url: 'https://example.test/setup.exe', installer_sha256: 'a'.repeat(64),
+        package_config: { ...jobs[0].package_config as Row, forceCreate: true, assignments: companion.assignments },
+      });
+      state.dispatch.mockResolvedValueOnce({ success: true });
+      const response = await POST(new NextRequest('http://localhost/api/package', {
+        method: 'POST', headers: { Authorization: 'Bearer fixture' },
+        body: JSON.stringify({ items: [], retryCompanionJobId: 'old', forceCreate: false }),
+      }));
+      expect(await response.json()).toMatchObject({ success: true });
+      expect(jobs[1].package_config).toMatchObject({ updateOnlyCompanion: true, forceCreate: false });
+      jobs[1].status = 'duplicate_skipped';
+      await runCron();
+      expect(jobs.slice(2).map(job => (job.package_config as Row).updateOnlyCompanion)).toEqual([undefined, true]);
+    });
+
+    it.each(['archived_at', 'cancelled_at'])('creates both jobs after a queued companion gets %s', async field => {
+      const policy = failedSplit('queued');
+      policy.last_auto_update_version = null;
+      state.tables.upload_history[0].version = '1.0.0';
+      const jobs = state.tables.packaging_jobs;
+      jobs[0][field] = recent();
+      await runCron();
+      expect(jobs.slice(1).map(job => (job.package_config as Row).updateOnlyCompanion)).toEqual([undefined, true]);
+    });
+
+    it.each([null, 'admin'])('respects cancelled_by %s on a queued companion with cancelled_at', async actor => {
+      failedSplit('queued');
+      Object.assign(state.tables.packaging_jobs[0], { cancelled_at: recent(), cancelled_by: actor });
+      expect((await runCron()).autoUpdates.triggered).toBe(actor ? 0 : 1);
+    });
+
+    it('retries the companion alone after a manual duplicate skip', async () => {
+      failedSplit();
+      const jobs = state.tables.packaging_jobs;
+      jobs.push({ ...jobs[0], id: 'manual', auto_update_policy_id: null, status: 'duplicate_skipped' });
+      await runCron();
+      expect(jobs.slice(2).map(job => (job.package_config as Row).updateOnlyCompanion)).toEqual([true]);
+    });
+
+    it.each(['packaging', 'completed', 'deployed', 'uncertain', 'cancelled'])('respects manual companion status %s', async status => {
+      const policy = failedSplit();
+      const jobs = state.tables.packaging_jobs;
+      jobs.push({ ...jobs[0], id: 'manual', auto_update_policy_id: null, status,
+        ...(status === 'uncertain' && { status: 'failed', error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED' }),
+        ...(status === 'cancelled' && { cancelled_by: 'admin', cancelled_at: recent() }) });
+      await runCron();
+      expect(jobs).toHaveLength(2);
+      expect(policy.last_auto_update_at).toBeUndefined();
+      expect(state.demand).not.toHaveBeenCalled();
+      policy.last_auto_update_version = null;
+      state.tables.upload_history[0].version = '1.0.0';
+      await runCron();
+      expect(jobs).toHaveLength(status === 'packaging' ? 2 : 4);
+      if (status === 'packaging') expect(await state.triggerAutoUpdate.mock.results.at(-1)?.value).toMatchObject({
+        skipped: true, code: 'UPDATE_IN_PROGRESS', skipReason: expect.stringContaining('Check Deployments'),
+      });
+    });
+
+    it('retries system cancellations and counts only this policy toward the limit', async () => {
+      failedSplit('cancelled');
+      const jobs = state.tables.packaging_jobs;
+      jobs[0].cancelled_at = recent();
+      for (const id of ['manual', 'other']) jobs.push({ ...jobs[0], id, status: 'failed', auto_update_policy_id: null });
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+    });
+
+    it('requires a prior attempt by this policy before asking for QA', async () => {
+      const policy = failedSplit();
+      state.tables.packaging_jobs[0].auto_update_policy_id = null;
+      await runCron();
+      expect(policy.last_auto_update_at).toBeUndefined();
+      expect(state.demand).not.toHaveBeenCalled();
+    });
+
+    it('stops before QA and claim after three system cancellations', async () => {
+      const policy = failedSplit('cancelled');
+      const jobs = state.tables.packaging_jobs;
+      jobs[0].cancelled_at = recent();
+      for (const id of ['a', 'b']) jobs.push({ ...jobs[0], id });
+      await runCron();
+      expect(policy.last_auto_update_at).toBeUndefined();
+      expect(state.demand).not.toHaveBeenCalled();
+    });
+
+    it('loses the claim to a concurrent policy edit', async () => {
+      const policy = failedSplit();
+      state.demand.mockImplementationOnce(async () => {
+        policy.updated_at = '2030-01-01T00:00:00Z';
+        return { state: 'passed', candidateId: 'candidate', identity: {} };
+      });
+      await runCron();
+      expect(state.demand).toHaveBeenCalledOnce();
+      expect(policy.last_auto_update_at).toBeUndefined();
+      expect(state.tables.packaging_jobs).toHaveLength(1);
+    });
+
+    it('holds a capped attempt read', async () => {
+      const policy = failedSplit();
+      state.maxRows = 1;
+      const jobs = state.tables.packaging_jobs;
+      jobs.push({ ...jobs[0], id: 'hidden', status: 'deployed' });
+      expect((await runCron()).autoUpdates.failed).toBe(1);
+      expect(policy.last_auto_update_at).toBeUndefined();
+    });
+
+    it('finds a split policy beyond a capped first page', async () => {
+      const policy = failedSplit();
+      state.maxRows = 1;
+      state.tables.app_update_policies.unshift({ ...policy, id: 'a', winget_id: 'Other.App' });
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+    });
+
+    it('holds a retry if the installer changed version', async () => {
+      failedSplit();
+      state.getLatestInstallerInfo.mockResolvedValue({ ok: true, info: { latestVersion: '3.0.0' } });
+      await runCron();
+      expect(state.getLatestInstallerInfo).toHaveBeenCalled();
+      expect(state.triggerAutoUpdate).not.toHaveBeenCalled();
+    });
+
+    it('allows a failed dispatch with a linked run', async () => {
+      failedSplit();
+      Object.assign(state.tables.packaging_jobs[0], { error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED', github_run_id: '42' });
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+    });
+
+    it('claims a failed companion once across overlapping checks', async () => {
+      const policy = failedSplit();
+      await Promise.all([runCron(), runCron()]);
+      expect(state.tables.packaging_jobs).toHaveLength(2);
+      expect(state.tables.packaging_jobs[1]).toMatchObject({ status: 'awaiting_qa', package_config: {
+        updateOnlyCompanion: true, updateOnlyCompanionOf: 'main', assignments: companion.assignments, sourceIntuneAppId: 'second',
+      } });
+      expect(state.tables.packaging_jobs[1].package_config).not.toHaveProperty('autoUpdateHistoryId');
+      expect(state.tables.auto_update_history).toHaveLength(0);
+      expect(policy).toMatchObject({ consecutive_failures: 1, is_enabled: true, last_auto_update_version: '2.0.0' });
+      state.tables.packaging_jobs[1].status = 'failed';
+      expect((await runCron()).autoUpdates.triggered).toBe(0);
+    });
+
+    it('fails closed on a companion read error without charging the policy', async () => {
+      const policy = failedSplit();
+      state.failQuery = 'packaging_jobs:status,archived_at,cancelled_at,cancelled_by,auto_update_policy_id,error_code,error_details,github_run_id,callback_run_id';
+      expect((await runCron()).autoUpdates.failed).toBe(1);
+      expect(state.tables.packaging_jobs).toHaveLength(1);
+      expect(policy.consecutive_failures).toBe(1);
+      expect(policy.last_auto_update_at).toBeUndefined();
+    });
+
+    it('does not read companion jobs for an unsplit update', async () => {
+      delete (state.tables.app_update_policies[0].deployment_config as Row).updateOnlyCompanion;
+      state.failQuery = 'packaging_jobs:status,archived_at,cancelled_at,cancelled_by,auto_update_policy_id,error_code,error_details,github_run_id,callback_run_id';
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+      expect(state.tables.packaging_jobs).toHaveLength(1);
+    });
+
+    it('does not charge a failed companion insert to the standard app', async () => {
+      const policy = failedSplit();
+      state.failQuery = 'packaging_jobs:insert';
+      expect((await runCron()).autoUpdates.failed).toBe(1);
+      expect(policy).toMatchObject({ consecutive_failures: 1, is_enabled: true, last_auto_update_version: '2.0.0' });
+      expect(policy.last_auto_update_at).toBeTruthy();
+      state.failQuery = null;
+      expect((await runCron()).autoUpdates.triggered).toBe(0);
+      policy.last_auto_update_at = '2020-01-01T00:00:00Z';
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+    });
+
+    it('rechecks companion jobs after claiming the policy', async () => {
+      const policy = failedSplit();
+      state.afterSelect = table => {
+        if (table === 'app_update_policies' && policy.last_auto_update_at) state.tables.packaging_jobs[0].status = 'deployed';
+      };
+      expect((await runCron()).autoUpdates.triggered).toBe(0);
+      expect(policy.last_auto_update_at).toBeTruthy();
+      expect(state.tables.packaging_jobs).toHaveLength(1);
+    });
+
+    it.each(['awaiting_qa', 'blocked_upstream', 'queued', 'packaging', 'uploading', 'completed', 'deployed', 'duplicate_skipped', 'cancelled', 'uncertain', 'unsupported'])(
+      'holds a failed companion with %s', async status => {
+        const policy = failedSplit();
+        const job = state.tables.packaging_jobs[0];
+        if (status === 'unsupported') ((policy.deployment_config as Row).updateOnlyCompanion as Row).allowAvailableUninstall = true;
+        else if (status === 'uncertain') job.error_details = { workflow_dispatch_unconfirmed_at: recent() };
+        else state.tables.packaging_jobs.push({ ...job, id: 'other', status });
+        const count = state.tables.packaging_jobs.length;
+        await runCron();
+        expect(state.tables.packaging_jobs).toHaveLength(count);
+      });
+
+    it('counts archived companion failures only for the target version', async () => {
+      failedSplit();
+      const jobs = state.tables.packaging_jobs;
+      for (const id of ['a', 'b']) jobs.push({ ...jobs[0], id, archived_at: recent() });
+      await runCron();
+      expect(jobs).toHaveLength(3);
+      state.catalog[0].latest_version = '3.0.0';
+      await runCron();
+      expect(jobs.slice(3).map(job => job.version)).toEqual(['3.0.0', '3.0.0']);
+    });
+
+    it.each(['queued', 'deployed'])('handles a %s companion during standard retry', async status => {
+      const policy = failedSplit(status);
+      policy.last_auto_update_version = null;
+      state.tables.upload_history[0].version = '1.0.0';
+      await runCron();
+      expect(state.tables.packaging_jobs).toHaveLength(status === 'queued' ? 1 : 3);
+    });
 
     it.each([
       ['msp_user_memberships:user_id, msp_organization_id, user_tenant_id, msp_organizations!inner(primary_tenant_id)', 'Could not check MSP memberships'],

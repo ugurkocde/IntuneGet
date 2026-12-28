@@ -1,3 +1,4 @@
+import { onTestFinished } from 'vitest';
 import { NextRequest } from 'next/server';
 import { STALE_JOB_TIMEOUT_MINUTES } from '@/lib/stale-jobs';
 import type { PackagingJob } from '@/lib/db/types';
@@ -1159,7 +1160,14 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(createMock.mock.calls[0][0].package_config.separateUpdateOnlyApp).toBe(retry ? true : undefined);
   });
 
-  it.each([true, false])('retries an owned companion and keeps its policy marker (msix %s)', async msix => {
+  it.each(['msix', 'exe', 'active', 'unresolved'])('checks for automatic jobs before an owned companion retry (%s)', async mode => {
+    const msix = mode === 'msix';
+    isSupabaseServerConfiguredMock.mockReturnValue(false);
+    const { sqliteDeployedConfig } = await import('@/lib/db/sqlite');
+    const read = vi.spyOn(sqliteDeployedConfig, 'companionAttempts').mockReturnValue(mode === 'active'
+      ? [{ status: 'awaiting_qa', auto_update_policy_id: 'policy' } as PackagingJob]
+      : mode === 'unresolved' ? [{ status: 'failed', error_code: 'WORKFLOW_DISPATCH_UNRECONCILED' } as PackagingJob] : []);
+    onTestFinished(() => read.mockRestore());
     const item = makeWin32Item({
       ...(msix && customMsix),
       intuneDisplayName: 'Test App (Update Only)', assignments: [{ type: 'allUsers', intent: 'updateOnly' }, excluded],
@@ -1186,6 +1194,12 @@ describe('POST /api/package (workflow dispatch)', () => {
       body: JSON.stringify({ items: [item], retryCompanionJobId: 'companion-job' }),
     }));
 
+    if (mode === 'active') {
+      expect(response.status).toBe(409);
+      expect((await response.json()).error).toContain('Check Deployments');
+      expect(createMock).not.toHaveBeenCalled();
+      return;
+    }
     expect(response.status).toBe(200);
     expect(createMock).toHaveBeenCalledOnce();
     if (msix) expect(createMock.mock.calls[0][0].package_config.requirementRules)
@@ -1322,11 +1336,18 @@ describe('POST /api/package (workflow dispatch)', () => {
         expect(createMock.mock.calls[0][0].package_config).toMatchObject(link);
       });
 
-      it.each(['failed', 'qa_failed'])('rechecks the target on a %s companion content retry', async status => {
+      it.each(['failed', 'qa_failed', 'active', 'archived', 'cancelled'])('checks the target and active jobs on a %s companion content retry', async status => {
+        const retries = await import('@/lib/auto-update/companion-retry');
+        const read = vi.spyOn(retries, 'companionAttempts').mockResolvedValue(['active', 'archived', 'cancelled'].includes(status)
+          ? [{ status: 'uploading', auto_update_policy_id: 'policy',
+            archived_at: status === 'archived' ? new Date().toISOString() : null,
+            cancelled_at: status === 'cancelled' ? new Date().toISOString() : null,
+          } as PackagingJob] : []);
+        onTestFinished(() => read.mockRestore());
         withPrevious({ updateOnlyCompanion: true, updateOnlyCompanionOf: 'current' });
         const item = sameApp({ updateOnlyCompanion: true, updateOnlyCompanionOf: 'old' });
         getDatabaseMock().jobs.getById = vi.fn(async () => ({
-          id: 'failed', user_id: 'user-1', tenant_id: 'tenant-1', status,
+          id: 'failed', user_id: 'user-1', tenant_id: 'tenant-1', status: status === 'qa_failed' ? 'qa_failed' : 'failed',
           winget_id: item.wingetId, version: item.version, display_name: item.displayName,
           publisher: item.publisher, installer_url: item.installerUrl, installer_sha256: item.installerSha256,
           architecture: item.architecture, installer_type: item.installerType, install_scope: item.installScope,
@@ -1336,6 +1357,11 @@ describe('POST /api/package (workflow dispatch)', () => {
           method: 'POST', headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
           body: JSON.stringify({ items: [item], retryCompanionJobId: 'failed' }),
         }));
+        if (status === 'active') {
+          expect(response.status).toBe(409);
+          expect(createMock).not.toHaveBeenCalled();
+          return;
+        }
         expect(response.status).toBe(200);
         expect(createMock.mock.calls[0][0].package_config).toMatchObject({
           updateMode: 'sameApp', updateOnlyCompanion: true, updateOnlyCompanionOf: 'current',
