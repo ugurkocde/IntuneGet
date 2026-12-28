@@ -1,8 +1,8 @@
 {
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": "2026-12-25T21:13:49.180Z",
-    "expiresAt": "2027-01-01T21:13:49.180Z",
+    "generatedAt": "2026-12-28T21:41:20.085Z",
+    "expiresAt": "2027-01-04T21:41:20.085Z",
     "definitionsSha256": "077a12a8a8e02d3632ed6d63e5842387c704b0c1e7fcbcf443daae41bd1dacec",
     "releases": [
       {
@@ -19333,5 +19333,5 @@
     ]
   },
   "keyId": "curated-2026-10-03-1791049821613",
-  "signature": "oY3AO03YNzp4I0jc3W2wtL3hoKhBwDBbnZ/c5P5l1gnyBEnyDR6TMZ5DgKjhzOOM7eoBnbOZX3/apxd7lUeoCw=="
+  "signature": "GK3EbR4UMAET2WLVtQCAmooIYNsHOWQHeqtkIX+LfPl1q7SV+K9xLxItRCkZBYLhrHA9I2hamY4kHGLRzlM/Cg=="
 }
