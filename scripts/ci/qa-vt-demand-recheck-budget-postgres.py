@@ -8,7 +8,7 @@ MIGRATION = '20261225210000_qa_vt_demand_recheck_budget'
 TEST = ROOT / 'supabase/tests/qa_vt_demand_recheck_budget.sql'
 
 
-def contracts(sql):
+def contracts(sql, transaction):
     fixture = runpy.run_path(str(Path(__file__).with_name('qa-vt-lease-deferral-postgres.py')))
     migration = fixture['read_migration']
     database = 'vt_demand_' + uuid.uuid4().hex
@@ -56,5 +56,7 @@ def contracts(sql):
         assert run("select count(*) from public.qa_installer_security_holds where sha256=repeat('b',64) "
                    "and released_at is null and malicious_verdicts=2").stdout.strip() == '1'
         print('PASS', stale.name, 'including concurrent reservations and fresh detections')
+        runpy.run_path(str(ROOT / 'scripts/qa-automation/vt-claim-timeout.test.py'))['contracts'](
+            sql, database, transaction)
     finally:
         sql('drop database ' + database + ' with (force)', database='postgres', role=None)

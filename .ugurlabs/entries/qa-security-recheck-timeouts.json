@@ -1,0 +1,5 @@
+{
+  "title": "More reliable installer security rechecks",
+  "summary": "Installers requested for packaging get priority when many security checks are due. Completed checks also appear more reliably in QA records.",
+  "type": "fixed"
+}
