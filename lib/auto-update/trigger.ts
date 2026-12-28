@@ -44,7 +44,7 @@ import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } f
 import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { incompatibleInstaller, resolveUpdateInstallerScopes } from './installer-scope';
 import { splitAssignments } from '@/lib/split-app';
-import { companionUpdatePackageConfig } from './update-only-companion';
+import { companionAlreadyDeployed, companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { normalizeInstaller } from '@/lib/manifest-api';
 import { upgradeLegacyPackageDefaults } from '@/lib/update-policies/upgrade-legacy-package-defaults';
@@ -559,6 +559,7 @@ export class AutoUpdateTrigger {
       const hostedAllowAvailableUninstallSupported =
         getFeatureFlags().localPackager || isHostedAllowAvailableUninstallEnabled();
       const skipCompanion = !hostedAllowAvailableUninstallSupported &&
+        !companionAlreadyDeployed(deploymentConfig.updateOnlyCompanion, updateInfo.latestVersion) &&
         deploymentConfig.updateOnlyCompanion?.allowAvailableUninstall === true;
       if (allowAvailableUninstallResolution.value === true && !hostedAllowAvailableUninstallSupported) {
         return {
@@ -1134,6 +1135,7 @@ export class AutoUpdateTrigger {
   ): Promise<{ id: string; companionPackagingJobId?: string }> {
     const config = policy.deployment_config as DeploymentConfig;
     const companion = config.updateOnlyCompanion;
+    const reuseCompanion = companionAlreadyDeployed(companion, updateInfo.latestVersion);
     const normalized = normalizeAssignments(config);
     const split = companion && splitAssignments(normalized, companion.assignments);
     const assignments = split?.standard ?? normalized;
@@ -1185,6 +1187,7 @@ export class AutoUpdateTrigger {
       detection_rules: config.detectionRules,
       package_config: {
         ...(config.intuneDisplayName ? { intuneDisplayName: config.intuneDisplayName } : {}),
+        ...(reuseCompanion ? { separateUpdateOnlyApp: true } : {}),
         sourceType: updateInfo.sourceType || config.sourceType,
         curatedReleaseId: updateInfo.curatedReleaseId,
         curatedSettingsMode: config.curatedSettingsMode,
@@ -1273,7 +1276,7 @@ export class AutoUpdateTrigger {
       throw databaseOperationError('Failed to create packaging job', error);
     }
 
-    if (!companion || !split || skipCompanion) return data;
+    if (!companion || !split || reuseCompanion || skipCompanion) return data;
 
     const { data: companionJob, error: companionError } = await this.supabase
       .from('packaging_jobs')
