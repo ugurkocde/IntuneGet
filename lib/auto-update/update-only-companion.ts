@@ -1,9 +1,16 @@
+import { compareVersions } from '@/lib/version-compare';
 import { refreshUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import type { UpdateOnlyCompanionConfig } from '@/types/update-policies';
 
 export function isUpdateOnlyCompanion(packageConfig: unknown): boolean {
   return typeof packageConfig === 'object' && packageConfig !== null &&
     'updateOnlyCompanion' in packageConfig && packageConfig.updateOnlyCompanion === true;
+}
+
+export function companionAlreadyDeployed(companion: UpdateOnlyCompanionConfig | undefined, version: string): boolean {
+  if (!companion?.currentIntuneAppId || !companion.uploadHistoryId ||
+      typeof companion.deployedVersion !== 'string' || !companion.deployedVersion.trim()) return false;
+  return compareVersions(companion.deployedVersion, version) === 0;
 }
 
 export function companionUpdatePackageConfig(
