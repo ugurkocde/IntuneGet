@@ -674,6 +674,103 @@ describe('sqlite auto-update trigger safety', () => {
     if (scenario === 'carryOver') expect(main.package_config).toHaveProperty('assignmentsSource', 'carryOver');
   });
 
+  it.each(['failed', 'never deployed'])('queues both jobs when the companion %s', async state => {
+    const { db, triggerSqliteAutoUpdate } = await load();
+    const policy = await seedDeployment(db);
+    const info = { ...installerResolution().info, currentVersion: '1.0.0', currentIntuneAppId: 'app-1' };
+    const initial = await db.updatePolicies.upsert({ ...policy, deployment_config: {
+      ...deploymentConfig, updateOnlyCompanion: {
+        intuneDisplayName: 'Vendor App (Update Only)', assignments: [],
+        currentIntuneAppId: state === 'failed' ? 'previous' : '',
+        uploadHistoryId: state === 'failed' ? 'previous-upload' : '',
+        deployedVersion: state === 'failed' ? '1.0.0' : '',
+      },
+    } });
+    if (state === 'failed') {
+      const first = await triggerSqliteAutoUpdate(db, initial, info);
+      await db.jobs.update(first.companionPackagingJobId!, { status: 'failed' });
+      await db.jobs.update(first.packagingJobId!, { status: 'failed' });
+    }
+    const saved = (await db.updatePolicies.getById(policy.id, 'u1'))!;
+    const result = await triggerSqliteAutoUpdate(db, saved, info, { skipRateLimits: true });
+    expect(result.packagingJobId).toBeTruthy();
+    expect(result.companionPackagingJobId).toBeTruthy();
+  });
+
+  it('retries only the failed standard job after the companion deployed', async ({ onTestFinished }) => {
+    const { db, triggerSqliteAutoUpdate } = await load();
+    const database = await import('@/lib/db');
+    const mode = vi.spyOn(database, 'isSqliteMode').mockReturnValue(true);
+    const adapter = vi.spyOn(database, 'getDatabase').mockReturnValue(db);
+    onTestFinished(() => { mode.mockRestore(); adapter.mockRestore(); });
+    const { ensureUpdatePolicy } = await import('@/lib/update-policies/ensure-policy');
+    const { readDeployedApp, readDeploymentPair } = await import('@/lib/db/deployed-app');
+    const policy = await seedDeployment(db);
+    const info = { ...installerResolution().info, currentVersion: '1.0.0', currentIntuneAppId: 'app-1' };
+    const assignments = [{ type: 'allUsers', intent: 'updateOnly' }] as const;
+    const standard = { type: 'allDevices', intent: 'required' } as const;
+    const companion = {
+      intuneDisplayName: 'Vendor App (Update Only)', assignments: [...assignments],
+      categories: [{ id: 'updates', displayName: 'Updates' }], allowAvailableUninstall: false,
+      currentIntuneAppId: 'previous-companion', uploadHistoryId: 'previous-upload', deployedVersion: '1.0.0',
+    };
+    const { buildCartItemRequirementRules } = await import('@/lib/requirement-rules');
+    const requirementRules = buildCartItemRequirementRules('Vendor App', 'exe', undefined, [...assignments], '1.0.0');
+    expect(requirementRules).toHaveLength(1);
+    const config = { ...deploymentConfig, assignments: [standard, ...assignments], requirementRules, updateOnlyCompanion: companion };
+    const initial = await db.updatePolicies.upsert({ ...policy, deployment_config: config });
+    const first = await triggerSqliteAutoUpdate(db, initial, info);
+    expect(first.companionPackagingJobId).toBeTruthy();
+
+    async function deploy(id: string, app: string) {
+      const job = await db.jobs.update(id, { status: 'deployed', intune_app_id: app });
+      const variant = job!.package_config as { separateUpdateOnlyApp?: boolean; updateOnlyCompanion?: boolean };
+      await db.uploadHistory.create({
+        id: app + '-upload', packaging_job_id: id, user_id: 'u1', intune_tenant_id: 't1', winget_id: info.wingetId,
+        version: info.latestVersion, display_name: info.displayName, intune_app_id: app,
+      });
+      expect(await ensureUpdatePolicy({
+        userId: 'u1', tenantId: 't1', wingetId: info.wingetId, deployedVersion: info.latestVersion,
+        policyType: null, packagingJobId: id, intuneAppId: app,
+        separateUpdateOnlyApp: variant.separateUpdateOnlyApp, updateOnlyCompanion: variant.updateOnlyCompanion,
+      })).toEqual({ status: 'saved' });
+    }
+
+    await deploy(first.companionPackagingJobId!, 'second');
+    await db.jobs.update(first.packagingJobId!, { status: 'failed' });
+    const saved = (await db.updatePolicies.getById(policy.id, 'u1'))!;
+    expect(saved.last_auto_update_version).toBeNull();
+    expect(saved.deployment_config?.updateOnlyCompanion).toMatchObject({
+      ...companion, currentIntuneAppId: 'second', uploadHistoryId: 'second-upload', deployedVersion: info.latestVersion,
+    });
+    const retry = await triggerSqliteAutoUpdate(db, saved, info, { skipRateLimits: true });
+    expect(retry.success).toBe(true);
+    expect(await db.jobs.getByTenantId('t1')).toHaveLength(3);
+    expect(retry.companionPackagingJobId).toBeUndefined();
+    const main = await db.jobs.getById(retry.packagingJobId!);
+    expect(main?.package_config).toMatchObject({ separateUpdateOnlyApp: true, assignments: [standard] });
+    expect(main?.package_config).not.toHaveProperty('requirementRules');
+    await deploy(retry.packagingJobId!, 'new-standard');
+    const completed = (await db.updatePolicies.getById(policy.id, 'u1'))!;
+    expect(completed.original_upload_history_id).toBe('new-standard-upload');
+    expect(completed.deployment_config?.pendingStandard).toBeUndefined();
+    expect(completed.deployment_config?.updateOnlyCompanion).toEqual(saved.deployment_config?.updateOnlyCompanion);
+
+    const next = await triggerSqliteAutoUpdate(db, completed, {
+      ...info, currentVersion: info.latestVersion, latestVersion: '1.2.0', currentIntuneAppId: 'new-standard',
+    }, { skipRateLimits: true });
+    expect((await db.jobs.getById(next.companionPackagingJobId!))?.package_config)
+      .toMatchObject({ sourceIntuneAppId: 'second', allowAvailableUninstall: false });
+
+    // Cleanup can remove the failed job. The original link cannot prove a new pair.
+    await db.jobs.deleteById(first.packagingJobId!);
+    for (const app of ['new-standard', 'second']) {
+      const selected = await readDeployedApp(null, 'u1', 't1', info.wingetId, app);
+      expect(selected).toBeTruthy();
+      expect(await readDeploymentPair(null, 'u1', 't1', info.wingetId, selected)).toBeNull();
+    }
+  });
+
   it.each(['deployed', 'failed'])('leaves history and counters alone when a companion is %s', async status => {
     const { db, triggerSqliteAutoUpdate } = await load();
     const policy = await seedDeployment(db);

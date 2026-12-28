@@ -362,6 +362,27 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
     expect((insertedJobs[0].package_config as Record<string, unknown>).allowAvailableUninstallSource).toBe('inherited_graph');
   });
 
+  it.each(['2.0.0', '2.0'])('retries only the failed standard job after the companion deployed %s', async deployedVersion => {
+    const insertedJobs: Array<Record<string, unknown>> = [];
+    vi.mocked(createClient).mockReturnValue(buildSupabaseMock({
+      priorJobPackageConfig: { allowAvailableUninstall: false }, insertedJobs, policyUpdates: [],
+    }) as never);
+    const policy = makePolicy({
+      assignments: [{ type: 'allUsers', intent: 'updateOnly' }],
+      updateOnlyCompanion: {
+        currentIntuneAppId: 'second', uploadHistoryId: 'second-upload', deployedVersion,
+        intuneDisplayName: 'App (Update Only)', assignments: [{ type: 'allUsers', intent: 'updateOnly' }],
+      },
+    });
+    policy.consecutive_failures = 1;
+    const trigger = new AutoUpdateTrigger('https://sb.test', 'key');
+    const result = await trigger.triggerAutoUpdate(policy, makeUpdateInfo(), { skipRateLimits: true });
+    expect(result.success).toBe(true);
+    expect(insertedJobs).toHaveLength(1);
+    expect(result.companionPackagingJobId).toBeUndefined();
+    expect(insertedJobs[0].package_config).toMatchObject({ separateUpdateOnlyApp: true, assignments: [] });
+  });
+
   it.each([false, true])('uses the standard uninstall value (%s) behind several newer companions', async standard => {
     delete process.env.HOSTED_ALLOW_AVAILABLE_UNINSTALL_ENABLED;
     delete process.env.NEXT_PUBLIC_HOSTED_ALLOW_AVAILABLE_UNINSTALL;

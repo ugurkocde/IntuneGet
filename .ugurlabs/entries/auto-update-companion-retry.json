@@ -1,0 +1,5 @@
+{
+  "title": "Automatic update retries reuse the deployed Update Only app",
+  "summary": "When the standard app fails to deploy, retrying the same version no longer creates a duplicate Update Only app.",
+  "type": "fixed"
+}
