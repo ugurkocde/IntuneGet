@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest';
 import { handleAutoUpdateJobCompletion } from '../cleanup';
 const { from, notifyPaused } = vi.hoisted(() => ({ from: vi.fn(), notifyPaused: vi.fn() }));
 vi.mock('@/lib/notification-service', () => ({ notifyAutoUpdatePaused: notifyPaused }));
@@ -142,4 +142,42 @@ describe('automatic policy failure counter', () => {
       expect(dismissed).toHaveBeenCalledTimes(count);
     }
   });
+});
+
+it.each([
+  'job read', 'history read', 'history update', 'policy reset', 'policy read', 'policy update',
+  'clear foreign key', 'delete job', 'delete exception',
+])('logs only the code on %s failure', async failure => {
+  const error = { code: '42501', message: 'private@example.test tenant-secret', details: 'tenant-secret private@example.test', hint: 'private hint' };
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  onTestFinished(() => { errors.mockRestore(); warnings.mockRestore(); });
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.supabase.co');
+  vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-key');
+  const success = failure === 'policy reset';
+  from.mockImplementation((table: string) => {
+    const job = table === 'packaging_jobs';
+    const history = table === 'auto_update_history';
+    const query = {
+      select: () => query, eq: () => query,
+      single: async () => ({
+        data: job ? { is_auto_update: true, auto_update_policy_id: 'p', package_config: { autoUpdateHistoryId: 'h' } } : {},
+        error: failure === (job ? 'job read' : history ? 'history read' : 'policy read') ? error : null,
+      }),
+      update: () => {
+        const operation = history ? 'history update' : table === 'msp_batch_deployment_items'
+          ? 'clear foreign key' : success ? 'policy reset' : 'policy update';
+        return { eq: async () => ({ error: failure === operation ? error : null }) };
+      },
+      delete: () => ({ eq: async () => {
+        if (failure === 'delete exception') throw error;
+        return { error: failure === 'delete job' ? error : null };
+      } }),
+    };
+    return query;
+  });
+  await handleAutoUpdateJobCompletion('job', success ? 'deployed' : 'failed');
+  const logs = JSON.stringify([errors.mock.calls, warnings.mock.calls]);
+  expect(logs).not.toMatch(/private@example\.test|tenant-secret|private hint/);
+  expect(logs).toContain('42501');
 });

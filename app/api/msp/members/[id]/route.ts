@@ -4,6 +4,7 @@
  * DELETE - Remove member from organization
  */
 
+import { databaseErrorText } from '@/lib/db/error-log';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@/lib/supabase';
 import { parseAccessToken } from '@/lib/auth-utils';
@@ -341,7 +342,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
     } catch (revocationError) {
       console.error(
         'Failed to disable update policies of a removed MSP member:',
-        revocationError instanceof Error ? revocationError.message : 'Unknown error'
+        databaseErrorText(revocationError) ?? (revocationError instanceof Error ? revocationError.message : 'Unknown error')
       );
     }
 

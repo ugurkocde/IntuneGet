@@ -2,7 +2,8 @@
  * Tests for auto-update trigger psadtConfig handling:
  * per-package PSADT settings must survive app updates (issue follow-up to #96).
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest';
+import { errorForLog } from '@/lib/db/error-log';
 import { AutoUpdateTrigger, getLatestInstallerInfo } from '../trigger';
 import { buildDefaultDeploymentConfig, buildDeploymentConfigFromAdapter } from '@/lib/update-policies/build-deployment-config';
 import { APPLICATION_PACKAGING_ADAPTERS } from '@/lib/packaging-adapters';
@@ -99,7 +100,7 @@ function createSupabaseMock(tables: Record<string, TableHandlers>) {
       const handlers = tables[table] || {};
       const builder: Record<string, unknown> = {};
       const chain = () => builder;
-      for (const method of ['select', 'eq', 'is', 'or', 'not', 'contains', 'order', 'limit']) {
+      for (const method of ['select', 'eq', 'is', 'or', 'not', 'contains', 'order', 'limit', 'lt']) {
         builder[method] = vi.fn(chain);
       }
       const filters: Record<string, string> = {};
@@ -1774,7 +1775,7 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
     it('does not mutate the in-memory policy when persistence fails', async () => {
       const supabase = createSupabaseMock({
         app_update_policies: {
-          terminalError: { message: 'database unavailable' },
+          terminalError: { code: '42501', message: 'private@example.test tenant-secret', details: 'tenant-secret', hint: 'private' },
         },
       });
       const trigger = makeTrigger(supabase);
@@ -1783,7 +1784,7 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       });
       const originalConfig = policy.deployment_config;
 
-      await expect((trigger as unknown as {
+      const pending = (trigger as unknown as {
         ensureCurrentPackageDefaults: (
           p: AppUpdatePolicy,
           u: Parameters<AutoUpdateTrigger['triggerAutoUpdate']>[1]
@@ -1797,7 +1798,9 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
         installerSha256: 'A'.repeat(64),
         installerType: 'msi',
         installScope: 'machine',
-      })).rejects.toThrow('Could not persist corrected package defaults');
+      });
+      await expect(pending).rejects.toThrow('Could not persist corrected package defaults: private@example.test tenant-secret');
+      await expect(pending.catch(errorForLog)).resolves.toBe('Could not persist corrected package defaults: database error (code: 42501)');
 
       expect(policy.deployment_config).toBe(originalConfig);
     });
@@ -2627,4 +2630,38 @@ describe('hosted saved settings repair', () => {
     if (scenario === 'heartbeat') expect(updateSpy).not.toHaveBeenCalled();
     else expect(updateSpy.mock.invocationCallOrder[0]).toBeLessThan(backfill.mock.invocationCallOrder[0]);
   });
+});
+
+it.each([
+  'settings', 'history', 'policy', 'failure count', 'completed', 'failed', 'eligible', 'companion',
+] as const)('logs only the code for %s query failures', async failure => {
+  const error = { code: '42501', message: 'private@example.test tenant-secret', details: 'tenant-secret private@example.test', hint: 'private hint' };
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  onTestFinished(() => { errors.mockRestore(); warnings.mockRestore(); });
+  const jobs = { singleResult: { data: { id: 'standard' }, error: null as unknown }, insertSpy: vi.fn() };
+  jobs.insertSpy.mockImplementationOnce(() => {}).mockImplementationOnce(() => { jobs.singleResult.error = error; });
+  const trigger = makeTrigger(createSupabaseMock({
+    user_settings: { maybeSingleResult: { data: null, error: failure === 'settings' ? error : null } },
+    auto_update_history: { terminalError: error },
+    app_update_policies: { terminalError: error },
+    packaging_jobs: jobs,
+  }));
+  const assignments = [{ type: 'allUsers', intent: 'updateOnly' }];
+  const policy = makePolicy({ assignments, updateOnlyCompanion: {
+    intuneDisplayName: 'Companion', assignments, currentIntuneAppId: 'old', uploadHistoryId: 'upload', deployedVersion: '1',
+  } } as Partial<DeploymentConfig>);
+  await ({
+    settings: () => trigger['getUserUpdateSettings']('secret-user'),
+    history: () => trigger['updateHistoryRecord']('history', {}),
+    policy: () => trigger['updatePolicyTracking']('policy', '2'),
+    'failure count': () => trigger['incrementFailureCount']('policy'),
+    completed: () => trigger.markUpdateCompleted('history', 'job'),
+    failed: () => trigger.markUpdateFailed('history', 'failure'),
+    eligible: () => trigger.getEligiblePolicies(),
+    companion: () => trigger['createPackagingJob'](policy, UPDATE_INFO, 'history'),
+  })[failure]();
+  const logs = JSON.stringify([errors.mock.calls, warnings.mock.calls]);
+  expect(logs).not.toMatch(/private@example\.test|tenant-secret|private hint|secret-user/);
+  expect(logs).toContain('42501');
 });

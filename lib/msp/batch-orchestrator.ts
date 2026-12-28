@@ -8,7 +8,7 @@ import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
 import { createServerClient } from '@/lib/supabase';
 import { getCatalogSource } from '@/lib/catalog';
 import { getDatabase } from '@/lib/db';
-import { errorForLog } from '@/lib/db/error-log';
+import { databaseErrorCode, errorForLog } from '@/lib/db/error-log';
 import { trackQueuedDispatch } from '@/lib/packaging-dispatch-tracking';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import {
@@ -250,7 +250,7 @@ async function startBatchItems(batchId: string, deferredBatchIds?: Set<string>):
     .single();
 
   if (batchError || !batch) {
-    console.error(`[BatchOrchestrator] Failed to load batch ${batchId}:`, batchError?.message);
+    console.error(`[BatchOrchestrator] Failed to load batch ${batchId}:`, databaseErrorCode(batchError?.code));
     return 0;
   }
 
@@ -262,7 +262,7 @@ async function startBatchItems(batchId: string, deferredBatchIds?: Set<string>):
     .eq('status', 'in_progress');
 
   if (countError) {
-    console.error(`[BatchOrchestrator] Failed to count in_progress items:`, countError.message);
+    console.error(`[BatchOrchestrator] Failed to count in_progress items:`, databaseErrorCode(countError.code));
     return 0;
   }
 
@@ -712,7 +712,7 @@ async function advanceBatch(batchId: string): Promise<boolean> {
         skipped_tenants: skipped,
       });
     } catch (err) {
-      console.error(`[BatchOrchestrator] Webhook delivery error for batch ${batchId}:`, err);
+      console.error(`[BatchOrchestrator] Webhook delivery error for batch ${batchId}:`, errorForLog(err));
     }
 
     // Audit log
@@ -739,7 +739,7 @@ async function advanceBatch(batchId: string): Promise<boolean> {
         },
       });
     } catch (err) {
-      console.error(`[BatchOrchestrator] Audit log error for batch ${batchId}:`, err);
+      console.error(`[BatchOrchestrator] Audit log error for batch ${batchId}:`, errorForLog(err));
     }
   }
 

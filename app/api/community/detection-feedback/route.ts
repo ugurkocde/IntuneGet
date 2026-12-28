@@ -3,6 +3,7 @@
  * POST - Submit feedback on detection rules
  */
 
+import { databaseErrorCode, errorForLog } from '@/lib/db/error-log';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@/lib/supabase';
 import { getCatalogSource } from '@/lib/catalog';
@@ -91,7 +92,7 @@ export async function POST(request: NextRequest) {
           { status: 409 }
         );
       }
-      console.error('[detection-feedback] Failed to submit feedback:', insertError.message);
+      console.error('[detection-feedback] Failed to submit feedback:', databaseErrorCode(insertError.code));
       return NextResponse.json(
         { error: 'Failed to submit feedback' },
         { status: 500 }
@@ -106,7 +107,7 @@ export async function POST(request: NextRequest) {
       { status: 201 }
     );
   } catch (err) {
-    console.error('[detection-feedback] POST error:', err);
+    console.error('[detection-feedback] POST error:', errorForLog(err));
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }
@@ -162,7 +163,7 @@ export async function GET(request: NextRequest) {
     const { data: feedback, error } = await query;
 
     if (error) {
-      console.error('[detection-feedback] Failed to fetch feedback:', error.message);
+      console.error('[detection-feedback] Failed to fetch feedback:', databaseErrorCode(error.code));
       return NextResponse.json(
         { error: 'Failed to fetch feedback' },
         { status: 500 }
@@ -176,7 +177,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({ feedback: filteredFeedback });
   } catch (err) {
-    console.error('[detection-feedback] GET error:', err);
+    console.error('[detection-feedback] GET error:', errorForLog(err));
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }

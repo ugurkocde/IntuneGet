@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { getDatabase } from '@/lib/db';
-import { errorForLog } from '@/lib/db/error-log';
+import { databaseErrorCode, errorForLog } from '@/lib/db/error-log';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { loadInstallerSecurityHolds } from '@/lib/qa/installer-security-holds';
@@ -364,7 +364,7 @@ export async function POST(request: NextRequest) {
         console.error('[Skip Security Check] Audit table unavailable; skip refused.');
         return skipUnavailableResponse();
       }
-      console.error('[Skip Security Check] Failed to write audit record:', insertError.message);
+      console.error('[Skip Security Check] Failed to write audit record:', databaseErrorCode(insertError.code));
       return NextResponse.json(
         { error: 'Could not record the security check skip. Please try again.' },
         { status: 500 }
@@ -406,7 +406,7 @@ export async function POST(request: NextRequest) {
       .maybeSingle();
 
     if (updateError) {
-      console.error('[Skip Security Check] Failed to requeue job:', updateError.message);
+      console.error('[Skip Security Check] Failed to requeue job:', databaseErrorCode(updateError.code));
       return NextResponse.json(
         { error: 'Skip was audited, but the job could not be resumed. Refresh and try again.' },
         { status: 500 }

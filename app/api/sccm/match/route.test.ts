@@ -11,7 +11,7 @@ vi.mock('@/lib/sccm/history-logger', () => ({
   createSuccessEntry: vi.fn(),
 }));
 vi.mock('@/lib/matching/sccm-matcher', () => ({ matchSccmApp: vi.fn() }));
-import { GET, PATCH } from './route';
+import { GET, PATCH, POST } from './route';
 
 function fixture(found = true) {
   const app = { id: 'app-1', migration_id: 'migration-1', display_name: 'Synthetic App',
@@ -37,6 +37,33 @@ describe('SCCM exclusion requests', () => {
     vi.clearAllMocks();
     mocks.auth.mockResolvedValue({ userId: 'user-1', tenantId: 'tenant-1' });
   });
+  it.each([
+    ['POST', false], ['POST', true], ['GET', false], ['GET', true], ['PATCH', false], ['PATCH', true],
+  ] as const)('sanitizes %s query errors (rejected %s)', async (method, reject) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const error = { code: '42501', message: 'private@example.test', details: 'private tenant', hint: 'private hint' };
+      const { write, from } = fixture();
+      const result = async () => {
+        if (reject) throw error;
+        return { data: null, error };
+      };
+      write.single.mockImplementation(result);
+      const chain = () => query;
+      const query = { select: chain, eq: chain, order: chain, range: chain,
+        then: (resolve: () => void, fail: () => void) => result().then(resolve, fail) };
+      if (method === 'POST') from.mockReturnValueOnce(write).mockReturnValue(query);
+      if (method === 'GET') mocks.client.mockReturnValue({ from: () => query });
+      const response = method === 'POST' ? await POST(request({ migrationId: 'migration-1' }))
+        : method === 'PATCH' ? await PATCH(request({ appId: 'app-1', action: 'exclude' }))
+        : await GET(new NextRequest('https://example.test/api/sccm/match?migrationId=migration-1'));
+      expect(response.status).toBe(500);
+      expect(log.mock.calls).toEqual([[expect.any(String), 'database error (code: 42501)']]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it.each([{ action: 'exclude' }, { matchStatus: 'excluded' }])(
     'excludes the owned app and records exclusion history for %j', async body => {
       const f = fixture();

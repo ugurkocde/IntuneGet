@@ -3,6 +3,7 @@
  * Server and client-side Supabase clients
  */
 
+import { databaseErrorCode } from '@/lib/db/error-log';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import type { Database, Json } from '@/types/database';
 
@@ -133,7 +134,7 @@ export async function createStagedPackage(
     .single();
 
   if (error) {
-    console.error('Error creating staged package:', error);
+    console.error('Error creating staged package:', databaseErrorCode(error.code));
     throw error;
   }
 
@@ -157,7 +158,7 @@ export async function createUploadJob(userId: string, stagedPackageId: string) {
     .single();
 
   if (error) {
-    console.error('Error creating upload job:', error);
+    console.error('Error creating upload job:', databaseErrorCode(error.code));
     throw error;
   }
 
@@ -199,7 +200,7 @@ export async function updateUploadJobStatus(
   const { error } = await client.from('upload_jobs').update(updateData).eq('id', jobId);
 
   if (error) {
-    console.error('Error updating upload job:', error);
+    console.error('Error updating upload job:', databaseErrorCode(error.code));
     throw error;
   }
 }
@@ -226,7 +227,7 @@ export async function getUserUploadJobs(userId: string, limit: number = 50) {
     .limit(limit);
 
   if (error) {
-    console.error('Error getting upload jobs:', error);
+    console.error('Error getting upload jobs:', databaseErrorCode(error.code));
     throw error;
   }
 
@@ -244,7 +245,7 @@ export async function getAppMetadata(wingetId: string) {
 
   if (error && error.code !== 'PGRST116') {
     // Ignore "not found" errors
-    console.error('Error getting app metadata:', error);
+    console.error('Error getting app metadata:', databaseErrorCode(error.code));
     return null;
   }
 
