@@ -220,11 +220,13 @@ export interface TriggerUpdateRequest {
   // Single update
   winget_id?: string;
   tenant_id?: string;
+  intune_app_id?: string;
 
   // Bulk update
   updates?: {
     winget_id: string;
     tenant_id: string;
+    intune_app_id?: string;
   }[];
 }
 

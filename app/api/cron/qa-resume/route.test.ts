@@ -3461,7 +3461,7 @@ describe('GET /api/cron/qa-resume', () => {
       const originalFrom = client.from;
       client.from = (table: string) => {
         if (phase === 'manual' && ['app_update_policies', 'update_check_results'].includes(table)) {
-          const q = { eq: () => q, single: async () => ({ data: table === 'app_update_policies' ? policy : { current_version: '0.9' }, error: null }) };
+          const q = { eq: () => q, maybeSingle: async () => ({ data: policy, error: null }), order: async () => ({ data: [{ current_version: '0.9' }], error: null }) };
           return { select: () => q };
         }
         return originalFrom(table);

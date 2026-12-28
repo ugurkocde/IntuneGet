@@ -32,7 +32,7 @@ vi.mock('@/lib/update-policies/build-deployment-config', () => ({
 
 const stored = () => ({
   updated_at: new Date(Date.UTC(2026, 0, 1) + state.revision).toISOString(), id: 'pol-1', user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Contoso.App', policy_type: 'auto_update',
-  pinned_version: null, deployment_config: state.storedConfig, is_enabled: true,
+  original_upload_history_id: 'prior', pinned_version: null, deployment_config: state.storedConfig, is_enabled: true,
 });
 
 function stale(expected: unknown) {
@@ -94,7 +94,7 @@ import { PATCH as policyPatch } from './[id]/route';
 const post = (deployment_config: unknown, policy_type = 'auto_update') => policyPost(new NextRequest('https://fixture.invalid/api/update-policies', {
   method: 'POST',
   headers: { Authorization: 'Bearer fixture' },
-  body: JSON.stringify({ winget_id: 'Contoso.App', tenant_id: 'tenant-1', policy_type, deployment_config }),
+  body: JSON.stringify({ winget_id: 'Contoso.App', tenant_id: 'tenant-1', policy_type, deployment_config, pinned_version: policy_type === 'pin_version' ? '1' : undefined }),
 }));
 const patch = (deployment_config: unknown) => policyPatch(new NextRequest('https://fixture.invalid/api/update-policies/pol-1', {
   method: 'PATCH',
@@ -115,6 +115,22 @@ describe.each([['hosted Supabase', false], ['self-hosted SQLite', true]] as cons
       state.writes = [];
       state.storedConfig = null;
       mocks.parseAccessToken.mockResolvedValue({ userId: 'user-1', tenantId: 'tenant-1' });
+    });
+
+    it.each(['notify', 'ignore', 'pin_version'])('keeps settings and upload on %s', async type => {
+      state.storedConfig = { architecture: 'arm64', displayName: 'Saved' };
+      const response = await post(undefined, type);
+      expect((await response.json()).policy).toMatchObject({
+        policy_type: type, deployment_config: state.storedConfig, original_upload_history_id: 'prior',
+      });
+    });
+
+    it('rebuilds ordinary settings when enabling auto-update', async () => {
+      state.storedConfig = { architecture: 'arm64' };
+      const response = await post(undefined);
+      expect((await response.json()).policy).toMatchObject({
+        deployment_config: builtConfig().deploymentConfig, original_upload_history_id: null,
+      });
     });
 
     it('re-reads a changed policy for a PATCH without deployment_config', async () => {
