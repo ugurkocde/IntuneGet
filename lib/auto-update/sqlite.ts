@@ -30,6 +30,7 @@ import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { splitAssignments } from '@/lib/split-app';
+import { companionHeld, companionRetryVersion, planCompanion } from './companion-retry';
 import { companionAlreadyDeployed, companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { retryPendingDependencyRewires } from './parent-dependency-rewire';
@@ -154,6 +155,7 @@ export async function triggerSqliteAutoUpdate(
   policy: AppUpdatePolicy,
   updateInfo: SqliteUpdateInfo,
   options?: {
+    retryStandardJobId?: string;
     skipRateLimits?: boolean;
     skipPriorDeploymentCheck?: boolean;
     bypassUpdateScope?: boolean;
@@ -274,6 +276,12 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       return deferDependencyUpdate();
     }
 
+    const retryId = options?.retryStandardJobId;
+    const plan = await planCompanion(policy, updateInfo.latestVersion, Boolean(retryId),
+      async () => (await import('@/lib/db/sqlite')).sqliteDeployedConfig.companionAttempts(policy, updateInfo.latestVersion),
+      async patch => Boolean(await db.updatePolicies.update(policy.id, policy.user_id, patch, policy.updated_at)));
+    if (plan === 'hold') return companionHeld;
+
     const updateType = classifyUpdateType(updateInfo.currentVersion, updateInfo.latestVersion);
     const now = new Date().toISOString();
 
@@ -282,7 +290,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
     let companionPackagingJobId: string | undefined;
 
     try {
-      const history = await db.autoUpdateHistory.create({
+      const history = retryId ? undefined : await db.autoUpdateHistory.create({
         policy_id: policy.id,
         from_version: updateInfo.currentVersion,
         to_version: updateInfo.latestVersion,
@@ -290,7 +298,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
         status: 'pending',
         triggered_at: now,
       });
-      historyId = history.id;
+      historyId = history?.id;
 
       const sourceIntuneAppId = updateInfo.currentIntuneAppId || null;
       const architecture = config.architecture ?? 'x64';
@@ -316,7 +324,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       });
 
       const companion = config.updateOnlyCompanion;
-      const reuseCompanion = companionAlreadyDeployed(companion, updateInfo.latestVersion);
+      const reuseCompanion = plan === 'reuse' || companionAlreadyDeployed(companion, updateInfo.latestVersion);
       const split = companion && splitAssignments(requirementAssignments, companion.assignments);
       const assignments = split?.standard ?? (updateOnly ? requirementAssignments : config.assignments ?? []);
       const jobData = {
@@ -379,7 +387,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
             sourceType: updateInfo.sourceType || config.sourceType,
           }, options?.catalogDescriptions),
           notes: config.notes,
-          autoUpdateHistoryId: history.id,
+          autoUpdateHistoryId: history?.id,
         },
         status: 'queued' as const,
         status_message: 'Auto-update queued for packaging',
@@ -387,10 +395,10 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
         is_auto_update: true,
         auto_update_policy_id: policy.id,
       };
-      const job = await db.jobs.create({ ...jobData, package_config: jobData.package_config as unknown as Json });
-      packagingJobId = job.id;
+      const job = retryId ? { id: retryId } : await db.jobs.create({ ...jobData, package_config: jobData.package_config as unknown as Json });
+      if (!retryId) packagingJobId = job.id;
 
-      if (companion && split && !reuseCompanion) {
+      if (companion && split && !reuseCompanion && plan !== 'omit') {
         try {
           const companionJob = await db.jobs.create({
             ...jobData,
@@ -400,12 +408,15 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
               version: jobData.version, productCode: updateInfo.productCode, supersede: true,
             }) as unknown as Json,
           });
+          if (retryId) return { success: true, companionPackagingJobId: companionJob.id };
           companionPackagingJobId = companionJob.id;
         } catch (error) {
+          if (retryId) throw error;
           console.error('Failed to create Update Only companion packaging job:', error);
         }
       }
 
+      if (!history) return companionHeld;
       await db.autoUpdateHistory.update(history.id, {
         packaging_job_id: job.id,
         status: 'packaging',
@@ -552,20 +563,28 @@ export async function runSqliteUpdateCheck(
   // id in parallel under one shared deadline, not one deadline per job. A stalled
   // catalog then costs the pass one deadline; ids that have not answered keep
   // the generic text.
-  const due: Array<{ policy: AppUpdatePolicy; deployment: UploadHistoryRecord; latestVersion: string }> = [];
+  const due: Array<{ policy: AppUpdatePolicy; deployment: UploadHistoryRecord; latestVersion: string; retryFrom?: string }> = [];
   for (const policy of policies) {
     if (options?.userId && policy.user_id !== options.userId) continue;
     if (!canAutoUpdate(policy)) continue;
 
     const latestVersion = latestVersionByWinget.get(policy.winget_id);
     if (!latestVersion) continue;
-    if (policy.last_auto_update_version === latestVersion) continue;
+    const retryFrom = companionRetryVersion(policy, latestVersion);
+    if (!retryFrom && policy.last_auto_update_version === latestVersion) continue;
     if (shouldSkipUpdate(policy, latestVersion)) continue;
 
     const deployment = await db.uploadHistory.getLatest(policy.user_id, policy.tenant_id, policy.winget_id, {
       intuneDisplayName: policy.deployment_config?.intuneDisplayName ?? null,
     });
     if (!deployment) continue;
+    if (retryFrom && deployment.packaging_job_id && compareVersions(deployment.version, latestVersion) === 0) {
+      if (!autoUpdateScopeReason(policy.auto_update_scope, retryFrom, latestVersion)) {
+        due.push({ policy, deployment, latestVersion, retryFrom });
+      }
+      continue;
+    }
+    if (policy.last_auto_update_version === latestVersion) continue;
     if (autoUpdateScopeReason(policy.auto_update_scope, deployment.version, latestVersion)) {
       skipped += 1;
       continue;
@@ -587,7 +606,7 @@ export async function runSqliteUpdateCheck(
     })
   );
 
-  for (const { policy, deployment, latestVersion } of due) {
+  for (const { policy, deployment, latestVersion, retryFrom } of due) {
     const config = policy.deployment_config as DeploymentConfig | null;
     const resolution = await getLatestInstallerInfo(
       null as never,
@@ -595,7 +614,7 @@ export async function runSqliteUpdateCheck(
       config?.architecture,
       config?.installScope
     );
-    if (!resolution.ok) {
+    if (!resolution.ok || (retryFrom && resolution.info.latestVersion !== latestVersion)) {
       skipped += 1;
       continue;
     }
@@ -604,7 +623,7 @@ export async function runSqliteUpdateCheck(
       sourceType: resolution.info.sourceType,
       curatedReleaseId: resolution.info.curatedReleaseId,
       wingetId: policy.winget_id,
-      currentVersion: deployment.version,
+      currentVersion: retryFrom ?? deployment.version,
       latestVersion: resolution.info.latestVersion,
       currentIntuneAppId: deployment.intune_app_id,
       displayName: resolution.info.displayName,
@@ -620,7 +639,7 @@ export async function runSqliteUpdateCheck(
       nestedInstallerType: resolution.info.nestedInstallerType,
       nestedInstallerPath: resolution.info.nestedInstallerPath,
       installerSuccessCodes: resolution.info.installerSuccessCodes,
-    }, { catalogDescriptions });
+    }, { catalogDescriptions, retryStandardJobId: retryFrom ? deployment.packaging_job_id! : undefined });
 
     if (result.success) triggered += 1;
     else if (result.skipped) {

@@ -14,7 +14,7 @@ export function companionAlreadyDeployed(companion: UpdateOnlyCompanionConfig | 
 }
 
 export function companionUpdatePackageConfig(
-  standard: { autoUpdateHistoryId: string; [key: string]: unknown },
+  standard: { autoUpdateHistoryId: string | undefined; [key: string]: unknown },
   companion: UpdateOnlyCompanionConfig,
   standardJobId: string,
   update: {

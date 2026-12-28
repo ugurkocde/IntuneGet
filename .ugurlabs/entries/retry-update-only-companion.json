@@ -1,0 +1,5 @@
+{
+  "title": "Automatic updates retry the Update Only app",
+  "summary": "If the standard app updates successfully but the Update Only app fails, IntuneGet retries just the Update Only app with your saved assignments. Retries stop after three failures for that version.",
+  "type": "fixed"
+}

@@ -5,6 +5,7 @@
  * Triggers auto-updates for apps with auto_update policy
  */
 
+import { companionRetryVersion } from '@/lib/auto-update/companion-retry';
 import { isUpdateOnlyCompanion } from '@/lib/auto-update/update-only-companion';
 import { NextResponse } from 'next/server';
 import { isAuthorizedCronRequest } from '@/lib/cron-auth';
@@ -58,6 +59,9 @@ interface UpdateCheckInsert {
   updated_at: string;
 }
 
+type ScheduledUpdate = Pick<UpdateCheckInsert, 'user_id' | 'tenant_id' | 'winget_id' | 'intune_app_id' |
+  'current_version' | 'latest_version' | 'is_managed'> & { companionOnly?: boolean };
+
 type CheckError = string | { message: string; log: string };
 
 function queryFailure(prefix: string, error: { message: string; code?: string }) {
@@ -107,17 +111,17 @@ const DELETE_CHUNK_SIZE = 100;
  * return the query filtered to `id > afterId` (when set), ordered by `id`
  * and limited to PAGE_SIZE. Keyset paging does not skip rows when other
  * requests delete rows between pages, and a project can lower max-rows
- * below PAGE_SIZE, so only an empty page ends the read.
+ * below PAGE_SIZE. Stop on an empty page or an exact count of the remaining rows.
  */
 async function fetchAllRows(
   query: (
     afterId: string | null
-  ) => PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>
+  ) => PromiseLike<{ data: unknown[] | null; count?: number | null; error: { message: string } | null }>
 ): Promise<{ data: unknown[]; error: { message: string } | null }> {
   const rows: unknown[] = [];
   let afterId: string | null = null;
   for (;;) {
-    const { data, error } = await query(afterId);
+    const { data, error, count } = await query(afterId);
     if (error) {
       return { data: rows, error };
     }
@@ -126,6 +130,7 @@ async function fetchAllRows(
       return { data: rows, error: null };
     }
     rows.push(...page);
+    if (count != null && page.length === count) return { data: rows, error: null };
     const lastId = (page[page.length - 1] as { id?: unknown }).id;
     if (typeof lastId !== 'string' || lastId === afterId) {
       // Never loop on a page that cannot advance the key.
@@ -147,7 +152,7 @@ function deployedAtMs(record: UploadHistoryRecord): number {
 async function processAutoUpdates(
   supabase: SupabaseClient,
   autoUpdateTrigger: AutoUpdateTrigger,
-  updates: UpdateCheckInsert[],
+  updates: ScheduledUpdate[],
   budgetSpent: () => boolean
 ): Promise<AutoUpdateResult> {
   const result: AutoUpdateResult = {
@@ -208,6 +213,11 @@ async function processAutoUpdates(
   const candidates = updates.flatMap((update) => {
     const policy = policyMap.get(`${update.user_id}:${update.tenant_id}:${update.winget_id}`);
     if (!policy) return [];
+    if (update.companionOnly) {
+      const version = companionRetryVersion(policy, update.latest_version);
+      if (!version) return [];
+      update = { ...update, current_version: version };
+    }
     const lastTriggered = policy.last_auto_update_at ? Date.parse(policy.last_auto_update_at) : Number.MIN_SAFE_INTEGER;
     return [{ update, policy, lastTriggered }];
   }).sort((a, b) => a.lastTriggered - b.lastTriggered);
@@ -271,7 +281,8 @@ async function processAutoUpdates(
         intuneDisplayName: policy.deployment_config?.intuneDisplayName ?? null,
       });
       if (!source && (policy.deployment_config?.intuneDisplayName || update.is_managed)) return;
-      const currentVersion = source && source.intune_app_id !== update.intune_app_id
+      if (update.companionOnly && (!source?.packaging_job_id || compareVersions(source.version, update.latest_version) !== 0)) return;
+      const currentVersion = !update.companionOnly && source && source.intune_app_id !== update.intune_app_id
         ? source.version : update.current_version;
       processedPolicies.add(policy.id);
       if (compareVersions(currentVersion, update.latest_version) >= 0 ||
@@ -297,6 +308,7 @@ async function processAutoUpdates(
       }
       const installerInfo = installerResolution.info;
 
+      if (update.companionOnly && installerInfo.latestVersion !== update.latest_version) return;
       installerInfo.currentVersion = currentVersion;
       installerInfo.currentIntuneAppId = source?.intune_app_id || update.intune_app_id;
 
@@ -305,7 +317,10 @@ async function processAutoUpdates(
       const triggerResult = await autoUpdateTrigger.triggerAutoUpdate(
         policy,
         installerInfo,
-        { admitViaQaResume: true, catalogDescriptions }
+        {
+          admitViaQaResume: true, catalogDescriptions,
+          ...(update.companionOnly ? { retryStandardJobId: source!.packaging_job_id! } : {}),
+        }
       );
 
       if (triggerResult.success) {
@@ -446,16 +461,20 @@ export async function GET(request: Request) {
       throw webhooksError;
     }
 
-    // Also get users with auto-update policies
-    const { data: autoUpdateUsers, error: autoUpdateError } = await supabase
-      .from('app_update_policies')
-      .select('user_id')
-      .eq('policy_type', 'auto_update')
-      .eq('is_enabled', true);
-
-    if (autoUpdateError) {
-      throw autoUpdateError;
-    }
+    // Discover split targets in the existing user lookup. Fetch the full
+    // policy snapshot only when dispatching candidates after the batch scan.
+    const { data: autoUsers, error: autoUpdateError } = await fetchAllRows(afterId => {
+      const query = supabase.from('app_update_policies')
+        .select('id,user_id,tenant_id,winget_id,companion_version:deployment_config->updateOnlyCompanion->>deployedVersion', { count: 'exact' })
+        .eq('policy_type', 'auto_update').eq('is_enabled', true);
+      return (afterId ? query.gt('id', afterId) : query).order('id').limit(PAGE_SIZE);
+    });
+    if (autoUpdateError) throw autoUpdateError;
+    const autoUpdateUsers = autoUsers as Array<Pick<AppUpdatePolicy, 'user_id' | 'tenant_id' | 'winget_id'> & {
+      companion_version: string | null;
+    }>;
+    const splitApps = new Set(autoUpdateUsers.filter(row => row.companion_version)
+      .map(row => `${row.user_id}:${row.tenant_id}:${row.winget_id}`));
 
     // Always include users that have deployed apps tracked in upload_history.
     // Without this, updates can stay at zero for users who did not enable notifications.
@@ -530,7 +549,7 @@ export async function GET(request: Request) {
 
     let totalUpdatesFound = 0;
     let totalUsersChecked = 0;
-    const allUpdates: UpdateCheckInsert[] = [];
+    const allUpdates: ScheduledUpdate[] = [];
 
     const userIdArray = Array.from(userIds);
     const batchCount = Math.ceil(userIdArray.length / BATCH_SIZE);
@@ -672,6 +691,14 @@ export async function GET(request: Request) {
             evaluatedUpdateKeys.add(`${appKey}:${intuneAppId}`);
           }
 
+          // A companion retry participates in the same budget and tenant queue,
+          // without creating an available update or notifying the user.
+          if (splitApps.has(appKey) && compareVersions(app.version, latestVersion) === 0) {
+            allUpdates.push({ user_id: userId, tenant_id: tenantId, winget_id: app.winget_id,
+              intune_app_id: app.intune_app_id, current_version: app.version, latest_version: latestVersion,
+              is_managed: true, companionOnly: true });
+          }
+
           // Compare versions
           if (compareVersions(app.version, latestVersion) < 0) {
             // The refresh keeps one row per app, for the newest Intune object
@@ -738,9 +765,7 @@ export async function GET(request: Request) {
             allUpdates.push({
               ...updateRecord,
               intune_app_id: app.intune_app_id,
-              display_name: app.display_name,
               current_version: app.version,
-              is_critical: latestMajor > parseVersion(app.version).major,
               is_managed: true,
             });
             activeUpdateKeys.add(targetKey);

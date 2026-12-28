@@ -44,6 +44,7 @@ import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } f
 import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { incompatibleInstaller, resolveUpdateInstallerScopes } from './installer-scope';
 import { splitAssignments } from '@/lib/split-app';
+import { companionHeld, planCompanion } from './companion-retry';
 import { companionAlreadyDeployed, companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { normalizeInstaller } from '@/lib/manifest-api';
@@ -272,6 +273,7 @@ export class AutoUpdateTrigger {
     policy: AppUpdatePolicy,
     updateInfo: UpdateInfo,
     options?: {
+      retryStandardJobId?: string;
       skipRateLimits?: boolean;
       skipPriorDeploymentCheck?: boolean;
       bypassUpdateScope?: boolean;
@@ -558,7 +560,8 @@ export class AutoUpdateTrigger {
       }
       const hostedAllowAvailableUninstallSupported =
         getFeatureFlags().localPackager || isHostedAllowAvailableUninstallEnabled();
-      const skipCompanion = !hostedAllowAvailableUninstallSupported &&
+      const retryId = options?.retryStandardJobId;
+      const unsupportedCompanion = !hostedAllowAvailableUninstallSupported &&
         !companionAlreadyDeployed(deploymentConfig.updateOnlyCompanion, updateInfo.latestVersion) &&
         deploymentConfig.updateOnlyCompanion?.allowAvailableUninstall === true;
       if (allowAvailableUninstallResolution.value === true && !hostedAllowAvailableUninstallSupported) {
@@ -577,15 +580,38 @@ export class AutoUpdateTrigger {
         return deferDependencyUpdate();
       }
 
-      // Create auto-update history record
-      const historyRecord = await this.createHistoryRecord(policy.id, updateInfo, updateType);
-      historyId = historyRecord.id;
+      if (retryId && unsupportedCompanion) return companionHeld;
+      let plan;
+      try {
+        plan = await planCompanion(policy, updateInfo.latestVersion, Boolean(retryId), async () => {
+          const { data, error, count } = await this.supabase.from('packaging_jobs')
+            .select('status,cancelled_at,error_code,error_details,github_run_id,callback_run_id', { count: 'exact' })
+            .eq('auto_update_policy_id', policy.id).eq('user_id', policy.user_id)
+            .eq('tenant_id', policy.tenant_id).eq('version', updateInfo.latestVersion)
+            .eq('package_config->>updateOnlyCompanion', 'true');
+          if (error || !data || data.length !== count) throw new Error('Incomplete companion history');
+          return data;
+        }, async patch => {
+          const { data, error } = await this.supabase.from('app_update_policies').update(patch)
+            .eq('id', policy.id).eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
+            .eq('updated_at', policy.updated_at).select('id').maybeSingle();
+          return !error && Boolean(data);
+        });
+      } catch {
+        return { success: false, error: 'Could not verify earlier Update Only jobs.' };
+      }
+      if (plan === 'hold') return companionHeld;
+      const skipCompanion = unsupportedCompanion && plan !== 'reuse';
+
+      // Only a standard job owns history and policy failure tracking.
+      const historyRecord = retryId ? undefined : await this.createHistoryRecord(policy.id, updateInfo, updateType);
+      historyId = historyRecord?.id;
 
       // Create packaging job
       const packagingJob = await this.createPackagingJob(
         policy,
         updateInfo,
-        historyRecord.id,
+        historyId,
         qaDemand,
         options?.admitViaQaResume === true,
         options?.assignmentMigrationOverride,
@@ -593,8 +619,11 @@ export class AutoUpdateTrigger {
         hostedAllowAvailableUninstallSupported ? allowAvailableUninstallResolution.source : undefined,
         options?.catalogDescriptions,
         relationships,
-        skipCompanion
+        skipCompanion || plan === 'omit',
+        plan === 'reuse',
+        retryId
       );
+      if (!historyRecord) return { success: true, companionPackagingJobId: packagingJob.companionPackagingJobId };
 
       // Update history with job reference
       await this.updateHistoryRecord(historyRecord.id, {
@@ -634,7 +663,7 @@ export class AutoUpdateTrigger {
         }
       }
       // Increment failure counter
-      await this.incrementFailureCount(policy.id, errorMessage);
+      if (!options?.retryStandardJobId) await this.incrementFailureCount(policy.id, errorMessage);
 
       return {
         success: false,
@@ -1123,7 +1152,7 @@ export class AutoUpdateTrigger {
   private async createPackagingJob(
     policy: AppUpdatePolicy,
     updateInfo: UpdateInfo,
-    historyId: string,
+    historyId: string | undefined,
     qaDemand?: QaDemandResult,
     admitViaQaResume = false,
     assignmentMigrationOverride?: DeploymentConfig['assignmentMigration'],
@@ -1131,11 +1160,13 @@ export class AutoUpdateTrigger {
     resolvedAllowAvailableUninstallSource?: AllowAvailableUninstallSource,
     catalogDescriptions?: ReadonlyMap<string, string>,
     relationships?: DeploymentConfig['relationships'],
-    skipCompanion = false
+    skipCompanion = false,
+    deployedCompanion = false,
+    retryStandardJobId?: string
   ): Promise<{ id: string; companionPackagingJobId?: string }> {
     const config = policy.deployment_config as DeploymentConfig;
     const companion = config.updateOnlyCompanion;
-    const reuseCompanion = companionAlreadyDeployed(companion, updateInfo.latestVersion);
+    const reuseCompanion = deployedCompanion || companionAlreadyDeployed(companion, updateInfo.latestVersion);
     const normalized = normalizeAssignments(config);
     const split = companion && splitAssignments(normalized, companion.assignments);
     const assignments = split?.standard ?? normalized;
@@ -1266,7 +1297,7 @@ export class AutoUpdateTrigger {
       auto_update_policy_id: policy.id,
     };
 
-    const { data, error } = await this.supabase
+    const { data, error } = retryStandardJobId ? { data: { id: retryStandardJobId }, error: null } : await this.supabase
       .from('packaging_jobs')
       .insert(jobData)
       .select('id')
@@ -1291,6 +1322,7 @@ export class AutoUpdateTrigger {
       .select('id')
       .single();
     if (companionError) {
+      if (retryStandardJobId) throw databaseOperationError('Failed to create Update Only job', companionError);
       console.error('Failed to create Update Only companion packaging job:', databaseErrorCode(companionError.code));
       return data;
     }

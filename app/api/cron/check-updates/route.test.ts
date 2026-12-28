@@ -11,7 +11,6 @@ const state = vi.hoisted(() => ({
   failPriorFetch: false,
   failUpsert: false,
   // Paged reads (ordered by id) filtered with this `column=value` pair fail.
-  failEq: null as string | null,
   // PostgREST returns at most this many rows per response (1000 by default).
   maxRows: 1000,
   // Called after every read, to simulate concurrent writes between pages.
@@ -37,6 +36,7 @@ function query(table: string) {
   let orderBy: string | null = null;
   let inFilterChars = 0;
   let projection: string | undefined;
+  let exactCount = false;
   let matchesNamedJob = (row: Row) => row.intuneDisplayName != null;
   const eqPairs: string[] = [];
   const rows = () => (state.tables[table] ??= []);
@@ -46,7 +46,7 @@ function query(table: string) {
     const operation = inserting ? 'insert' : mode === 'delete' ? (inFilterChars ? 'stale' : 'cleanup')
       : table === 'auto_update_history' ? (inFilterChars ? 'count' : 'cooldown') : projection;
     if (state.failQuery === table + ':' + operation) return { data: null, error: state.failure };
-    if (inFilterChars > MAX_IN_FILTER_CHARS || (state.failEq && orderBy === 'id' && eqPairs.includes(state.failEq))) {
+    if (inFilterChars > MAX_IN_FILTER_CHARS) {
       return { data: null, error: { message: 'URI too long' } };
     }
     if (table === 'upload_history' && mode === 'select' && state.failDeployedFetch && inFilterChars > 0) {
@@ -73,25 +73,33 @@ function query(table: string) {
     const limited = matched.slice(0, Math.min(limit ?? state.maxRows, state.maxRows));
     const copies = limited.map(row => ({
       ...row,
+      ...(projection?.includes('companion_version:') ? {
+        companion_version: ((row.deployment_config as Row)?.updateOnlyCompanion as Row)?.deployedVersion,
+      } : {}),
       ...(table === 'upload_history' && projection?.includes('packaging_jobs(package_config)')
         ? { packaging_jobs: state.tables.packaging_jobs?.find(job => job.id === row.packaging_job_id) ?? null }
         : {}),
     }));
     state.afterSelect?.(table);
-    return { count: matched.length, data: single ? copies[0] ?? null : copies, error: null };
+    return { count: exactCount ? matched.length : null, data: single ? copies[0] ?? null : copies, error: null };
   };
 
   const builder = {
-    select: (columns: string) => { projection = columns; return builder; },
+    select: (columns: string, options?: { count?: string }) => {
+      projection = columns;
+      exactCount = options?.count === 'exact';
+      return builder;
+    },
     insert: (value: Row) => {
       inserting = true;
+      if (state.failQuery === table + ':insert') return builder;
       const id = table + '-' + rows().length;
       rows().push({ id, ...value });
       return builder.eq('id', id);
     },
     update: (value: Row) => { changes = value; return builder; },
     single: () => builder.maybeSingle(),
-    or: () => { filters.push(row => row.status === 'awaiting_qa'); return builder; },
+    or: () => { filters.push(row => ['awaiting_qa', 'blocked_upstream', 'queued', 'packaging', 'uploading'].includes(String(row.status))); return builder; },
     gte: (column: string, value: string) => {
       filters.push(row => String(row[column]) >= value);
       return builder;
@@ -102,7 +110,9 @@ function query(table: string) {
     },
     eq: (column: string, value: unknown) => {
       eqPairs.push(`${column}=${String(value)}`);
-      if (column !== 'companion_job.package_config->>updateOnlyCompanion') {
+      if (column === 'package_config->>updateOnlyCompanion') {
+        filters.push(row => String((row.package_config as Row)?.updateOnlyCompanion) === value);
+      } else if (column !== 'companion_job.package_config->>updateOnlyCompanion') {
         filters.push((row) => row[column] === value);
       }
       return builder;
@@ -298,7 +308,6 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     state.failPriorFetch = false;
     state.maxRows = 1000;
     state.failUpsert = false;
-    state.failEq = null;
     state.afterSelect = null;
     state.isRateLimited.mockReset().mockReturnValue(false);
     state.uploadLookup.mockReset();
@@ -493,7 +502,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
 
   it('logs every collected error once the run finishes', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-    state.failEq = 'policy_type=auto_update';
+    state.failQuery = 'app_update_policies:*';
 
     try {
       const body = await runCron();
@@ -567,6 +576,103 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       } }));
     });
     afterEach(() => { vi.unstubAllEnvs(); });
+
+    function failedSplit(status = 'failed') {
+      const policy = state.tables.app_update_policies[0];
+      const config = policy.deployment_config as { updateOnlyCompanion: typeof companion };
+      config.updateOnlyCompanion.allowAvailableUninstall = false;
+      Object.assign(policy, { last_auto_update_version: '2.0.0', consecutive_failures: 1 });
+      Object.assign(state.tables.upload_history[0], { version: '2.0.0', packaging_job_id: 'main' });
+      state.tables.packaging_jobs = [{
+        id: 'old', auto_update_policy_id: policy.id, user_id: policy.user_id, tenant_id: policy.tenant_id,
+        version: '2.0.0', status, package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: 'main' },
+      }];
+      return policy;
+    }
+
+    it('claims a failed companion once across overlapping checks', async () => {
+      const policy = failedSplit();
+      await Promise.all([runCron(), runCron()]);
+      expect(state.tables.packaging_jobs).toHaveLength(2);
+      expect(state.tables.packaging_jobs[1]).toMatchObject({ status: 'awaiting_qa', package_config: {
+        updateOnlyCompanion: true, updateOnlyCompanionOf: 'main', assignments: companion.assignments, sourceIntuneAppId: 'second',
+      } });
+      expect(state.tables.packaging_jobs[1].package_config).not.toHaveProperty('autoUpdateHistoryId');
+      expect(state.tables.auto_update_history).toHaveLength(0);
+      expect(policy).toMatchObject({ consecutive_failures: 1, is_enabled: true, last_auto_update_version: '2.0.0' });
+      state.tables.packaging_jobs[1].status = 'failed';
+      expect((await runCron()).autoUpdates.triggered).toBe(0);
+    });
+
+    it('fails closed on a companion read error without charging the policy', async () => {
+      const policy = failedSplit();
+      state.failQuery = 'packaging_jobs:status,cancelled_at,error_code,error_details,github_run_id,callback_run_id';
+      expect((await runCron()).autoUpdates.failed).toBe(1);
+      expect(state.tables.packaging_jobs).toHaveLength(1);
+      expect(policy.consecutive_failures).toBe(1);
+      expect(policy.last_auto_update_at).toBeUndefined();
+    });
+
+    it('does not read companion jobs for an unsplit update', async () => {
+      delete (state.tables.app_update_policies[0].deployment_config as Row).updateOnlyCompanion;
+      state.failQuery = 'packaging_jobs:status,cancelled_at,error_code,error_details,github_run_id,callback_run_id';
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+      expect(state.tables.packaging_jobs).toHaveLength(1);
+    });
+
+    it('does not charge a failed companion insert to the standard app', async () => {
+      const policy = failedSplit();
+      state.failQuery = 'packaging_jobs:insert';
+      expect((await runCron()).autoUpdates.failed).toBe(1);
+      expect(policy).toMatchObject({ consecutive_failures: 1, is_enabled: true, last_auto_update_version: '2.0.0' });
+      expect(policy.last_auto_update_at).toBeTruthy();
+      state.failQuery = null;
+      expect((await runCron()).autoUpdates.triggered).toBe(0);
+      policy.last_auto_update_at = '2020-01-01T00:00:00Z';
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+    });
+
+    it('rechecks companion jobs after claiming the policy', async () => {
+      const policy = failedSplit();
+      state.afterSelect = table => {
+        if (table === 'app_update_policies' && policy.last_auto_update_at) state.tables.packaging_jobs[0].status = 'deployed';
+      };
+      expect((await runCron()).autoUpdates.triggered).toBe(0);
+      expect(policy.last_auto_update_at).toBeTruthy();
+      expect(state.tables.packaging_jobs).toHaveLength(1);
+    });
+
+    it.each(['awaiting_qa', 'blocked_upstream', 'queued', 'packaging', 'uploading', 'deployed', 'cancelled', 'uncertain', 'unsupported'])(
+      'holds a failed companion with %s', async status => {
+        const policy = failedSplit();
+        const job = state.tables.packaging_jobs[0];
+        if (status === 'unsupported') ((policy.deployment_config as Row).updateOnlyCompanion as Row).allowAvailableUninstall = true;
+        else if (status === 'uncertain') job.error_details = { workflow_dispatch_unconfirmed_at: recent() };
+        else state.tables.packaging_jobs.push({ ...job, id: 'other', status });
+        const count = state.tables.packaging_jobs.length;
+        await runCron();
+        expect(state.tables.packaging_jobs).toHaveLength(count);
+      });
+
+    it('counts archived companion failures only for the target version', async () => {
+      failedSplit();
+      const jobs = state.tables.packaging_jobs;
+      for (const id of ['a', 'b']) jobs.push({ ...jobs[0], id, archived_at: recent() });
+      await runCron();
+      expect(jobs).toHaveLength(3);
+      state.catalog[0].latest_version = '3.0.0';
+      await runCron();
+      expect(jobs.slice(3).map(job => job.version)).toEqual(['3.0.0', '3.0.0']);
+    });
+
+    it.each(['queued', 'deployed'])('handles a %s companion during standard retry', async status => {
+      const policy = failedSplit(status);
+      policy.last_auto_update_version = null;
+      state.tables.upload_history[0].version = '1.0.0';
+      await runCron();
+      expect(state.tables.packaging_jobs).toHaveLength(status === 'queued' ? 1 : 2);
+      if (status === 'deployed') expect(state.tables.packaging_jobs[1].package_config).toMatchObject({ separateUpdateOnlyApp: true });
+    });
 
     it.each([
       ['msp_user_memberships:user_id, msp_organization_id, user_tenant_id, msp_organizations!inner(primary_tenant_id)', 'Could not check MSP memberships'],
