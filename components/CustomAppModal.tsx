@@ -1,12 +1,13 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { X, FilePlus2, Plus, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { isMsixInstallerPath, isMsixPackageName, isMsixVersion, MSIX_URL_ERROR, MSIX_VERSION_ERROR } from '@/lib/custom-msix';
+import { readMsixManifest, type MsixManifest } from '@/lib/msix-manifest-reader';
 import { useCartStore } from '@/stores/cart-store';
 import { useFocusTrap } from '@/hooks/use-focus-trap';
 import {
@@ -41,6 +42,15 @@ const INSTALLER_TYPE_OPTIONS: { value: CustomInstallerType; label: string }[] = 
 const inputClassName =
   'flex h-auto w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm placeholder:text-text-muted shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-cyan';
 
+const architectures = ['x64', 'x86', 'arm64'] as const;
+
+interface PackageRead {
+  filename: string;
+  manifest: MsixManifest;
+  filledName?: string;
+  filledPublisher?: string;
+}
+
 export function CustomAppModal({ onClose }: CustomAppModalProps) {
   // Required fields
   const [displayName, setDisplayName] = useState('');
@@ -62,6 +72,19 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isAdding, setIsAdding] = useState(false);
+
+  const readId = useRef(0);
+  const [reading, setReading] = useState('');
+  const [readError, setReadError] = useState('');
+  const [lastRead, setLastRead] = useState<PackageRead>();
+  const [versionEdited, setVersionEdited] = useState(false);
+
+  // The file can finish after the admin has changed scope or edited a label.
+  const current = useRef({ installScope, displayName, publisher });
+  useLayoutEffect(() => {
+    current.current = { installScope, displayName, publisher };
+  }, [installScope, displayName, publisher]);
+  useEffect(() => () => { readId.current++; }, []);
 
   const addItem = useCartStore((state) => state.addItem);
   const modalRef = useFocusTrap<HTMLDivElement>();
@@ -89,7 +112,91 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
     });
   };
 
+  const resetRead = () => {
+    readId.current++;
+    setReading('');
+    setReadError('');
+    setLastRead(undefined);
+    setVersionEdited(false);
+  };
+
+  const readPackage = async (file: File) => {
+    const id = ++readId.current;
+    setReading(file.name);
+    setReadError('');
+    try {
+      const manifest = await readMsixManifest(file);
+      if (id !== readId.current) return;
+      const fields = current.current;
+      const result: PackageRead = { filename: file.name, manifest };
+      if (!fields.displayName.trim() || fields.displayName === lastRead?.filledName) {
+        result.filledName = manifest.displayName;
+        setDisplayName(manifest.displayName ?? '');
+        if (manifest.displayName) clearError('displayName');
+      }
+      if (!fields.publisher.trim() || fields.publisher === lastRead?.filledPublisher) {
+        result.filledPublisher = manifest.publisherDisplayName;
+        setPublisher(manifest.publisherDisplayName ?? '');
+        if (manifest.publisherDisplayName) clearError('publisher');
+      }
+      setPackageName(manifest.name);
+      clearError('packageName');
+      const target = manifest.versions[fields.installScope];
+      setVersion(target ?? '');
+      if (target) clearError('version');
+      setVersionEdited(false);
+      const available = manifest.architectures;
+      setArchitecture(selected => available.includes('neutral') || available.includes(selected)
+        ? selected : architectures.find(arch => available.includes(arch)) ?? selected);
+      setLastRead(result);
+    } catch (error) {
+      if (id === readId.current) {
+        const reason = error instanceof Error ? error.message : 'The package manifest could not be read.';
+        setReadError(`${file.name}: ${reason} Fields are unchanged.`);
+      }
+    } finally {
+      if (id === readId.current) setReading('');
+    }
+  };
+
+  const changeScope = (scope: WingetScope) => {
+    if (scope === installScope) return;
+    setInstallScope(scope);
+    if (lastRead && !versionEdited) {
+      setReadError('');
+      const target = lastRead.manifest.versions[scope];
+      setVersion(target ?? '');
+      if (target) clearError('version');
+    }
+  };
+
+  const packageStatus = () => {
+    if (reading) return `Reading ${reading}...`;
+    if (readError) return readError;
+    if (!lastRead) return '';
+    const { filename, manifest } = lastRead;
+    const messages = [`Read ${filename}.`];
+    if (!manifest.versions[installScope] && !version.trim()) {
+      messages.push('The application packages have different versions. Enter the per-user version manually.');
+    }
+    const missing = [];
+    if (!displayName.trim()) missing.push('display name');
+    if (!publisher.trim()) missing.push('publisher');
+    if (!installerUrl.trim()) missing.push('installer URL');
+    if (missing.length) messages.push(`Enter the ${missing.join(', ')}.`);
+    if (!manifest.architectures.includes('neutral') && !architectures.some(arch => manifest.architectures.includes(arch))) {
+      messages.push('Check the architecture. This package lists no supported architecture.');
+    }
+    return messages.join(' ');
+  };
+
   const handleInstallerTypeChange = (type: CustomInstallerType) => {
+    if (lastRead) {
+      if (displayName === lastRead.filledName) setDisplayName('');
+      if (publisher === lastRead.filledPublisher) setPublisher('');
+      if (!versionEdited) setVersion('');
+    }
+    resetRead();
     setInstallerType(type);
     if (type === 'msix' || msix) {
       setPackageName('');
@@ -129,6 +236,7 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
   };
 
   const resetForm = () => {
+    resetRead();
     setDisplayName('');
     setPublisher('');
     setVersion('');
@@ -227,6 +335,7 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
         <div className="flex-1 overflow-y-auto">
           <div className="p-6 space-y-6">
             <SavedCustomApps definition={() => parseCustomAppDefinition({ displayName, publisher, installerType, architecture, installScope, ...(msix ? { packageName } : { silentSwitches, uninstallCommand }), description, iconUrl })} onLoad={definition => {
+              resetRead();
               const input = customAppVersionInput(definition);
               setDisplayName(input.displayName); setPublisher(input.publisher);
               setPackageName(input.packageName ?? '');
@@ -281,6 +390,7 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
                 type="text"
                 value={version}
                 onChange={(e) => {
+                  setVersionEdited(true);
                   setVersion(e.target.value);
                   clearError('version');
                 }}
@@ -355,11 +465,38 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
               </select>
             </div>
 
+            {msix && (
+              <div>
+                <label htmlFor="custom-app-package-file" className="block text-sm font-medium text-text-muted mb-2">
+                  Read from package file (optional)
+                </label>
+                <input
+                  id="custom-app-package-file"
+                  type="file"
+                  accept=".msix,.msixbundle"
+                  className={cn(inputClassName, 'file:mr-3 file:cursor-pointer file:text-accent-cyan')}
+                  aria-describedby="package-file-help package-file-status"
+                  aria-invalid={Boolean(readError)}
+                  onChange={event => {
+                    const file = event.currentTarget.files?.[0];
+                    event.currentTarget.value = '';
+                    if (file) void readPackage(file);
+                  }}
+                />
+                <p id="package-file-help" className="text-xs text-text-muted mt-1">
+                  The file stays on this PC. Choose the same package that the installer URL downloads.
+                </p>
+                <p id="package-file-status" role="status" className={cn('text-xs mt-1 break-words', readError ? 'text-status-error' : 'text-text-muted')}>
+                  {packageStatus()}
+                </p>
+              </div>
+            )}
+
             {/* Architecture */}
             <div>
               <label className="block text-sm font-medium text-text-muted mb-2">Architecture</label>
               <div className="flex flex-wrap gap-2">
-                {(['x64', 'x86', 'arm64'] as WingetArchitecture[]).map((arch) => (
+                {architectures.map((arch) => (
                   <button
                     key={arch}
                     type="button"
@@ -385,7 +522,7 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
                   <button
                     key={scope}
                     type="button"
-                    onClick={() => setInstallScope(scope)}
+                    onClick={() => changeScope(scope)}
                     className={cn(
                       'flex-1 px-4 py-2.5 rounded-lg border text-sm font-medium transition-colors',
                       installScope === scope
@@ -512,7 +649,7 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
             </Button>
             <Button
               onClick={handleAddToCart}
-              disabled={isAdding}
+              disabled={isAdding || Boolean(reading)}
               className="flex-1 py-5 text-base font-medium bg-accent-cyan hover:bg-accent-cyan-dim text-white"
             >
               {isAdding ? (

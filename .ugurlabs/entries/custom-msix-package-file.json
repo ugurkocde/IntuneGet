@@ -1,0 +1,5 @@
+{
+  "title": "Fill in custom app details from a local MSIX file",
+  "summary": "Choose an MSIX package or bundle in Add Custom App to fill in its package name, version and supported architecture. The file stays on your PC. IntuneGet still uses the installer URL for deployment.",
+  "type": "improved"
+}
