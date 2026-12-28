@@ -107,8 +107,9 @@ export function selectWingetInstaller(
   wingetId?: string,
 ): WingetInstallerCandidate | null {
   if (!installers?.length) return null;
+  const target = normalizeQaArchitecture(architecture);
   const reviewedInstallerType = wingetId
-    ? resolveApplicationInstallerSelectionType(wingetId)
+    ? resolveApplicationInstallerSelectionType(wingetId, installers, target)
     : undefined;
   const typeCandidates = reviewedInstallerType
     ? installers.filter(
@@ -116,13 +117,13 @@ export function selectWingetInstaller(
       )
     : installers;
   if (!typeCandidates.length) return null;
-  const target = normalizeQaArchitecture(architecture);
   const exactArchitecture = typeCandidates.filter(
     (installer) => installer.Architecture?.toLowerCase() === target
   );
   if (exactArchitecture.length) {
     return preferredScopeInstaller(exactArchitecture, requestedScope);
   }
+  if (reviewedInstallerType === 'msix') return null;
   const neutral = typeCandidates.filter(
     (installer) => installer.Architecture?.toLowerCase() === 'neutral'
   );
@@ -137,22 +138,18 @@ export function selectQaVmInstaller(
   wingetId?: string,
 ): QaInstallerSelection | null {
   if (!installers?.length) return null;
-  const reviewedInstallerType = wingetId
-    ? resolveApplicationInstallerSelectionType(wingetId)
-    : undefined;
-  const typeCandidates = reviewedInstallerType
-    ? installers.filter(
-        (installer) => installer.InstallerType?.trim().toLowerCase() === reviewedInstallerType
-      )
-    : installers;
-  if (!typeCandidates.length) return null;
   const scope = wingetId
     ? resolveApplicationInstallerSelectionScope(wingetId, resolveApplicationInstallScope(wingetId))
     : undefined;
   for (const architecture of ['x64', 'neutral', 'x86'] as const) {
-    const candidates = typeCandidates.filter(
-      (installer) => installer.Architecture?.toLowerCase() === architecture
+    const reviewedType = wingetId
+      ? resolveApplicationInstallerSelectionType(wingetId, installers, architecture)
+      : undefined;
+    const candidates = installers.filter(
+      installer => installer.Architecture?.toLowerCase() === architecture &&
+        (!reviewedType || installer.InstallerType?.trim().toLowerCase() === reviewedType)
     );
+    if (reviewedType === 'msix' && !candidates.length) return null;
     if (!candidates.length) continue;
     const installer = preferredScopeInstaller(candidates, scope) ?? preferredScopeInstaller(candidates);
     if (installer) return { installer, architecture: architecture === 'neutral' ? 'x64' : architecture };

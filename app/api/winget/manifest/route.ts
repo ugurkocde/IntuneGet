@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { firstCatalogInstaller } from '@/lib/packaging-adapters';
 import { getManifest } from '@/lib/winget-api';
 import { fetchAvailableVersionsLive, getLiveInstallers, GitHubUnavailableError } from '@/lib/manifest-api';
 import { resolveListedWingetVersion } from '@/lib/winget-version';
@@ -59,9 +60,8 @@ export async function GET(request: NextRequest) {
       x86: ['x86', 'neutral', 'x64'],
       arm64: ['arm64', 'arm', 'neutral', 'x64'],
     };
-    const recommendedInstaller = (architecturePriority[architecture] || architecturePriority.x64)
-      .map((arch) => installers.find((installer) => installer.architecture === arch))
-      .find(Boolean) || null;
+    const recommendedInstaller = firstCatalogInstaller(packageId, installers,
+      architecturePriority[architecture] || architecturePriority.x64);
     return NextResponse.json({
       manifest: {
         id: packageId,

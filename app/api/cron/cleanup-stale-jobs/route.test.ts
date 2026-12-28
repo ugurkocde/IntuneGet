@@ -14,8 +14,8 @@ const state = vi.hoisted(() => ({
   getWorkflowRunAttemptJobs: vi.fn(),
   getCheckRunAnnotations: vi.fn(),
   staleJobs: [] as Array<Record<string, unknown>>,
-  runnerJobs: [] as Array<{ tenant_id: string; callback_run_id: string | null; status?: string; completed_at?: string }>,
-  runnerError: false,
+  runnerJobs: [] as Array<{ tenant_id: string; callback_run_id: string | null; status: string; updated_at?: string; completed_at?: string }>,
+  runnerError: null as 'updated_at' | 'completed_at' | null,
   executingJobs: [] as Array<Record<string, unknown>>,
   queries: [] as Array<{ kind: 'select' | 'update'; filters: Filter[]; data?: Record<string, unknown> }>,
   updateErrorOwner: undefined as string | undefined,
@@ -65,18 +65,17 @@ vi.mock('@supabase/supabase-js', () => ({
           if (entry.filters.some(([op, column]) => op === 'is' && column === 'github_run_id')) return resolve({ data: state.missingJobs, count: state.missingJobs.length, error: null });
           if (entry.filters.some(([op, column]) => op === 'eq' && column === 'github_run_id')) return resolve({ data: state.recentJobs.filter(j => j.github_run_id === entry.filters.find(([op, column]) => op === 'eq' && column === 'github_run_id')?.[2]).map(j => ({ id: j.id })), error: null });
           if (entry.filters.some(([op, column]) => op === 'not' && column === 'github_run_id')) return resolve({ data: state.recentJobs, error: null });
-          if (entry.filters.some(([op, column]) => op === 'or' || (op === 'gte' && column === 'updated_at')) &&
-              !entry.filters.some(([, column]) => column === 'tenant_id')) {
-            if (state.runnerError) return resolve({ data: null, error: { message: 'runner lookup failed' } });
+          if (entry.filters.some(([op, column]) => op === 'not' && column === 'callback_run_id')) {
+            const statuses = entry.filters.find(([op, column]) => op === 'in' && column === 'status')?.[2] as string[];
+            const [, timestamp, cutoff] = entry.filters.find(([op]) => op === 'gte') ?? [];
+            if (timestamp !== 'updated_at' && timestamp !== 'completed_at') throw new Error('Expected separate runner lookups');
+            if (state.runnerError === timestamp) return resolve({ data: null, error: { message: 'runner lookup failed' } });
             const requiresCallback = entry.filters.some(([op, column, operator, value]) =>
               op === 'not' && column === 'callback_run_id' && operator === 'is' && value === null);
-            const filter = String(entry.filters.find(([op]) => op === 'or')?.[1]);
-            const finished = filter.match(/status\.in\.\(([^)]+)\),completed_at\.gte\.([^)]+)/);
-            return resolve({ data: state.runnerJobs.filter(job => {
-              if (requiresCallback && job.callback_run_id === null) return false;
-              if (!job.completed_at) return true;
-              return finished && finished[1].split(',').includes(job.status!) && job.completed_at >= finished[2];
-            }), error: null });
+            return resolve({ data: state.runnerJobs.filter(job =>
+              (!requiresCallback || job.callback_run_id !== null) && statuses.includes(job.status) &&
+              (job[timestamp] ?? '') >= String(cutoff)
+            ), error: null });
           }
           const isExecutingLookup = entry.filters.some(([op, column]) => op === 'in' && column === 'tenant_id');
           return resolve({ data: isExecutingLookup ? state.executingJobs : state.staleJobs, error: null });
@@ -95,6 +94,7 @@ process.env.CRON_SECRET = 'secret';
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
 process.env.SUPABASE_SERVICE_ROLE_KEY = 'service';
 
+import { TERMINAL_DEPLOYMENT_STATUSES } from '@/lib/deployment-status-groups';
 import { GET } from './route';
 import { WorkflowReadRateLimitError } from '@/lib/github-actions';
 import { storeJobBlocksRepeat } from '@/lib/store-deploy-recovery';
@@ -102,6 +102,9 @@ import { storeJobBlocksRepeat } from '@/lib/store-deploy-recovery';
 const call = () => GET(new Request('http://localhost/api/cron/cleanup-stale-jobs', {
   headers: { authorization: 'Bearer secret' },
 }));
+
+const runnerLookups = () => state.queries.filter(q =>
+  q.kind === 'select' && q.filters.some(([op, column]) => op === 'not' && column === 'callback_run_id'));
 
 describe('cleanup stale jobs cron', () => {
   beforeEach(() => {
@@ -118,7 +121,7 @@ describe('cleanup stale jobs cron', () => {
     state.getWorkflowRunAttemptJobs.mockReset();
     state.getCheckRunAnnotations.mockReset();
     state.runnerJobs = [];
-    state.runnerError = false;
+    state.runnerError = null;
     state.executingJobs = [];
     state.getWorkflowRun.mockReset();
     state.cancelWorkflowRun.mockReset();
@@ -450,19 +453,30 @@ describe('cleanup stale jobs cron', () => {
   });
 
   it('keeps a queued run while another tenant is using a shared runner', async () => {
-    state.runnerJobs = [{ tenant_id: 'tenant-b', callback_run_id: '43' }];
+    state.runnerJobs = [{ tenant_id: 'tenant-b', callback_run_id: '43', status: 'packaging', updated_at: new Date().toISOString() }];
     expect(await (await call()).json()).toMatchObject({ cleaned: 0 });
     const lookup = state.queries.find(q => q.filters.some(([op, column]) => op === 'not' && column === 'callback_run_id'));
     const tenantLookup = state.queries.find(q => q.filters.some(([op, column]) => op === 'in' && column === 'tenant_id'));
     const cutoff = tenantLookup?.filters.find(([op, column]) => op === 'gte' && column === 'updated_at')?.[2];
     expect(lookup?.filters).toEqual(expect.arrayContaining([
-      ['or', expect.stringContaining(`and(status.in.(packaging,uploading),updated_at.gte.${cutoff})`)], ['limit', 1],
+      ['in', 'status', ['packaging', 'uploading']], ['gte', 'updated_at', cutoff], ['limit', 1],
     ]));
     expect(state.cancelWorkflowRun).not.toHaveBeenCalled();
     expect(state.queries.some(q => q.kind === 'update')).toBe(false);
   });
 
+  it('skips the finished lookup and avoids OR when a shared runner is active', async () => {
+    state.runnerJobs = [{ tenant_id: 'tenant-b', callback_run_id: '43', status: 'uploading', updated_at: new Date().toISOString() }];
+    const response = await call();
+    expect(runnerLookups()).toHaveLength(1);
+    expect(runnerLookups()[0].filters.map(([op]) => op)).not.toContain('or');
+    expect(runnerLookups()[0].filters).toContainEqual(['gte', 'updated_at', expect.any(String)]);
+    expect(await response.json()).toMatchObject({ cleaned: 0 });
+  });
+
   it.each([
+    ['deployed', 14, '43', 0],
+    ['deployed', 16, '43', 1],
     ['deployed', 15, '43', 0],
     ['failed', 1, '43', 0],
     ['duplicate_skipped', 16, '43', 1],
@@ -474,21 +488,29 @@ describe('cleanup stale jobs cron', () => {
         completed_at: new Date(Date.now() - age * 60_000).toISOString() }];
       expect(await (await call()).json()).toMatchObject({ cleaned });
       expect(state.cancelWorkflowRun).toHaveBeenCalledTimes(cleaned);
+      const lookups = runnerLookups();
+      expect(lookups).toHaveLength(2);
+      expect(lookups[0].filters).toContainEqual(['gte', 'updated_at', expect.any(String)]);
+      expect(lookups[1].filters).toEqual(expect.arrayContaining([
+        ['not', 'callback_run_id', 'is', null], ['in', 'status', TERMINAL_DEPLOYMENT_STATUSES],
+        ['gte', 'completed_at', new Date(Date.now() - 15 * 60_000).toISOString()], ['limit', 1],
+      ]));
     } finally { now.mockRestore(); }
   });
 
   it('does not count a dispatch for another tenant without a callback as runner activity', async () => {
-    state.runnerJobs = [{ tenant_id: 'tenant-b', callback_run_id: null }];
+    state.runnerJobs = [{ tenant_id: 'tenant-b', callback_run_id: null, status: 'packaging', updated_at: new Date().toISOString() }];
     expect(await (await call()).json()).toMatchObject({ cleaned: 1 });
     expect(state.cancelWorkflowRun).toHaveBeenCalledWith('37642391824');
     expect(state.queries.find(q => q.kind === 'update')?.data).toMatchObject({ status: 'failed' });
   });
 
-  it('stops before cancellation or updates when the shared runner lookup fails', async () => {
-    state.runnerError = true;
+  it.each(['updated_at', 'completed_at'] as const)('stops before cancellation or updates when the %s runner lookup fails', async timestamp => {
+    state.runnerError = timestamp;
     const response = await call();
     expect(response.status).toBe(500);
-    expect(await response.json()).toMatchObject({ details: 'runner lookup failed' });
+    expect(await response.json()).toMatchObject({ error: 'Failed to fetch shared runner activity', details: 'runner lookup failed' });
+    expect(runnerLookups()).toHaveLength(timestamp === 'updated_at' ? 1 : 2);
     expect(state.cancelWorkflowRun).not.toHaveBeenCalled();
     expect(state.queries.some(q => q.kind === 'update')).toBe(false);
   });

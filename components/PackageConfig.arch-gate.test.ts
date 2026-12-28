@@ -72,6 +72,29 @@ afterEach(async () => {
 const arm = { ...installer, architecture: 'arm64' as const };
 const reason = 'ARM64 builds cannot be deployed yet';
 describe('hosted architecture selection', () => {
+  it('uses the reviewed Webroot.SecureAnywhere MSI even when the EXE is first', async () => {
+    await render({ package: { ...pkg, id: 'Webroot.SecureAnywhere' },
+      installers: [{ ...installer, type: 'exe', url: 'https://example.test/setup.exe' }, installer] });
+    await act(async () => button('Add to Selection').click());
+    expect(useCartStore.getState().items[0]).toMatchObject({ installerType: 'msi', installerUrl: installer.url });
+  });
+
+  it.each([true, false])('only adds Unity Hub when the converter has a matching MSIX, available=%s', async available => {
+    const base = 'https://example.test/UnityHubSetup-4.0.4-x64';
+    const converter = { ...installer, type: 'nullsoft', url: base + '-msix-converter.exe' };
+    const msix = { architecture: 'x64', type: 'msix', url: base + '.msix', sha256: 'C'.repeat(64),
+      packageFamilyName: 'UnityTechnologies.UnityHub_2vrhnee42bhxm' };
+    await render({ package: { ...pkg, id: 'Unity.UnityHub', name: 'Unity Hub', version: '4.0.4' },
+      versions: ['4.0.4'], installers: available ? [converter, msix] : [converter] });
+    expect(button('Add to Selection').disabled).toBe(!available);
+    await act(async () => button('Add to Selection').click());
+    if (!available) expect(useCartStore.getState().items).toHaveLength(0);
+    else expect(useCartStore.getState().items[0]).toMatchObject({
+      installerType: 'msix', installerUrl: msix.url, installerSha256: msix.sha256,
+      installScope: 'machine', uninstallCommand: 'MSIX_UNINSTALL:UnityTechnologies.UnityHub',
+    });
+  });
+
   it.each([false, true])('preserves source-classified curated access without an ID prefix, deployed=%s', async (isDeployed) => {
     await render({ installers: [arm], isDeployed, deployedConfig: { ...oldItem, architecture: 'arm64', sourceType: 'curated' }, intuneAppId: isDeployed ? 'fixture-app' : undefined });
     expect(button('arm64').disabled).toBe(false);

@@ -50,7 +50,7 @@ import { CartUpdatePolicyPicker, type CartUpdatePolicyValue } from '@/components
 import { CategoryConfig } from '@/components/CategoryConfig';
 import { DependencyConfig } from '@/components/DependencyConfig';
 import { EspProfileSelector } from '@/components/EspProfileSelector';
-import { resolveApplicationInstallScope, resolveApplicationInstallerSelectionScope } from '@/lib/packaging-adapters';
+import { resolveApplicationInstallScope, resolveApplicationInstallerSelectionScope, resolveApplicationInstallerSelectionType } from '@/lib/packaging-adapters';
 import type { NormalizedPackage, NormalizedInstaller, WingetScope, WingetArchitecture, StoreManifestResponse } from '@/types/winget';
 import type {
   PSADTConfig,
@@ -472,8 +472,9 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   // Bind installer metadata to both architecture and scope. Some manifests
   // publish separate user and machine entries with different vendor switches
   // even when both entries download the same binary.
+  const reviewedType = resolveApplicationInstallerSelectionType(effectiveWingetId, effectiveInstallers, selectedArch);
   const architectureInstallers = effectiveInstallers.filter(
-    (installer) => installer.architecture === selectedArch
+    (installer) => installer.architecture === selectedArch && (!reviewedType || installer.type === reviewedType)
   );
   // The package API also serves older QA rows with a single run-labelled installer.
   const legacyInstaller = selectionScope !== selectedScope && effectiveInstallers.length === 1 &&
@@ -482,7 +483,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     architectureInstallers.find((installer) => installer.scope === selectionScope) ||
     architectureInstallers.find((installer) => !installer.scope) ||
     legacyInstaller ||
-    (canUpdateSettings ? undefined : architectureInstallers[0] ||
+    (canUpdateSettings || reviewedType ? undefined : architectureInstallers[0] ||
       effectiveInstallers.find((installer) => installer.architecture === firstSelectableArchitecture(effectiveInstallers, hostedQaArchGate)));
   const uninstallCommand = config.uninstallCommand || (selectedInstaller ? generateUninstallCommand(selectedInstaller, pkg.name) : '');
   const skipSupported = supportsSkipCurrentInstall(config, selectedInstaller?.type, selectedInstaller?.nestedInstallerType, uninstallCommand);

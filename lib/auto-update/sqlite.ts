@@ -18,6 +18,7 @@
  * dispatch. Those remain hosted behaviour.
  */
 
+import { unityHubUpdateSkip } from '@/lib/unity-hub-msix';
 import { repairSavedSettings, savedSettingsUnverified } from './repair-saved-settings';
 import type { DatabaseAdapter, UploadHistoryRecord } from '@/lib/db/types';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
@@ -81,7 +82,7 @@ export interface SqliteTriggerResult {
   success: boolean;
   skipped?: boolean;
   skipReason?: string;
-  code?: 'SAVED_SETTINGS_UNVERIFIED' | 'UNINSTALL_DETECTION_INVALID' | 'CURATED_LICENCE_NOT_ACCEPTED' | 'INTUNE_APPROVAL_PENDING' | 'UPDATE_SCOPE_HELD';
+  code?: 'SAVED_SETTINGS_UNVERIFIED' | 'UNINSTALL_DETECTION_INVALID' | 'INSTALLER_OVERRIDE_UNSUPPORTED' | 'PACKAGE_UNAVAILABLE' | 'CURATED_LICENCE_NOT_ACCEPTED' | 'INTUNE_APPROVAL_PENDING' | 'UPDATE_SCOPE_HELD';
   error?: string;
   packagingJobId?: string;
   companionPackagingJobId?: string;
@@ -180,6 +181,8 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       return savedSettingsUnverified;
     }
     config = policy.deployment_config!;
+    const skip = unityHubUpdateSkip(updateInfo, config);
+    if (skip) return skip;
     if (config.psadtConfig?.customDetection) {
       return { success: false, skipped: true, skipReason: customDetectionUpdateHold(updateInfo.latestVersion) };
     }

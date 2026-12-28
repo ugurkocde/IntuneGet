@@ -1,7 +1,7 @@
 import { SLOW_INSTALLER_MESSAGE } from '@/lib/qa/installer-messages';
 import { LATEST_CHECK_START_MS, PICKUP_CUTOFF_MS, slowInstallerRetry } from '@/lib/qa/resume-preflight';
 import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config';
-import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
+import { isUnityHubConverter, isUnityHubMsix, resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { buildQaPackageIdentityFromWorkflowInput, differsOnlyByPackagerCommit } from '@/lib/qa/package-profile';
 import { resolveWingetPackageDependencies, WingetDependencyCompatibilityError } from '@/lib/winget-dependencies';
 import { storedJobItem, buildStoredJobWorkflowInputs, resolveStoredJobInstallCommand } from '@/lib/auto-update/stored-job-workflow-inputs';
@@ -266,7 +266,16 @@ export async function GET(request: Request) {
         }
       };
 
-      if (!skipCandidateQa && (!candidate || candidateStatus === 'superseded')) {
+      const converter = item?.sourceType !== 'custom' && isUnityHubConverter(job.winget_id, job.installer_url || item?.installerUrl);
+      const canDeferCandidate = (status?: string | null) => !job.is_auto_update &&
+        isDeferredCustomerQaEnabled() && !!status && ['queued', 'dispatched', 'running'].includes(status);
+      if (converter && candidate?.phase === 'publishing') {
+        waiting++;
+        continue;
+      }
+      const replaceConverter = converter &&
+        (skipCandidateQa || candidateStatus === 'failed' || candidateStatus === 'error' || canDeferCandidate(candidateStatus));
+      if (replaceConverter || (!skipCandidateQa && (!candidate || candidateStatus === 'superseded'))) {
         // A waiting job can outlive the catalog metadata and packager revision
         // that created it. Reconcile the exact version against the trusted live
         // manifest before rebuilding QA demand, then persist that refreshed
@@ -293,6 +302,12 @@ export async function GET(request: Request) {
           } catch (error) {
             if (error instanceof UninstallDetectionError) {
               await failUnchangedManifestJob('UNINSTALL_DETECTION_INVALID', error.message);
+              continue;
+            }
+            if (converter && error instanceof InstallerPreflightError && !error.retryable) {
+              const reason = ['INSTALLER_OVERRIDE_UNSUPPORTED', 'UNINSTALL_DETECTION_INVALID', 'INSTALLER_TYPE_UNAVAILABLE', 'MANIFEST_CHANGED']
+                .includes(error.code) ? error.message : 'No usable Unity Hub MSIX is available for this selection.';
+              await failUnchangedManifestJob(error.code, reason);
               continue;
             }
             const terminal = error instanceof InstallerPreflightError && !error.retryable && TERMINAL_MANIFEST_CODES.has(error.code);
@@ -346,11 +361,13 @@ export async function GET(request: Request) {
         const { data: relinkedJob, error: relinkError } = await supabase
           .from('packaging_jobs')
           .update({
-            qa_candidate_id: demand.candidateId || job.qa_candidate_id,
+            qa_candidate_id: demand.candidateId || (converter ? null : job.qa_candidate_id),
             execution_profile_sha256: demand.identity.executionProfileSha256,
             presentation_profile_sha256: demand.identity.presentationProfileSha256,
             qa_requested_at: new Date().toISOString(),
-            ...(item.psadtConfig?.uninstallRegistryDetection === true && { detection_rules: item.detectionRules as unknown as Json }),
+            ...((item.psadtConfig?.uninstallRegistryDetection === true ||
+              isUnityHubMsix(job.winget_id, item.installerType)) &&
+              { detection_rules: item.detectionRules as unknown as Json }),
             package_config: item as unknown as Json,
             installer_url: item.installerUrl || job.installer_url,
             installer_sha256: item.installerSha256 || job.installer_sha256,
@@ -369,6 +386,13 @@ export async function GET(request: Request) {
         if (relinkError) throw new Error(`Could not relink superseded QA demand: ${relinkError.message}`);
         if (!relinkedJob) continue;
         observed = relinkedJob;
+        if (converter) {
+          // A skip verified for the EXE hash cannot authorize its replacement.
+          securityHoldSkipped = false;
+          skipCandidateQa = skipCustomerQa;
+          candidate = null;
+          job.execution_profile_sha256 = demand.identity.executionProfileSha256;
+        }
         if (demand.state === 'waiting') {
           // Demand can reuse a completed run awaiting publication. Read its
           // actual state before continuity decides whether packaging may start.
@@ -743,8 +767,7 @@ export async function GET(request: Request) {
         continue;
       }
       let qaDeferred = customRetry || skipCustomerQa || securityHoldSkipped;
-      if (!qaDeferred && !job.is_auto_update && isDeferredCustomerQaEnabled() &&
-          candidateStatus && ['queued', 'dispatched', 'running'].includes(candidateStatus)) {
+      if (!qaDeferred && canDeferCandidate(candidateStatus)) {
         // A live retest must earn its own pass even if the window opened after relinking.
         if (!candidate?.id || candidate.id !== observed.qa_candidate_id ||
             !candidate.winget_id || candidate.winget_id !== job.winget_id ||
