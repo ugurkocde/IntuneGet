@@ -98,3 +98,20 @@ it.each([
   const link = [...document.links].find(a => a.textContent?.includes('Edit app in IntuneGet'));
   expect(link?.getAttribute('href')).toBe(visible ? '/dashboard/apps?deploy=Example.App&intuneAppId=older%26app' : undefined);
 });
+
+it('links each deployed member of a pair to its own Intune app', async () => {
+  const pair = ['standard', 'companion'].map((role, index) => ({
+    id: role, user_id: 'owner', tenant_id: 'customer-b', display_name: 'Example app',
+    publisher: 'Example', winget_id: 'Example.App', version: '1', architecture: 'x64',
+    installer_type: 'msi', status: 'deployed', progress_percent: 100,
+    created_at: '2026-11-13T00:00:00Z', updated_at: '2026-11-13T00:00:00Z',
+    intune_app_id: role, package_config: index ? { updateOnlyCompanion: true } : { separateUpdateOnlyApp: true },
+  }));
+  f.fetch.mockImplementation(async () => Response.json({ jobs: pair }));
+  await render();
+  const links = [...document.links].filter(a => a.textContent?.includes('Edit app in IntuneGet'));
+  expect(links.map(a => a.getAttribute('href'))).toEqual([
+    '/dashboard/apps?deploy=Example.App&intuneAppId=standard',
+    '/dashboard/apps?deploy=Example.App&intuneAppId=companion',
+  ]);
+});
