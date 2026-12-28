@@ -350,7 +350,8 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
             updateInfo.latestVersion,
             updateOnly,
             config.requirementRules,
-            updateInfo.productCode
+            updateInfo.productCode,
+            { wingetId: updateInfo.wingetId, uninstallCommand: updateInfo.uninstallCommand || config.uninstallCommand, installScope: resolvedScope }
           ),
           relationships,
           psadtConfig: applyApplicationPackagingAdapter(updateInfo.wingetId, config.psadtConfig ?? DEFAULT_PSADT_CONFIG),
@@ -393,6 +394,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
             ...jobData,
             package_config: companionUpdatePackageConfig(jobData.package_config, { ...companion, assignments: split.companion }, job.id, {
               displayName: jobData.display_name, installerType: jobData.installer_type,
+              wingetId: jobData.winget_id, uninstallCommand: jobData.uninstall_command, installScope: jobData.install_scope,
               version: jobData.version, productCode: updateInfo.productCode, supersede: true,
             }) as unknown as Json,
           });

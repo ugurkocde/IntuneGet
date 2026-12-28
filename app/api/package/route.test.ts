@@ -434,7 +434,8 @@ describe('POST /api/package (workflow dispatch)', () => {
     [{ uninstallCommand: 'MSIX_UNINSTALL:Bad name' }, 'marker'],
     [{ uninstallCommand: 'MSIX_UNINSTALL:Vendor.App_8wekyb3d8bbwe' }, 'marker'],
     [{ version: '1.65536' }, 'version'],
-    [{ assignments: [{ type: 'allUsers', intent: 'updateOnly' }] }, 'Update Only'],
+    [{ updateMode: 'sameApp', sourceType: undefined, targetIntuneAppId: '11111111-1111-4111-8111-111111111111',
+      uninstallCommand: 'bad' }, 'marker'],
     [{ installerUrl: 'https://example.test/app.exe' }, 'URL'],
   ] as const)('rejects invalid custom MSIX before dispatch %j', async (patch, message) => {
     const item = makeWin32Item({ sourceType: 'custom', wingetId: 'Custom.Vendor.App', installerType: 'msix',
@@ -1080,6 +1081,27 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(createMock.mock.calls[0][0].package_config.assignments).toEqual(assignments);
   });
 
+  const customMsix = { sourceType: 'custom', wingetId: 'Custom.Vendor.App', installerType: 'msix',
+    installerUrl: 'https://example.test/app.msix', uninstallCommand: 'MSIX_UNINSTALL:Vendor.App', installScope: 'user' } as const;
+
+  it.each([true, false])('regenerates custom MSIX rules before split (%s)', async split => {
+    const update = { type: 'allUsers', intent: 'updateOnly' } as const;
+    const forged = buildCartItemRequirementRules('Wrong', 'exe', undefined, [update], '9.9')!;
+    const other = { ruleType: 'requirement', keyPath: 'other' };
+    const item = makeWin32Item({ ...customMsix, separateUpdateOnlyApp: split,
+      assignments: split ? [update, { type: 'allDevices', intent: 'required' }] : [update],
+      requirementRules: [other, ...forged] });
+    const response = await POST(new NextRequest('http://localhost/api/package', {
+      method: 'POST', headers: { Authorization: 'Bearer test-token' }, body: JSON.stringify({ items: [item] }),
+    }));
+    expect(response.status).toBe(200);
+    expect(createMock).toHaveBeenCalledTimes(split ? 2 : 1);
+    if (split) expect(createMock.mock.calls[0][0].package_config.requirementRules).toEqual([other]);
+    const rules = createMock.mock.calls[split ? 1 : 0][0].package_config.requirementRules;
+    expect(rules).toEqual([other, expect.objectContaining({ runAsAccount: 'user' })]);
+    expect(Buffer.from(rules[1].scriptContent, 'base64').toString()).toContain("Get-AppxPackage -Name 'Vendor.App'");
+  });
+
   it.each([true, false])('publishes the Update Only app separately when selected (%s)', async separateUpdateOnlyApp => {
     const required = { type: 'allDevices', intent: 'required' } as const;
     const updateOnly = { type: 'allUsers', intent: 'updateOnly' } as const;
@@ -1111,9 +1133,9 @@ describe('POST /api/package (workflow dispatch)', () => {
     }
   });
 
-  it.each([true, false])('keeps the split marker only for a standard retry (%s)', async retry => {
+  it.each([[true, true], [true, false], [false, false]])('keeps the split marker only for a standard retry (%s, msix %s)', async (retry, msix) => {
     const required = { type: 'allDevices', intent: 'required' } as const;
-    const item = makeWin32Item({ assignments: [required], separateUpdateOnlyApp: true });
+    const item = makeWin32Item({ ...(msix && customMsix), assignments: [required], separateUpdateOnlyApp: true });
     const database = getDatabaseMock();
     getDatabaseMock.mockReturnValue({
       ...database,
@@ -1137,8 +1159,9 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(createMock.mock.calls[0][0].package_config.separateUpdateOnlyApp).toBe(retry ? true : undefined);
   });
 
-  it('retries an owned companion on its own and keeps its policy marker', async () => {
+  it.each([true, false])('retries an owned companion and keeps its policy marker (msix %s)', async msix => {
     const item = makeWin32Item({
+      ...(msix && customMsix),
       intuneDisplayName: 'Test App (Update Only)', assignments: [{ type: 'allUsers', intent: 'updateOnly' }, excluded],
       updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard-job', separateUpdateOnlyApp: true,
     });
@@ -1165,6 +1188,8 @@ describe('POST /api/package (workflow dispatch)', () => {
 
     expect(response.status).toBe(200);
     expect(createMock).toHaveBeenCalledOnce();
+    if (msix) expect(createMock.mock.calls[0][0].package_config.requirementRules)
+      .toEqual([expect.objectContaining({ runAsAccount: 'user' })]);
     expect(createMock.mock.calls[0][0].package_config).toMatchObject({
       assignments: item.assignments,
       intuneDisplayName: 'Test App (Update Only)', updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard-job',
@@ -1252,15 +1277,29 @@ describe('POST /api/package (workflow dispatch)', () => {
       const target = '11111111-1111-4111-8111-111111111111';
       const sameApp = (extra: Record<string, unknown> = {}) =>
         makeWin32Item({ updateMode: 'sameApp', targetIntuneAppId: target, ...extra });
-      const withPrevious = (packageConfig: Record<string, unknown> | null, architecture = 'x64') => {
+      const withPrevious = (packageConfig: Record<string, unknown> | null, architecture = 'x64', wingetId = 'Test.App') => {
         getLatestDeployedMock.mockResolvedValue(makeJob({
-          user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Test.App', intune_app_id: target, status: 'deployed',
+          user_id: 'user-1', tenant_id: 'tenant-1', winget_id: wingetId, intune_app_id: target, status: 'deployed',
           archived_at: null, architecture, package_config: packageConfig,
         }));
         vi.mocked(acquireGraphToken).mockResolvedValue({ accessToken: 'fake-token' } as Awaited<ReturnType<typeof acquireGraphToken>>);
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: target, '@odata.type': '#microsoft.graph.win32LobApp' }), { status: 200 })));
       };
       afterEach(() => { vi.unstubAllGlobals(); });
+
+      it('refreshes a custom MSIX same-app requirement from the saved intent', async () => {
+        withPrevious({ assignments: [{ type: 'allUsers', intent: 'updateOnly' }] }, 'x64', customMsix.wingetId);
+        getLiveInstallersMock.mockResolvedValue([{
+          architecture: 'x64', url: customMsix.installerUrl, sha256: 'A'.repeat(64), type: 'msix', scope: 'user',
+          packageFamilyName: 'Vendor.App_8wekyb3d8bbwe',
+        }]);
+        const response = await post(sameApp({ ...customMsix, sourceType: undefined, version: '3.2' }));
+        expect(response.status).toBe(200);
+        const [rule] = createMock.mock.calls[0][0].package_config.requirementRules;
+        const script = Buffer.from(rule.scriptContent, 'base64').toString();
+        expect(script).toContain("Get-AppxPackage -Name 'Vendor.App'");
+        expect(script).toContain('3.2.0.0');
+      });
 
       it('strips a pending packager policy from a redeployed job', async () => {
         withPrevious({ pendingPackagerPolicy: 'absent' });
