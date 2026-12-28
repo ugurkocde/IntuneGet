@@ -30,7 +30,7 @@ import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { splitAssignments } from '@/lib/split-app';
-import { companionHeld, companionRetryDue, companionRetryVersion, planCompanion } from './companion-retry';
+import { companionHeld, companionRetryDue, companionRetryVersion, companionBlock } from './companion-retry';
 import { companionAlreadyDeployed, companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { retryPendingDependencyRewires } from './parent-dependency-rewire';
@@ -278,9 +278,9 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       return deferDependencyUpdate();
     }
 
-    const plan = await planCompanion(null, policy, updateInfo.latestVersion, Boolean(retryId),
+    const block = await companionBlock(null, policy, updateInfo.latestVersion, Boolean(retryId),
       async patch => Boolean(await db.updatePolicies.update(policy.id, policy.user_id, patch, policy.updated_at)));
-    if (plan === 'hold') return companionHeld;
+    if (block) return block;
 
     const updateType = classifyUpdateType(updateInfo.currentVersion, updateInfo.latestVersion);
     const now = new Date().toISOString();
@@ -324,7 +324,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       });
 
       const companion = config.updateOnlyCompanion;
-      const reuseCompanion = plan === 'reuse' || companionAlreadyDeployed(companion, updateInfo.latestVersion);
+      const reuseCompanion = companionAlreadyDeployed(companion, updateInfo.latestVersion);
       const split = companion && splitAssignments(requirementAssignments, companion.assignments);
       const assignments = split?.standard ?? (updateOnly ? requirementAssignments : config.assignments ?? []);
       const jobData = {

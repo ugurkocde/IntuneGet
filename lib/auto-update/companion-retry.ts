@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { compareVersions } from '@/lib/version-compare';
-import { ACTIVE_DEPLOYMENT_STATUSES, FAILED_DEPLOYMENT_STATUSES, SUCCEEDED_DEPLOYMENT_STATUSES } from '@/lib/deployment-status-groups';
+import { ACTIVE_DEPLOYMENT_STATUSES, FAILED_DEPLOYMENT_STATUSES } from '@/lib/deployment-status-groups';
 import { DEFAULT_SAFETY_CONFIG, type AppUpdatePolicy } from '@/types/update-policies';
 import type { PackagingJob } from '@/lib/db/types';
 
@@ -36,41 +36,39 @@ export async function companionAttempts(client: SupabaseClient | null, scope: Sc
   return data;
 }
 
-export function companionInProgress(rows: Attempt[]) {
-  return rows.some(row => ACTIVE_DEPLOYMENT_STATUSES.includes(row.status) || unresolved(row));
-}
+export const companionHeld = { success: false, skipped: true, skipReason: 'No Update Only retry is due.' };
+export const companionActive = {
+  success: false, skipped: true, code: 'UPDATE_IN_PROGRESS' as const,
+  skipReason: 'An Update Only deployment of this version is still in progress. Check Deployments for its status.',
+};
 
-function disposition(rows: Attempt[], retryPolicyId?: string) {
-  if (companionInProgress(rows)) return 'hold';
-  if (rows.some(row => SUCCEEDED_DEPLOYMENT_STATUSES.includes(row.status))) return retryPolicyId ? 'hold' : 'reuse';
-  if (retryPolicyId) {
-    // The cancel route's fallback writes only the status. System cancellations have a timestamp but no actor.
-    if (rows.some(row => row.cancelled_by || (row.status === 'cancelled' && !row.cancelled_at))) return 'hold';
-    const attempts = rows.filter(row => row.auto_update_policy_id === retryPolicyId);
-    if (!attempts.length || attempts.length >= DEFAULT_SAFETY_CONFIG.maxConsecutiveFailures ||
-        attempts.some(row => row.status !== 'cancelled' && !FAILED_DEPLOYMENT_STATUSES.includes(row.status))) return 'hold';
-  }
-  return 'create';
+export function companionInProgress(rows: Attempt[]) {
+  return rows.some(row => ACTIVE_DEPLOYMENT_STATUSES.includes(row.status));
 }
 
 export async function companionRetryDue(client: SupabaseClient | null, policy: AppUpdatePolicy, version: string) {
-  return Boolean(companionRetryVersion(policy, version)) &&
-    disposition(await companionAttempts(client, policy, version), policy.id) === 'create';
+  if (!companionRetryVersion(policy, version)) return false;
+  const rows = await companionAttempts(client, policy, version);
+  if (companionInProgress(rows) || rows.some(row => unresolved(row) || row.status === 'completed' || row.status === 'deployed')) return false;
+  // The cancel route's fallback writes only the status. System cancellations have a timestamp but no actor.
+  if (rows.some(row => row.cancelled_by || (row.status === 'cancelled' && !row.cancelled_at))) return false;
+  const attempts = rows.filter(row => row.auto_update_policy_id === policy.id);
+  return attempts.length > 0 && attempts.length < DEFAULT_SAFETY_CONFIG.maxConsecutiveFailures &&
+    attempts.every(row => row.status === 'cancelled' || FAILED_DEPLOYMENT_STATUSES.includes(row.status));
 }
 
-export async function planCompanion(
+export async function companionBlock(
   client: SupabaseClient | null, policy: AppUpdatePolicy, version: string, retryOnly: boolean,
   claim: (patch: Claim) => Promise<boolean>,
 ) {
-  if (!policy.deployment_config?.updateOnlyCompanion) return retryOnly ? 'hold' : 'create';
-  if (!retryOnly) return disposition(await companionAttempts(client, policy, version));
+  if (!retryOnly) {
+    if (policy.deployment_config?.updateOnlyCompanion && companionInProgress(await companionAttempts(client, policy, version))) return companionActive;
+    return;
+  }
   // A concurrent settings save or another check invalidates this snapshot.
   const now = Date.now();
   if (!await claim({
     last_auto_update_at: new Date(now).toISOString(),
     updated_at: new Date(Math.max(now, Date.parse(policy.updated_at) + 1)).toISOString(),
-  })) return 'hold';
-  return disposition(await companionAttempts(client, policy, version), policy.id);
+  }) || !await companionRetryDue(client, policy, version)) return companionHeld;
 }
-
-export const companionHeld = { success: false, skipped: true, skipReason: 'No Update Only retry is due.' };

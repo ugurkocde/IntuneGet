@@ -1160,12 +1160,13 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(createMock.mock.calls[0][0].package_config.separateUpdateOnlyApp).toBe(retry ? true : undefined);
   });
 
-  it.each(['msix', 'exe', 'active'])('checks for automatic jobs before an owned companion retry (%s)', async mode => {
+  it.each(['msix', 'exe', 'active', 'unresolved'])('checks for automatic jobs before an owned companion retry (%s)', async mode => {
     const msix = mode === 'msix';
     isSupabaseServerConfiguredMock.mockReturnValue(false);
     const { sqliteDeployedConfig } = await import('@/lib/db/sqlite');
     const read = vi.spyOn(sqliteDeployedConfig, 'companionAttempts').mockReturnValue(mode === 'active'
-      ? [{ status: 'awaiting_qa', auto_update_policy_id: 'policy' } as PackagingJob] : []);
+      ? [{ status: 'awaiting_qa', auto_update_policy_id: 'policy' } as PackagingJob]
+      : mode === 'unresolved' ? [{ status: 'failed', error_code: 'WORKFLOW_DISPATCH_UNRECONCILED' } as PackagingJob] : []);
     onTestFinished(() => read.mockRestore());
     const item = makeWin32Item({
       ...(msix && customMsix),
@@ -1195,6 +1196,7 @@ describe('POST /api/package (workflow dispatch)', () => {
 
     if (mode === 'active') {
       expect(response.status).toBe(409);
+      expect((await response.json()).error).toContain('Check Deployments');
       expect(createMock).not.toHaveBeenCalled();
       return;
     }

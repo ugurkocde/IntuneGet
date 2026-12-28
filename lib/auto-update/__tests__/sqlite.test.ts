@@ -821,8 +821,8 @@ describe('sqlite auto-update trigger safety', () => {
     return { db, first, child: child!, policy, run: () => runSqliteUpdateCheck(db) };
   }
 
-  it.each(['packaging', 'deployed', 'uncertain', 'cancelled'])('respects manual companion status %s', async status => {
-    const { db, child, run } = await failedSplit();
+  it.each(['packaging', 'completed', 'deployed', 'uncertain', 'cancelled'])('respects manual companion status %s', async status => {
+    const { db, child, run, policy } = await failedSplit();
     const manual = await db.jobs.create({ ...child, id: crypto.randomUUID(), auto_update_policy_id: null });
     await db.jobs.update(manual.id, {
       status: status === 'uncertain' ? 'failed' : status,
@@ -830,12 +830,38 @@ describe('sqlite auto-update trigger safety', () => {
       ...(status === 'cancelled' && { cancelled_at: new Date().toISOString(), cancelled_by: 'admin' }),
     });
     expect((await run()).triggered).toBe(0);
+    expect((await db.updatePolicies.getById(policy.id, 'u1'))?.last_auto_update_at).toBeNull();
+  });
+
+  it('retries the companion alone after a manual duplicate skip', async () => {
+    const { db, child, run } = await failedSplit();
+    await db.jobs.create({ ...child, id: crypto.randomUUID(), auto_update_policy_id: null, status: 'duplicate_skipped' });
+    expect((await run()).triggered).toBe(1);
+    expect(await db.jobs.getByStatus('queued')).toEqual([expect.objectContaining({
+      package_config: expect.objectContaining({ updateOnlyCompanion: true }),
+    })]);
+  });
+
+  it.each(['duplicate_skipped', 'unresolved'])('creates both jobs after a manual %s retry', async status => {
+    const { db, child, run } = await failedSplit('failed', true);
+    const manual = await db.jobs.create({ ...child, id: crypto.randomUUID(), auto_update_policy_id: null });
+    await db.jobs.update(manual.id, status === 'unresolved'
+      ? { status: 'failed', error_code: 'WORKFLOW_DISPATCH_UNRECONCILED' } : { status });
+    expect((await run()).triggered).toBe(1);
+    expect(await db.jobs.getByStatus('queued')).toHaveLength(2);
   });
 
   it('holds the standard update while a manual retry is active', async () => {
-    const { db, child, run } = await failedSplit('failed', true);
+    const { db, child, run, policy } = await failedSplit('failed', true);
     await db.jobs.create({ ...child, id: crypto.randomUUID(), auto_update_policy_id: null, status: 'packaging' });
     expect((await run()).triggered).toBe(0);
+    const { triggerSqliteAutoUpdate } = await load();
+    const saved = (await db.updatePolicies.getById(policy.id, 'u1'))!;
+    expect(await triggerSqliteAutoUpdate(db, saved, {
+      ...installerResolution().info, currentVersion: '1.0.0', currentIntuneAppId: 'app-1',
+    }, { skipRateLimits: true })).toMatchObject({
+      skipped: true, code: 'UPDATE_IN_PROGRESS', skipReason: expect.stringContaining('Check Deployments'),
+    });
   });
 
   it.each([true, false])('creates both jobs after cancellation by an admin (%s)', async byAdmin => {
@@ -926,7 +952,7 @@ describe('sqlite auto-update trigger safety', () => {
     expect(await db.jobs.getByStatus('queued')).toHaveLength(0);
   });
 
-  it.each(['awaiting_qa', 'blocked_upstream', 'queued', 'packaging', 'uploading', 'deployed', 'cancelled', 'uncertain'])(
+  it.each(['awaiting_qa', 'blocked_upstream', 'queued', 'packaging', 'uploading', 'completed', 'deployed', 'duplicate_skipped', 'cancelled', 'uncertain'])(
     'holds a failed companion with %s', async status => {
       const { db, child, run } = await failedSplit();
       if (status === 'uncertain') await db.jobs.update(child.id, { error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED' });
@@ -951,8 +977,7 @@ describe('sqlite auto-update trigger safety', () => {
     const { db, run } = await failedSplit(status, true);
     expect((await run()).triggered).toBe(status === 'queued' ? 0 : 1);
     const jobs = await db.jobs.getByStatus('queued');
-    expect(jobs).toHaveLength(1);
-    if (status === 'deployed') expect(jobs[0].package_config).toMatchObject({ separateUpdateOnlyApp: true });
+    expect(jobs).toHaveLength(status === 'queued' ? 1 : 2);
   });
 
   it.each(['failed', 'never deployed'])('queues both jobs when the companion %s', async state => {

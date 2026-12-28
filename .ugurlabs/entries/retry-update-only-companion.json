@@ -1,5 +1,5 @@
 {
   "title": "Automatic updates retry the Update Only app",
-  "summary": "If the standard app updates successfully but the Update Only app fails, IntuneGet retries just the Update Only app with your saved assignments. Automatic retries stop if you cancel or after three unsuccessful attempts by the policy for that version, including cancellations by the system.",
+  "summary": "If the standard app updates successfully but the Update Only app fails, IntuneGet retries just the Update Only app with your saved assignments. A manual retry skipped as a duplicate does not stop automatic retries. IntuneGet stops retrying that version if you cancel, if a policy job skips a duplicate, or after three unsuccessful policy attempts, including system cancellations. It waits while a deployment is active or its start is unconfirmed.",
   "type": "fixed"
 }
