@@ -65,7 +65,11 @@ export function ProgressStepper({
   return (
     <div className="mt-5 space-y-3">
       {/* Stage Stepper - Two Row Layout */}
-      <div className="space-y-2 max-sm:overflow-x-auto">
+      <div
+        role="group"
+        aria-label="Deployment stages"
+        className="space-y-2 max-sm:-mx-1.5 max-sm:-mt-1.5 max-sm:mb-1.5 max-sm:overflow-x-auto max-sm:p-1.5"
+      >
         {/* Row 1: Circles and connector lines */}
         <div className="flex items-center max-sm:min-w-md">
           {stages.map((stage, index) => {

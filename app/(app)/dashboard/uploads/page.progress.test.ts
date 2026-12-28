@@ -385,6 +385,8 @@ it('scrolls only the stage rows on narrow cards', async () => {
   const bar = document.querySelector('[aria-label="Deployment progress"]')!;
   const stepper = bar.parentElement!.parentElement!;
   const stages = stepper.firstElementChild!;
+  expect(stages.getAttribute('role')).toBe('group');
+  expect(stages.getAttribute('aria-label')).toBe('Deployment stages');
   expect(stages.classList.contains('max-sm:overflow-x-auto')).toBe(true);
   for (const row of stages.children) {
     expect(row.classList.contains('max-sm:min-w-md')).toBe(true);
