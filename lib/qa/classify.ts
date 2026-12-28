@@ -40,6 +40,15 @@ function makeClassification(
   };
 }
 
+function detectionTimeout(step: 'install' | 'uninstall'): QaClassification {
+  return makeClassification(
+    'detection_timed_out',
+    'environment',
+    'medium',
+    `The detection check after ${step} timed out before it finished, so the rule could not be evaluated.`
+  );
+}
+
 /**
  * Produces a likely-cause signal from compact numeric evidence only. It is not
  * a verified root cause and never treats residual change counts as proof of a
@@ -84,6 +93,8 @@ export function classifyQaFailure(
     );
   }
 
+  if (detectionAfterInstall?.timedOut) return detectionTimeout('install');
+
   if (detectionAfterInstall && detectionAfterInstall.exitCode !== 0) {
     const filesAdded = changes?.afterInstall.fileSystemItems.added ?? 0;
     return makeClassification(
@@ -122,6 +133,8 @@ export function classifyQaFailure(
       `The uninstall command returned exit code ${uninstall.exitCode}.`
     );
   }
+
+  if (detectionAfterUninstall?.timedOut) return detectionTimeout('uninstall');
 
   if (resultPassed(uninstall) && detectionAfterUninstall?.exitCode === 0) {
     return makeClassification(
