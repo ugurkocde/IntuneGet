@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MSIX_UPDATE_ERROR } from '@/lib/custom-msix';
 import { NextRequest } from 'next/server';
 
 const state = vi.hoisted(() => ({
@@ -119,6 +120,7 @@ function call(body: Record<string, unknown>) {
 
 describe('PATCH /api/intune/apps/[id]/settings allowAvailableUninstall', () => {
   beforeEach(() => {
+    state.row.package_config = { description: 'Contoso', assignments: [] };
     state.appType = '#microsoft.graph.win32LobApp';
     state.conflictOnce = false;
     delete state.policyRow.deployment_config.notes;
@@ -130,6 +132,21 @@ describe('PATCH /api/intune/apps/[id]/settings allowAvailableUninstall', () => {
     state.savedJobConfig = null;
     state.savedPolicyConfig = null;
     state.updateAllowAvailableUninstall.mockClear();
+  });
+
+  it.each([
+    { sourceType: 'custom', wingetId: 'Contoso.App' },
+    { wingetId: 'Custom.Contoso.App' },
+  ])('refuses Update Only before changing custom MSIX settings %j', async config => {
+    state.row.package_config = { ...config, installerType: 'msix' };
+    const response = await call({
+      wingetId: config.wingetId, allowAvailableUninstall: true,
+      assignments: [{ type: 'allUsers', intent: 'updateOnly' }],
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: MSIX_UPDATE_ERROR });
+    expect(state.updateAllowAvailableUninstall).not.toHaveBeenCalled();
+    expect(state.jobUpdates).toHaveLength(0);
   });
 
   const edit = { wingetId: 'Contoso.App', assignments: [{ type: 'allUsers', intent: 'available' }], categories: [] };

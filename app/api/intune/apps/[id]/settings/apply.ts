@@ -1,3 +1,5 @@
+import { isCustomPackage } from '@/lib/catalog-description';
+import { MSIX_UPDATE_ERROR } from '@/lib/custom-msix';
 import { NextResponse } from 'next/server';
 import { syncAppRelationships, RelationshipUpdateError } from '@/lib/intune-relationships';
 import type { AppRelationship } from '@/types/intune';
@@ -91,8 +93,15 @@ export async function applyAppSettings(
           : 'No matching local deployment configuration was found. Refresh before updating Intune settings.',
       }, { status: 409 });
     }
+    const updateOnly = assignments?.some(assignment => assignment.intent === 'updateOnly');
+    if (updateOnly && deployment?.installerType === 'msix' && isCustomPackage({
+      sourceType: typeof deployment.sourceType === 'string' ? deployment.sourceType : undefined,
+      wingetId: typeof deployment.wingetId === 'string' ? deployment.wingetId : wingetId,
+    })) {
+      return NextResponse.json({ error: MSIX_UPDATE_ERROR }, { status: 400 });
+    }
     const role = splitAppRole(deployment);
-    if (role === 'standard' && assignments?.some(assignment => assignment.intent === 'updateOnly')) {
+    if (role === 'standard' && updateOnly) {
       return NextResponse.json({ error: 'Use the separate Update only app for Update only assignments.' }, { status: 400 });
     }
     if (assignments && deployment?.assignmentsSource === 'carryOver') {

@@ -4,6 +4,7 @@
  * Uses GitHub raw manifests for installer data via manifest-api.ts
  */
 
+import { errorForLog } from '@/lib/db/error-log';
 import type {
   WingetManifest,
   WingetInstaller,
@@ -53,13 +54,13 @@ export async function searchPackages(
     }
 
     if (curatedError) {
-      console.error('Search error:', curatedError);
+      console.error('Search error:', errorForLog(curatedError));
     }
 
     // No results from curated apps
     return [];
   } catch (error) {
-    console.error('Error searching packages:', error);
+    console.error('Error searching packages:', errorForLog(error));
     throw error;
   }
 }
@@ -121,7 +122,7 @@ export async function getPackage(packageId: string): Promise<CuratedPackage | nu
 
     return null;
   } catch (error) {
-    console.error('Error getting package:', error);
+    console.error('Error getting package:', errorForLog(error));
     throw error;
   }
 }
@@ -141,7 +142,7 @@ export async function getPackageVersions(packageId: string): Promise<string[]> {
     // Fallback to manifest API
     return await fetchAvailableVersions(packageId);
   } catch (error) {
-    console.error('Error getting package versions:', error);
+    console.error('Error getting package versions:', errorForLog(error));
     // Last resort: get from package
     const pkg = await getPackage(packageId);
     return pkg?.versions || (pkg?.version ? [pkg.version] : []);
@@ -194,7 +195,7 @@ export async function getPopularPackages(
     );
 
     if (curatedError) {
-      console.error('Error getting popular packages:', curatedError);
+      console.error('Error getting popular packages:', errorForLog(curatedError));
       return [];
     }
 
@@ -204,7 +205,7 @@ export async function getPopularPackages(
 
     return [];
   } catch (error) {
-    console.error('Error getting popular packages:', error);
+    console.error('Error getting popular packages:', errorForLog(error));
     return [];
   }
 }
@@ -216,7 +217,7 @@ export async function getCategories(): Promise<{ category: string; count: number
   try {
     return await getCatalogSource().getCategories();
   } catch (error) {
-    console.error('Error getting categories:', error);
+    console.error('Error getting categories:', errorForLog(error));
     return [];
   }
 }
@@ -231,7 +232,7 @@ export async function getInstallationChangelog(
   try {
     return await getCatalogSource().getInstallationChangelog(wingetId, version);
   } catch (error) {
-    console.error('Error getting installation changelog:', error);
+    console.error('Error getting installation changelog:', errorForLog(error));
     return null;
   }
 }
