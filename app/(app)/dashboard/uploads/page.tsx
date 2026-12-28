@@ -796,8 +796,12 @@ export default function UploadsPage() {
       {filteredJobs.length === 0 && updateOnly ? (
         <AnimatedEmptyState
           icon={Upload}
-          title={<T>No Update Only apps in the loaded deployments</T>}
-          action={{ label: <T>Show all app types</T>, onClick: () => setUpdateOnly(false) }}
+          title={companions.length === 0
+            ? <T>No Update Only apps in the loaded deployments</T>
+            : <T>No Update Only apps match this status</T>}
+          action={companions.length === 0
+            ? { label: <T>Show all app types</T>, onClick: () => setUpdateOnly(false) }
+            : { label: <T>Show all statuses</T>, onClick: () => setFilter('all') }}
           showOrbs={false}
         />
       ) : filteredJobs.length === 0 ? (

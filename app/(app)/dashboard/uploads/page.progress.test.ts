@@ -357,6 +357,21 @@ it('filters independently of status and counts each status within the selected a
   expect(counters()).toEqual(['Total5', 'Active1', 'Completed2', 'Failed2']);
 });
 
+it('clears only the status filter when no loaded Update Only apps match it', async () => {
+  f.fetch.mockImplementation(async () => Response.json({ jobs: [
+    { ...job(1), status: 'failed', package_config: standard },
+    { ...job(2), package_config: companion },
+  ] }));
+  await render();
+  await click('Update Only apps');
+  await click('Failed');
+  expect(document.body.textContent).toContain('No Update Only apps match this status');
+  await click('Show all statuses');
+  expect(button('All')?.getAttribute('aria-selected')).toBe('true');
+  expect(toggle()?.getAttribute('aria-pressed')).toBe('true');
+  expect(titles()).toEqual(['Fixture app 2']);
+});
+
 it('keeps hidden active jobs live and lets users reset after polling removes the last companion', async () => {
   vi.useFakeTimers();
   const active = { ...job(1), status: 'queued', package_config: standard };
