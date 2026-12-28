@@ -20,6 +20,14 @@ beforeEach(() => {
 });
 
 describe('manifest selection availability', () => {
+  it.each([true, false])('never recommends the Unity converter, MSIX present=%s', async available => {
+    const stub = { ...currentInstaller, type: 'nullsoft', url: 'https://example.test/UnityHubSetup-4.0.4-x64-msix-converter.exe' };
+    const msix = { ...currentInstaller, type: 'msix', url: 'https://example.test/hub.msix', sha256: 'B'.repeat(64) };
+    mocks.installers.mockResolvedValue(available ? [stub, msix] : [stub]);
+    const response = await GET(new NextRequest('https://example.test/api/winget/manifest?id=Unity.UnityHub'));
+    expect((await response.json()).recommendedInstaller).toEqual(available ? msix : null);
+  });
+
   it.each(['arm64', 'arm'])('does not recommend an %s installer for an x64 request', async (architecture) => {
     const installer = { ...currentInstaller, architecture };
     mocks.installers.mockResolvedValue([installer]);

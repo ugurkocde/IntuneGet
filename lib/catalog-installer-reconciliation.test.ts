@@ -16,6 +16,9 @@ import {
   reconcileCatalogInstaller,
   selectTrustedCatalogInstaller,
 } from '@/lib/catalog-installer-reconciliation';
+import { selectQaVmInstaller, selectWingetInstaller } from './qa/candidate';
+import { buildQaCatalogTestConfig } from './qa/test-config';
+import { resolveUpdateInstallerScopes } from './auto-update/installer-scope';
 import { InstallerPreflightError } from '@/lib/installer-preflight';
 import { GitHubUnavailableError, normalizeInstaller } from '@/lib/manifest-api';
 import type { Win32CartItem } from '@/types/upload';
@@ -62,6 +65,105 @@ function operaItem(overrides: Partial<Win32CartItem> = {}): Win32CartItem {
     ...overrides,
   };
 }
+
+describe('Unity Hub installer lifecycle', () => {
+  const wingetId = 'Unity.UnityHub';
+  const version = '4.0.4';
+  const family = 'UnityTechnologies.UnityHub_2vrhnee42bhxm';
+  const entries = (['x64', 'arm64'] as const).flatMap(Architecture => {
+    const base = `https://public-cdn.cloud.unity3d.com/hub/prod/${version}/UnityHubSetup-${version}-${Architecture}`;
+    return [
+      { Architecture, InstallerType: 'nullsoft', Scope: 'machine', InstallerSha256: sha256,
+        InstallerUrl: base + '-msix-converter.exe' },
+      { Architecture, InstallerType: 'msix', PackageFamilyName: family,
+        InstallerSha256: (Architecture === 'x64' ? 'B' : 'C').repeat(64), InstallerUrl: base + '.msix' },
+    ] as const;
+  });
+  const request = { wingetId, version, installScope: 'machine' } as const;
+
+  it.each([
+    { installCommand: 'custom.exe /quiet' },
+    { uninstallCommand: 'remove.exe' },
+    { customDetection: true },
+  ])('rejects a converter override %j', async override => {
+    getLiveInstallersMock.mockResolvedValueOnce(entries.map(i => normalizeInstaller(i)));
+    await expect(reconcileCatalogInstaller(operaItem({
+      ...request, displayName: 'Unity Hub', installerUrl: entries[0].InstallerUrl,
+      installCommand: '/S', uninstallCommand: 'REGISTRY_UNINSTALL:Unity Hub',
+      psadtConfig: override as Win32CartItem['psadtConfig'],
+    }))).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/remove.*deploy again/i) });
+  });
+
+  it.each(['REGISTRY_UNINSTALL', 'REGISTRY_UNINSTALL_KEY', 'REGISTRY_UNINSTALL_PRODUCT'])(
+    'replaces generated %s markers after a display name change', async marker => {
+      getLiveInstallersMock.mockResolvedValueOnce(entries.map(i => normalizeInstaller(i)));
+      const { item } = await reconcileCatalogInstaller(operaItem({
+        ...request, displayName: 'Unity Hub (Contoso)', installerUrl: entries[0].InstallerUrl,
+        installCommand: '/S', uninstallCommand: marker + ':Unity Technologies - Hub:Unity Hub',
+      }));
+      expect(item.uninstallCommand).toBe('MSIX_UNINSTALL:UnityTechnologies.UnityHub');
+    });
+
+  it.each([{ installCommand: 'custom.exe /quiet' }, { uninstallCommand: 'remove.exe' }])(
+    'rejects a legacy converter command outside PSADT %j', async command => {
+      getLiveInstallersMock.mockResolvedValueOnce(entries.map(i => normalizeInstaller(i)));
+      await expect(reconcileCatalogInstaller(operaItem({
+        ...request, displayName: 'Unity Hub', installerUrl: entries[0].InstallerUrl,
+        installCommand: '/S', uninstallCommand: 'REGISTRY_UNINSTALL:Unity Hub', ...command,
+      }))).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/remove.*deploy again/i) });
+    });
+
+  it.each(['x64', 'arm64'] as const)('uses the trusted %s MSIX across paths', async architecture => {
+    const expected = entries.find(i => i.Architecture === architecture && i.InstallerType === 'msix')!;
+    expect(selectWingetInstaller(entries, architecture, 'machine', wingetId)).toBe(expected);
+    expect(resolveUpdateInstallerScopes(wingetId, {
+      installers: entries, installer_type: 'nullsoft', installer_scope: 'machine',
+      installer_url: entries[0].InstallerUrl, installer_sha256: sha256, silent_args: '/S',
+    }, architecture).selected).toBe(expected);
+    if (architecture === 'x64') expect(selectQaVmInstaller(entries, wingetId)?.installer).toBe(expected);
+    const qa = buildQaCatalogTestConfig({ app: { wingetId, version, name: 'Unity Hub', publisher: 'Unity' },
+      installer: expected, manifest: {} });
+    getLiveInstallersMock.mockResolvedValueOnce(entries.map(i => normalizeInstaller(i)));
+    const { item } = await reconcileCatalogInstaller(operaItem({
+      ...request, architecture, displayName: 'Unity Hub', installerType: 'nullsoft',
+      installerUrl: entries.find(i => i.Architecture === architecture)!.InstallerUrl,
+      installCommand: 'setup.exe /S', uninstallCommand: 'REGISTRY_UNINSTALL:Unity Hub',
+    }));
+    expect(item).toMatchObject({ installerType: 'msix', installerUrl: expected.InstallerUrl,
+      installerSha256: expected.InstallerSha256, installScope: 'machine',
+      uninstallCommand: 'MSIX_UNINSTALL:UnityTechnologies.UnityHub' });
+    expect(item.installCommand).toContain('.msix');
+    expect(qa.scope).toBe('machine');
+    expect(qa.uninstallCommand).toBe(item.uninstallCommand);
+    expect(qa.detectionRules).toEqual(item.detectionRules);
+    expect(JSON.stringify(item.detectionRules)).toContain('Get-AppxProvisionedPackage');
+    expect(item.psadtConfig.detectionRules).toEqual(item.detectionRules);
+  });
+
+  it.each(['3.22.6', '3.22.2'])('keeps the normal %s EXE', oldVersion => {
+    const exe = { ...entries[0], InstallerUrl: `https://example.test/UnityHubSetup-${oldVersion}-x64.exe` };
+    const installers = oldVersion === '3.22.6' ? [entries[1], exe] : [exe];
+    expect(selectQaVmInstaller(installers, wingetId)?.installer).toBe(exe);
+    expect(selectTrustedCatalogInstaller(installers.map(i => normalizeInstaller(i)),
+      { ...request, version: oldVersion })?.url).toBe(exe.InstallerUrl);
+  });
+
+  it('prevents update fallback to the converter row or its hash', () => {
+    for (const installers of [[], [entries[0]], [entries[0], { ...entries[1], InstallerSha256: '' }]]) {
+      expect(resolveUpdateInstallerScopes(wingetId, {
+        installers, installer_scope: 'machine', installer_type: 'nullsoft', installer_url: entries[0].InstallerUrl, installer_sha256: sha256,
+      })).toMatchObject({ selected: null, scopeMismatch: true });
+    }
+  });
+
+  it('refuses the converter when only another architecture has an MSIX', () => {
+    const missing = [entries[0], entries[3]];
+    expect(selectQaVmInstaller(missing, wingetId)).toBeNull();
+    expect(selectWingetInstaller(missing, 'x64', 'machine', wingetId)).toBeNull();
+    expect(selectTrustedCatalogInstaller(missing.map(i => normalizeInstaller(i)), request)).toBeNull();
+    expect(selectQaVmInstaller(missing, 'Other.App')?.installer).toBe(entries[0]);
+  });
+});
 
 describe('catalog installer reconciliation', () => {
   it('retains the registered version when refreshing a stale catalog installer', async () => {

@@ -49,6 +49,24 @@ export async function GET(request: Request) {
   return NextResponse.json({ ...await cleanup.json(), deploymentWaiting }, { status: cleanup.status });
 }
 
+async function lookupSharedRunnerActivity(supabase: SupabaseClient, cutoffTime: string) {
+  // Dispatch alone sets packaging, so require a callback from a shared runner.
+  const runnerJobs = () => supabase.from('packaging_jobs').select('id').not('callback_run_id', 'is', null);
+  const finishedCutoff = new Date(Date.now() - RUNNER_HANDOFF_MINUTES * 60_000).toISOString();
+  const active = await runnerJobs()
+    .in('status', ['packaging', 'uploading'])
+    .gte('updated_at', cutoffTime)
+    .limit(1);
+
+  if (active.error || active.data?.length) return active;
+
+  // Keep the unindexed completion check out of the active query.
+  return runnerJobs()
+    .in('status', TERMINAL_DEPLOYMENT_STATUSES)
+    .gte('completed_at', finishedCutoff)
+    .limit(1);
+}
+
 async function runStaleCleanup(supabase: SupabaseClient) {
   try {
     const { localPackager } = getFeatureFlags();
@@ -102,19 +120,9 @@ async function runStaleCleanup(supabase: SupabaseClient) {
         .filter((tenantId): tenantId is string => typeof tenantId === 'string' && tenantId.length > 0)
     );
 
-    // All tenants share runners. Dispatch alone sets packaging, so require a callback.
-    const finishedCutoff = new Date(Date.now() - RUNNER_HANDOFF_MINUTES * 60_000).toISOString();
-    const { data: busyRunners, error: runnerError } = !staleJobs?.length
-      ? { data: [], error: null }
-      : await supabase
-        .from('packaging_jobs')
-        .select('id')
-        .not('callback_run_id', 'is', null)
-        .or(
-          `and(status.in.(packaging,uploading),updated_at.gte.${cutoffTime}),` +
-          `and(status.in.(${TERMINAL_DEPLOYMENT_STATUSES.join(',')}),completed_at.gte.${finishedCutoff})`
-        )
-        .limit(1);
+    const { data: busyRunners, error: runnerError } = staleJobs?.length
+      ? await lookupSharedRunnerActivity(supabase, cutoffTime)
+      : { data: [], error: null };
 
     if (runnerError) {
       return NextResponse.json(
