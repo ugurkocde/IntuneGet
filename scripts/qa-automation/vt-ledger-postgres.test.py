@@ -156,8 +156,8 @@ def wait_for(query):
 
 
 @contextmanager
-def transaction(text, application, role="service_role"):
-    session = subprocess.Popen(command(application=application), stdin=subprocess.PIPE,
+def transaction(text, application, role="service_role", database=DB):
+    session = subprocess.Popen(command(database, application), stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=ENV)
     try:
         session.stdin.write("set statement_timeout='10s';set lock_timeout='5s';set role " + role +
@@ -723,7 +723,7 @@ def main():
         runpy.run_path(str(ROOT / 'scripts/ci/qa-vt-offline-held-recheck-claim-postgres.py'))['contracts'](sql)
         runpy.run_path(str(ROOT / 'scripts/ci/qa-vt-offline-lease-reservation-postgres.py'))['contracts'](sql)
         runpy.run_path(str(ROOT / 'scripts/ci/qa-vt-lease-deferral-postgres.py'))['contracts'](sql)
-        runpy.run_path(str(ROOT / 'scripts/ci/qa-vt-demand-recheck-budget-postgres.py'))['contracts'](sql)
+        runpy.run_path(str(ROOT / 'scripts/ci/qa-vt-demand-recheck-budget-postgres.py'))['contracts'](sql, transaction)
         sql("create schema extensions authorization fixture_owner;create extension pgcrypto with schema extensions", role=None)
         contracts()
         candidate_deferral_contracts()
