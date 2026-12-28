@@ -237,6 +237,8 @@ export class JobPoller {
       .from('packaging_jobs')
       .select('id')
       .eq('status', 'queued')
+      .is('archived_at', null)
+      .is('cancelled_at', null)
       .order('created_at', { ascending: true })
       .limit(1);
 
@@ -264,7 +266,9 @@ export class JobPoller {
         packaging_started_at: now,
       })
       .eq('id', job.id)
-      .eq('status', 'queued') // Only claim if still queued
+      .eq('status', 'queued')
+      .is('archived_at', null)
+      .is('cancelled_at', null)
       .select()
       .single();
 
@@ -333,6 +337,8 @@ export class JobPoller {
       .from('packaging_jobs')
       .select('id, packager_id, winget_id, packager_heartbeat_at')
       .eq('status', 'packaging')
+      .is('archived_at', null)
+      .is('cancelled_at', null)
       .lt('packager_heartbeat_at', staleThreshold);
 
     if (error) {
@@ -357,6 +363,8 @@ export class JobPoller {
           })
           .eq('id', job.id)
           .eq('status', 'packaging')
+          .is('archived_at', null)
+          .is('cancelled_at', null)
           .eq('packager_heartbeat_at', job.packager_heartbeat_at);
         const owned = job.packager_id === null
           ? reset.is('packager_id', null)

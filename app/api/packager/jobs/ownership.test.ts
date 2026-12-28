@@ -24,7 +24,7 @@ const unclaimed = {
   status: 'queued', packager_id: null, packager_heartbeat_at: null, claimed_at: null, packaging_started_at: null,
 };
 const queued = {
-  ...unclaimed, id: 'job', user_id: 'user', winget_id: 'Fixture.App', version: '1', display_name: 'Fixture',
+  ...unclaimed, archived_at: null, cancelled_at: null, id: 'job', user_id: 'user', winget_id: 'Fixture.App', version: '1', display_name: 'Fixture',
   package_config: null, updated_at: '2024-01-01', error_message: null, error_details: null, error_code: null, error_category: null, error_stage: null,
   status_message: null, progress_percent: 0, completed_at: null, intune_app_id: null, intune_app_url: null,
 };
@@ -79,6 +79,14 @@ function from(table: string) {
       return query;
     },
     select: () => query,
+    is(key: string, value: null) {
+      filters.push(() => row[key] === value);
+      return query;
+    },
+    order: () => query,
+    async limit(count: number) {
+      return { data: [...execute(), { ...queued, id: 'next' }].slice(0, count), error: null };
+    },
     eq(key: string, value: string) {
       filters.push(() => key === 'package_config->>pendingPackagerPolicy'
         ? (row.package_config as Record<string, unknown>)?.pendingPackagerPolicy === value : row[key] === value);
@@ -133,6 +141,23 @@ it('lets only the claiming packager report progress and deployment through HTTP'
   expect(history).toHaveBeenCalledTimes(1);
 });
 
+it.each(['archived_at', 'cancelled_at'])('filters %s before limiting and rechecks on Supabase claim', async field => {
+  row[field] = old;
+  expect.soft(await supabaseDb.jobs.getByStatus('queued', 1)).toMatchObject([{ id: 'next' }]);
+  row[field] = null;
+  beforeWrite = () => { row[field] = old; };
+  expect((await request('POST', 'A')).status).toBe(409);
+  expect(row).toEqual({ ...queued, [field]: old });
+});
+
+it.each([{ archived_at: old }, { cancelled_at: old }, { status: 'cancelled' }, { status: 'uploading' },
+  { status: 'deployed' }])('rejects Supabase release after %o', async change => {
+  Object.assign(row, stale);
+  beforeWrite = () => { Object.assign(row, change); };
+  expect((await request('DELETE', 'A')).status).toBe(400);
+  expect(row).toEqual({ ...queued, ...stale, ...change });
+});
+
 it('initializes the claim and lets only the owner release it for another worker', async () => {
   expect((await request('POST', 'A')).status).toBe(200);
   expect((await request('DELETE', 'B')).status).toBe(400);
@@ -158,7 +183,7 @@ it('clears the claim when recovering a stale job', async () => {
   expect(await supabaseDb.jobs.forceRelease(job.id, job)).toMatchObject({ ...unclaimed, status_message: null, progress_percent: 0 });
 });
 
-it.each([{ status: 'deployed' }, { packager_id: 'B' }, { packager_heartbeat_at: new Date().toISOString() }])(
+it.each([{ archived_at: old }, { cancelled_at: old }, { status: 'deployed' }, { packager_id: 'B' }, { packager_heartbeat_at: new Date().toISOString() }])(
   'preserves a concurrent change after stale detection %o', async change => {
     Object.assign(row, stale);
     const [job] = await supabaseDb.jobs.getStaleJobs(cutoff);

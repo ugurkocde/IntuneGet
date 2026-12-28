@@ -342,7 +342,7 @@ export const sqliteDb: DatabaseAdapter = {
       const order = ascending ? 'ASC' : 'DESC';
       const stmt = database.prepare(`
         SELECT * FROM packaging_jobs
-        WHERE status = ? AND archived_at IS NULL
+        WHERE status = ? AND archived_at IS NULL AND cancelled_at IS NULL
         ORDER BY created_at ${order}
         LIMIT ?
       `);
@@ -622,7 +622,7 @@ export const sqliteDb: DatabaseAdapter = {
           claimed_at: now,
           packaging_started_at: now,
         },
-        { status: 'queued' }
+        { status: 'queued', archived_at: null, cancelled_at: null }
       );
     },
 
@@ -633,7 +633,7 @@ export const sqliteDb: DatabaseAdapter = {
       return this.update(
         jobId,
         releasedClaim,
-        { packager_id: packagerId }
+        { packager_id: packagerId, status: 'packaging', archived_at: null, cancelled_at: null }
       );
     },
 
@@ -643,7 +643,7 @@ export const sqliteDb: DatabaseAdapter = {
     async forceRelease(jobId: string, observed: PackagingJob): Promise<PackagingJob | null> {
       if (!observed.packager_heartbeat_at) return null;
       return this.update(jobId, releasedClaim, {
-        status: 'packaging',
+        status: 'packaging', archived_at: null, cancelled_at: null,
         packager_id: observed.packager_id,
         packager_heartbeat_at: observed.packager_heartbeat_at,
       });
@@ -656,7 +656,7 @@ export const sqliteDb: DatabaseAdapter = {
       const database = getDb();
       const stmt = database.prepare(`
         SELECT * FROM packaging_jobs
-        WHERE status = 'packaging'
+        WHERE status = 'packaging' AND archived_at IS NULL AND cancelled_at IS NULL
         AND packager_heartbeat_at < ?
       `);
       const rows = stmt.all(staleThreshold.toISOString()) as Record<string, unknown>[];

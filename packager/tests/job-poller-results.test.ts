@@ -65,9 +65,31 @@ it.each([400, 409, 200])('logs a definite refusal (%s) without retrying', async 
   expect(logger.info).not.toHaveBeenCalledWith('Job status updated via API', expect.anything());
 });
 
-it.each([{}, { status: 'deployed' }, { packager_id: 'other' }, { packager_heartbeat_at: 'new' }])(
+it.each(['archived_at', 'cancelled_at'])('checks %s on both direct Supabase requests', async field => {
+  const requests: URLSearchParams[] = [];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const params = new URL(url).searchParams;
+    requests.push(params);
+    const guarded = params.get(field) === 'is.null';
+    if (init.method === 'GET') return Response.json([{ id: guarded ? 'next' : 'removed' }]);
+    // The selected job was also removed while the request was in flight.
+    return guarded ? Response.json({ code: 'PGRST116' }, { status: 406 })
+      : Response.json({ id: 'next', winget_id: 'Fixture.App' });
+  });
+  const poller = new JobPoller({
+    mode: 'supabase', packagerId: 'worker',
+    supabase: { url: 'http://localhost:54321', serviceRoleKey: 'test' },
+  } as PackagerConfig);
+  const result = await poller['claimNextJobViaSupabase']();
+  expect(requests).toHaveLength(2);
+  expect.soft(requests[0].get('limit')).toBe('1');
+  expect.soft(requests[1].get('id')).toBe('eq.next');
+  expect(result.claimed).toBe(false);
+});
+
+it.each([{}, { archived_at: 'now' }, { cancelled_at: 'now' }, { status: 'deployed' }, { packager_id: 'other' }, { packager_heartbeat_at: 'new' }])(
   'recovers only an unchanged direct Supabase claim after %o', async change => {
-    const stale = { id: 'job', status: 'packaging', packager_id: 'worker', packager_heartbeat_at: 'old', progress_percent: 55, status_message: 'Working' };
+    const stale = { archived_at: null, cancelled_at: null, id: 'job', status: 'packaging', packager_id: 'worker', packager_heartbeat_at: 'old', progress_percent: 55, status_message: 'Working' };
     const row: Record<string, unknown> = { ...stale, ...change };
     let filters: Record<string, unknown> = {};
     let patch = {};
@@ -75,6 +97,7 @@ it.each([{}, { status: 'deployed' }, { packager_id: 'other' }, { packager_heartb
       select: () => query,
       lt: async () => ({ data: [stale] }),
       update: (data: object) => { filters = {}; patch = data; return query; },
+      is: (key: string, value: null) => query.eq(key, value),
       eq: (key: string, value: unknown) => { filters[key] = value; return query; },
       then(resolve: (result: object) => void) {
         const match = Object.entries(filters).every(([key, value]) => row[key] === value);
