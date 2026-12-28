@@ -6,6 +6,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getDatabase } from '@/lib/db';
+import { errorForLog } from '@/lib/db/error-log';
 import { verifyCallbackSignature } from '@/lib/callback-signature';
 import { onJobCompleted } from '@/lib/msp/batch-orchestrator';
 import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
@@ -303,7 +304,7 @@ export async function POST(request: NextRequest) {
       job: updatedJob,
     });
   } catch (error) {
-    console.error('[Callback] Unhandled callback error:', error);
+    console.error('[Callback] Unhandled callback error:', errorForLog(error));
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }

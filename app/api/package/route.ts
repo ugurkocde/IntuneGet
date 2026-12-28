@@ -15,6 +15,7 @@ import { logValue } from '@/lib/server-log';
 import { readDeployedApp } from '@/lib/db/deployed-app';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getDatabase } from '@/lib/db';
+import { errorForLog } from '@/lib/db/error-log';
 import { trackQueuedDispatch } from '@/lib/packaging-dispatch-tracking';
 import { dispatchRateLimitHold, WorkflowDispatchRateLimitError, WorkflowDispatchUnconfirmedError, DISPATCH_IDENTITY_KEY, UNCONFIRMED_AT_KEY } from '@/lib/workflow-dispatch-rate-limit';
 import {
@@ -1451,7 +1452,7 @@ export async function POST(request: NextRequest) {
             : `${win32Queued} job(s) queued successfully`,
     });
   } catch (err) {
-    console.error('[Package] Failed to create packaging jobs:', err);
+    console.error('[Package] Failed to create packaging jobs:', errorForLog(err));
     // Self-hosted operators read their own logs, so surface the real message there.
     const detail = !isSupabaseServerConfigured() && err instanceof Error ? err.message : null;
     return NextResponse.json(
@@ -1501,7 +1502,7 @@ async function healStaleJobs(
       });
       if (updated) healedById.set(job.id, { ...job, ...patch });
     } catch (error) {
-      console.error(`Failed to heal stale job ${job.id}:`, error);
+      console.error(`Failed to heal stale job ${job.id}:`, errorForLog(error));
     }
   }));
   return jobs.map((job) => healedById.get(job.id) ?? job);
@@ -1591,7 +1592,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({ jobs: await enrichCustomerQaStatus(healedJobs) });
   } catch (err) {
-    console.error('[Package] Failed to fetch jobs:', err);
+    console.error('[Package] Failed to fetch jobs:', errorForLog(err));
     const detail = !isSupabaseServerConfigured() && err instanceof Error ? err.message : null;
     return NextResponse.json(
       { error: detail ?? 'Failed to fetch jobs' },

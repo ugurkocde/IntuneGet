@@ -9,6 +9,7 @@ import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { INTUNE_APPROVAL_CHECKPOINT_STATUSES } from '@/lib/intune-approval';
 import { STORE_ID_PATTERN, STORE_JOB_IN_PROGRESS_STATUS, STORE_POST_CREATE_FAILURE_CODES, storeRepeatBlockCutoff } from '@/lib/store-deploy-recovery';
 import type { DatabaseAdapter, PackagingJob, UploadHistoryRecord, JobStats, AnalyticsJob, AnalyticsJobScope } from './types';
+import { databaseErrorCode } from './error-log';
 import { getLatestSupabaseUpload } from './supabase-upload-history';
 import { collectAnalyticsJobs } from '@/lib/analytics/complete-job-pages';
 import type {
@@ -47,7 +48,7 @@ function isError(error: PostgrestError | null): error is PostgrestError {
 }
 
 function logDatabaseError(message: string, error: PostgrestError | null): void {
-  const code = typeof error?.code === 'string' ? error.code.slice(0, 16) : 'unknown';
+  const code = databaseErrorCode(error?.code);
   console.error(`${message} (code: ${code})`);
 }
 

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { getDatabase } from '@/lib/db';
+import { errorForLog } from '@/lib/db/error-log';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { loadInstallerSecurityHolds } from '@/lib/qa/installer-security-holds';
@@ -432,7 +433,7 @@ export async function POST(request: NextRequest) {
       },
     });
   } catch (err) {
-    console.error('[Skip Security Check] Unexpected error:', err);
+    console.error('[Skip Security Check] Unexpected error:', errorForLog(err));
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

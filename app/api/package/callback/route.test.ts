@@ -34,6 +34,24 @@ describe('retired customer run callback fences', () => {
     state.updatePolicy.mockReset().mockResolvedValue(null);
     state.update.mockReset().mockImplementation(async (_id, patch) => ({ ...state.job, ...patch }));
   });
+  it('logs only the database code when a job lookup rejects', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      state.get.mockRejectedValueOnce({
+        code: '42501', message: 'Access denied', hint: 'Check permissions',
+        details: 'email=admin@example.test tenant_id=11111111-1111-4111-8111-111111111111',
+      });
+
+      const response = await send('43');
+
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: 'Internal server error' });
+      expect(log.mock.calls).toEqual([['[Callback] Unhandled callback error:', 'database error (code: 42501)']]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it.each([false, true])('checks an unsplit notify deployment for a policy change when automatic is %s', async isAutoUpdate => {
     Object.assign(state.job, {
       user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Vendor.App', version: '1.0',
