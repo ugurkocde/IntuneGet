@@ -1,0 +1,5 @@
+{
+  "title": "More readable deployment cards and keyboard navigation",
+  "summary": "Assignment groups wrap inside deployment cards so they no longer cover actions or status labels. Clearing a filter from an empty list keeps keyboard focus on the remaining filters.",
+  "type": "fixed"
+}
