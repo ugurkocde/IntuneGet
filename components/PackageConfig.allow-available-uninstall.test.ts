@@ -283,6 +283,30 @@ it.each([
     expect(document.body.textContent).not.toContain('Create a new app');
   }
 });
+it('offers a pair retry only before editing a split app', async () => {
+  const onRetryPair = vi.fn();
+  const props = { isDeployed: true, intuneAppId: 'app', onRetryPair };
+  await render({ ...props, deployedConfig: deployedWin32 });
+  expect(button('Retry')).toBeUndefined();
+  await render({ ...props, deployedConfig: { ...deployedWin32, separateUpdateOnlyApp: true } });
+  expect(document.body.textContent).toContain('Could not load the other part');
+  await act(async () => button('Retry')!.click());
+  expect(onRetryPair).toHaveBeenCalledOnce();
+  const open = button('Assignment Configuration')!;
+  await act(async () => { open.dispatchEvent(new Event('pointerdown', { bubbles: true })); open.click(); });
+  await act(async () => button('Only updates')!.click());
+  expect(button('Retry')).toBeUndefined();
+});
+
+it.each([{ wingetId: 'Custom.Test' }, { wingetId: 'IntuneGet.Curated.Test' }, { sourceType: 'custom' }])(
+  'omits unavailable deployment links for %j', async identity => {
+    await render({ isDeployed: true, intuneAppId: 'app', deployedConfig: { ...deployedWin32, separateUpdateOnlyApp: true, ...identity } });
+    await act(async () => button('Assignment Configuration')!.click());
+    await act(async () => button('Only updates')!.click());
+    expect(document.body.textContent).toContain('only edit standard assignments');
+    expect(document.body.textContent).not.toContain('entry in Deployments');
+  });
+
 it('explains where to change ESP without presenting an unsavable selector', async () => {
   await render({ isDeployed: true, intuneAppId: 'app', deployedConfig: deployedWin32 });
   await act(async () => button('Enrollment Status Page')!.click());

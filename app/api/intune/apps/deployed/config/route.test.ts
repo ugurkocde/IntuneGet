@@ -285,15 +285,22 @@ it.each(['standard', 'companion', 'single', 'pending', 'lookup error'])('opens t
   fetchMock.mockImplementation(async (input: string) => {
     const q = new URL(input).searchParams;
     if (q.has('package_config->>updateOnlyCompanionOf')) {
-      if (scenario === 'lookup error') return Response.json({}, { status: 403 });
+      if (scenario === 'lookup error') return Response.json({ code: '42501', message: 'private details' }, { status: 403 });
       return Response.json(scenario === 'pending' ? [] : [child]);
     }
     if (q.has('id') || q.get('intune_app_id') === 'eq.main') return Response.json(standard);
     return Response.json(q.has('intune_app_id') ? child : latest);
   });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const result = await GET(new NextRequest('https://example.test/config?wingetId=Fixture.App'));
   expect(result.status).toBe(200);
   const body = await result.json();
+  const warnings = warn.mock.calls.slice();
+  warn.mockRestore();
+  if (scenario === 'lookup error') {
+    expect(body.pairUnavailable).toBe(true);
+    expect(warnings).toEqual([['Deployment pair lookup failed', '42501']]);
+  } else expect(body.pairUnavailable).toBeUndefined();
   expect(body.intuneAppId).toBe(latest.intune_app_id);
   if (scenario === 'standard' || scenario === 'companion') {
     expect(body).toMatchObject({ pair: { standard: 'main', companion: 'other' }, pairDifferences: { exclusions: false },

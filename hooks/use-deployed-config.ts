@@ -1,6 +1,6 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMicrosoftAuth } from './useMicrosoftAuth';
 import { useMspOptional } from './useMspOptional';
 import type { CartItem } from '@/types/upload';
@@ -9,6 +9,7 @@ import { splitAppRole, type DeploymentPair, type PairDifferences } from '@/lib/s
 interface DeployedConfigResponse {
   historyUnavailable?: boolean;
   pair?: DeploymentPair;
+  pairUnavailable?: boolean;
   pairDifferences?: PairDifferences;
   contentReplacementUnavailable?: boolean;
   config: CartItem | null;
@@ -23,11 +24,13 @@ export function useDeployedConfig(wingetId: string | null, intuneAppId?: string 
 
   const scope = [wingetId, tenantKey, intuneAppId ?? null, user?.tenantId ?? null, user?.id ?? null];
 
+  const client = useQueryClient();
+  const queryKey = ['catalog', 'deployed-config', ...scope];
   const needsFreshRead = (data?: DeployedConfigResponse) =>
-    !!intuneAppId || !!data?.pair || !!splitAppRole(data?.config);
+    !!intuneAppId || !!data?.historyUnavailable || !!data?.pair || !!splitAppRole(data?.config);
 
   const query = useQuery<DeployedConfigResponse>({
-    queryKey: ['catalog', 'deployed-config', ...scope],
+    queryKey,
     queryFn: async ({ signal }) => {
       const token = await getAccessToken();
       if (!token) {
@@ -68,6 +71,8 @@ export function useDeployedConfig(wingetId: string | null, intuneAppId?: string 
     pairDifferences: query.data?.pairDifferences,
     historyUnavailable: query.data?.historyUnavailable,
     pair: query.data?.pair,
+    pairUnavailable: query.data?.pairUnavailable,
+    retryPair: () => client.resetQueries({ queryKey, exact: true }),
     contentReplacementUnavailable: query.data?.contentReplacementUnavailable,
     scopeKey: JSON.stringify(scope),
     deployedConfig: query.data?.config ?? null,

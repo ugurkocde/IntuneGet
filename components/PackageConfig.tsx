@@ -1,7 +1,7 @@
 'use client';
 
 import { T } from 'gt-next';
-import { mixesUpdateOnly, splitAppRole, type DeploymentPair, type PairDifferences } from '@/lib/split-app';
+import { hasDeploymentEditLink, mixesUpdateOnly, splitAppRole, type DeploymentPair, type PairDifferences } from '@/lib/split-app';
 import { InstallTitleFields, installOptionsForSave, SkipCurrentInstall, supportsSkipCurrentInstall } from '@/components/InstallOptions';
 import { useState, useEffect, useRef, useMemo, useId } from 'react';
 import {
@@ -127,6 +127,7 @@ interface PackageConfigProps {
   contentReplacementUnavailable?: boolean;
   storeManifest?: StoreManifestResponse;
   configurationRefreshNotice?: ReactNode;
+  onRetryPair?: () => void;
   /** Queued cart item opt-in that is not deployed yet. Starts the switch on without locking it. */
   pendingX64Only?: boolean;
 }
@@ -152,10 +153,11 @@ export function PackageConfig(props: PackageConfigProps) {
   return <AccountPackageConfig key={packageDefaultsAccountScope ?? 0} {...props} />;
 }
 
-function AccountPackageConfig({ package: pkg, installers, versions = [], onClose, replaceCartItemId, onAddedToCart, isDeployed = false, deployedConfig, pair, pairDifferences, intuneAppId, exactDeployment, contentReplacementUnavailable, storeManifest, configurationRefreshNotice, pendingX64Only }: PackageConfigProps) {
+function AccountPackageConfig({ package: pkg, installers, versions = [], onClose, replaceCartItemId, onAddedToCart, isDeployed = false, deployedConfig, pair, pairDifferences, intuneAppId, exactDeployment, contentReplacementUnavailable, storeManifest, configurationRefreshNotice, onRetryPair, pendingX64Only }: PackageConfigProps) {
   const isStoreApp = pkg.appSource === 'store';
   const canUpdateSettings = isDeployed && !!intuneAppId;
   const role = canUpdateSettings ? splitAppRole(deployedConfig) : null;
+  const canOpenOther = !isStoreApp && hasDeploymentEditLink(deployedConfig?.wingetId ?? pkg.id, deployedConfig?.appSource, deployedConfig?.sourceType);
   const canReplaceContent = Boolean(!contentReplacementUnavailable && canUpdateSettings && !isStoreApp && deployedConfig && isWin32CartItem(deployedConfig) && deployedConfig.sourceType !== 'custom');
   const [updateMode, setUpdateMode] = useState<'create' | 'sameApp' | 'settings'>(
     exactDeployment && canReplaceContent && !pair ? 'sameApp' : role || exactDeployment ? 'settings' : 'create'
@@ -550,13 +552,11 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       baselineSnapshotRef.current = latestSnapshotRef.current;
     }
   };
+  const isDirty = baselineSnapshotRef.current !== null && baselineSnapshotRef.current !== configSnapshot;
   const requestClose = () => {
     // While the discard dialog is open, Escape belongs to the dialog (Radix
     // prevents default but the event still bubbles to the document listener).
     if (showDiscardConfirm) return;
-    const isDirty =
-      baselineSnapshotRef.current !== null &&
-      baselineSnapshotRef.current !== latestSnapshotRef.current;
     if (isDirty) {
       setShowDiscardConfirm(true);
     } else {
@@ -882,6 +882,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       <div
         ref={modalRef}
         className="absolute right-0 top-0 bottom-0 w-full max-w-2xl bg-bg-surface border-l border-overlay/10 shadow-2xl overflow-hidden flex flex-col"
+        onClickCapture={captureBaseline}
+        onChangeCapture={captureBaseline}
         onPointerDownCapture={captureBaseline}
         onKeyDownCapture={captureBaseline}
       >
@@ -908,6 +910,14 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
           </div>
         </div>
 
+        {role && !pair && onRetryPair && (
+          <div role="alert" className="flex-shrink-0 px-6 py-3 text-status-warning">
+            <T>Could not load the other part of this split app.</T>
+            {!isDirty && !isUpdating && !settingsSuccess && (
+              <button type="button" className="ml-2 text-accent-cyan" onClick={onRetryPair}><T>Retry</T></button>
+            )}
+          </div>
+        )}
         {configurationRefreshNotice && <div className="flex-shrink-0 px-6 py-3">{configurationRefreshNotice}</div>}
 
         {/* Content */}
@@ -2502,8 +2512,11 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
               {invalidSplitAssignments && (
                 <p role="alert" className="text-sm text-status-error">
                   {role === 'standard'
-                    ? <T>On this part of the split app, you can only edit standard assignments. Open the Update Only entry in Deployments when available.</T>
-                    : <T>On this part of the split app, you can only edit Update Only assignments. Open the standard entry in Deployments when available.</T>}
+                    ? <T>On this part of the split app, you can only edit standard assignments.</T>
+                    : <T>On this part of the split app, you can only edit Update Only assignments.</T>}
+                  {canOpenOther && <> {role === 'standard'
+                    ? <T>Open the Update Only entry in Deployments when available.</T>
+                    : <T>Open the standard entry in Deployments when available.</T>}</>}
                 </p>
               )}
               {!changeState.hasGraphChanges && !settingsSuccess && !isUpdating && (

@@ -540,6 +540,13 @@ describe('paired settings with SQLite', () => {
     expect(state.assign).not.toHaveBeenCalled();
   });
 
+  it('omits unavailable deployment links from custom app errors', async () => {
+    await seed({ sourceType: 'custom' });
+    const response = await call({ wingetId: 'Fixture.App', assignments: [...assignments, ...updates] }, pair.standard);
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toBe('On this part of the split app, you can only edit standard assignments.');
+  });
+
   const save = async (list: unknown[], claim = pair, extra = {}) => {
     const { PATCH: patchPair } = await import('../paired-settings/route');
     return patchPair(new NextRequest('https://example.test/paired-settings', {

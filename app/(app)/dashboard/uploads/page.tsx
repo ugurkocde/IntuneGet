@@ -1,5 +1,6 @@
 'use client';
 
+import { hasDeploymentEditLink } from '@/lib/split-app';
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
 import { installerSecurityReason } from '@/lib/qa/installer-security-holds';
 import { isIntuneApprovalFailure } from '@/lib/intune-approval';
@@ -997,8 +998,8 @@ function UploadJobCard({
   const isCancellable = ACTIVE_DEPLOYMENT_STATUSES.includes(job.status);
   const isDismissable = ['qa_failed', 'completed', 'failed', 'duplicate_skipped', 'deployed'].includes(job.status);
   const editHref = currentUserId && job.user_id === currentUserId && activeTenantId && job.tenant_id === activeTenantId &&
-    job.status === 'deployed' && job.intune_app_id && job.winget_id && !/^(Custom|IntuneGet\.Curated)\./i.test(job.winget_id) &&
-    job.app_source !== 'store' && job.package_config?.appSource !== 'store' && job.package_config?.sourceType !== 'custom'
+    job.status === 'deployed' && job.intune_app_id && job.winget_id && job.app_source !== 'store' &&
+    hasDeploymentEditLink(job.winget_id, job.package_config?.appSource, job.package_config?.sourceType)
     ? `/dashboard/apps?deploy=${encodeURIComponent(job.winget_id)}&intuneAppId=${encodeURIComponent(job.intune_app_id)}`
     : null;
   const canRemove = !!currentUserId && job.user_id === currentUserId && (isCancellable || isDismissable);

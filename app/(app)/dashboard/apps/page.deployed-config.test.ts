@@ -55,7 +55,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
   state.real = false; state.loading = false; state.deployed = true; state.params = new URLSearchParams(); state.editor.mockClear(); state.retry.mockReset();
-  state.config = { scopeKey: 'fixture-self', deployedConfig: null, deployedAt: null, intuneAppId: null, isLoading: false, isFetching: false, isPending: false, isError: true, error: new Error('private config failure'), refetch: state.retry };
+  state.config = { pairUnavailable: undefined, retryPair: vi.fn(), scopeKey: 'fixture-self', deployedConfig: null, deployedAt: null, intuneAppId: null, isLoading: false, isFetching: false, isPending: false, isError: true, error: new Error('private config failure'), refetch: state.retry };
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
@@ -94,20 +94,48 @@ it('preserves successful null settings and does not block an app that is not dep
   expect(editor()).not.toBeNull(); expect(state.editor.mock.calls.at(-1)![0].isDeployed).toBe(false);
 });
 
-it('starts a new catalog draft when a pair arrives or the selected half changes', async () => {
-  Object.assign(state.config, { isError: false, intuneAppId: 'main', deployedConfig: { assignments: [] } });
+const linked = { standard: 'main', companion: 'child' };
+const typeDraft = async () => {
+  const input = host.querySelector<HTMLInputElement>('[data-draft]')!;
+  await act(async () => { input.value = 'Unsaved'; input.dispatchEvent(new Event('input', { bubbles: true })); });
+};
+
+it.each([
+  ['pair arrives', undefined, { pair: linked }],
+  ['pair disappears', linked, { pair: undefined }],
+  ['selected half changes', linked, { intuneAppId: 'child' }],
+  ['history unavailable', linked, { historyUnavailable: true, isError: true, pair: undefined, intuneAppId: null, deployedConfig: null }],
+  ['refetch fails', linked, { isError: true, error: new Error('offline') }],
+  ['exact link loses pair', linked, { pair: undefined }],
+  ['exact app missing', linked, { intuneAppId: null, deployedConfig: null }],
+] as const)('keeps the draft and save target when %s', async (scenario, pair, change) => {
+  const opened = { intuneAppId: 'main', pair, deployedConfig: { separateUpdateOnlyApp: true, assignments: [] },
+    pairDifferences: { categories: true, uninstall: false, exclusions: false }, contentReplacementUnavailable: true };
+  Object.assign(state.config, opened, { isError: false });
+  if (scenario.startsWith('exact')) {
+    state.params = new URLSearchParams('deploy=Fixture.App&intuneAppId=main');
+    await render();
+  } else await select();
+  await typeDraft();
+  Object.assign(state.config, { deployedConfig: { updateOnlyCompanion: true }, pairDifferences: undefined,
+    contentReplacementUnavailable: false }, change);
+  await render();
+  expect(host.querySelector<HTMLInputElement>('[data-draft]')?.value).toBe('Unsaved');
+  expect(state.editor.mock.calls.at(-1)![0]).toMatchObject(opened);
+  if (state.config.isError) expect(alert()?.textContent).toContain('Your unsaved edits are kept');
+});
+
+it.each(['reopen', 'tenant', 'package', 'account'])('starts a new draft on %s', async change => {
+  Object.assign(state.config, { isError: false, intuneAppId: 'main', deployedConfig: { separateUpdateOnlyApp: true } });
   await select();
-  const single = editor();
-  state.config.pair = { standard: 'main', companion: 'child' };
-  await render();
-  expect(editor()).not.toBe(single);
-  const paired = editor();
-  state.config.pair = { ...state.config.pair };
-  await render();
-  expect(editor()).toBe(paired);
-  state.config.intuneAppId = 'child';
-  await render();
-  expect(editor()).not.toBe(paired);
+  await typeDraft();
+  if (change === 'reopen') await act(async () => editor()!.querySelector('button')!.click());
+  else state.config.scopeKey = change;
+  Object.assign(state.config, { intuneAppId: 'child', deployedConfig: { displayName: 'Fresh' } });
+  if (change === 'reopen') await select();
+  else await render();
+  expect(host.querySelector<HTMLInputElement>('[data-draft]')?.value).toBe('');
+  expect(state.editor.mock.calls.at(-1)![0]).toMatchObject({ intuneAppId: 'child', deployedConfig: { displayName: 'Fresh' } });
 });
 
 it('keeps the mounted editor draft after a background refresh fails', async () => {
@@ -190,6 +218,27 @@ it('only offers Close when deployment history is unavailable', async () => {
   expect(alert()?.textContent).toContain('Close');
   expect(alert()?.textContent).not.toContain('Retry');
   expect(editor()).toBeNull();
+});
+
+it('waits for a fresh pair when retrying a failed catalog lookup', async () => {
+  state.real = true;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const config = { separateUpdateOnlyApp: true, assignments: [] };
+  let finish!: (response: Response) => void;
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(Response.json({ config, intuneAppId: 'main', pairUnavailable: true }))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })));
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+  await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(AppCatalogPage))));
+  await act(async () => [...host.querySelectorAll('button')].find(x => x.textContent === 'Edit fixture app')!.click());
+  await settle();
+  await act(async () => { state.editor.mock.calls.at(-1)![0].onRetryPair(); });
+  await settle();
+  expect(editor()).toBeNull();
+  finish(Response.json({ config, intuneAppId: 'main', pair: linked }));
+  await settle();
+  expect(state.editor.mock.calls.at(-1)![0]).toMatchObject({ pair: linked, onRetryPair: undefined });
+  client.clear();
 });
 
 it.each([
