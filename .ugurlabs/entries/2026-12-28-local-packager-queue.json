@@ -1,0 +1,5 @@
+{
+  "title": "Local packagers skip archived and cancelled jobs",
+  "summary": "Archived and cancelled jobs no longer block other jobs in the queue or start packaging. If your packager connects directly to Supabase, update the packager too.",
+  "type": "fixed"
+}
