@@ -1,3 +1,4 @@
+import { verifyMsixProvisioning } from './psadt-msix.fixture';
 import { verifyChromiumRetry } from './psadt-chromium.fixture';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -551,7 +552,7 @@ describe('managed uninstall bounded diagnostics', () => {
 });
 
 function generateRegistryUninstallPackage(
-  installerType: 'exe' | 'inno' | 'burn' | 'nullsoft' | 'msi' | 'wix' | 'zip',
+  installerType: 'exe' | 'inno' | 'burn' | 'nullsoft' | 'msi' | 'wix' | 'zip' | 'msix',
   displayName = 'Contract Test App',
   installerSuccessCodes: number[] = [],
   psadtConfig: unknown = {},
@@ -567,7 +568,7 @@ function generateRegistryUninstallPackage(
   verifyPackage?: (packageDirectory: string) => void,
   divergeProcessDirectory = false,
   publisher = 'IntuneGet',
-  installerFileName = installerType === 'zip' && nestedInstallerPath ? 'setup.zip' : 'setup.exe'
+  installerFileName = installerType === 'zip' && nestedInstallerPath ? 'setup.zip' : installerType === 'msix' ? 'setup.msix' : 'setup.exe'
 ): string {
   const fixtureRoot = mkdtempSync(join(tmpdir(), 'intuneget-psadt-packager-'));
 
@@ -3567,7 +3568,7 @@ Test-Dependency "HKCU:\SOFTWARE\$client" '160.0.0.0'
 
       expect(generated).toContain('Expand-Archive -LiteralPath $dependencyPath');
       expect(generated).toContain(
-        'Add-AppxProvisionedPackage -Online -PackagePath $packagePath -SkipLicense'
+        'Add-AppxProvisionedPackage -Online -PackagePath $packagePath -SkipLicense -ErrorAction Stop | Out-Null'
       );
       expect(generated).toContain('} -ArgumentList $dependencyNestedPath');
       expect(generated).toContain(
@@ -5835,6 +5836,7 @@ describe('PSADT nested archive contract', () => {
         'Dependencies\\x64\\Microsoft.NET.Native.Runtime.2.2.appx'
       );
 
+      verifyMsixProvisioning(generated);
       expect(generated).toContain('$msixPath = $nestedInstallerPath');
       expect(generated).toContain(
         "Add-AppxProvisionedPackage -Online -PackagePath $packagePath -SkipLicense"
@@ -5854,6 +5856,12 @@ describe('PSADT nested archive contract', () => {
 });
 
 describe('PSADT MSIX scope contract', () => {
+  it.runIf(canRunWindowsPowerShellPackager)('provisions a direct MSIX for all supported client regions', () => {
+    verifyMsixProvisioning(generateRegistryUninstallPackage(
+      'msix', 'Contoso App', [], {}, [], 'Contoso.App', 'Contoso App', '1.0.0', 'MSIX_UNINSTALL:Contoso.App', ''
+    ));
+  }, 30_000);
+
   it('registers user-scoped packages in the current user context', () => {
     expect(packager).toContain('Add-AppxPackage -Path $msixPath -ForceApplicationShutdown');
     expect(packager).toContain('Get-AppxPackage -Name $packageName -ErrorAction SilentlyContinue');

@@ -1,0 +1,5 @@
+{
+  "title": "Machine-wide MSIX provisioning across regions",
+  "summary": "New machine-wide MSIX and AppX packages request all regions on supported Windows clients so provisioning for new users does not depend on a Start layout pin.",
+  "type": "fixed"
+}

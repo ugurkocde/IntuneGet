@@ -1921,7 +1921,12 @@ ${appxLookup}
         $provisioningJob = Start-Job -ScriptBlock {
             param([string]$packagePath)
             $ErrorActionPreference = 'Stop'
-            Add-AppxProvisionedPackage -Online -PackagePath $packagePath -SkipLicense -ErrorAction Stop | Out-Null
+            $regionParams = @{}
+            if ((Get-Command Add-AppxProvisionedPackage).Parameters.ContainsKey('Regions') -and
+                (Get-ItemPropertyValue -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\ProductOptions' -Name ProductType -ErrorAction SilentlyContinue) -eq 'WinNT') {
+                $regionParams.Regions = 'all'
+            }
+            Add-AppxProvisionedPackage -Online -PackagePath $packagePath -SkipLicense @regionParams -ErrorAction Stop | Out-Null
         } -ArgumentList $msixPath
         try {
             while ($provisioningJob.State -eq 'Running') {
