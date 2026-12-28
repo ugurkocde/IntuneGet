@@ -109,13 +109,13 @@ export async function applyAppSettings(
     }
     const role = splitAppRole(deployment);
     if (role === 'standard' && updateOnly) {
-      return NextResponse.json({ error: 'Use the separate Update only app for Update only assignments.' }, { status: 400 });
+      return NextResponse.json({ error: 'On this part of the split app, you can only edit standard assignments. Open the Update Only entry in Deployments when available.' }, { status: 400 });
     }
     if (assignments && deployment?.assignmentsSource === 'carryOver') {
       return NextResponse.json({ error: 'IntuneGet does not have the assignment list. Change assignments in the Intune portal.' }, { status: 409 });
     }
     if (mixed && role) {
-      return NextResponse.json({ error: 'You cannot mix Update only with other assignments on a split app. Edit each app separately.' }, { status: 400 });
+      return NextResponse.json({ error: 'On this part of the split app, you can only edit Update Only assignments. Open the standard entry in Deployments when available.' }, { status: 400 });
     }
 
     // Decide the requirement rules write before any Intune setting changes, so an

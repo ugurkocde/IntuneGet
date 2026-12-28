@@ -518,6 +518,28 @@ describe('paired settings with SQLite', () => {
     const child = await create({ intune_app_id: 'child', package_config: config, ...owner });
     return { base, child, config };
   };
+  it.each(['standard', 'companion', 'single', 'pending'])('opens the SQLite catalog config: %s', async scenario => {
+    if (scenario === 'single') await create();
+    else await seed({}, { completed_at: scenario === 'standard' ? '2025-12-31' : '2026-01-02',
+      status: scenario === 'pending' ? 'packaging' : 'deployed' });
+    const body = await (await GET(new NextRequest('https://example.test/config?wingetId=Fixture.App'))).json();
+    if (scenario === 'standard' || scenario === 'companion') {
+      expect(body).toMatchObject({ pair, intuneAppId: pair[scenario], pairDifferences: { categories: true },
+        config: { assignments: [...original.assignments, ...updates] } });
+    } else {
+      expect(body.pair).toBeUndefined();
+      expect(body.config).toMatchObject(original);
+    }
+  });
+
+  it.each(['standard', 'companion'] as const)('directs a single %s edit to Deployments', async role => {
+    await seed();
+    const response = await call({ wingetId: 'Fixture.App', assignments: [...assignments, ...updates] }, pair[role]);
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toContain('in Deployments');
+    expect(state.assign).not.toHaveBeenCalled();
+  });
+
   const save = async (list: unknown[], claim = pair, extra = {}) => {
     const { PATCH: patchPair } = await import('../paired-settings/route');
     return patchPair(new NextRequest('https://example.test/paired-settings', {

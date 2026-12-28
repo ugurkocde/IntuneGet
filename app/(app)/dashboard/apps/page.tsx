@@ -1093,7 +1093,7 @@ export default function AppCatalogPage() {
 
       {selectedPackage && ((isSelectedStoreApp && !isLoadingStoreManifest) || (!isSelectedStoreApp && !isLoadingInstallers && selectedInstallers.length > 0)) && !isDeployedConfigBlocked && (
         <PackageConfig
-          key={targetAppId ? JSON.stringify([configScopeKey, pair]) : undefined}
+          key={targetAppId || pair ? JSON.stringify([configScopeKey, intuneAppId, pair?.standard, pair?.companion]) : undefined}
           pair={pair}
           pairDifferences={pairDifferences}
           package={selectedPackage}

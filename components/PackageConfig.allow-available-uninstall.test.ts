@@ -40,8 +40,8 @@ vi.mock('@/hooks/use-update-app-settings', () => ({
 vi.mock('@/components/AppIcon', () => ({ AppIcon: () => null }));
 vi.mock('gt-next', () => ({ T: ({ children }: { children: string }) => children }));
 vi.mock('@/components/AssignmentConfig', () => ({
-  AssignmentConfig: ({ onChange }: { onChange: (value: unknown[]) => void }) =>
-    createElement('div', null,
+  AssignmentConfig: ({ assignments, onChange }: { assignments: { intent: string }[]; onChange: (value: unknown[]) => void }) =>
+    createElement('div', null, assignments.map(a => a.intent).join(', '),
       createElement('button', { onClick: () => onChange([{ intent: 'updateOnly' }, { intent: 'required' }]) }, 'Mix assignments'),
       createElement('button', { onClick: () => onChange([{ intent: 'updateOnly' }]) }, 'Only updates')),
 }));
@@ -274,11 +274,11 @@ it.each([
   await act(async () => button('Assignment Configuration')!.click());
   await act(async () => button('Only updates')!.click());
   expect(button('Update Settings')!.disabled).toBe(role === 'Standard app');
-  if (role === 'Standard app') expect(document.body.textContent).toContain('Use the separate Update only app');
+  if (role === 'Standard app') expect(document.body.textContent).toContain('Open the Update Only entry in Deployments');
   await act(async () => button('Mix assignments')!.click());
   expect(button('Update Settings')!.disabled).toBe(Boolean(role));
   if (role) {
-    expect(document.body.textContent).toContain('cannot mix Update only');
+    expect(document.body.textContent).toContain(role === 'Standard app' ? 'Open the Update Only entry in Deployments' : 'Open the standard entry in Deployments');
     expect(button('Redeploy')).toBeUndefined();
     expect(document.body.textContent).not.toContain('Create a new app');
   }
@@ -338,6 +338,36 @@ it('sends the variant package ID when editing the selected deployment', async ()
   await act(async () => button('Mix assignments')!.click());
   await act(async () => button('Update Settings')!.click());
   expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ wingetId: 'Mozilla.Firefox.de', intuneAppId: 'target' }));
+});
+
+it('shows both catalog assignments and saves the verified pair through paired-settings', async () => {
+  const { useUpdateAppSettings } = await vi.importActual<typeof import('@/hooks/use-update-app-settings')>('@/hooks/use-update-app-settings');
+  const client = new QueryClient();
+  const fetch = vi.fn().mockResolvedValue(new Response('{}'));
+  vi.stubGlobal('fetch', fetch);
+  const pair = { standard: 'main', companion: 'child' };
+  const assignments = [{ intent: 'required' }, { intent: 'updateOnly' }];
+  function Editor() {
+    updateSettingsMock.mockImplementation(useUpdateAppSettings().updateSettings as typeof updateSettingsMock);
+    return createElement(PackageConfig, {
+      package: pkg, installers: [installer], onClose: vi.fn(), isDeployed: true, intuneAppId: 'child', pair,
+      deployedConfig: { ...deployedWin32, updateOnlyCompanion: true, assignments },
+    } as never);
+  }
+  try {
+    await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Editor))));
+    await act(async () => button('Assignment Configuration')!.click());
+    expect(document.body.textContent).toContain('required, updateOnly');
+    expect(document.body.textContent).not.toContain('entry in Deployments');
+    await act(async () => button('Only updates')!.click());
+    await act(async () => button('Update Settings')!.click());
+    expect(fetch.mock.calls[0][0]).toBe('/api/intune/apps/child/paired-settings');
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ pair, baselineAssignments: assignments, assignments: [{ intent: 'updateOnly' }] });
+  } finally {
+    updateSettingsMock.mockReset();
+    vi.unstubAllGlobals();
+    client.clear();
+  }
 });
 
 it('sends mixed edits only with the verified pair and keeps content on the clicked app', async () => {

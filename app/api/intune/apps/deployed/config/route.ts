@@ -41,8 +41,13 @@ export async function GET(request: NextRequest) {
     }
 
     const job = await readDeployedApp(supabase, user.userId, tenantResolution.tenantId, wingetId, intuneAppId);
-    const combined = intuneAppId
-      ? await readDeploymentPair(supabase, user.userId, tenantResolution.tenantId, wingetId, job) : null;
+    // Pair discovery is optional for the catalog. Keep the selected app's
+    // settings if the link lookup fails, but preserve exact-link errors.
+    const combined = await readDeploymentPair(supabase, user.userId, tenantResolution.tenantId, wingetId, job)
+      .catch(error => {
+        if (intuneAppId || error instanceof DeploymentHistoryUnavailable) throw error;
+        return null;
+      });
     return NextResponse.json({
       ...(job && getAppConfig().packager.mode === 'local' ? { contentReplacementUnavailable: true } : {}),
       pair: combined?.pair,

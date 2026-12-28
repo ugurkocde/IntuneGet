@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useMicrosoftAuth } from './useMicrosoftAuth';
 import { useMspOptional } from './useMspOptional';
 import type { CartItem } from '@/types/upload';
-import type { DeploymentPair, PairDifferences } from '@/lib/split-app';
+import { splitAppRole, type DeploymentPair, type PairDifferences } from '@/lib/split-app';
 
 interface DeployedConfigResponse {
   historyUnavailable?: boolean;
@@ -21,8 +21,10 @@ export function useDeployedConfig(wingetId: string | null, intuneAppId?: string 
   const { isMspUser, selectedTenantId } = useMspOptional();
   const tenantKey = isMspUser ? selectedTenantId || 'primary' : 'self';
 
-  const scope = [wingetId, tenantKey];
-  if (intuneAppId) scope.push(intuneAppId, user?.tenantId ?? null, user?.id ?? null);
+  const scope = [wingetId, tenantKey, intuneAppId ?? null, user?.tenantId ?? null, user?.id ?? null];
+
+  const needsFreshRead = (data?: DeployedConfigResponse) =>
+    !!intuneAppId || !!data?.pair || !!splitAppRole(data?.config);
 
   const query = useQuery<DeployedConfigResponse>({
     queryKey: ['catalog', 'deployed-config', ...scope],
@@ -56,12 +58,12 @@ export function useDeployedConfig(wingetId: string | null, intuneAppId?: string 
       return response.json();
     },
     enabled: isAuthenticated && !isInitializing && !!wingetId,
-    staleTime: intuneAppId ? 0 : 2 * 60 * 1000,
+    staleTime: query => needsFreshRead(query.state.data) ? 0 : 2 * 60 * 1000,
   });
 
   // The editor initializes its draft once. Wait for this opening's read even
   // when another deployment of the pair left a cached result behind.
-  const awaitingExactRead = !!intuneAppId && !query.isFetchedAfterMount;
+  const awaitingRead = needsFreshRead(query.data) && !query.isFetchedAfterMount;
   return {
     pairDifferences: query.data?.pairDifferences,
     historyUnavailable: query.data?.historyUnavailable,
@@ -72,8 +74,8 @@ export function useDeployedConfig(wingetId: string | null, intuneAppId?: string 
     deployedAt: query.data?.deployedAt ?? null,
     intuneAppId: query.data?.intuneAppId ?? null,
     isLoading: query.isLoading,
-    isPending: query.isPending || awaitingExactRead,
-    isError: !awaitingExactRead && (query.isError || !!query.data?.historyUnavailable),
+    isPending: query.isPending || awaitingRead,
+    isError: !awaitingRead && (query.isError || !!query.data?.historyUnavailable),
     isFetching: query.isFetching,
     refetch: query.refetch,
     error: query.error,

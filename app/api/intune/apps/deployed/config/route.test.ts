@@ -274,6 +274,37 @@ it('stops after 200 hosted jobs without exposing empty settings', async () => {
   expect(pages).toEqual([0, 25, 50, 75, 100, 125, 150, 175]);
 });
 
+it.each(['standard', 'companion', 'single', 'pending', 'lookup error'])('opens the hosted catalog config: %s', async scenario => {
+  const standard = { id: 'base', intune_app_id: 'main', package_config: {
+    separateUpdateOnlyApp: scenario !== 'single', assignments: [{ type: 'allUsers', intent: 'required' }],
+  } };
+  const child = { id: 'child', intune_app_id: 'other', package_config: {
+    updateOnlyCompanion: true, updateOnlyCompanionOf: 'base', assignments: [{ type: 'allDevices', intent: 'updateOnly' }],
+  } };
+  const latest = scenario === 'companion' ? child : standard;
+  fetchMock.mockImplementation(async (input: string) => {
+    const q = new URL(input).searchParams;
+    if (q.has('package_config->>updateOnlyCompanionOf')) {
+      if (scenario === 'lookup error') return Response.json({}, { status: 403 });
+      return Response.json(scenario === 'pending' ? [] : [child]);
+    }
+    if (q.has('id') || q.get('intune_app_id') === 'eq.main') return Response.json(standard);
+    return Response.json(q.has('intune_app_id') ? child : latest);
+  });
+  const result = await GET(new NextRequest('https://example.test/config?wingetId=Fixture.App'));
+  expect(result.status).toBe(200);
+  const body = await result.json();
+  expect(body.intuneAppId).toBe(latest.intune_app_id);
+  if (scenario === 'standard' || scenario === 'companion') {
+    expect(body).toMatchObject({ pair: { standard: 'main', companion: 'other' }, pairDifferences: { exclusions: false },
+      config: { assignments: [...standard.package_config.assignments, ...child.package_config.assignments] } });
+  } else {
+    expect(body.pair).toBeUndefined();
+    expect(body.config).toMatchObject(standard.package_config);
+    if (scenario === 'single') expect(fetchMock).toHaveBeenCalledTimes(1);
+  }
+});
+
 it.each(['success', 'lookup', 'partial', 'one replacement', 'several replacements', 'ambiguous'])('verifies hosted links in both directions and surfaces lookup failures: %s', async scenario => {
   const fail = scenario === 'lookup';
   let rejectChild = scenario === 'partial';

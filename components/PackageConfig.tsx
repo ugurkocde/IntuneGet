@@ -2499,11 +2499,12 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
           )}
           {canUpdateSettings && !sameApp ? (
             <div className="space-y-2">
-              {invalidSplitAssignments && !mixedSplitAssignments && (
-                <p role="alert" className="text-sm text-status-error"><T>Use the separate Update only app for Update only assignments.</T></p>
-              )}
-              {mixedSplitAssignments && (
-                <p role="alert" className="text-sm text-status-error"><T>You cannot mix Update only with other assignments on a split app. Edit each app separately.</T></p>
+              {invalidSplitAssignments && (
+                <p role="alert" className="text-sm text-status-error">
+                  {role === 'standard'
+                    ? <T>On this part of the split app, you can only edit standard assignments. Open the Update Only entry in Deployments when available.</T>
+                    : <T>On this part of the split app, you can only edit Update Only assignments. Open the standard entry in Deployments when available.</T>}
+                </p>
               )}
               {!changeState.hasGraphChanges && !settingsSuccess && !isUpdating && (
                 <p className="text-text-muted text-xs text-center">
