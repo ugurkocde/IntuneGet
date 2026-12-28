@@ -696,6 +696,9 @@ describe('check-updates cron stale cleanup (hosted)', () => {
         id: 'old', packaging_job_id: 'old', user_id: 'user-1', intune_tenant_id: 'tenant-1', winget_id: 'Own.Outdated',
         version: '2.0.0', display_name: 'App', publisher: 'Vendor', intune_app_id: 'new', intune_app_url: 'url',
       }));
+      const repaired = state.tables.upload_history.find(row => row.id === 'old');
+      if (completed) expect(repaired).toHaveProperty('deployed_at', completed);
+      else expect(repaired).not.toHaveProperty('deployed_at');
       expect(policy.deployment_config).toMatchObject({ updateOnlyCompanion: { uploadHistoryId: 'old', currentIntuneAppId: 'new' } });
       expect(state.tables.packaging_jobs).toHaveLength(2);
       expect(state.tables.packaging_jobs[1].package_config).toMatchObject({ separateUpdateOnlyApp: true });

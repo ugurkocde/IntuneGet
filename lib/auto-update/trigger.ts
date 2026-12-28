@@ -949,6 +949,7 @@ export class AutoUpdateTrigger {
         throw new Error('Waiting for Update Only deployment history');
       }
       const record = {
+        ...(job.completed_at != null ? { deployed_at: job.completed_at } : {}),
         packaging_job_id: job.id, user_id: policy.user_id, intune_tenant_id: policy.tenant_id,
         winget_id: policy.winget_id, version: job.version, display_name: job.display_name,
         publisher: job.publisher, intune_app_id: job.intune_app_id, intune_app_url: job.intune_app_url,
