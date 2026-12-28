@@ -183,14 +183,14 @@ describe('release gates', () => {
   it('keeps release package versions and maintained release notes consistent', () => {
     const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
     const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'))
-    expect(pkg.version).toBe('0.8.7')
+    expect(pkg.version).toBe('0.8.8')
     expect(lock.version).toBe(pkg.version)
     expect(lock.packages[''].version).toBe(pkg.version)
-    expect(readFileSync(`release-notes/v${pkg.version}.md`, 'utf8')).toContain('SQLite automatic updates')
+    expect(readFileSync(`release-notes/v${pkg.version}.md`, 'utf8')).toContain('Update Only apps')
   })
 })
 
-function releaseGuard(scenario: string, ref = 'refs/tags/v0.8.7', repository = 'ugurkocde/IntuneGet') {
+function releaseGuard(scenario: string, ref = 'refs/tags/v0.8.8', repository = 'ugurkocde/IntuneGet') {
   const workflow = parse(readFileSync('.github/workflows/release.yml', 'utf8'))
   const step = workflow.jobs.prepare.steps.find((row: { run?: string }) => row.run?.includes('gh release view'))
   const directory = mkdtempSync(join(tmpdir(), 'intuneget-release-probe-'))
@@ -257,8 +257,8 @@ describe('published release guard', () => {
   })
   it.each([
     ['refs/heads/main', 'ugurkocde/IntuneGet'],
-    ['refs/tags/v0.8.7;echo unexpected', 'ugurkocde/IntuneGet'],
-    ['refs/tags/v0.8.7', 'example/Other'],
+    ['refs/tags/v0.8.8;echo unexpected', 'ugurkocde/IntuneGet'],
+    ['refs/tags/v0.8.8', 'example/Other'],
   ])('rejects unbound repository or tag before the read', (ref, repository) => {
     const result = releaseGuard('draft', ref, repository)
     expect(result.status, result.output).not.toBe(0)
