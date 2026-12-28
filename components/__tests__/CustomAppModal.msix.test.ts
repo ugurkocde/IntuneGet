@@ -3,6 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { deflateRawSync } from 'node:zlib';
+import * as reader from '@/lib/msix-manifest-reader';
 import { CustomAppModal } from '../CustomAppModal';
 import { useCartStore } from '@/stores/cart-store';
 
@@ -82,8 +83,13 @@ function delay(input: File) {
     vi.spyOn(blob, 'arrayBuffer').mockImplementation(async () => { await gate; return bytes(); });
     return blob;
   });
+  const readManifest = vi.spyOn(reader, 'readMsixManifest');
   choose(input);
-  return () => act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 30)); });
+  const pending = readManifest.mock.results.at(-1)!.value;
+  return () => act(async () => {
+    release();
+    await Promise.allSettled([pending]);
+  });
 }
 const details = () => ['name', 'publisher', 'package-name', 'version'].map(id => field(id).value);
 const bundle = () => file('Bundle', 'arm64', ['1.5.0.0']);
@@ -150,6 +156,35 @@ it('replaces previous labels and clears them for bundles', async () => {
   expect(details().slice(0, 2)).toEqual(['', '']);
   expect(status().textContent).toMatch(/display name.*publisher/i);
 });
+it('clears file labels and version on type change so a new package can fill them', async () => {
+  await read(file());
+  change('installer-type', 'exe');
+  for (const id of ['name', 'publisher', 'version']) expect(field(id).value).toBe('');
+  change('installer-type', 'msix');
+  await read(file('Right'));
+  expect(details()).toEqual(['Right', 'Right Ltd', 'Right.App', '2024.1.0.0']);
+});
+it('keeps typed labels and edits across installer type changes', async () => {
+  change('name', 'Sample');
+  await read(file());
+  change('publisher', 'My vendor');
+  change('version', '2.0');
+  change('installer-type', 'exe');
+  change('installer-type', 'msix');
+  expect(details()).toEqual(['Sample', 'My vendor', '', '2.0']);
+  await read(file('Right'));
+  expect(details()).toEqual(['Sample', 'My vendor', 'Right.App', '2024.1.0.0']);
+});
+it('explains a missing user version after a failed read and scope change', async () => {
+  await read(file('Mixed', 'arm64', ['2.0', '3.0']));
+  await read(new File(['bad'], 'bad.msix'));
+  expect(status().textContent).toContain('Fields are unchanged');
+  expect(field('version').value).toBe('2024.1.0.0');
+  click('Per-User');
+  expect(field('version').value).toBe('');
+  expect(status().textContent).toMatch(/Mixed.msixbundle.*different versions/);
+  expect(picker().getAttribute('aria-invalid')).toBe('false');
+});
 it('switches versions in both directions', async () => {
   await read(bundle());
   expect(field('version').value).toBe('2024.1.0.0');
@@ -198,21 +233,44 @@ it('ignores a slower first file', async () => {
   expect(field('name').value).toBe('New');
   expect(status().textContent).toContain('New.msix');
 });
-it.each(['change', 'return', 'saved', 'unmount'])('invalidates pending reads on %s', async mode => {
+it.each(['success', 'failure'])('ignores an older %s while the newer read is pending', async outcome => {
+  const older = delay(outcome === 'success' ? file() : new File(['bad'], 'bad.msix'));
+  const newer = delay(file('New'));
+  await older();
+  expect(details()).toEqual(['', '', '', '']);
+  expect(button('Add to Cart').disabled).toBe(true);
+  expect(status().textContent).toBe('Reading New.msix...');
+  expect(picker().getAttribute('aria-invalid')).toBe('false');
+  await newer();
+  await finish();
+  expect(field('name').value).toBe('New');
+  expect(status().textContent).toContain('Read New.msix');
+});
+it('keeps labels typed while reading', async () => {
+  const release = delay(file());
+  change('name', 'Mine');
+  change('publisher', 'Vendor');
+  await release();
+  expect(details()).toEqual(['Mine', 'Vendor', 'Sample.App', '2024.1.0.0']);
+});
+it.each(['change', 'return', 'saved'])('invalidates pending reads on %s', async mode => {
   const release = delay(file());
   if (mode === 'saved') click('Deploy new version');
-  else if (mode === 'unmount') { act(() => root!.unmount()); root = undefined; }
   else {
     change('installer-type', 'exe');
     if (mode === 'return') change('installer-type', 'msix');
   }
   await release();
-  if (mode === 'unmount') expect(document.body.textContent).toBe('');
-  else {
-    expect(field('name').value).toBe(mode === 'saved' ? 'Saved' : '');
-    expect(field('version').value).toBe('');
-    expect(status()?.textContent ?? '').toBe('');
-  }
+  expect(field('name').value).toBe(mode === 'saved' ? 'Saved' : '');
+  expect(field('version').value).toBe('');
+  expect(status()?.textContent ?? '').toBe('');
+});
+it('can unmount while a read is pending', async () => {
+  const release = delay(file());
+  act(() => root!.unmount());
+  root = undefined;
+  await release();
+  expect(document.body.textContent).toBe('');
 });
 it('uses the scope selected during a read', async () => {
   const release = delay(bundle());

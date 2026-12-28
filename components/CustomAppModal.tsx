@@ -163,6 +163,7 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
     if (scope === installScope) return;
     setInstallScope(scope);
     if (lastRead && !versionEdited) {
+      setReadError('');
       const target = lastRead.manifest.versions[scope];
       setVersion(target ?? '');
       if (target) clearError('version');
@@ -190,6 +191,11 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
   };
 
   const handleInstallerTypeChange = (type: CustomInstallerType) => {
+    if (lastRead) {
+      if (displayName === lastRead.filledName) setDisplayName('');
+      if (publisher === lastRead.filledPublisher) setPublisher('');
+      if (!versionEdited) setVersion('');
+    }
     resetRead();
     setInstallerType(type);
     if (type === 'msix' || msix) {

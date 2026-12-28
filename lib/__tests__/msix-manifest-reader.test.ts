@@ -13,7 +13,7 @@ const expected = {
 };
 
 // Only the manifest needs a local record. Duplicate directory entries point at it.
-function zip(content = xml, options: {
+function zip(content: string | Buffer = xml, options: {
   names?: string[]; stored?: boolean; descriptor?: boolean; zip64?: boolean; comment?: string;
   padding?: number; truncated?: boolean; size?: number; compressed?: number;
   directorySize?: number; directoryOffset?: number; entryOffset?: number;
@@ -93,6 +93,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 it.each([
   ['deflate', {}], ['stored', { stored: true }], ['descriptor', { descriptor: true }],
   ['ZIP64', { zip64: true }], ['comment and BOM', { comment: 'x'.repeat(65535) }],
+  ['end signature inside a comment', { comment: 'PK\x05\x06' + '\0'.repeat(19) }],
   ['case insensitive', { names: [manifest.toUpperCase()] }],
 ] as const)('reads a package with %s', async (_, options) => {
   expect(await readMsixManifest(zip('\ufeff' + xml, options))).toEqual(expected);
@@ -118,7 +119,7 @@ it('ignores resources, default types and optional bundles', async () => {
     .toMatchObject({ versions: { user: '1.5.0.0' }, architectures: ['x64'] });
 });
 it('requires an application', async () => {
-  await expect(readMsixManifest(bundle(''))).rejects.toThrow();
+  await expect(readMsixManifest(bundle(''))).rejects.toMatchObject({ code: 'manifest' });
 });
 it('defaults to neutral in both formats', async () => {
   expect((await readMsixManifest(zip(xml.replace('ProcessorArchitecture="x86"', '')))).architectures).toEqual(['neutral']);
@@ -132,24 +133,50 @@ it('drops resource references and long names without using the certificate', asy
 it.each([
   ['missing', zip(xml, { names: ['other'] })], ['duplicate', zip(xml, { names: [manifest, manifest.toLowerCase()] })],
   ['both kinds', zip(xml, { names: [manifest, bundleManifest] })], ['non ZIP', new Blob(['x'.repeat(90)])],
-  ['empty', new Blob()], ['directory offset', zip(xml, { directoryOffset: 9999 })],
-  ['entry offset', zip(xml, { entryOffset: 9999 })], ['truncated', zip(xml, { truncated: true })],
-  ['declared size', zip(xml, { size: 4194305 })], ['compressed size', zip(xml, { compressed: 4194305 })],
+  ['empty', new Blob()],
+] as const)('reports %s as an invalid package', async (_, file) => {
+  await expect(readMsixManifest(file)).rejects.toMatchObject({
+    code: 'format', message: 'This is not an MSIX package or bundle.',
+  });
+});
+it.each([
+  ['directory offset', { directoryOffset: 9999 }, 1],
+  ['entry offset', { entryOffset: 9999 }, 2],
+  ['declared size', { size: 4194305 }, 2],
+  ['compressed size', { compressed: 4194305 }, 2],
+] as const)('rejects invalid %s before reading the affected range', async (_, options, count) => {
+  const file = zip(xml, options);
+  const slice = vi.spyOn(file, 'slice');
+  await expect(readMsixManifest(file)).rejects.toMatchObject({ code: 'manifest' });
+  const directoryEnd = file.size - 22;
+  expect(slice.mock.calls).toEqual([
+    [0, file.size], [directoryEnd - 46 - manifest.length, directoryEnd],
+  ].slice(0, count));
+});
+it('rejects a short inflate result before parsing zero-padded XML', async () => {
+  const parse = vi.spyOn(DOMParser.prototype, 'parseFromString');
+  await expect(readMsixManifest(zip(xml, { size: Buffer.byteLength(xml) + 1 })))
+    .rejects.toMatchObject({ code: 'manifest' });
+  expect(parse).not.toHaveBeenCalled();
+});
+it.each([
+  ['truncated', zip(xml, { truncated: true })],
+  ['invalid UTF-8 in a label', zip(Buffer.from(xml.replace('>Example<', '>\xff<'), 'latin1'))],
   ['doctype', zip('<!DOCTYPE Package>' + xml)], ['malformed XML', zip(xml.slice(0, -8))],
   ['root', zip(xml.replaceAll('Package', 'Bundle'))], ['name', zip(xml.replace('Example.App', '!'))],
   ['version', zip(xml.replace('1.5', '65536.5'))], ['inner version', bundle(app.replace('1.5', 'invalid'))],
 ] as const)('rejects %s', async (_, file) => {
-  await expect(readMsixManifest(file)).rejects.toThrow();
+  await expect(readMsixManifest(file)).rejects.toMatchObject({ code: 'manifest' });
 });
 it('cancels inflation at the output limit despite a small declared size', async () => {
   const cancel = vi.spyOn(ReadableStreamDefaultReader.prototype, 'cancel');
-  await expect(readMsixManifest(zip(xml + ' '.repeat(8388608), { size: 20 }))).rejects.toThrow();
+  await expect(readMsixManifest(zip(xml + ' '.repeat(8388608), { size: 20 }))).rejects.toMatchObject({ code: 'manifest' });
   expect(cancel).toHaveBeenCalled();
 });
 it('rejects oversized directories before slicing them', async () => {
   const file = zip(xml, { directorySize: 33554433, padding: 33554433, directoryOffset: 0 });
   const slice = vi.spyOn(file, 'slice');
-  await expect(readMsixManifest(file)).rejects.toThrow();
+  await expect(readMsixManifest(file)).rejects.toMatchObject({ code: 'manifest' });
   expect(slice).toHaveBeenCalledTimes(1);
 });
 it('reads only four bounded ranges in large packages', async () => {
