@@ -6,6 +6,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getDatabase } from '@/lib/db';
+import { errorForLog } from '@/lib/db/error-log';
 import { verifyCallbackSignature } from '@/lib/callback-signature';
 import { onJobCompleted } from '@/lib/msp/batch-orchestrator';
 import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
@@ -258,7 +259,7 @@ export async function POST(request: NextRequest) {
       } catch (historyError) {
         // The terminal job state is authoritative. Do not ask the workflow to
         // retry a callback that can no longer repeat this side effect.
-        console.error(`[Callback] Failed to create upload history for ${data.jobId}:`, historyError);
+        console.error(`[Callback] Failed to create upload history for ${data.jobId}:`, errorForLog(historyError));
       }
 
       await rewireParentsAfterDeployment(db, updatedJob);
@@ -281,7 +282,8 @@ export async function POST(request: NextRequest) {
         });
         if (policyResult.status !== 'saved' &&
             !(policyResult.status === 'skipped' && policyResult.reason === 'no_policy_change')) {
-          console.warn(`[Callback] Update policy not saved for ${data.jobId}:`, policyResult);
+          console.warn(`[Callback] Update policy not saved for ${data.jobId}:`,
+            policyResult.status === 'error' ? { ...policyResult, error: errorForLog(policyResult.error) } : policyResult);
         }
       }
     }
@@ -303,7 +305,7 @@ export async function POST(request: NextRequest) {
       job: updatedJob,
     });
   } catch (error) {
-    console.error('[Callback] Unhandled callback error:', error);
+    console.error('[Callback] Unhandled callback error:', errorForLog(error));
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }

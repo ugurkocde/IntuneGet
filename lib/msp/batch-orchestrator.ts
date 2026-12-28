@@ -8,6 +8,7 @@ import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
 import { createServerClient } from '@/lib/supabase';
 import { getCatalogSource } from '@/lib/catalog';
 import { getDatabase } from '@/lib/db';
+import { errorForLog } from '@/lib/db/error-log';
 import { trackQueuedDispatch } from '@/lib/packaging-dispatch-tracking';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import {
@@ -632,7 +633,7 @@ export async function onJobCompleted(
     await startBatchItems(item.batch_id);
     await advanceBatch(item.batch_id);
   } catch (err) {
-    console.error(`[BatchOrchestrator] onJobCompleted error for job ${jobId}:`, err);
+    console.error(`[BatchOrchestrator] onJobCompleted error for job ${jobId}:`, errorForLog(err));
   }
 }
 
