@@ -286,7 +286,8 @@ async function processAutoUpdates(
         ? source.version : update.current_version;
       processedPolicies.add(policy.id);
       if (compareVersions(currentVersion, update.latest_version) >= 0 ||
-          autoUpdateScopeReason(policy.auto_update_scope, currentVersion, update.latest_version)) {
+          // The trigger checks retry scope against the refreshed companion version.
+          (!update.companionOnly && autoUpdateScopeReason(policy.auto_update_scope, currentVersion, update.latest_version))) {
         result.skipped++;
         return;
       }

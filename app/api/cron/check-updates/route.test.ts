@@ -46,7 +46,10 @@ function query(table: string) {
   const rows = () => (state.tables[table] ??= []);
 
   let inserting = false;
+  let conflict = false;
+  let historyUser: unknown;
   const run = () => {
+    if (conflict) return { data: null, error: { code: '23505' } };
     const operation = inserting ? 'insert' : mode === 'delete' ? (inFilterChars ? 'stale' : 'cleanup')
       : table === 'auto_update_history' ? (inFilterChars ? 'count' : 'cooldown') : projection;
     if (state.failQuery === table + ':' + operation) return { data: null, error: state.failure };
@@ -77,6 +80,10 @@ function query(table: string) {
     const limited = matched.slice(0, Math.min(limit ?? state.maxRows, state.maxRows));
     const copies = limited.map(row => ({
       ...row,
+      ...(projection?.includes('upload_history(') ? {
+        upload_history: state.tables.upload_history.filter(upload => upload.packaging_job_id === row.id &&
+          (historyUser === undefined || upload.user_id === historyUser)),
+      } : {}),
       ...(projection?.includes('companion_version:') ? {
         companion_version: ((row.deployment_config as Row)?.updateOnlyCompanion as Row)?.deployedVersion,
       } : {}),
@@ -97,7 +104,11 @@ function query(table: string) {
     insert: (value: Row) => {
       inserting = true;
       if (state.failQuery === table + ':insert') return builder;
-      const id = table + '-' + rows().length;
+      if (value.id && rows().some(row => row.id === value.id)) {
+        conflict = true;
+        return builder;
+      }
+      const id = value.id ?? table + '-' + rows().length;
       rows().push({ id, ...value });
       return builder.eq('id', id);
     },
@@ -117,7 +128,12 @@ function query(table: string) {
       mode = 'delete';
       return builder;
     },
+    contains: (column: string, value: Row) => {
+      filters.push(row => Object.entries(value).every(([key, expected]) => (row[column] as Row)?.[key] === expected));
+      return builder;
+    },
     eq: (column: string, value: unknown) => {
+      if (column === 'upload_history.user_id') { historyUser = value; return builder; }
       eqPairs.push(`${column}=${String(value)}`);
       if (column === 'package_config->>updateOnlyCompanion') {
         filters.push(row => String((row.package_config as Row)?.updateOnlyCompanion) === value);
@@ -617,6 +633,169 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       }];
       return policy;
     }
+
+    const lookup = 'packaging_jobs:id,version,display_name,publisher,intune_app_url,intune_app_id,completed_at,packager_id,upload_history(id,user_id,intune_tenant_id,winget_id,intune_app_id)';
+
+    function directDeployment() {
+      const policy = failedSplit('deployed');
+      policy.last_auto_update_version = null;
+      state.tables.upload_history[0].version = '1.0.0';
+      Object.assign(state.tables.packaging_jobs[0], { packager_id: 'local', intune_app_id: 'new', completed_at: recent() });
+      state.tables.upload_history.push({ ...deployment('history', 'Own.Outdated', 'new', '2.0.0'), packaging_job_id: 'old' });
+      return policy;
+    }
+
+    it('reuses the direct deployment when only the standard app needs another job', async () => {
+      const policy = directDeployment();
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+      expect(state.tables.packaging_jobs.slice(1).map(job => job.package_config)).toEqual([
+        expect.objectContaining({ separateUpdateOnlyApp: true }),
+      ]);
+      expect(policy.deployment_config).toMatchObject({ updateOnlyCompanion: {
+        ...companion, allowAvailableUninstall: false, deployedVersion: '2.0.0', currentIntuneAppId: 'new', uploadHistoryId: 'history',
+      } });
+    });
+
+    it('uses the direct deployment as the source for the next version', async () => {
+      directDeployment();
+      state.catalog[0].latest_version = '3.0.0';
+      await runCron();
+      expect(state.tables.packaging_jobs[2].package_config).toMatchObject({ sourceIntuneAppId: 'new' });
+    });
+
+    it('refreshes the direct deployment before retrying a companion alone', async () => {
+      const policy = directDeployment();
+      state.tables.upload_history[0].version = '2.0.0';
+      await runCron();
+      expect(policy.deployment_config).toMatchObject({ updateOnlyCompanion: { currentIntuneAppId: 'new' } });
+      expect(state.tables.packaging_jobs).toHaveLength(1);
+    });
+
+    function missingHistory() {
+      const policy = directDeployment();
+      state.tables.upload_history.pop();
+      Object.assign(state.tables.packaging_jobs[0], { display_name: 'App', publisher: 'Vendor', intune_app_url: 'url' });
+      return policy;
+    }
+
+    it('holds while the packager retries history and recovers after the window', async () => {
+      missingHistory();
+      state.tables.packaging_jobs[0].completed_at = new Date(Date.now() - 7 * 60_000).toISOString();
+      expect((await runCron()).autoUpdates.failed).toBe(1);
+      expect(state.tables.packaging_jobs).toHaveLength(1);
+      expect(state.tables.upload_history.some(row => row.id === 'old')).toBe(false);
+      state.tables.packaging_jobs[0].completed_at = recent();
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+    });
+
+    it.each([recent(), null])('repairs missing history for completion %s and queues only the standard app', async completed => {
+      const policy = missingHistory();
+      state.tables.packaging_jobs[0].completed_at = completed;
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+      expect(state.tables.upload_history).toContainEqual(expect.objectContaining({
+        id: 'old', packaging_job_id: 'old', user_id: 'user-1', intune_tenant_id: 'tenant-1', winget_id: 'Own.Outdated',
+        version: '2.0.0', display_name: 'App', publisher: 'Vendor', intune_app_id: 'new', intune_app_url: 'url',
+      }));
+      expect(policy.deployment_config).toMatchObject({ updateOnlyCompanion: { uploadHistoryId: 'old', currentIntuneAppId: 'new' } });
+      expect(state.tables.packaging_jobs).toHaveLength(2);
+      expect(state.tables.packaging_jobs[1].package_config).toMatchObject({ separateUpdateOnlyApp: true });
+    });
+
+    it('supersedes the repaired deployment for 3.0', async () => {
+      missingHistory();
+      state.catalog[0].latest_version = '3.0.0';
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+      expect(state.tables.packaging_jobs[2].package_config).toMatchObject({ sourceIntuneAppId: 'new' });
+    });
+
+    it.each(['old', 'unrelated'])('checks the job after a history insert conflict with %s', async jobId => {
+      missingHistory();
+      state.afterSelect = table => {
+        if (table !== 'packaging_jobs') return;
+        state.afterSelect = null;
+        state.tables.upload_history.push({ ...deployment('old', 'Own.Outdated', 'new', '2.0.0'), packaging_job_id: jobId });
+      };
+      expect((await runCron()).autoUpdates.triggered).toBe(jobId === 'old' ? 1 : 0);
+      expect(state.tables.packaging_jobs).toHaveLength(jobId === 'old' ? 2 : 1);
+      expect(state.tables.upload_history.filter(row => row.id === 'old')).toHaveLength(1);
+    });
+
+    it('retries a failed repair on the next run without dispatching from stale settings', async () => {
+      missingHistory();
+      state.failQuery = 'upload_history:insert';
+      expect((await runCron()).autoUpdates.failed).toBe(1);
+      expect(state.tables.packaging_jobs).toHaveLength(1);
+      state.failQuery = null;
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+    });
+
+    it.each(['user_id', 'intune_tenant_id', 'intune_app_id'])('preserves contradictory history with another %s', async field => {
+      const policy = directDeployment();
+      const wrong = state.tables.upload_history.at(-1)!;
+      Object.assign(wrong, { id: 'old', [field]: 'other' });
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+      expect(wrong[field]).toBe('other');
+      const repair = state.tables.upload_history.find(row => row.packaging_job_id === 'old' && row.id !== 'old');
+      expect(repair).toMatchObject({ user_id: 'user-1', intune_tenant_id: 'tenant-1', intune_app_id: 'new' });
+      expect(policy.deployment_config).toMatchObject({ updateOnlyCompanion: { uploadHistoryId: repair!.id } });
+    });
+
+    it.each(['user_id', 'tenant_id'])('ignores a newer job with a different %s', async field => {
+      const policy = directDeployment();
+      state.tables.packaging_jobs.push({ ...state.tables.packaging_jobs[0], id: 'foreign', [field]: 'other',
+        completed_at: new Date().toISOString(), intune_app_id: 'foreign' });
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+      expect(policy.deployment_config).toMatchObject({ updateOnlyCompanion: { currentIntuneAppId: 'new' } });
+    });
+
+    it('refreshes a companion missing its stored version', async () => {
+      const policy = directDeployment();
+      delete ((policy.deployment_config as Row).updateOnlyCompanion as Row).deployedVersion;
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+      expect(state.tables.packaging_jobs).toHaveLength(2);
+    });
+
+    it('ignores a direct deployment preceding a newer hosted deployment', async () => {
+      const policy = directDeployment();
+      state.tables.packaging_jobs.push({ ...state.tables.packaging_jobs[0], id: 'later', version: '1.0.0',
+        completed_at: new Date().toISOString(), packager_id: null, intune_app_id: 'second' });
+      await runCron();
+      expect(policy.deployment_config).toMatchObject({ updateOnlyCompanion: { currentIntuneAppId: 'second' } });
+      expect(state.tables.packaging_jobs[3].package_config).toMatchObject({ sourceIntuneAppId: 'second' });
+    });
+
+    it('fails closed if the direct deployment lookup fails', async () => {
+      directDeployment();
+      state.failQuery = lookup;
+      expect((await runCron()).autoUpdates.failed).toBe(1);
+      expect(state.tables.packaging_jobs).toHaveLength(1);
+    });
+
+    it('leaves a concurrent settings save intact and defers the update', async () => {
+      const policy = directDeployment();
+      state.afterSelect = table => {
+        if (table !== 'packaging_jobs') return;
+        policy.updated_at = new Date().toISOString();
+        policy.deployment_config = { ...policy.deployment_config as Row, categories: ['saved'] };
+      };
+      expect((await runCron()).autoUpdates).toMatchObject({ skipped: 1, failed: 0 });
+      expect(policy.deployment_config).toMatchObject({ categories: ['saved'] });
+      expect(state.tables.packaging_jobs).toHaveLength(1);
+    });
+
+    it('does not replace a newer companion version with a direct deployment', async () => {
+      const policy = directDeployment();
+      state.tables.packaging_jobs[0].version = '0.9.0';
+      await runCron();
+      expect(policy.deployment_config).toMatchObject({ updateOnlyCompanion: { currentIntuneAppId: 'second' } });
+      expect(state.tables.packaging_jobs[2].package_config).toMatchObject({ sourceIntuneAppId: 'second' });
+    });
+
+    it('avoids the direct deployment lookup for unsplit updates', async () => {
+      delete (state.tables.app_update_policies[0].deployment_config as Row).updateOnlyCompanion;
+      state.failQuery = lookup;
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+    });
 
     it('creates both jobs on the next manual update after the QA gate cancels dispatch', async () => {
       const { POST } = await import('@/app/api/updates/trigger/route');

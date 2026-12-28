@@ -3,7 +3,9 @@
  * Handles automated app update deployments based on configured policies
  */
 
+import { createHash } from 'node:crypto';
 import { databaseErrorCode, databaseErrorText, databaseOperationError } from '@/lib/db/error-log';
+import { compareVersions } from '@/lib/version-compare';
 import { unityHubUpdateSkip } from '@/lib/unity-hub-msix';
 import { repairSavedSettings, savedSettingsUnverified } from './repair-saved-settings';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
@@ -296,6 +298,18 @@ export class AutoUpdateTrigger {
           skipped: true,
           skipReason: 'Policy does not allow auto-update or is disabled',
         };
+      }
+
+      if (policy.deployment_config?.updateOnlyCompanion) {
+        try {
+          await this.refreshCompanion(policy);
+        } catch (error) {
+          if (error instanceof PolicyChangedError) throw error;
+          return { success: false, error: 'Could not verify earlier Update Only jobs.' };
+        }
+        if (options?.retryStandardJobId) {
+          updateInfo = { ...updateInfo, currentVersion: policy.deployment_config.updateOnlyCompanion.deployedVersion };
+        }
       }
 
       const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.auto_update_scope, updateInfo.currentVersion, updateInfo.latestVersion);
@@ -906,6 +920,62 @@ export class AutoUpdateTrigger {
       carryOverAssignments: Boolean(settings?.carryOverAssignments),
       supersedePreviousApp: Boolean(settings?.supersedePreviousApp),
     };
+  }
+
+  private async refreshCompanion(policy: AppUpdatePolicy) {
+    const config = policy.deployment_config;
+    const companion = config?.updateOnlyCompanion;
+    if (!companion) return;
+
+    // Direct packagers write the job and then its history without a policy callback.
+    // Include hosted jobs in the ordering so an older local deployment cannot win.
+    const { data: job, error } = await this.supabase.from('packaging_jobs')
+      .select('id,version,display_name,publisher,intune_app_url,intune_app_id,completed_at,packager_id,upload_history(id,user_id,intune_tenant_id,winget_id,intune_app_id)')
+      .eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id).eq('winget_id', policy.winget_id)
+      .eq('upload_history.user_id', policy.user_id)
+      .eq('status', 'deployed').contains('package_config', { updateOnlyCompanion: true })
+      .order('completed_at', { ascending: false, nullsFirst: false }).limit(1).maybeSingle();
+    if (error) throw error;
+    if (!job?.packager_id || compareVersions(job.version, companion.deployedVersion || '0') <= 0) return;
+    if (!job.intune_app_id) throw new Error('Missing Update Only app ID');
+
+    const matches = (row: typeof job.upload_history[number]) => row.user_id === policy.user_id &&
+      row.intune_tenant_id === policy.tenant_id && row.winget_id === policy.winget_id && row.intune_app_id === job.intune_app_id;
+    let uploadHistoryId = job.upload_history.find(matches)?.id;
+    if (!uploadHistoryId) {
+      // job-poller retries both writes: 2 x 68s backoff + 7 x 3 requests at 15s.
+      // Legacy rows without a completion time can be repaired immediately by job ID.
+      if (job.completed_at && Date.now() - Date.parse(job.completed_at) < 8 * 60_000) {
+        throw new Error('Waiting for Update Only deployment history');
+      }
+      const record = {
+        packaging_job_id: job.id, user_id: policy.user_id, intune_tenant_id: policy.tenant_id,
+        winget_id: policy.winget_id, version: job.version, display_name: job.display_name,
+        publisher: job.publisher, intune_app_id: job.intune_app_id, intune_app_url: job.intune_app_url,
+      };
+      uploadHistoryId = job.id;
+      for (;;) {
+        const { error: insertError } = await this.supabase.from('upload_history').insert({ ...record, id: uploadHistoryId });
+        if (!insertError) break;
+        if (insertError.code !== '23505') throw insertError;
+        const { data: existing, error: readError } = await this.supabase.from('upload_history')
+          .select('id,user_id,intune_tenant_id,winget_id,intune_app_id')
+          .eq('id', uploadHistoryId).eq('packaging_job_id', job.id).maybeSingle();
+        if (readError || !existing) throw readError || insertError;
+        if (matches(existing)) break;
+        if (uploadHistoryId !== job.id) throw insertError;
+        // Preserve contradictory history. Concurrent repairs must share a separate UUID.
+        const hash = createHash('sha256').update('companion-history:' + job.id).digest('hex');
+        uploadHistoryId = [hash.slice(0, 8), hash.slice(8, 12), hash.slice(12, 16), hash.slice(16, 20), hash.slice(20, 32)].join('-');
+      }
+    }
+
+    const next = { ...config, updateOnlyCompanion: { ...companion,
+      currentIntuneAppId: job.intune_app_id, uploadHistoryId, deployedVersion: job.version,
+    } };
+    const writeError = await this.savePolicyConfig(policy, next);
+    if (writeError) throw writeError;
+    policy.deployment_config = next;
   }
 
   private async savePolicyConfig(policy: AppUpdatePolicy, config: DeploymentConfig) {
