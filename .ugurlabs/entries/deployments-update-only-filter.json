@@ -1,0 +1,5 @@
+{
+  "title": "Filter Update Only apps in Deployments",
+  "summary": "A badge identifies the separate Update Only app in each pair. Filter loaded deployments to see just those apps and check their counts by status.",
+  "type": "improved"
+}
