@@ -44,7 +44,7 @@ import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } f
 import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { incompatibleInstaller, resolveUpdateInstallerScopes } from './installer-scope';
 import { splitAssignments } from '@/lib/split-app';
-import { companionHeld, planCompanion } from './companion-retry';
+import { companionHeld, companionRetryDue, planCompanion } from './companion-retry';
 import { companionAlreadyDeployed, companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { normalizeInstaller } from '@/lib/manifest-api';
@@ -372,6 +372,13 @@ export class AutoUpdateTrigger {
         return { success: false, error: readError };
       }
 
+      const retryId = options?.retryStandardJobId;
+      try {
+        if (retryId && !await companionRetryDue(this.supabase, policy, updateInfo.latestVersion)) return companionHeld;
+      } catch {
+        return { success: false, error: 'Could not verify earlier Update Only jobs.' };
+      }
+
       const curated = isCuratedPackageId(updateInfo.wingetId) || updateInfo.sourceType === 'curated'
         ? findCuratedApp(updateInfo.wingetId) : undefined;
       const approvalBlocks = await findPendingApprovalBlocks({ tenantId: policy.tenant_id,
@@ -560,7 +567,6 @@ export class AutoUpdateTrigger {
       }
       const hostedAllowAvailableUninstallSupported =
         getFeatureFlags().localPackager || isHostedAllowAvailableUninstallEnabled();
-      const retryId = options?.retryStandardJobId;
       const unsupportedCompanion = !hostedAllowAvailableUninstallSupported &&
         !companionAlreadyDeployed(deploymentConfig.updateOnlyCompanion, updateInfo.latestVersion) &&
         deploymentConfig.updateOnlyCompanion?.allowAvailableUninstall === true;
@@ -583,15 +589,7 @@ export class AutoUpdateTrigger {
       if (retryId && unsupportedCompanion) return companionHeld;
       let plan;
       try {
-        plan = await planCompanion(policy, updateInfo.latestVersion, Boolean(retryId), async () => {
-          const { data, error, count } = await this.supabase.from('packaging_jobs')
-            .select('status,cancelled_at,error_code,error_details,github_run_id,callback_run_id', { count: 'exact' })
-            .eq('auto_update_policy_id', policy.id).eq('user_id', policy.user_id)
-            .eq('tenant_id', policy.tenant_id).eq('version', updateInfo.latestVersion)
-            .eq('package_config->>updateOnlyCompanion', 'true');
-          if (error || !data || data.length !== count) throw new Error('Incomplete companion history');
-          return data;
-        }, async patch => {
+        plan = await planCompanion(this.supabase, policy, updateInfo.latestVersion, Boolean(retryId), async patch => {
           const { data, error } = await this.supabase.from('app_update_policies').update(patch)
             .eq('id', policy.id).eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
             .eq('updated_at', policy.updated_at).select('id').maybeSingle();
@@ -619,7 +617,7 @@ export class AutoUpdateTrigger {
         hostedAllowAvailableUninstallSupported ? allowAvailableUninstallResolution.source : undefined,
         options?.catalogDescriptions,
         relationships,
-        skipCompanion || plan === 'omit',
+        skipCompanion,
         plan === 'reuse',
         retryId
       );

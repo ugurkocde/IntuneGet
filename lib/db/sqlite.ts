@@ -144,11 +144,11 @@ function buildSetClause(
 }
 
 export const sqliteDeployedConfig = {
-  companionAttempts(policy: AppUpdatePolicy, version: string) {
+  companionAttempts(policy: Pick<AppUpdatePolicy, 'user_id' | 'tenant_id' | 'winget_id'>, version: string) {
     const rows = getDb().prepare(`SELECT * FROM packaging_jobs
-      WHERE auto_update_policy_id = ? AND user_id = ? AND tenant_id = ? AND version = ?
+      WHERE winget_id = ? AND user_id = ? AND tenant_id = ? AND version = ?
         AND json_extract(package_config, '$.updateOnlyCompanion') = 1`)
-      .all(policy.id, policy.user_id, policy.tenant_id, version) as Record<string, unknown>[];
+      .all(policy.winget_id, policy.user_id, policy.tenant_id, version) as Record<string, unknown>[];
     return rows.map(parseJobRow);
   },
 

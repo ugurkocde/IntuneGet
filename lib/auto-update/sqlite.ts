@@ -30,7 +30,7 @@ import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { splitAssignments } from '@/lib/split-app';
-import { companionHeld, companionRetryVersion, planCompanion } from './companion-retry';
+import { companionHeld, companionRetryDue, companionRetryVersion, planCompanion } from './companion-retry';
 import { companionAlreadyDeployed, companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { retryPendingDependencyRewires } from './parent-dependency-rewire';
@@ -179,6 +179,8 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
     if (!config || config.pendingStandard) {
       return { success: false, error: 'No deployment configuration saved for this policy' };
     }
+    const retryId = options?.retryStandardJobId;
+    if (retryId && !await companionRetryDue(null, policy, updateInfo.latestVersion)) return companionHeld;
     if (!(await repairSavedSettings(null, policy, updateInfo.currentIntuneAppId))) {
       return savedSettingsUnverified;
     }
@@ -276,9 +278,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       return deferDependencyUpdate();
     }
 
-    const retryId = options?.retryStandardJobId;
-    const plan = await planCompanion(policy, updateInfo.latestVersion, Boolean(retryId),
-      async () => (await import('@/lib/db/sqlite')).sqliteDeployedConfig.companionAttempts(policy, updateInfo.latestVersion),
+    const plan = await planCompanion(null, policy, updateInfo.latestVersion, Boolean(retryId),
       async patch => Boolean(await db.updatePolicies.update(policy.id, policy.user_id, patch, policy.updated_at)));
     if (plan === 'hold') return companionHeld;
 
@@ -398,7 +398,7 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       const job = retryId ? { id: retryId } : await db.jobs.create({ ...jobData, package_config: jobData.package_config as unknown as Json });
       if (!retryId) packagingJobId = job.id;
 
-      if (companion && split && !reuseCompanion && plan !== 'omit') {
+      if (companion && split && !reuseCompanion) {
         try {
           const companionJob = await db.jobs.create({
             ...jobData,

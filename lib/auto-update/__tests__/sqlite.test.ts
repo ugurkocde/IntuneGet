@@ -821,6 +821,39 @@ describe('sqlite auto-update trigger safety', () => {
     return { db, first, child: child!, policy, run: () => runSqliteUpdateCheck(db) };
   }
 
+  it.each(['packaging', 'deployed', 'uncertain', 'cancelled'])('respects manual companion status %s', async status => {
+    const { db, child, run } = await failedSplit();
+    const manual = await db.jobs.create({ ...child, id: crypto.randomUUID(), auto_update_policy_id: null });
+    await db.jobs.update(manual.id, {
+      status: status === 'uncertain' ? 'failed' : status,
+      ...(status === 'uncertain' && { error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED' }),
+      ...(status === 'cancelled' && { cancelled_at: new Date().toISOString(), cancelled_by: 'admin' }),
+    });
+    expect((await run()).triggered).toBe(0);
+  });
+
+  it('holds the standard update while a manual retry is active', async () => {
+    const { db, child, run } = await failedSplit('failed', true);
+    await db.jobs.create({ ...child, id: crypto.randomUUID(), auto_update_policy_id: null, status: 'packaging' });
+    expect((await run()).triggered).toBe(0);
+  });
+
+  it.each([true, false])('creates both jobs after cancellation by an admin (%s)', async byAdmin => {
+    const { db, child, run } = await failedSplit('cancelled', true);
+    await db.jobs.update(child.id, { cancelled_at: new Date().toISOString(), cancelled_by: byAdmin ? 'admin' : null });
+    expect((await run()).triggered).toBe(1);
+    expect(await db.jobs.getByStatus('queued')).toHaveLength(2);
+  });
+
+  it('retries a system cancellation even with two manual failures', async () => {
+    const { db, child, run } = await failedSplit('cancelled');
+    await db.jobs.update(child.id, { cancelled_at: new Date().toISOString() });
+    for (let i = 0; i < 2; i++) await db.jobs.create({
+      ...child, id: crypto.randomUUID(), auto_update_policy_id: null, status: 'failed',
+    });
+    expect((await run()).triggered).toBe(1);
+  });
+
   it('claims a failed companion once across overlapping checks', async () => {
     const { db, first, policy, run } = await failedSplit();
     const results = await Promise.all([run(), run()]);
