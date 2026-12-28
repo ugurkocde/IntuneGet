@@ -29,6 +29,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import path from 'node:path';
 import type BetterSqlite3 from 'better-sqlite3';
+import { errorForLog, registerDatabaseError } from '../db/error-log';
 
 export const SNAPSHOT_SCHEMA_VERSION = 1;
 
@@ -359,7 +360,12 @@ export async function getSnapshotDb(): Promise<DB> {
     await ensureFresh();
   } else {
     _lastCheckedAt = now; // gate background refresh attempts
-    void ensureFresh().catch((err) => console.error('Catalog snapshot refresh failed:', err));
+    void ensureFresh().catch((err: unknown) => {
+      if (err instanceof Error && 'code' in err && typeof err.code === 'string' && err.code.startsWith('SQLITE_')) {
+        registerDatabaseError(err, 'Catalog snapshot', err.code);
+      }
+      console.error('Catalog snapshot refresh failed:', errorForLog(err));
+    });
   }
   if (!_db) {
     throw new SnapshotUnavailableError('Catalog snapshot is not available');
