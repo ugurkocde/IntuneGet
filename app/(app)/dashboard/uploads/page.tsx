@@ -1233,7 +1233,7 @@ function UploadJobCard({
 
           {/* Progress Stepper for active and failed jobs */}
           {(isActive || job.status === 'failed' || job.status === 'qa_failed') && (
-            <div className={installerFindings ? 'hidden sm:block' : 'overflow-x-auto sm:contents max-sm:[&>*]:min-w-md'}>
+            <div className={installerFindings ? 'hidden sm:block' : 'contents'}>
               <ProgressStepper
                 progress={job.progress_percent}
                 status={job.status}
