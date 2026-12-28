@@ -61,6 +61,19 @@ function getRequest(query = ''): NextRequest {
 }
 
 describe('update policies route in SQLite mode', () => {
+  it('retains the saved deployment across policy changes on disk', async () => {
+    const target = { winget_id: 'Vendor.App', tenant_id: 't1' };
+    const deployment = { deployment_config: { displayName: 'Saved' }, original_upload_history_id: 'h1' };
+    const created = await route.POST(postRequest({ ...target, ...deployment, policy_type: 'auto_update' }));
+    expect(created.status).toBe(200);
+    const { sqliteDb } = await import('@/lib/db/sqlite');
+    for (const policy_type of ['notify', 'ignore', 'pin_version']) {
+      const response = await route.POST(postRequest({ ...target, policy_type, pinned_version: '1' }));
+      expect(response.status).toBe(200);
+      expect(await sqliteDb.updatePolicies.getByKey('u1', 't1', target.winget_id)).toMatchObject({ ...deployment, policy_type });
+    }
+  });
+
   it('resets an exhausted automatic policy only when the owner resumes it', async () => {
     const body = { winget_id: 'Vendor.App', tenant_id: 't1', policy_type: 'auto_update', deployment_config: { displayName: 'Fixture app' } };
     const created = await (await route.POST(postRequest(body))).json();

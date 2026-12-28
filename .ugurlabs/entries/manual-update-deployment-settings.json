@@ -1,0 +1,5 @@
+{
+  "title": "Manual updates keep your deployment settings",
+  "summary": "Changing notifications, ignoring updates or pinning a version keeps your saved settings. Manual updates can recover missing settings and find the selected app when several Intune apps share a package.",
+  "type": "fixed"
+}

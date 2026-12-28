@@ -252,6 +252,7 @@ export default function UpdatesPage() {
       const response = await triggerUpdate({
         winget_id: update.winget_id,
         tenant_id: update.tenant_id,
+        intune_app_id: update.intune_app_id,
       });
       const result = response.results.find((r) => r.winget_id === update.winget_id)
         ?? response.results[0];
@@ -343,6 +344,7 @@ export default function UpdatesPage() {
             updates: batch.map((u) => ({
               winget_id: u.winget_id,
               tenant_id: u.tenant_id,
+              intune_app_id: u.intune_app_id,
             })),
           });
           completed += response.triggered;

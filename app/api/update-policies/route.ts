@@ -6,7 +6,7 @@
 
 import { isAutoUpdateScope } from '@/types/update-policies';
 import { hasInvalidAllowAvailableUninstall } from '@/lib/allow-available-uninstall';
-import { hasStoredX64OnlyOptIn, sanitizePolicyDeploymentConfig } from '@/lib/x64-only';
+import { sanitizePolicyDeploymentConfig } from '@/lib/x64-only';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getDatabase, isSqliteMode } from '@/lib/db';
@@ -104,10 +104,12 @@ async function savePolicySqlite(userId: string, body: AppUpdatePolicyInput): Pro
       policy_type: body.policy_type,
       ...(body.auto_update_scope !== undefined ? { auto_update_scope: body.auto_update_scope } : {}),
       pinned_version: body.policy_type === 'pin_version' ? derivedPinnedVersion : null,
-      deployment_config: derivedDeploymentConfig === null && hasStoredX64OnlyOptIn(storedConfig)
+      deployment_config: derivedDeploymentConfig === null
         ? storedConfig ?? null
         : preserveCompanionConfig(derivedDeploymentConfig, storedConfig, builtFromStandardUpload),
-      original_upload_history_id: derivedOriginalUploadHistoryId,
+      original_upload_history_id: !body.deployment_config && body.policy_type !== 'auto_update' && existing
+        ? existing.original_upload_history_id
+        : derivedOriginalUploadHistoryId,
       is_enabled: body.is_enabled ?? true,
       ...(body.policy_type === 'auto_update' && body.is_enabled !== false ? { consecutive_failures: 0 } : {}),
       updated_at: new Date(Math.max(Date.now(), (Date.parse(existing?.updated_at ?? '') || 0) + 1)).toISOString(),
@@ -358,8 +360,8 @@ export async function POST(request: NextRequest) {
         builtFromStandardUpload = built.originalUploadHistoryId !== null;
       }
 
-      // Keep an existing restriction even on saves that have no replacement config.
-      const deploymentConfig = derivedDeploymentConfig === null && hasStoredX64OnlyOptIn(storedConfig)
+      // Changing notification preferences leaves the deployment and its source together.
+      const deploymentConfig = derivedDeploymentConfig === null
         ? storedConfig
         : preserveCompanionConfig(derivedDeploymentConfig, storedConfig, builtFromStandardUpload);
 
@@ -371,7 +373,9 @@ export async function POST(request: NextRequest) {
         ...(body.auto_update_scope !== undefined ? { auto_update_scope: body.auto_update_scope } : {}),
         pinned_version: body.policy_type === 'pin_version' ? derivedPinnedVersion : null,
         deployment_config: (deploymentConfig ?? null) as unknown as Json,
-        original_upload_history_id: derivedOriginalUploadHistoryId,
+        original_upload_history_id: !body.deployment_config && body.policy_type !== 'auto_update' && existingPolicy
+          ? existingPolicy.original_upload_history_id
+          : derivedOriginalUploadHistoryId,
         is_enabled: body.is_enabled ?? true,
         ...(body.policy_type === 'auto_update' && body.is_enabled !== false ? { consecutive_failures: 0 } : {}),
         updated_at: new Date().toISOString(),
