@@ -61,6 +61,22 @@ describe('GET /api/apps/[id]/qa', () => {
     applyRateLimitMock.mockReset().mockResolvedValue(null);
   });
 
+  it('reports an interrupted detection check without changing the failed outcome', async () => {
+    const id = 'RaspberryPiFoundation.RaspberryPiImager';
+    getQaResultMock.mockResolvedValue({
+      ...row, winget_id: id, tested_version: '2.1.0', outcome: 'Failed', deployment_blocked: true,
+      phase_results: { ...row.phase_results, detectionAfterInstall: { exitCode: -1, durationSeconds: 1, timedOut: true } },
+      changes: { afterInstall: { fileSystemItems: { added: 20 } } },
+    });
+    const response = await GET(new NextRequest(`http://localhost/api/apps/${id}/qa`), {
+      params: Promise.resolve({ id }),
+    });
+    expect(await response.json()).toMatchObject({
+      outcome: 'Failed', deploymentBlocked: true,
+      classification: { signal: 'detection_timed_out', bucket: 'environment', confidence: 'medium' },
+    });
+  });
+
   it('returns commands and compact evidence without private run provenance', async () => {
     getQaResultMock.mockResolvedValue(row);
     const response = await GET(new NextRequest('http://localhost/api/apps/OpenJS.NodeJS/qa'), {

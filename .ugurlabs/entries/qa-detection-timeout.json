@@ -1,0 +1,5 @@
+{
+  "title": "Installation tests identify detection timeouts",
+  "summary": "When a detection check times out after installation or removal, the failure details now explain that the rule could not be evaluated. The failed test still blocks deployment.",
+  "type": "fixed"
+}
