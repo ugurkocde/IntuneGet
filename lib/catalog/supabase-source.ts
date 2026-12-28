@@ -1,3 +1,4 @@
+import { databaseErrorCode, errorForLog } from '@/lib/db/error-log';
 import { after } from 'next/server';
 import { isolatedHistoryFetch, type HistoryTransportPhase } from './history-transport';
 import { loadReleaseMetadata, releasePairKey } from './release-metadata';
@@ -425,12 +426,12 @@ export class SupabaseCatalogSource implements CatalogSource {
       dataQuery.range(offset, offset + limit - 1),
     ]);
     if (countError) {
-      console.error('Failed to count curated packages', { error: countError, category });
+      console.error('Failed to count curated packages', { error: `database error (code: ${databaseErrorCode(countError.code)})`, category });
       return null;
     }
 
     if (error) {
-      console.error('Failed to query curated packages', { error, category, sort, limit, offset });
+      console.error('Failed to query curated packages', { error: `database error (code: ${databaseErrorCode(error.code)})`, category, sort, limit, offset });
       return null;
     }
 
@@ -474,7 +475,7 @@ export class SupabaseCatalogSource implements CatalogSource {
     const { data, error } = await supabase.rpc('get_curated_categories');
 
     if (error) {
-      console.error('Error getting categories:', error);
+      console.error('Error getting categories:', `database error (code: ${databaseErrorCode(error.code)})`);
       return [];
     }
 
@@ -507,7 +508,7 @@ export class SupabaseCatalogSource implements CatalogSource {
         .range(offset, offset + requested - 1);
 
       if (error) {
-        console.error('Failed to list verified catalog apps:', error.message);
+        console.error('Failed to list verified catalog apps:', `database error (code: ${databaseErrorCode(error.code)})`);
         return rows;
       }
       const page = (data || []) as { winget_id: string; updated_at: string | null }[];
@@ -713,7 +714,7 @@ export class SupabaseCatalogSource implements CatalogSource {
       .eq('test_level', 'psadt-package');
 
     if (error) {
-      console.error('Failed to read QA statuses:', error.message);
+      console.error('Failed to read QA statuses:', `database error (code: ${databaseErrorCode(error.code)})`);
       return [];
     }
 
@@ -796,7 +797,7 @@ export class SupabaseCatalogSource implements CatalogSource {
       .in('status', ['queued', 'dispatched', 'running'])
       .order('enqueued_at', { ascending: false });
     if (error) {
-      console.error('Failed to read QA candidate statuses:', error.message);
+      console.error('Failed to read QA candidate statuses:', `database error (code: ${databaseErrorCode(error.code)})`);
       return [];
     }
 
@@ -976,7 +977,7 @@ export class SupabaseCatalogSource implements CatalogSource {
         .limit(10);
 
       if (error) {
-        console.error('Error searching curated apps:', error.message);
+        console.error('Error searching curated apps:', `database error (code: ${databaseErrorCode(error.code)})`);
         return [];
       }
 
@@ -998,7 +999,7 @@ export class SupabaseCatalogSource implements CatalogSource {
         latestVersion: app.latest_version,
       }));
     } catch (e) {
-      console.error('Failed to search curated apps:', e);
+      console.error('Failed to search curated apps:', errorForLog(e));
       return [];
     }
   }

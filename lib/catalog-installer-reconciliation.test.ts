@@ -180,6 +180,22 @@ describe('catalog installer reconciliation', () => {
     }
   });
 
+  it('redacts database errors when refreshing a stale installer', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.test');
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'stub');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      upsert.mockResolvedValueOnce({ error: { code: '42501', message: 'private message', details: 'private details', hint: 'private hint' } });
+      await reconcileCatalogInstaller(operaItem({ installerUrl: 'https://example.test/old.exe' }));
+      expect(warn.mock.calls).toEqual([[
+        'Could not refresh catalog installer for Opera.Opera 134.0.5954.46: database error (code: 42501)',
+      ]]);
+    } finally {
+      warn.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('requires a new version selection when the trusted manifest was removed', async () => {
     getLiveInstallersMock.mockResolvedValue([]);
     await expect(reconcileCatalogInstaller(operaItem())).rejects.toMatchObject({
