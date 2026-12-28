@@ -1,3 +1,4 @@
+import { isMsixInstallerPath } from '../custom-msix';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { buildCustomAppCartItem } from '../custom-app';
@@ -11,6 +12,14 @@ const definition = {
 const input = { ...definition, version: '1.2', installerUrl: 'https://example.test/app.msix' };
 
 describe('custom MSIX', () => {
+  it('checks the raw path when a bare percent prevents decoding', () => {
+    const base = 'https://example.test/100%/app.';
+    expect(isMsixInstallerPath(base + 'msix')).toBe(true);
+    for (const ext of ['EXE', 'msi', 'zip', 'appinstaller']) {
+      expect(isMsixInstallerPath(base + ext + '?file=app.msix')).toBe(false);
+    }
+  });
+
   it.each(['machine', 'user'] as const)('builds exact removal and version detection for %s', installScope => {
     const item = buildCustomAppCartItem({ ...input, installScope, silentSwitches: '/ignore', uninstallCommand: 'ignore' });
     expect(item.uninstallCommand).toBe('MSIX_UNINSTALL:Vendor.App');

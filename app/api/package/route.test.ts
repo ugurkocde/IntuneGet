@@ -427,6 +427,10 @@ describe('POST /api/package (workflow dispatch)', () => {
   });
 
   it.each([
+    [{ installerType: 'appx' }, 'Unsupported custom installer type'],
+    [{ installerType: undefined }, 'Unsupported custom installer type'],
+    [{ installerType: 'exe' }, 'Choose MSIX'],
+    [{ installerType: 'inno', installerUrl: 'https://example.test/app.MSIXBUNDLE?sig=1' }, 'Choose MSIX'],
     [{ uninstallCommand: 'MSIX_UNINSTALL:Bad name' }, 'marker'],
     [{ uninstallCommand: 'MSIX_UNINSTALL:Vendor.App_8wekyb3d8bbwe' }, 'marker'],
     [{ version: '1.65536' }, 'version'],
@@ -442,6 +446,30 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(response.status).toBe(400);
     expect((await response.json()).error).toContain(message);
     expect(createMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['custom', 'msix', false],
+    ['custom', 'exe', true],
+    ['custom', 'msi', true],
+    ['catalog', 'msix', true],
+  ] as const)('stores and dispatches the correct verification setting for %s %s', async (source, installerType, verifyInstall) => {
+    const installerUrl = 'https://example.com/setup.' + installerType;
+    if (source === 'catalog') {
+      getLiveInstallersMock.mockResolvedValue([{
+        architecture: 'x64', url: installerUrl, sha256: 'A'.repeat(64), type: installerType, scope: 'machine', silentArgs: '',
+      }]);
+    }
+    const response = await postSingleItem({
+      ...(source === 'custom' && { sourceType: 'custom', wingetId: 'Custom.Vendor.App' }),
+      installerType, installerUrl,
+      ...(source === 'custom' && installerType === 'msix' && { uninstallCommand: 'MSIX_UNINSTALL:Vendor.App' }),
+      psadtConfig: { verifyInstall: true, postInstallPowerShell: 'Write-Output 1' },
+    });
+    expect(response.status).toBe(200);
+    const expected = { verifyInstall, postInstallPowerShell: 'Write-Output 1' };
+    expect(createMock.mock.calls[0][0].package_config.psadtConfig).toMatchObject(expected);
+    expect(JSON.parse(triggerPackagingWorkflowMock.mock.calls[0][0].psadtConfig)).toMatchObject(expected);
   });
 
   it('preserves trusted catalog HTTP inputs without applying the custom app restriction', async () => {
