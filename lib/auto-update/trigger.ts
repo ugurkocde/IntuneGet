@@ -3,6 +3,7 @@
  * Handles automated app update deployments based on configured policies
  */
 
+import { databaseErrorCode, databaseErrorText, databaseOperationError } from '@/lib/db/error-log';
 import { repairSavedSettings, savedSettingsUnverified } from './repair-saved-settings';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { ACTIVE_DEPLOYMENT_STATUSES } from '@/lib/deployment-status-groups';
@@ -75,6 +76,7 @@ interface TriggerResult {
   historyId?: string;
   packageProfileSha256?: string;
   error?: string;
+  logError?: string;
   tokenError?: AppTokenError;
   skipped?: boolean;
   skipReason?: string;
@@ -148,13 +150,22 @@ export type InstallerResolutionResult =
 interface RateLimitCheck {
   allowed: boolean;
   reason?: string;
+  logError?: string;
   retryAfterMinutes?: number;
   // Set when a read failed, so callers can report it instead of treating it
   // as an ordinary skip.
   code?: 'RATE_LIMIT_UNVERIFIED';
 }
 
-type RecentUpdateCount = { count: number } | { count: null; error: string };
+type RecentUpdateCount = { count: number } | { count: null; error: string; logError?: string };
+
+function rateReadFailure(operation: string, error: unknown) {
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+  return {
+    error: `${operation}: ${readErrorMessage(error)}`,
+    logError: error ? `${operation}: database error (code: ${databaseErrorCode(code)})` : undefined,
+  };
+}
 
 function readErrorMessage(error: unknown): string {
   if (error && typeof (error as { message?: unknown }).message === 'string') {
@@ -315,6 +326,7 @@ export class AutoUpdateTrigger {
             success: false,
             skipped: true,
             skipReason: rateLimitResult.reason,
+            logError: rateLimitResult.logError,
             code: rateLimitResult.code,
           };
         }
@@ -621,6 +633,7 @@ export class AutoUpdateTrigger {
       return {
         success: false,
         error: errorMessage,
+        logError: databaseErrorText(error),
       };
     }
   }
@@ -653,7 +666,7 @@ export class AutoUpdateTrigger {
         .limit(RATE_LIMIT_PAGE_SIZE);
       const { data, error } = page;
       if (error || !data) {
-        return { count: null, error: `policy read failed: ${readErrorMessage(error)}` };
+        return { count: null, ...rateReadFailure('policy read failed', error) };
       }
       if (data.length === 0) {
         this.ratePolicyIds.set(scopeKey, [...policyIds]);
@@ -679,7 +692,7 @@ export class AutoUpdateTrigger {
       }
       const { count, error } = await query;
       if (error || typeof count !== 'number') {
-        return { count: null, error: `update count failed: ${readErrorMessage(error)}` };
+        return { count: null, ...rateReadFailure('update count failed', error) };
       }
       total += count;
     }
@@ -698,7 +711,8 @@ export class AutoUpdateTrigger {
   private async checkRateLimits(userId: string, tenantId: string, policyId: string): Promise<RateLimitCheck> {
     const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
     const { rateLimits } = this.safetyConfig;
-    const unverified = (error: string): RateLimitCheck => ({
+    const unverified = ({ error, logError }: { error: string; logError?: string }): RateLimitCheck => ({
+      logError,
       allowed: false,
       reason: `Rate limit could not be verified (${error}), the update will be retried later`,
       retryAfterMinutes: rateLimits.cooldownMinutes,
@@ -719,7 +733,7 @@ export class AutoUpdateTrigger {
       true
     );
     if (tenantCount.count === null) {
-      return unverified(tenantCount.error);
+      return unverified(tenantCount);
     }
     if (tenantCount.count >= rateLimits.maxUpdatesPerTenant) {
       const denial: RateLimitCheck = {
@@ -738,7 +752,7 @@ export class AutoUpdateTrigger {
       false
     );
     if (userCount.count === null) {
-      return unverified(userCount.error);
+      return unverified(userCount);
     }
     if (userCount.count >= rateLimits.maxUpdatesPerHour) {
       const denial: RateLimitCheck = {
@@ -763,7 +777,7 @@ export class AutoUpdateTrigger {
       .limit(1);
 
     if (recentUpdateError) {
-      return unverified(`cooldown read failed: ${readErrorMessage(recentUpdateError)}`);
+      return unverified(rateReadFailure('cooldown read failed', recentUpdateError));
     }
 
     if (recentUpdate && recentUpdate.length > 0) {
@@ -813,7 +827,7 @@ export class AutoUpdateTrigger {
       .single();
 
     if (error) {
-      throw new Error(`Failed to create history record: ${error.message}`);
+      throw databaseOperationError('Failed to create history record', error);
     }
 
     return data;
@@ -832,7 +846,7 @@ export class AutoUpdateTrigger {
       .eq('id', historyId);
 
     if (error) {
-      console.error('Failed to update history record:', error);
+      console.error('Failed to update history record:', databaseErrorCode(error.code));
     }
   }
 
@@ -852,7 +866,7 @@ export class AutoUpdateTrigger {
 
     if (error) {
       console.warn(
-        `Failed to read user_settings for ${userId}: ${error.message}`
+        `Failed to read user_settings: ${databaseErrorCode(error.code)}`
       );
       return { carryOverAssignments: false, supersedePreviousApp: false };
     }
@@ -983,7 +997,7 @@ export class AutoUpdateTrigger {
 
     const error = await this.savePolicyConfig(policy, upgraded.config);
     if (error) {
-      throw new Error(`Could not persist corrected package defaults: ${error.message}`);
+      throw databaseOperationError('Could not persist corrected package defaults', error);
     }
     policy.deployment_config = upgraded.config;
   }
@@ -1250,7 +1264,7 @@ export class AutoUpdateTrigger {
       .single();
 
     if (error) {
-      throw new Error(`Failed to create packaging job: ${error.message}`);
+      throw databaseOperationError('Failed to create packaging job', error);
     }
 
     if (!companion || !split || skipCompanion) return data;
@@ -1267,7 +1281,7 @@ export class AutoUpdateTrigger {
       .select('id')
       .single();
     if (companionError) {
-      console.error('Failed to create Update Only companion packaging job:', companionError.message);
+      console.error('Failed to create Update Only companion packaging job:', databaseErrorCode(companionError.code));
       return data;
     }
     return { ...data, companionPackagingJobId: companionJob.id };
@@ -1291,7 +1305,7 @@ export class AutoUpdateTrigger {
       .eq('id', policyId);
 
     if (error) {
-      console.error('Failed to update policy tracking:', error);
+      console.error('Failed to update policy tracking:', databaseErrorCode(error.code));
     }
   }
 
@@ -1327,7 +1341,7 @@ export class AutoUpdateTrigger {
       .eq('id', policyId);
 
     if (error) {
-      console.error('Failed to update failure count:', error);
+      console.error('Failed to update failure count:', databaseErrorCode(error.code));
     } else if (policy?.is_enabled && shouldDisable) {
       await notifyAutoUpdatePaused({ userId: policy.user_id, policyId, wingetId: policy.winget_id, tenantId: policy.tenant_id, failures: newCount, lastError });
     }
@@ -1346,7 +1360,7 @@ export class AutoUpdateTrigger {
       .eq('id', historyId);
 
     if (error) {
-      console.error('Failed to mark update as completed:', error);
+      console.error('Failed to mark update as completed:', databaseErrorCode(error.code));
     }
   }
 
@@ -1364,7 +1378,7 @@ export class AutoUpdateTrigger {
       .eq('id', historyId);
 
     if (error) {
-      console.error('Failed to mark update as failed:', error);
+      console.error('Failed to mark update as failed:', databaseErrorCode(error.code));
     }
   }
 
@@ -1390,7 +1404,7 @@ export class AutoUpdateTrigger {
     const { data, error } = await query;
 
     if (error) {
-      console.error('Failed to fetch eligible policies:', error);
+      console.error('Failed to fetch eligible policies:', databaseErrorCode(error.code));
       return [];
     }
 

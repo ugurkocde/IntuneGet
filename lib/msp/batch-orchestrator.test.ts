@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { buildCuratedCartItem } from '@/lib/curated-catalog/package';
 import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
@@ -18,6 +18,11 @@ const { getCatalogSourceMock } = vi.hoisted(() => ({
 vi.mock('@/lib/catalog', () => ({ getCatalogSource: getCatalogSourceMock }));
 vi.mock('@/lib/supabase', () => ({ createServerClient: vi.fn() }));
 vi.mock('@/lib/db', () => ({ getDatabase: vi.fn() }));
+
+import { queueWebhookDelivery } from '@/lib/msp/webhook-service';
+import { createAuditLog } from '@/lib/audit-logger';
+vi.mock('@/lib/msp/webhook-service', () => ({ queueWebhookDelivery: vi.fn() }));
+vi.mock('@/lib/audit-logger', () => ({ createAuditLog: vi.fn() }));
 
 import { createServerClient } from '@/lib/supabase';
 import { getDatabase } from '@/lib/db';
@@ -117,7 +122,7 @@ describe('batch deployments', () => {
     dispatch = actions.triggerPackagingWorkflow;
   }, 30_000);
 
-  function setup(minutes = 5, size = 1) {
+  function setup(minutes = 5, size = 1, batchError?: unknown, countError?: unknown) {
     const batch = { id: 'batch', winget_id: 'Vendor.App', version: '2', architecture: 'x64', display_name: 'Browser title', concurrency_limit: size,
       started_at: new Date(Date.now() - minutes * 60_000).toISOString(), created_at: new Date(0).toISOString() };
     const items = Array.from({ length: size }, (_, i) => ({ id: String(i), tenant_id: String(i), status: 'pending' }));
@@ -139,8 +144,8 @@ describe('batch deployments', () => {
         select: () => query, order: () => query, limit: () => query, eq: () => query,
         lt: async () => ({ data: [] }),
         update: (value: unknown) => { (isBatch ? progress : write)(value); return query; },
-        single: async () => ({ data: batch }), maybeSingle: async () => ({ data: { id: 1 } }),
-        then: (resolve: (result: unknown) => unknown) => resolve({ data: isBatch ? [batch] : items, count: 0 }),
+        single: async () => ({ data: batch, error: batchError }), maybeSingle: async () => ({ data: { id: 1 } }),
+        then: (resolve: (result: unknown) => unknown) => resolve({ data: isBatch ? [batch] : items, count: 0, error: isBatch ? null : countError }),
       };
       return query;
     } } as unknown as ReturnType<typeof createServerClient>);
@@ -153,6 +158,25 @@ describe('batch deployments', () => {
     vi.unstubAllGlobals();
     vi.clearAllMocks();
     vi.mocked(isQaMaintenanceMode).mockReturnValue(false);
+  });
+
+  it.each(['batch', 'count', 'webhook', 'audit'])('logs only the code for %s failures', async failure => {
+    const error = { code: '42501', message: 'private@example.test tenant-secret', details: 'tenant-secret private@example.test', hint: 'private hint' };
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => { errors.mockRestore(); warnings.mockRestore(); });
+    if (failure === 'batch' || failure === 'count') {
+      setup(5, 1, failure === 'batch' ? error : null, failure === 'count' ? error : null);
+      await processPendingBatches();
+    } else {
+      setup(5, 0);
+      if (failure === 'webhook') vi.mocked(queueWebhookDelivery).mockRejectedValueOnce(error);
+      else vi.mocked(createAuditLog).mockRejectedValueOnce(error);
+      await advanceInProgressBatches(new Set(['batch']));
+    }
+    const logs = JSON.stringify([errors.mock.calls, warnings.mock.calls]);
+    expect(logs).not.toMatch(/private@example\.test|tenant-secret|private hint/);
+    expect(logs).toContain('42501');
   });
 
   function ready(size = 1) {

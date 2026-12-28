@@ -21,6 +21,7 @@ import {
 import { AppUpdatePolicy, autoUpdateScopeReason, shouldSkipUpdate } from '@/types/update-policies';
 import { getCatalogSource } from '@/lib/catalog';
 import { needsCatalogDescription, resolveCatalogDescriptions } from '@/lib/catalog-description';
+import { databaseErrorCode, databaseErrorText } from '@/lib/db/error-log';
 import { logValue } from '@/lib/server-log';
 import { filterPoliciesByCurrentAccess } from '@/lib/msp/revocation';
 
@@ -57,12 +58,21 @@ interface UpdateCheckInsert {
   updated_at: string;
 }
 
+type CheckError = string | { message: string; log: string };
+
+function queryFailure(prefix: string, error: { message: string; code?: string }) {
+  return {
+    message: `${prefix}: ${error.message}`,
+    log: `${prefix}: database error (code: ${databaseErrorCode(error.code)})`,
+  };
+}
+
 interface AutoUpdateResult {
   triggered: number;
   skipped: number;
   failed: number;
   deferred: number;
-  errors: string[];
+  errors: CheckError[];
 }
 
 interface ExistingUpdateCheckRow {
@@ -161,7 +171,7 @@ async function processAutoUpdates(
   });
 
   if (policyError) {
-    result.errors.push(`Failed to fetch policies: ${policyError.message}`);
+    result.errors.push(queryFailure('Failed to fetch policies', policyError));
     return result;
   }
 
@@ -177,7 +187,8 @@ async function processAutoUpdates(
     allPolicies
   );
   if (access.error) {
-    result.errors.push(`${access.error}. Auto-updates were skipped for this run.`);
+    const suffix = '. Auto-updates were skipped for this run.';
+    result.errors.push({ message: access.error + suffix, log: (access.logError ?? access.error) + suffix });
   } else if (access.denied.length > 0) {
     console.warn(
       `[auto-update] ${access.denied.length} policies skipped: the owner no longer has access to the tenant`
@@ -307,9 +318,11 @@ async function processAutoUpdates(
         result.skipped++;
         // Surface persistent verification problems even when the policy stays enabled.
         if (triggerResult.code === 'RATE_LIMIT_UNVERIFIED') {
-          result.errors.push(
-            `Rate limit could not be verified for ${update.winget_id}: ${triggerResult.skipReason}`
-          );
+          const prefix = `Rate limit could not be verified for ${update.winget_id}: `;
+          result.errors.push({
+            message: prefix + triggerResult.skipReason,
+            log: prefix + (triggerResult.logError ?? triggerResult.skipReason),
+          });
         }
         if (triggerResult.code === 'CURATED_RELEASE_UNAVAILABLE' || triggerResult.code === 'CURATED_CATALOG_EXPIRED') {
           result.errors.push(`${triggerResult.code} for ${update.winget_id}: ${triggerResult.skipReason}`);
@@ -323,17 +336,17 @@ async function processAutoUpdates(
         }
       } else {
         result.failed++;
-        result.errors.push(
-          `Failed to trigger auto-update for ${update.winget_id}: ${triggerResult.error}`
-        );
+        const prefix = `Failed to trigger auto-update for ${update.winget_id}: `;
+        result.errors.push({
+          message: prefix + triggerResult.error,
+          log: prefix + (triggerResult.logError ?? triggerResult.error),
+        });
       }
     } catch (error) {
       result.failed++;
-      result.errors.push(
-        `Error processing auto-update for ${update.winget_id}: ${
-          error instanceof Error ? error.message : String(error)
-        }`
-      );
+      const prefix = `Error processing auto-update for ${update.winget_id}: `;
+      const message = error instanceof Error ? error.message : String(error);
+      result.errors.push({ message: prefix + message, log: prefix + (databaseErrorText(error) ?? message) });
     }
   }
 
@@ -473,7 +486,7 @@ export async function GET(request: Request) {
     }
 
     // Get all curated apps with their latest versions
-    const errors: string[] = [];
+    const errors: CheckError[] = [];
     const curatedApps = await getCatalogSource().getAllLatestVersions((catalog) => {
       errors.push(`The ${catalog} catalog was unavailable.`);
     });
@@ -539,9 +552,9 @@ export async function GET(request: Request) {
       });
 
       if (deployedError) {
-        const message = `Skipped a batch, could not load deployed apps: ${deployedError.message}`;
-        console.error(`[check-updates] ${message}`);
-        errors.push(message);
+        const failure = queryFailure('Skipped a batch, could not load deployed apps', deployedError);
+        console.error(`[check-updates] ${failure.log}`);
+        errors.push(failure);
         continue;
       }
 
@@ -569,9 +582,9 @@ export async function GET(request: Request) {
       });
 
       if (priorError) {
-        const message = `Skipped a batch, could not load existing update rows: ${priorError.message}`;
-        console.error(`[check-updates] ${message}`);
-        errors.push(message);
+        const failure = queryFailure('Skipped a batch, could not load existing update rows', priorError);
+        console.error(`[check-updates] ${failure.log}`);
+        errors.push(failure);
         continue;
       }
 
@@ -745,9 +758,9 @@ export async function GET(request: Request) {
 
         if (upsertError) {
           upsertFailed = true;
-          const message = `Error upserting updates, kept the batch's existing rows: ${upsertError.message}`;
-          console.error(`[check-updates] ${message}`);
-          errors.push(message);
+          const failure = queryFailure("Error upserting updates, kept the batch's existing rows", upsertError);
+          console.error(`[check-updates] ${failure.log}`);
+          errors.push(failure);
         } else {
           totalUpdatesFound += updates.length;
         }
@@ -773,7 +786,7 @@ export async function GET(request: Request) {
           .in('id', staleIds.slice(start, start + DELETE_CHUNK_SIZE));
 
         if (staleDeleteError) {
-          errors.push(`Error deleting stale updates: ${staleDeleteError.message}`);
+          errors.push(queryFailure('Error deleting stale updates', staleDeleteError));
         }
       }
 
@@ -801,7 +814,7 @@ export async function GET(request: Request) {
         .lt('detected_at', new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString());
 
       if (cleanupError) {
-        errors.push(`Cleanup error: ${cleanupError.message}`);
+        errors.push(queryFailure('Cleanup error', cleanupError));
       }
     }
 
@@ -810,7 +823,7 @@ export async function GET(request: Request) {
     if (errors.length > 0) {
       // Errors carry upstream exception text, so redact and bound them.
       console.error(
-        `[check-updates] Finished with ${errors.length} error(s): ${logValue(errors.join(' | '), 4000)}`
+        `[check-updates] Finished with ${errors.length} error(s): ${logValue(errors.map(entry => typeof entry === 'string' ? entry : entry.log).join(' | '), 4000)}`
       );
     }
 
@@ -825,7 +838,7 @@ export async function GET(request: Request) {
         failed: autoUpdateResult.failed,
         deferred: autoUpdateResult.deferred,
       },
-      errors: errors.length > 0 ? errors : undefined,
+      errors: errors.length > 0 ? errors.map(entry => typeof entry === 'string' ? entry : entry.message) : undefined,
     });
   } catch (error) {
     const errorMessage =
@@ -834,7 +847,7 @@ export async function GET(request: Request) {
         : typeof (error as { message?: unknown })?.message === 'string'
           ? (error as { message: string }).message
           : 'Unknown error';
-    console.error(`[check-updates] Update check failed: ${errorMessage}`);
+    console.error(`[check-updates] Update check failed: ${databaseErrorText(error) ?? errorMessage}`);
     return NextResponse.json({ error: errorMessage }, { status: 500 });
   }
 }

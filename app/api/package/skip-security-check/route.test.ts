@@ -429,6 +429,18 @@ describe('POST /api/package/skip-security-check', () => {
       expect(jobUpdates).toHaveLength(0);
     });
 
+    it('logs only the database code on query failure', async ({ onTestFinished }) => {
+      const error = { code: '42501', message: 'private@example.test tenant-secret', details: 'tenant-secret private@example.test', hint: 'private hint' };
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      onTestFinished(() => { errors.mockRestore(); warnings.mockRestore(); });
+      insertError = error;
+      expect((await POST(makeRequest({ jobId: JOB_ID, confirmed: true }))).status).toBe(500);
+      const logs = JSON.stringify([errors.mock.calls, warnings.mock.calls]);
+      expect(logs).not.toMatch(/private@example\.test|tenant-secret|private hint/);
+      expect(logs).toContain('42501');
+    });
+
     it('still reports an already skipped job as 409', async () => {
       insertError = { code: '23505', message: 'duplicate key value' };
       const response = await POST(makeRequest({ jobId: JOB_ID, confirmed: true }));

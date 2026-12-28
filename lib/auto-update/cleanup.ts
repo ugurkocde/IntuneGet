@@ -5,6 +5,7 @@
  * regardless of how a job finishes (callback, timeout, or cancellation).
  */
 
+import { databaseErrorCode, errorForLog } from '@/lib/db/error-log';
 import { notifyAutoUpdatePaused } from '@/lib/notification-service';
 import { createClient } from '@supabase/supabase-js';
 import { DEFAULT_SAFETY_CONFIG } from '@/types/update-policies';
@@ -60,7 +61,7 @@ export async function handleAutoUpdateJobCompletion(
     .single();
 
   if (fetchError || !job) {
-    console.error('[AutoUpdate Cleanup] Failed to fetch job:', fetchError?.message);
+    console.error('[AutoUpdate Cleanup] Failed to fetch job:', databaseErrorCode(fetchError?.code));
     return false;
   }
 
@@ -100,7 +101,7 @@ export async function handleAutoUpdateJobCompletion(
     .eq('id', historyId)
     .single();
   if (historyReadError) {
-    console.error('[AutoUpdate Cleanup] Failed to read history:', historyReadError.message);
+    console.error('[AutoUpdate Cleanup] Failed to read history:', databaseErrorCode(historyReadError.code));
     return false;
   }
   if (historyRecord && TERMINAL_HISTORY_STATUSES.includes(historyRecord.status)) {
@@ -117,7 +118,7 @@ export async function handleAutoUpdateJobCompletion(
     })
     .eq('id', historyId);
   if (historyWriteError) {
-    console.error('[AutoUpdate Cleanup] Failed to update history:', historyWriteError.message);
+    console.error('[AutoUpdate Cleanup] Failed to update history:', databaseErrorCode(historyWriteError.code));
     return false;
   }
 
@@ -132,7 +133,7 @@ export async function handleAutoUpdateJobCompletion(
       })
       .eq('id', policyId);
     if (policyError) {
-      console.error('[AutoUpdate Cleanup] Failed to update policy:', policyError.message);
+      console.error('[AutoUpdate Cleanup] Failed to update policy:', databaseErrorCode(policyError.code));
       return false;
     }
   } else {
@@ -144,7 +145,7 @@ export async function handleAutoUpdateJobCompletion(
       .eq('id', policyId)
       .single();
     if (policyReadError) {
-      console.error('[AutoUpdate Cleanup] Failed to read policy:', policyReadError.message);
+      console.error('[AutoUpdate Cleanup] Failed to read policy:', databaseErrorCode(policyReadError.code));
       return false;
     }
 
@@ -167,7 +168,7 @@ export async function handleAutoUpdateJobCompletion(
 
     const { error: policyError } = await supabase.from('app_update_policies').update(updates).eq('id', policyId);
     if (policyError) {
-      console.error('[AutoUpdate Cleanup] Failed to update policy:', policyError.message);
+      console.error('[AutoUpdate Cleanup] Failed to update policy:', databaseErrorCode(policyError.code));
       return false;
     }
     if (policy?.is_enabled && shouldDisable) {
@@ -199,7 +200,7 @@ export async function handleAutoUpdateJobCompletion(
         .eq('packaging_job_id', jobId);
 
       if (fkClearError) {
-        console.warn('[AutoUpdate Cleanup] Failed to clear FK before delete:', fkClearError.message);
+        console.warn('[AutoUpdate Cleanup] Failed to clear FK before delete:', databaseErrorCode(fkClearError.code));
         return true;
       }
 
@@ -209,11 +210,11 @@ export async function handleAutoUpdateJobCompletion(
         .eq('id', jobId);
 
       if (jobDeleteError) {
-        console.warn('[AutoUpdate Cleanup] Failed to delete job row:', jobDeleteError.message);
+        console.warn('[AutoUpdate Cleanup] Failed to delete job row:', databaseErrorCode(jobDeleteError.code));
       }
     } catch (deleteError) {
       // Non-critical: tracking data is already persisted, dashboard will self-clean after 7 days
-      console.warn('[AutoUpdate Cleanup] Failed to auto-dismiss job from dashboard:', deleteError);
+      console.warn('[AutoUpdate Cleanup] Failed to auto-dismiss job from dashboard:', errorForLog(deleteError));
     }
   }
   return true;

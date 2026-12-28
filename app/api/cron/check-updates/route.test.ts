@@ -1,4 +1,4 @@
-import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, onTestFinished, describe, expect, it, vi } from 'vitest';
 
 type Row = Record<string, unknown>;
 
@@ -6,6 +6,8 @@ const state = vi.hoisted(() => ({
   tables: {} as Record<string, Array<Record<string, unknown>>>,
   catalog: [] as Array<{ winget_id: string; latest_version: string }>,
   failDeployedFetch: false,
+  failQuery: null as string | null,
+  failure: { code: '42501', message: 'private@example.test tenant-secret', details: 'tenant-secret private@example.test', hint: 'private hint' },
   failPriorFetch: false,
   failUpsert: false,
   // Paged reads (ordered by id) filtered with this `column=value` pair fail.
@@ -39,7 +41,11 @@ function query(table: string) {
   const eqPairs: string[] = [];
   const rows = () => (state.tables[table] ??= []);
 
+  let inserting = false;
   const run = () => {
+    const operation = inserting ? 'insert' : mode === 'delete' ? (inFilterChars ? 'stale' : 'cleanup')
+      : table === 'auto_update_history' ? (inFilterChars ? 'count' : 'cooldown') : projection;
+    if (state.failQuery === table + ':' + operation) return { data: null, error: state.failure };
     if (inFilterChars > MAX_IN_FILTER_CHARS || (state.failEq && orderBy === 'id' && eqPairs.includes(state.failEq))) {
       return { data: null, error: { message: 'URI too long' } };
     }
@@ -78,6 +84,7 @@ function query(table: string) {
   const builder = {
     select: (columns: string) => { projection = columns; return builder; },
     insert: (value: Row) => {
+      inserting = true;
       const id = table + '-' + rows().length;
       rows().push({ id, ...value });
       return builder.eq('id', id);
@@ -160,6 +167,7 @@ function query(table: string) {
       return builder;
     },
     upsert: (values: Row[], options: { onConflict: string }) => {
+      if (state.failQuery === 'upsert') return Promise.resolve({ error: state.failure });
       if (state.failUpsert) {
         return Promise.resolve({ error: { message: 'temporary failure' } });
       }
@@ -269,10 +277,23 @@ const rowIds = () => (state.tables.update_check_results ?? []).map((row) => row.
 const rowById = (id: string) => state.tables.update_check_results.find((row) => row.id === id);
 
 describe('check-updates cron stale cleanup (hosted)', () => {
+  function captureLogs() {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => { errors.mockRestore(); warnings.mockRestore(); });
+    return (body: unknown) => {
+      expect(JSON.stringify(body)).not.toMatch(/42501|logError|logReason/);
+      const logs = JSON.stringify([errors.mock.calls, warnings.mock.calls]);
+      expect(logs).not.toMatch(/private@example\.test|tenant-secret|private hint/);
+      expect(logs).toContain('42501');
+    };
+  }
+
   beforeEach(() => {
     process.env.CRON_SECRET = 'secret';
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role';
+    state.failQuery = null;
     state.failDeployedFetch = false;
     state.failPriorFetch = false;
     state.maxRows = 1000;
@@ -401,6 +422,21 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     expect(rowById('ignored')).toMatchObject({ notified_at: NOTIFIED_AT });
   });
 
+  it.each([
+    'upload_history:*,packaging_jobs(package_config)',
+    'update_check_results:id, user_id, tenant_id, winget_id, intune_app_id, current_version, display_name, latest_version, is_managed, notified_at',
+    'upsert', 'update_check_results:stale', 'update_check_results:cleanup', 'app_update_policies:*',
+    'notification_preferences:user_id, notify_critical_only',
+  ])('logs only the code for %s', async queryName => {
+    const expectSafeLogs = captureLogs();
+    state.tables.update_check_results = [updateRow('resolved', 'Own.Current', 'intune-current', { current_version: '2.0.0', latest_version: '3.0.0' })];
+    state.failQuery = queryName;
+    const response = await GET(new Request('http://localhost/api/cron/check-updates', { headers: { authorization: 'Bearer secret' } }));
+    const body = await response.json();
+    expect(body.error ?? body.errors?.[0]).toContain(state.failure.message);
+    expectSafeLogs(body);
+  });
+
   it('does not delete any rows when the deployment fetch fails', async () => {
     state.failDeployedFetch = true;
     state.tables.update_check_results = [
@@ -519,6 +555,33 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       } }));
     });
     afterEach(() => { vi.unstubAllEnvs(); });
+
+    it.each([
+      ['msp_user_memberships:user_id, msp_organization_id, user_tenant_id, msp_organizations!inner(primary_tenant_id)', 'Could not check MSP memberships'],
+      ['msp_managed_tenants:msp_organization_id, tenant_id', 'Could not check MSP tenant links'],
+      ['app_update_policies:id', 'policy read failed'],
+      ['auto_update_history:count', 'update count failed'],
+      ['auto_update_history:cooldown', 'cooldown read failed'],
+      ['auto_update_history:insert', 'Failed to create history record'],
+      ['packaging_jobs:insert', 'Failed to create packaging job'],
+    ])('preserves %s failure in the response only', async (queryName, prefix) => {
+      const expectSafeLogs = captureLogs();
+      if (queryName.startsWith('msp_managed_tenants')) {
+        state.tables.msp_user_memberships = [{ user_id: 'user-1', msp_organization_id: 'org', user_tenant_id: 'home' }];
+      }
+      state.failQuery = queryName;
+      const body = await runCron();
+      expect(body.errors).toContainEqual(expect.stringContaining(prefix + ': ' + state.failure.message));
+      expectSafeLogs(body);
+    });
+
+    it('keeps a thrown database error out of the per-update summary', async () => {
+      const expectSafeLogs = captureLogs();
+      state.triggerAutoUpdate.mockRejectedValueOnce(Object.assign(new Error(state.failure.message), state.failure));
+      const body = await runCron();
+      expect(body.errors).toContainEqual(expect.stringContaining(state.failure.message));
+      expectSafeLogs(body);
+    });
 
     it('queues only the standard app and explains the remedy in update history', async () => {
       const config = state.tables.app_update_policies[0].deployment_config as Row;

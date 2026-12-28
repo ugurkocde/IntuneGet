@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   disablePoliciesForRemovedMember,
   disablePoliciesForRemovedTenant,
@@ -160,4 +160,15 @@ describe('disablePoliciesForRemovedMember', () => {
     expect(await disablePoliciesForRemovedMember(db.client as unknown as Supabase, ORG, 'nobody', PRIMARY)).toBe(0);
     expect(enabled(db)).toHaveLength(6);
   });
+});
+
+it('logs only the code when disabling revoked policies fails', async ({ onTestFinished }) => {
+  const error = { code: '42501', message: 'private@example.test tenant-secret', details: 'tenant-secret private@example.test', hint: 'private' };
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  onTestFinished(() => { errors.mockRestore(); });
+  const query = { update: () => query, in: () => query, eq: () => query, select: async () => ({ error }) };
+  const db = world();
+  const client = { from: (table: string) => table === 'app_update_policies' ? query : db.client.from(table) };
+  expect(await disablePoliciesForRemovedMember(client as unknown as Supabase, ORG, 'alice', PRIMARY)).toBe(0);
+  expect(errors.mock.calls).toEqual([['Failed to disable update policies after MSP access ended:', '42501']]);
 });
