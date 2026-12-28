@@ -31,8 +31,8 @@ import {
   hasStoredX64OnlyOptIn, isX64Architecture, validateX64Only,
   X64_ONLY_ARCHITECTURE_MISMATCH_MESSAGE, X64_ONLY_SAME_APP_REVERT_MESSAGE,
 } from '@/lib/x64-only';
-import { isMsixInstallerPath, isMsixVersion, MSIX_URL_ERROR, MSIX_VERSION_ERROR, MSIX_UPDATE_ERROR } from '@/lib/custom-msix';
-import { isValidInstallerUrl, isValidSha256 } from '@/lib/custom-app';
+import { hasMsixExtension, isMsixInstallerPath, isMsixVersion, MSIX_URL_ERROR, MSIX_VERSION_ERROR, MSIX_UPDATE_ERROR } from '@/lib/custom-msix';
+import { isCustomInstallerType, isValidInstallerUrl, isValidSha256 } from '@/lib/custom-app';
 import { verifyTenantConsent } from '@/lib/msp/consent-verification';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { checkStoredConsent } from '@/lib/msp/consent-cache';
@@ -320,6 +320,9 @@ export async function POST(request: NextRequest) {
     for (const item of items) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) {
         return NextResponse.json({ error: 'Invalid package item' }, { status: 400 });
+      }
+      if (!isStoreCartItem(item) && isCustomPackage(item) && !isCustomInstallerType(item.installerType)) {
+        return NextResponse.json({ error: 'Unsupported custom installer type. Choose a type supported by Add Custom App.' }, { status: 400 });
       }
       const binding = item as unknown as Record<string, unknown>;
       // Custom Intune app name (#2162). Blank keeps the catalog name. It is stored
@@ -666,6 +669,9 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         );
       }
+      if (isCustom && item.installerType !== 'msix' && hasMsixExtension(item.installerUrl)) {
+        return NextResponse.json({ error: 'Choose MSIX as the installer type for an MSIX package or bundle.' }, { status: 400 });
+      }
       if (isCustom && item.installerType === 'msix') {
         if (typeof item.uninstallCommand !== 'string' || !/^MSIX_UNINSTALL:[A-Za-z0-9.-]{3,50}$/.test(item.uninstallCommand)) {
           return NextResponse.json({ error: 'Invalid MSIX uninstall marker. Add the app again with a valid package name.' }, { status: 400 });
@@ -675,6 +681,7 @@ export async function POST(request: NextRequest) {
         if (item.assignments?.some(a => a.intent === 'updateOnly') || item.separateUpdateOnlyApp) {
           return NextResponse.json({ error: MSIX_UPDATE_ERROR }, { status: 400 });
         }
+        item.psadtConfig = { ...item.psadtConfig, verifyInstall: false };
       }
       const installerSha256 = item.installerSha256?.trim() || '';
       if (installerSha256 && !isValidSha256(installerSha256)) {

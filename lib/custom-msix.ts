@@ -7,12 +7,27 @@ export function isMsixVersion(value: unknown): value is string {
     && value.split('.').every(part => Number(part) <= 65535);
 }
 
-export function isMsixInstallerPath(url: string): boolean {
+function installerPath(url: string): string | null {
+  let path;
   try {
-    return !/\.(exe|msi|zip|appinstaller)$/i.test(decodeURIComponent(new URL(url).pathname).trimEnd());
+    path = new URL(url).pathname;
   } catch {
-    return false;
+    return null;
   }
+  try {
+    return decodeURIComponent(path).trimEnd();
+  } catch {
+    return path.trimEnd();
+  }
+}
+
+export function hasMsixExtension(url: string): boolean {
+  return /\.msix(bundle)?$/i.test(installerPath(url) ?? '');
+}
+
+export function isMsixInstallerPath(url: string): boolean {
+  const path = installerPath(url);
+  return path !== null && !/\.(exe|msi|zip|appinstaller)$/i.test(path);
 }
 
 export const MSIX_VERSION_ERROR = 'Enter an MSIX version with 2 to 4 numbers from 0 to 65535 separated by periods.';
