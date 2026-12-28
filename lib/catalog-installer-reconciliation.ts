@@ -1,7 +1,9 @@
+import { unityHubMsixConflict } from '@/lib/unity-hub-msix';
 import { resolveUninstallDetection, UninstallDetectionError } from '@/lib/uninstall-detection';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { reconcileCuratedCartItem } from '@/lib/curated-catalog/server';
 import {
+  generateDetectionRules,
   generateInstallCommand,
   generateUninstallCommand,
 } from '@/lib/detection-rules';
@@ -10,6 +12,8 @@ import {
 } from '@/lib/installer-preflight';
 import { getLiveInstallers, GitHubUnavailableError } from '@/lib/manifest-api';
 import {
+  isUnityHubConverter,
+  isUnityHubMsix,
   resolveApplicationInstallScope,
   resolveApplicationInstallerSelectionScope,
   resolveApplicationInstallerSelectionType,
@@ -107,7 +111,7 @@ export function selectTrustedCatalogInstaller(
   const architectureCandidates = exactArchitecture.length > 0
     ? exactArchitecture
     : installers.filter((installer) => normalized(installer.architecture) === 'neutral');
-  const reviewedInstallerType = resolveApplicationInstallerSelectionType(input.wingetId);
+  const reviewedInstallerType = resolveApplicationInstallerSelectionType(input.wingetId, installers, requestedArchitecture);
   const typeCandidates = reviewedInstallerType
     ? architectureCandidates.filter(
         (installer) => normalized(installer.type) === reviewedInstallerType
@@ -131,6 +135,14 @@ export function selectTrustedCatalogInstaller(
     preferEnterpriseMachineInstaller(unspecifiedScope, input.installScope),
     input,
   );
+}
+
+function validateConverterSettings(item: Win32CartItem, converter?: NormalizedInstaller) {
+  const install = item.installCommand?.trim();
+  const conflict = unityHubMsixConflict(item,
+    !!converter && (install === generateInstallCommand(converter, item.installScope) || install === converter.silentArgs),
+    !!converter && item.uninstallCommand?.trim() === generateUninstallCommand(converter, item.displayName));
+  if (conflict) throw new InstallerPreflightError(conflict.code, conflict.message);
 }
 
 export async function reconcileCatalogInstaller(
@@ -198,8 +210,13 @@ export async function reconcileCatalogInstaller(
       installScope = 'user';
     }
   }
+  const converter = isUnityHubConverter(item.wingetId, item.installerUrl);
+  if (converter && !isUnityHubMsix(item.wingetId, installer?.type)) {
+    throw new InstallerPreflightError('INSTALLER_TYPE_UNAVAILABLE',
+      'No compatible Unity Hub MSIX is available for this version, architecture and install scope.');
+  }
   if (!installer) {
-    const reviewedInstallerType = resolveApplicationInstallerSelectionType(item.wingetId);
+    const reviewedInstallerType = resolveApplicationInstallerSelectionType(item.wingetId, trustedInstallers, item.architecture);
     throw new InstallerPreflightError(
       reviewedInstallerType ? 'INSTALLER_TYPE_UNAVAILABLE' : 'INSTALL_SCOPE_UNAVAILABLE',
       reviewedInstallerType
@@ -210,10 +227,22 @@ export async function reconcileCatalogInstaller(
   if (!installer.url?.trim() || !/^[A-Fa-f0-9]{64}$/.test(installer.sha256?.trim() || '')) {
     throw new InstallerPreflightError(
       'MANIFEST_CHANGED',
+      converter ? 'The Unity Hub MSIX is missing its trusted URL or SHA256.' :
       `The selected installer for ${item.wingetId} ${item.version} is missing its trusted URL or SHA256`,
     );
   }
 
+  if (converter) {
+    if (!installer.packageFamilyName?.trim()) {
+      throw new InstallerPreflightError('MANIFEST_CHANGED', 'The Unity Hub MSIX is missing its package family name.');
+    }
+    validateConverterSettings(item, trustedInstallers.find(entry => entry.url === item.installerUrl));
+  }
+  if (isUnityHubMsix(item.wingetId, installer.type) &&
+      !item.psadtConfig?.customDetection && !item.psadtConfig?.uninstallRegistryDetection) {
+    const detectionRules = generateDetectionRules({ ...installer, scope: installScope }, item.displayName);
+    item = { ...item, detectionRules, psadtConfig: { ...item.psadtConfig, detectionRules } };
+  }
   const customInstallCommand = item.psadtConfig?.installCommand?.trim();
   const requestedUninstallCommand = item.psadtConfig?.uninstallCommand?.trim();
   // Hosted dispatch can pass a previously generated ARP identity through the
