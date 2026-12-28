@@ -7,13 +7,34 @@ import {
   getInstallers,
   getLiveInstallers,
   clearManifestCache,
+  fetchAvailableVersions,
   fetchAvailableVersionsLive,
 } from '../manifest-api';
+import { SupabaseCatalogSource } from '../catalog/supabase-source';
+import * as catalog from '../catalog';
 import type { WingetInstaller, NormalizedInstaller } from '@/types/winget';
 
 // Mock fetch for network tests
 const mockFetch = vi.fn();
 global.fetch = mockFetch;
+
+it('redacts database errors before falling back to upstream versions', async () => {
+  const source = new SupabaseCatalogSource();
+  const lookup = vi.spyOn(catalog, 'getCatalogSource').mockReturnValueOnce(source);
+  vi.spyOn(source, 'getVersions')
+    .mockRejectedValueOnce({ code: '42501', message: 'private message', details: 'private details', hint: 'private hint' });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    mockFetch.mockResolvedValueOnce(Response.json([{ name: '1.0', type: 'dir' }]));
+    await expect(fetchAvailableVersions('Example.Redaction')).resolves.toEqual(['1.0']);
+    expect(warn.mock.calls).toEqual([[
+      'Supabase version lookup failed for Example.Redaction:', 'database error (code: 42501)',
+    ]]);
+  } finally {
+    warn.mockRestore();
+    lookup.mockRestore();
+  }
+});
 
 describe('normalizeInstaller', () => {
   it('should normalize a basic installer', () => {

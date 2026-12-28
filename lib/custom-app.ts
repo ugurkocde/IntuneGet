@@ -15,6 +15,7 @@ import {
   generateInstallCommand,
   generateUninstallCommand,
 } from '@/lib/detection-rules';
+import { isMsixInstallerPath, isMsixPackageName, isMsixVersion, MSIX_URL_ERROR, MSIX_VERSION_ERROR } from './custom-msix';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import type {
   NormalizedInstaller,
@@ -27,7 +28,7 @@ import type { Win32CartItem } from '@/types/upload';
 // Installer types supported for custom apps (subset of WingetInstallerType)
 export type CustomInstallerType = Extract<
   WingetInstallerType,
-  'exe' | 'msi' | 'inno' | 'nullsoft' | 'burn'
+  'exe' | 'msix' | 'msi' | 'inno' | 'nullsoft' | 'burn'
 >;
 
 // Mirrors getDefaultSilentSwitch in lib/manifest-api.ts (not exported there),
@@ -36,6 +37,7 @@ export const CUSTOM_SILENT_SWITCH_DEFAULTS: Record<CustomInstallerType, string> 
   // A direct EXE has no trustworthy universal unattended switch. Require the
   // administrator to enter the vendor-documented command instead.
   exe: '',
+  msix: '',
   msi: '/qn /norestart',
   inno: '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-',
   nullsoft: '/S',
@@ -50,6 +52,7 @@ export interface CustomAppInput {
   installerType: CustomInstallerType;
   architecture: WingetArchitecture;
   installScope: WingetScope;
+  packageName?: string;
   silentSwitches?: string;
   sha256?: string;
   uninstallCommand?: string;
@@ -128,6 +131,14 @@ export function buildCustomAppCartItem(input: CustomAppInput): CustomAppCartItem
     throw new Error('Silent switches are required for a custom EXE installer');
   }
 
+  const msix = input.installerType === 'msix';
+  const packageName = input.packageName?.trim();
+  if (msix) {
+    if (!isMsixPackageName(packageName)) throw new Error('Invalid MSIX package name or package family name');
+    if (!isMsixVersion(version)) throw new Error(MSIX_VERSION_ERROR);
+    if (!isMsixInstallerPath(installerUrl)) throw new Error(MSIX_URL_ERROR);
+  }
+
   const wingetId = buildCustomWingetId(publisher, displayName);
 
   const installer: NormalizedInstaller = {
@@ -136,10 +147,13 @@ export function buildCustomAppCartItem(input: CustomAppInput): CustomAppCartItem
     sha256,
     type: input.installerType,
     scope: input.installScope,
-    silentArgs: input.silentSwitches?.trim() || CUSTOM_SILENT_SWITCH_DEFAULTS[input.installerType],
+    ...(msix && { packageFamilyName: packageName }),
+    silentArgs: msix ? '' : input.silentSwitches?.trim() || CUSTOM_SILENT_SWITCH_DEFAULTS[input.installerType],
   };
 
-  const detectionRules = generateDetectionRules(installer, displayName, wingetId, version);
+  const detectionRules = generateDetectionRules(
+    installer, displayName, wingetId, version, undefined, msix ? { minimumMsixVersion: version } : undefined
+  );
 
   return {
     appSource: 'win32',
@@ -155,11 +169,12 @@ export function buildCustomAppCartItem(input: CustomAppInput): CustomAppCartItem
     installerUrl,
     installerSha256: sha256,
     installCommand: generateInstallCommand(installer, input.installScope),
-    uninstallCommand: input.uninstallCommand?.trim() || generateUninstallCommand(installer, displayName),
+    uninstallCommand: (!msix && input.uninstallCommand?.trim()) || generateUninstallCommand(installer, displayName),
     detectionRules,
     iconPath: iconUrl || undefined,
     psadtConfig: {
       ...DEFAULT_PSADT_CONFIG,
+      ...(msix && { verifyInstall: false }),
       detectionRules,
     },
   };

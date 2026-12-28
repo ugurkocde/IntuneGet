@@ -1,0 +1,5 @@
+{
+  "title": "Add custom MSIX apps by URL",
+  "summary": "Deploy an MSIX package or bundle for one user or the whole device. Intune checks the package name and version to detect an existing installation.",
+  "type": "new"
+}
