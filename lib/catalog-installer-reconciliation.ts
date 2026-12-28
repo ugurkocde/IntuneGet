@@ -11,6 +11,8 @@ import {
 } from '@/lib/installer-preflight';
 import { getLiveInstallers, GitHubUnavailableError } from '@/lib/manifest-api';
 import {
+  isUnityHubConverter,
+  isUnityHubMsix,
   resolveApplicationInstallScope,
   resolveApplicationInstallerSelectionScope,
   resolveApplicationInstallerSelectionType,
@@ -134,6 +136,32 @@ export function selectTrustedCatalogInstaller(
   );
 }
 
+function validateConverterSettings(item: Win32CartItem, converter?: NormalizedInstaller) {
+  const config = item.psadtConfig;
+  if (config?.uninstallRegistryDetection) {
+    throw new InstallerPreflightError('UNINSTALL_DETECTION_INVALID',
+      'Unity Hub MSIX does not support uninstall registry detection. Turn off "Detect installed versions in the uninstall registry" and deploy again.');
+  }
+
+  // PSADT command fields are explicit edits. Older jobs may have only the
+  // generated full command, its switch tail, or an uninstall identity on the row.
+  const install = item.installCommand?.trim();
+  const uninstall = item.uninstallCommand?.trim();
+  const generated = converter && generateInstallCommand(converter, item.installScope);
+  const generatedInstall = !install || install === generated || install === converter?.silentArgs ||
+    /^(?:(?:"setup\.exe"|setup\.exe) )?\/S$/.test(install);
+  const generatedUninstall = !uninstall || uninstall === 'REGISTRY_UNINSTALL:' + item.displayName ||
+    uninstall === 'REGISTRY_UNINSTALL_KEY:UnityHub' ||
+    (converter && uninstall === generateUninstallCommand(converter, item.displayName));
+  const override = config?.installCommand?.trim() || !generatedInstall ? 'install command'
+    : config?.uninstallCommand?.trim() || !generatedUninstall ? 'uninstall command'
+    : config?.customDetection ? 'custom detection rule' : null;
+  if (override) {
+    throw new InstallerPreflightError('INSTALLER_OVERRIDE_UNSUPPORTED',
+      `Unity Hub MSIX cannot use the EXE ${override}. Remove the ${override} and deploy again.`);
+  }
+}
+
 export async function reconcileCatalogInstaller(
   item: Win32CartItem,
 ): Promise<ReconciledCatalogInstaller> {
@@ -199,6 +227,11 @@ export async function reconcileCatalogInstaller(
       installScope = 'user';
     }
   }
+  const converter = isUnityHubConverter(item.wingetId, item.installerUrl);
+  if (converter && !isUnityHubMsix(item.wingetId, installer?.type)) {
+    throw new InstallerPreflightError('INSTALLER_TYPE_UNAVAILABLE',
+      'No compatible Unity Hub MSIX is available for this version, architecture and install scope.');
+  }
   if (!installer) {
     const reviewedInstallerType = resolveApplicationInstallerSelectionType(item.wingetId, trustedInstallers, item.architecture);
     throw new InstallerPreflightError(
@@ -211,12 +244,18 @@ export async function reconcileCatalogInstaller(
   if (!installer.url?.trim() || !/^[A-Fa-f0-9]{64}$/.test(installer.sha256?.trim() || '')) {
     throw new InstallerPreflightError(
       'MANIFEST_CHANGED',
+      converter ? 'The Unity Hub MSIX is missing its trusted URL or SHA256.' :
       `The selected installer for ${item.wingetId} ${item.version} is missing its trusted URL or SHA256`,
     );
   }
 
-  if (installer.type === 'msix' &&
-      item.wingetId.trim().toLowerCase() === 'unity.unityhub' &&
+  if (converter) {
+    if (!installer.packageFamilyName?.trim()) {
+      throw new InstallerPreflightError('MANIFEST_CHANGED', 'The Unity Hub MSIX is missing its package family name.');
+    }
+    validateConverterSettings(item, trustedInstallers.find(entry => entry.url === item.installerUrl));
+  }
+  if (isUnityHubMsix(item.wingetId, installer.type) &&
       !item.psadtConfig?.customDetection && !item.psadtConfig?.uninstallRegistryDetection) {
     const detectionRules = generateDetectionRules({ ...installer, scope: installScope }, item.displayName);
     item = { ...item, detectionRules, psadtConfig: { ...item.psadtConfig, detectionRules } };

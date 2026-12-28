@@ -43,7 +43,7 @@ export function resolveUpdateInstallerScopes(
   }
 
   // Older QA promotions stored the run scope on both the row and its single validated installer.
-  if (!selected && runScope && runScope !== selectionScope && scope === runScope) {
+  if (requiredType !== 'msix' && !selected && runScope && runScope !== selectionScope && scope === runScope) {
     const entry = installers[0];
     if (!installers.length) {
       scopeMismatch = false;

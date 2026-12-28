@@ -209,6 +209,73 @@ describe('GET /api/cron/qa-resume', () => {
     expect(maxDuration * 1_000).toBeGreaterThanOrEqual(LATEST_CHECK_START_MS + DEFAULT_TOTAL_TIMEOUT_MS + DISPATCH_RESERVE_MS);
   });
 
+  it.each(['failed', 'error', 'publishing', 'registry', 'missing', 'bad hash', 'no family', 'maintenance', 'hold skip', 'command'])(
+    'handles a stored Unity converter: %s', async mode => {
+      const { reconcileCatalogInstaller } = await vi.importActual<typeof import('@/lib/catalog-installer-reconciliation')>(
+        '@/lib/catalog-installer-reconciliation');
+      vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '');
+      if (mode === 'maintenance') process.env.QA_MAINTENANCE_MODE = 'true';
+      const stub = { architecture: 'x64', type: 'nullsoft', sha256: 'A'.repeat(64),
+        url: 'https://example.test/UnityHubSetup-4.0.4-x64-msix-converter.exe' } as const;
+      const msix = { architecture: 'x64', type: 'msix', sha256: mode === 'bad hash' ? '' : 'B'.repeat(64),
+        url: 'https://example.test/hub.msix', packageFamilyName: mode === 'no family' ? undefined : 'UnityTechnologies.UnityHub_2vrhnee42bhxm' } as const;
+      vi.mocked(getLiveInstallers).mockResolvedValue(mode === 'missing' ? [stub] : [stub, msix]);
+      reconcileCatalogInstallerMock.mockImplementation(reconcileCatalogInstaller);
+      const job = {
+        id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', tenant_id: 'tenant', status: 'awaiting_qa',
+        qa_candidate_id: 'old', winget_id: 'Unity.UnityHub', display_name: 'Unity Hub', version: '4.0.4',
+        architecture: 'x64', installer_url: stub.url, installer_sha256: stub.sha256, installer_type: stub.type,
+        install_command: mode === 'command' ? 'customer.exe /quiet' : '"UnityHubSetup-4.0.4-x64-msix-converter.exe" /S',
+        uninstall_command: 'REGISTRY_UNINSTALL:Unity Hub', updated_at: '2026-12-01T00:00:00Z',
+        package_config: { sourceType: 'winget', psadtConfig: mode === 'registry' ? { uninstallRegistryDetection: true } : {} },
+      };
+      const store = jobStore(job);
+      ensureQaDemandMock.mockResolvedValue({ state: 'waiting', candidateId: 'native', identity: {} });
+      let reads = 0;
+      createServerClientMock.mockReturnValue({ from: (table: string) => {
+        if (table === 'packaging_jobs') return ++reads === 1 ? chain({ data: [job], error: null }) : store.updateQuery();
+        if (table === 'qa_security_hold_skips') return chain({ error: null, data: mode === 'hold skip' ? {
+          ...job, job_id: job.id, skipped_at: job.updated_at,
+        } : null });
+        if (table === 'qa_candidates') return candidateQuery([
+          { id: 'old', status: mode === 'hold skip' ? 'queued' : ['error', 'publishing'].includes(mode) ? 'error' : 'failed',
+            phase: mode === 'publishing' ? 'publishing' : null, github_run_id: '123456789' },
+          { id: 'native', status: 'queued' },
+        ]);
+        return chain({ data: null, error: null });
+      } });
+      try {
+        await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
+      } finally {
+        vi.mocked(getLiveInstallers).mockReset();
+        vi.unstubAllEnvs();
+      }
+      if (mode === 'publishing') {
+        expect(store.row.status).toBe('awaiting_qa');
+        expect(reconcileCatalogInstallerMock).not.toHaveBeenCalled();
+        expect(ensureQaDemandMock).not.toHaveBeenCalled();
+      } else if (['registry', 'missing', 'bad hash', 'no family', 'command'].includes(mode)) {
+        expect(store.row.status).toBe('failed');
+        expect(store.row.error_message).toMatch(mode === 'registry' ? /MSIX.*turn off.*uninstall registry.*deploy again/i
+          : mode === 'command' ? /remove.*deploy again/i : /MSIX/i);
+        expect(ensureQaDemandMock).not.toHaveBeenCalled();
+      } else {
+        expect(ensureQaDemandMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+          installerUrl: msix.url, installerSha256: msix.sha256, installerType: 'msix',
+        }));
+        expect(store.row).toMatchObject({ qa_candidate_id: 'native', installer_url: msix.url, installer_sha256: msix.sha256 });
+        expect(JSON.stringify(store.row.detection_rules)).toContain('Get-AppxProvisionedPackage');
+        if (mode === 'maintenance') expect(store.row.status).toBe('queued');
+        if (mode === 'maintenance') expect(enforceQaGateMock).toHaveBeenCalledWith(expect.objectContaining({
+          installerSha256: msix.sha256, qaOverride: true,
+        }));
+        if (mode === 'hold skip') {
+          expect(store.row.status).toBe('awaiting_qa');
+          expect(enforceQaGateMock).not.toHaveBeenCalled();
+        }
+      }
+    });
+
   describe('live installer retest', () => {
     const identity = { winget_id: 'Vendor.App', version: '1', architecture: 'x64', installer_sha256: 'A'.repeat(64) };
     const original = { ...identity, id: 'old', status: 'failed', enqueued_at: '2026-12-01T09:00:00Z', finished_at: '2026-12-01T10:00:00Z',

@@ -23,6 +23,7 @@ import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import {
   applyApplicationPackagingAdapter,
   stripCallerReviewedInstallFields,
+  isUnityHubMsix,
   isUnityHubConverter,
   resolveApplicationInstallScope,
   resolveApplicationInstallerSuccessCodes,
@@ -303,6 +304,7 @@ export async function triggerPackagingWorkflow(
         requirementRules: [],
         psadtConfig: {
           ...(uninstallDetection ? { uninstallRegistryDetection: true } : {}),
+          ...(converter && { customDetection: settings?.customDetection }),
           // Generated converter switches and registry markers do not apply to the MSIX.
           installCommand: converter ? settings?.installCommand : inputs.silentSwitches,
           uninstallCommand: converter ? settings?.uninstallCommand : customerUninstallOverride,
@@ -310,8 +312,7 @@ export async function triggerPackagingWorkflow(
       });
       effectiveInputs = {
         ...inputs,
-        ...(uninstallDetection || (reconciled.item.installerType === 'msix' &&
-          inputs.wingetId.toLowerCase() === 'unity.unityhub' && !settings?.customDetection) ? {
+        ...(uninstallDetection || (isUnityHubMsix(inputs.wingetId, reconciled.item.installerType) && !settings?.customDetection) ? {
           detectionRules: JSON.stringify(reconciled.item.detectionRules),
           psadtConfig: JSON.stringify({ ...settings, detectionRules: reconciled.item.detectionRules }),
         } : {}),

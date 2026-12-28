@@ -2111,9 +2111,29 @@ export function resolveApplicationInstallerSelectionScope(
     executionScope;
 }
 
+export function isUnityHubMsix(wingetId: string, type?: string | null): boolean {
+  return wingetId.trim().toLowerCase() === 'unity.unityhub' && type?.trim().toLowerCase() === 'msix';
+}
+
 export function isUnityHubConverter(wingetId: string, url?: string | null): boolean {
-  return wingetId.trim().toLowerCase() === 'unity.unityhub' &&
-    /\/UnityHubSetup-[^/?#]+-msix-converter\.exe(?:[?#]|$)/i.test(url ?? '');
+  return !!url && wingetId?.trim().toLowerCase() === 'unity.unityhub' &&
+    /\/UnityHubSetup-[^/?#]+-msix-converter\.exe(?:[?#]|$)/i.test(url);
+}
+
+// Preserve the caller's architecture order and first match for ordinary installers.
+export function firstCatalogInstaller<T extends {
+  architecture?: string; Architecture?: string; type?: string; InstallerType?: string;
+  url?: string; InstallerUrl?: string;
+}>(wingetId: string, entries: T[], architectures: string[]): T | null {
+  for (const architecture of architectures) {
+    const matches = entries.filter(i => (i.Architecture ?? i.architecture) === architecture);
+    if (!matches.length) continue;
+    if (resolveApplicationInstallerSelectionType(wingetId, matches, architecture) === 'msix') {
+      return matches.find(i => isUnityHubMsix(wingetId, i.InstallerType ?? i.type)) ?? null;
+    }
+    return matches[0];
+  }
+  return null;
 }
 
 /**

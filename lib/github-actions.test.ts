@@ -387,6 +387,16 @@ describe('triggerPackagingWorkflow hash validation payload', () => {
     },
   );
 
+  it('passes Unity converter custom detection to reconciliation for rejection', async () => {
+    reconcileCatalogInstallerMock.mockRejectedValueOnce(new Error('stop before dispatch'));
+    await expect(triggerPackagingWorkflow(workflowInputs({
+      wingetId: 'Unity.UnityHub', sourceType: 'winget', installerType: 'nullsoft',
+      installerUrl: 'https://example.test/UnityHubSetup-4.0.4-x64-msix-converter.exe',
+      psadtConfig: JSON.stringify({ customDetection: true }),
+    }), config)).rejects.toThrow('stop before dispatch');
+    expect(reconcileCatalogInstallerMock.mock.calls[0][0].psadtConfig.customDetection).toBe(true);
+  });
+
   it('refreshes generated Unity converter settings before dispatch', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchMock);

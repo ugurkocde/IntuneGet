@@ -81,6 +81,28 @@ describe('Unity Hub installer lifecycle', () => {
   });
   const request = { wingetId, version, installScope: 'machine' } as const;
 
+  it.each([
+    { installCommand: 'custom.exe /quiet' },
+    { uninstallCommand: 'remove.exe' },
+    { customDetection: true },
+  ])('rejects a converter override %j', async override => {
+    getLiveInstallersMock.mockResolvedValueOnce(entries.map(i => normalizeInstaller(i)));
+    await expect(reconcileCatalogInstaller(operaItem({
+      ...request, displayName: 'Unity Hub', installerUrl: entries[0].InstallerUrl,
+      installCommand: '/S', uninstallCommand: 'REGISTRY_UNINSTALL:Unity Hub',
+      psadtConfig: override as Win32CartItem['psadtConfig'],
+    }))).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/remove.*deploy again/i) });
+  });
+
+  it.each([{ installCommand: 'custom.exe /quiet' }, { uninstallCommand: 'remove.exe' }])(
+    'rejects a legacy converter command outside PSADT %j', async command => {
+      getLiveInstallersMock.mockResolvedValueOnce(entries.map(i => normalizeInstaller(i)));
+      await expect(reconcileCatalogInstaller(operaItem({
+        ...request, displayName: 'Unity Hub', installerUrl: entries[0].InstallerUrl,
+        installCommand: '/S', uninstallCommand: 'REGISTRY_UNINSTALL:Unity Hub', ...command,
+      }))).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/remove.*deploy again/i) });
+    });
+
   it.each(['x64', 'arm64'] as const)('uses the trusted %s MSIX across paths', async architecture => {
     const expected = entries.find(i => i.Architecture === architecture && i.InstallerType === 'msix')!;
     expect(selectWingetInstaller(entries, architecture, 'machine', wingetId)).toBe(expected);
@@ -119,7 +141,7 @@ describe('Unity Hub installer lifecycle', () => {
   it('prevents update fallback to the converter row or its hash', () => {
     for (const installers of [[], [entries[0]], [entries[0], { ...entries[1], InstallerSha256: '' }]]) {
       expect(resolveUpdateInstallerScopes(wingetId, {
-        installers, installer_type: 'nullsoft', installer_url: entries[0].InstallerUrl, installer_sha256: sha256,
+        installers, installer_scope: 'machine', installer_type: 'nullsoft', installer_url: entries[0].InstallerUrl, installer_sha256: sha256,
       })).toMatchObject({ selected: null, scopeMismatch: true });
     }
   });

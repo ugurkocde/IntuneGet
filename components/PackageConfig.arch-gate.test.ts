@@ -72,6 +72,13 @@ afterEach(async () => {
 const arm = { ...installer, architecture: 'arm64' as const };
 const reason = 'ARM64 builds cannot be deployed yet';
 describe('hosted architecture selection', () => {
+  it('uses the reviewed Webroot.SecureAnywhere MSI even when the EXE is first', async () => {
+    await render({ package: { ...pkg, id: 'Webroot.SecureAnywhere' },
+      installers: [{ ...installer, type: 'exe', url: 'https://example.test/setup.exe' }, installer] });
+    await act(async () => button('Add to Selection').click());
+    expect(useCartStore.getState().items[0]).toMatchObject({ installerType: 'msi', installerUrl: installer.url });
+  });
+
   it.each([true, false])('only adds Unity Hub when the converter has a matching MSIX, available=%s', async available => {
     const base = 'https://example.test/UnityHubSetup-4.0.4-x64';
     const converter = { ...installer, type: 'nullsoft', url: base + '-msix-converter.exe' };
