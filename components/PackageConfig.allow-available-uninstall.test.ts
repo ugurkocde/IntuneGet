@@ -40,8 +40,8 @@ vi.mock('@/hooks/use-update-app-settings', () => ({
 vi.mock('@/components/AppIcon', () => ({ AppIcon: () => null }));
 vi.mock('gt-next', () => ({ T: ({ children }: { children: string }) => children }));
 vi.mock('@/components/AssignmentConfig', () => ({
-  AssignmentConfig: ({ onChange }: { onChange: (value: unknown[]) => void }) =>
-    createElement('div', null,
+  AssignmentConfig: ({ assignments, onChange }: { assignments: { intent: string }[]; onChange: (value: unknown[]) => void }) =>
+    createElement('div', null, assignments.map(a => a.intent).join(', '),
       createElement('button', { onClick: () => onChange([{ intent: 'updateOnly' }, { intent: 'required' }]) }, 'Mix assignments'),
       createElement('button', { onClick: () => onChange([{ intent: 'updateOnly' }]) }, 'Only updates')),
 }));
@@ -51,7 +51,6 @@ vi.mock('@/components/CategoryConfig', () => ({ CategoryConfig: ({ onChange }: {
     createElement('button', { onClick: () => onChange([{ id: 'old' }]) }, 'Restore categories')) }));
 vi.mock('@/components/DependencyConfig', () => ({ DependencyConfig: () => null }));
 vi.mock('@/components/EspProfileSelector', () => ({ EspProfileSelector: () => createElement('button', null, 'Choose ESP') }));
-vi.mock('@/components/updates/CartUpdatePolicyPicker', () => ({ CartUpdatePolicyPicker: () => null }));
 
 import { PackageConfig } from './PackageConfig';
 import { useCartStore } from '@/stores/cart-store';
@@ -274,15 +273,62 @@ it.each([
   await act(async () => button('Assignment Configuration')!.click());
   await act(async () => button('Only updates')!.click());
   expect(button('Update Settings')!.disabled).toBe(role === 'Standard app');
-  if (role === 'Standard app') expect(document.body.textContent).toContain('Use the separate Update only app');
+  if (role === 'Standard app') expect(document.body.textContent).toContain('Open the Update Only entry in Deployments');
   await act(async () => button('Mix assignments')!.click());
   expect(button('Update Settings')!.disabled).toBe(Boolean(role));
   if (role) {
-    expect(document.body.textContent).toContain('cannot mix Update only');
+    expect(document.body.textContent).toContain(role === 'Standard app' ? 'Open the Update Only entry in Deployments' : 'Open the standard entry in Deployments');
     expect(button('Redeploy')).toBeUndefined();
     expect(document.body.textContent).not.toContain('Create a new app');
   }
 });
+it.each(['policy', 'carry over', 'deployment method', 'untouched'])(
+  'guards split app Retry and close for %s', async choice => {
+    const onClose = vi.fn();
+    await render({ isDeployed: true, intuneAppId: 'app', onRetryPair: vi.fn(), onClose,
+      deployedConfig: { ...deployedWin32, separateUpdateOnlyApp: true, updatePolicy: 'auto_update' } });
+    await act(async () => button('App Updates')!.click());
+    expect(button('Retry')).toBeTruthy();
+    if (choice === 'policy') await act(async () => button('Ignore')!.click());
+    if (choice === 'carry over') {
+      const label = [...document.querySelectorAll('label')].find(l => l.textContent?.includes('Carry over assignments'));
+      await act(async () => label!.querySelector('input')!.click());
+    }
+    if (choice === 'deployment method') {
+      await act(async () => document.querySelector<HTMLInputElement>('input[value="sameApp"]')!.click());
+    }
+    const changed = choice !== 'untouched';
+    expect.soft(Boolean(button('Retry'))).toBe(!changed);
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Close configuration"]')!.click());
+    expect(Boolean(button('Discard Changes'))).toBe(changed);
+    expect(onClose).toHaveBeenCalledTimes(changed ? 0 : 1);
+  }
+);
+
+it('offers a pair retry only before editing a split app', async () => {
+  const onRetryPair = vi.fn();
+  const props = { isDeployed: true, intuneAppId: 'app', onRetryPair };
+  await render({ ...props, deployedConfig: deployedWin32 });
+  expect(button('Retry')).toBeUndefined();
+  await render({ ...props, deployedConfig: { ...deployedWin32, separateUpdateOnlyApp: true } });
+  expect(document.body.textContent).toContain('Could not load the other part');
+  await act(async () => button('Retry')!.click());
+  expect(onRetryPair).toHaveBeenCalledOnce();
+  const open = button('Assignment Configuration')!;
+  await act(async () => { open.dispatchEvent(new Event('pointerdown', { bubbles: true })); open.click(); });
+  await act(async () => button('Only updates')!.click());
+  expect(button('Retry')).toBeUndefined();
+});
+
+it.each([{ wingetId: 'Custom.Test' }, { wingetId: 'IntuneGet.Curated.Test' }, { sourceType: 'custom' }])(
+  'omits unavailable deployment links for %j', async identity => {
+    await render({ isDeployed: true, intuneAppId: 'app', deployedConfig: { ...deployedWin32, separateUpdateOnlyApp: true, ...identity } });
+    await act(async () => button('Assignment Configuration')!.click());
+    await act(async () => button('Only updates')!.click());
+    expect(document.body.textContent).toContain('only edit standard assignments');
+    expect(document.body.textContent).not.toContain('entry in Deployments');
+  });
+
 it('explains where to change ESP without presenting an unsavable selector', async () => {
   await render({ isDeployed: true, intuneAppId: 'app', deployedConfig: deployedWin32 });
   await act(async () => button('Enrollment Status Page')!.click());
@@ -338,6 +384,36 @@ it('sends the variant package ID when editing the selected deployment', async ()
   await act(async () => button('Mix assignments')!.click());
   await act(async () => button('Update Settings')!.click());
   expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ wingetId: 'Mozilla.Firefox.de', intuneAppId: 'target' }));
+});
+
+it('shows both catalog assignments and saves the verified pair through paired-settings', async () => {
+  const { useUpdateAppSettings } = await vi.importActual<typeof import('@/hooks/use-update-app-settings')>('@/hooks/use-update-app-settings');
+  const client = new QueryClient();
+  const fetch = vi.fn().mockResolvedValue(new Response('{}'));
+  vi.stubGlobal('fetch', fetch);
+  const pair = { standard: 'main', companion: 'child' };
+  const assignments = [{ intent: 'required' }, { intent: 'updateOnly' }];
+  function Editor() {
+    updateSettingsMock.mockImplementation(useUpdateAppSettings().updateSettings as typeof updateSettingsMock);
+    return createElement(PackageConfig, {
+      package: pkg, installers: [installer], onClose: vi.fn(), isDeployed: true, intuneAppId: 'child', pair,
+      deployedConfig: { ...deployedWin32, updateOnlyCompanion: true, assignments },
+    } as never);
+  }
+  try {
+    await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Editor))));
+    await act(async () => button('Assignment Configuration')!.click());
+    expect(document.body.textContent).toContain('required, updateOnly');
+    expect(document.body.textContent).not.toContain('entry in Deployments');
+    await act(async () => button('Only updates')!.click());
+    await act(async () => button('Update Settings')!.click());
+    expect(fetch.mock.calls[0][0]).toBe('/api/intune/apps/child/paired-settings');
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ pair, baselineAssignments: assignments, assignments: [{ intent: 'updateOnly' }] });
+  } finally {
+    updateSettingsMock.mockReset();
+    vi.unstubAllGlobals();
+    client.clear();
+  }
 });
 
 it('sends mixed edits only with the verified pair and keeps content on the clicked app', async () => {

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerClientOrNull } from '@/lib/supabase';
 import { getAppConfig } from '@/lib/config';
 import { DeploymentHistoryUnavailable, readDeployedApp, readDeploymentPair } from '@/lib/db/deployed-app';
+import { databaseErrorCode } from '@/lib/db/error-log';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 
@@ -41,11 +42,20 @@ export async function GET(request: NextRequest) {
     }
 
     const job = await readDeployedApp(supabase, user.userId, tenantResolution.tenantId, wingetId, intuneAppId);
-    const combined = intuneAppId
-      ? await readDeploymentPair(supabase, user.userId, tenantResolution.tenantId, wingetId, job) : null;
+    // Pair discovery is optional for the catalog. Keep the selected app's
+    // settings if the link lookup fails, but preserve exact-link errors.
+    let pairUnavailable = false;
+    const combined = await readDeploymentPair(supabase, user.userId, tenantResolution.tenantId, wingetId, job)
+      .catch(error => {
+        if (intuneAppId || error instanceof DeploymentHistoryUnavailable) throw error;
+        pairUnavailable = true;
+        console.warn('Deployment pair lookup failed', databaseErrorCode(error?.code));
+        return null;
+      });
     return NextResponse.json({
       ...(job && getAppConfig().packager.mode === 'local' ? { contentReplacementUnavailable: true } : {}),
       pair: combined?.pair,
+      pairUnavailable: pairUnavailable || undefined,
       pairDifferences: combined?.pairDifferences,
       config: combined?.config ?? job?.package_config ?? null,
       deployedAt: job?.completed_at ?? null,

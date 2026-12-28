@@ -1,14 +1,16 @@
 'use client';
 
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useMicrosoftAuth } from './useMicrosoftAuth';
 import { useMspOptional } from './useMspOptional';
 import type { CartItem } from '@/types/upload';
-import type { DeploymentPair, PairDifferences } from '@/lib/split-app';
+import { splitAppRole, type DeploymentPair, type PairDifferences } from '@/lib/split-app';
 
 interface DeployedConfigResponse {
   historyUnavailable?: boolean;
   pair?: DeploymentPair;
+  pairUnavailable?: boolean;
   pairDifferences?: PairDifferences;
   contentReplacementUnavailable?: boolean;
   config: CartItem | null;
@@ -21,11 +23,17 @@ export function useDeployedConfig(wingetId: string | null, intuneAppId?: string 
   const { isMspUser, selectedTenantId } = useMspOptional();
   const tenantKey = isMspUser ? selectedTenantId || 'primary' : 'self';
 
-  const scope = [wingetId, tenantKey];
-  if (intuneAppId) scope.push(intuneAppId, user?.tenantId ?? null, user?.id ?? null);
+  const scope = [wingetId, tenantKey, intuneAppId ?? null, user?.tenantId ?? null, user?.id ?? null];
+
+  const scopeKey = JSON.stringify(scope);
+  const [retrying, setRetrying] = useState<{ scopeKey: string } | null>(null);
+  if (retrying && retrying.scopeKey !== scopeKey) setRetrying(null);
+  const queryKey = ['catalog', 'deployed-config', ...scope];
+  const needsFreshRead = (data?: DeployedConfigResponse) =>
+    !!intuneAppId || !!data?.historyUnavailable || !!data?.pair || !!splitAppRole(data?.config);
 
   const query = useQuery<DeployedConfigResponse>({
-    queryKey: ['catalog', 'deployed-config', ...scope],
+    queryKey,
     queryFn: async ({ signal }) => {
       const token = await getAccessToken();
       if (!token) {
@@ -56,24 +64,39 @@ export function useDeployedConfig(wingetId: string | null, intuneAppId?: string 
       return response.json();
     },
     enabled: isAuthenticated && !isInitializing && !!wingetId,
-    staleTime: intuneAppId ? 0 : 2 * 60 * 1000,
+    staleTime: query => needsFreshRead(query.state.data) ? 0 : 2 * 60 * 1000,
   });
 
-  // The editor initializes its draft once. Wait for this opening's read even
-  // when another deployment of the pair left a cached result behind.
-  const awaitingExactRead = !!intuneAppId && !query.isFetchedAfterMount;
+  // Keep the query's update counts intact across repeated openings. A late
+  // completion must not release a newer retry, even for the same package.
+  const retryPair = async () => {
+    const attempt = { scopeKey };
+    setRetrying(attempt);
+    try {
+      await query.refetch();
+    } finally {
+      setRetrying(current => current === attempt ? null : current);
+    }
+  };
+
+  // Wait for the opening fetch, including a refresh of expired ordinary data.
+  // Expiry alone starts no request. The page keeps an already opened draft
+  // through background fetches and exposes a paused read via Retry and Close.
+  const awaitingRead = retrying?.scopeKey === scopeKey || query.isFetching || !query.isEnabled;
   return {
     pairDifferences: query.data?.pairDifferences,
     historyUnavailable: query.data?.historyUnavailable,
     pair: query.data?.pair,
+    pairUnavailable: query.data?.pairUnavailable,
+    retryPair,
     contentReplacementUnavailable: query.data?.contentReplacementUnavailable,
-    scopeKey: JSON.stringify(scope),
+    scopeKey,
     deployedConfig: query.data?.config ?? null,
     deployedAt: query.data?.deployedAt ?? null,
     intuneAppId: query.data?.intuneAppId ?? null,
     isLoading: query.isLoading,
-    isPending: query.isPending || awaitingExactRead,
-    isError: !awaitingExactRead && (query.isError || !!query.data?.historyUnavailable),
+    isPending: !query.isPaused && (query.isPending || awaitingRead),
+    isError: query.isPaused || (!awaitingRead && (query.isError || !!query.data?.historyUnavailable)),
     isFetching: query.isFetching,
     refetch: query.refetch,
     error: query.error,

@@ -111,8 +111,9 @@ export default function AppCatalogPage() {
   // Initialize state from URL params
   const [searchQuery, setSearchQuery] = useState(searchParams.get('q') || searchParams.get('search') || '');
   const [selectedPackage, setSelectedPackage] = useState<NormalizedPackage | null>(null);
-  const [openedConfigScope, setOpenedConfigScope] = useState<string | null>(null);
-  const previousConfigScope = useRef<string | null>(null);
+  const [openedConfig, setOpenedConfig] = useState<Pick<ReturnType<typeof useDeployedConfig>,
+    'scopeKey' | 'deployedConfig' | 'intuneAppId' | 'pair' | 'pairDifferences' | 'contentReplacementUnavailable' | 'pairUnavailable'
+  > | null>(null);
   const [deploymentIntentError, setDeploymentIntentError] = useState<string | null>(null);
   const processedDeploymentIntentRef = useRef<string | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(searchParams.get('category') || null);
@@ -273,16 +274,18 @@ export default function AppCatalogPage() {
   } = useCatalogPackage(deploymentIntentId, !!intentAppId);
 
   const isSelectedDeployed = selectedPackage ? !!targetAppId || deployedSet.has(selectedPackage.id) : false;
+  const liveConfig = useDeployedConfig(isSelectedDeployed ? selectedPackage?.id ?? null : null, targetAppId);
   const {
-    deployedConfig, intuneAppId, pair, pairDifferences, historyUnavailable, contentReplacementUnavailable, scopeKey: configScopeKey,
-    isPending: isDeployedConfigPending, isError: isDeployedConfigError,
-    isFetching: isFetchingDeployedConfig, refetch: refetchDeployedConfig,
-  } = useDeployedConfig(
-    isSelectedDeployed ? selectedPackage?.id ?? null : null, targetAppId
-  );
+    historyUnavailable, scopeKey: configScopeKey, isPending: isDeployedConfigPending,
+    isError: isDeployedConfigError, isFetching: isFetchingDeployedConfig, refetch: refetchDeployedConfig,
+  } = liveConfig;
+  // A background read can change both the role and save endpoint. Keep them
+  // together with the draft until the editor closes or its scope changes.
+  const snapshot = openedConfig?.scopeKey === configScopeKey ? openedConfig : null;
+  const { deployedConfig, intuneAppId, pair, pairDifferences, contentReplacementUnavailable, pairUnavailable } = snapshot ?? liveConfig;
   const missingConfig = !!targetAppId && !isDeployedConfigPending && !isDeployedConfigError &&
     (!deployedConfig || typeof deployedConfig !== 'object' || Array.isArray(deployedConfig) || intuneAppId !== targetAppId);
-  const isDeployedConfigBlocked = missingConfig || (isSelectedDeployed && openedConfigScope !== configScopeKey &&
+  const isDeployedConfigBlocked = missingConfig || (isSelectedDeployed && !snapshot &&
     (isDeployedConfigPending || isDeployedConfigError));
 
   const isSelectedStoreApp = selectedPackage?.appSource === 'store';
@@ -324,18 +327,17 @@ export default function AppCatalogPage() {
   }, [infiniteData?.pages]);
   const selectedInstallers = manifestData?.installers || [];
   const selectedVersions = manifestData?.versions || [];
+  const manifestReady = isSelectedStoreApp ? !isLoadingStoreManifest : !isLoadingInstallers && selectedInstallers.length > 0;
   useEffect(() => {
-    if (previousConfigScope.current !== configScopeKey) {
-      previousConfigScope.current = configScopeKey;
-      setOpenedConfigScope(null);
+    if (snapshot && isSelectedDeployed) return;
+    if (!isSelectedDeployed || isDeployedConfigBlocked || !manifestReady) {
+      setOpenedConfig(null);
+    } else {
+      setOpenedConfig({ scopeKey: configScopeKey, deployedConfig, intuneAppId, pair, pairDifferences,
+        contentReplacementUnavailable, pairUnavailable });
     }
-    if (!selectedPackage) setOpenedConfigScope(null);
-    else if (!missingConfig && isSelectedDeployed && !isDeployedConfigPending && !isDeployedConfigError &&
-      ((isSelectedStoreApp && !isLoadingStoreManifest) || (!isSelectedStoreApp && !isLoadingInstallers && selectedInstallers.length > 0))) {
-      setOpenedConfigScope(configScopeKey);
-    }
-  }, [selectedPackage, missingConfig, isSelectedDeployed, configScopeKey, isDeployedConfigPending, isDeployedConfigError,
-    isSelectedStoreApp, isLoadingStoreManifest, isLoadingInstallers, selectedInstallers.length]);
+  }, [isSelectedDeployed, isDeployedConfigBlocked, manifestReady, snapshot, configScopeKey, deployedConfig,
+    intuneAppId, pair, pairDifferences, contentReplacementUnavailable, pairUnavailable]);
 
   const showSearchResults = hasSearched;
   const { data: qaStatusesData } = useQaStatuses(visibleQaIds);
@@ -527,13 +529,13 @@ export default function AppCatalogPage() {
   }, [hasSearched, mounted, selectedCategory, selectedPackage, sortBy]);
 
   const handleSelectPackage = (pkg: NormalizedPackage) => {
-    setOpenedConfigScope(null);
+    setOpenedConfig(null);
     setTargetAppId(null);
     setSelectedPackage(pkg);
   };
 
   const handleCloseConfig = () => {
-    setOpenedConfigScope(null);
+    setOpenedConfig(null);
     setTargetAppId(null);
     setSelectedPackage(null);
   };
@@ -1091,9 +1093,13 @@ export default function AppCatalogPage() {
           </div>
         )}
 
-      {selectedPackage && ((isSelectedStoreApp && !isLoadingStoreManifest) || (!isSelectedStoreApp && !isLoadingInstallers && selectedInstallers.length > 0)) && !isDeployedConfigBlocked && (
+      {selectedPackage && manifestReady && !isDeployedConfigBlocked && (
         <PackageConfig
-          key={targetAppId ? JSON.stringify([configScopeKey, pair]) : undefined}
+          key={isSelectedDeployed ? configScopeKey : undefined}
+          onRetryPair={pairUnavailable ? () => {
+            setOpenedConfig(null);
+            void liveConfig.retryPair();
+          } : undefined}
           pair={pair}
           pairDifferences={pairDifferences}
           package={selectedPackage}
@@ -1105,7 +1111,7 @@ export default function AppCatalogPage() {
           intuneAppId={intuneAppId}
           exactDeployment={!!targetAppId}
           contentReplacementUnavailable={contentReplacementUnavailable}
-          configurationRefreshNotice={isSelectedDeployed && openedConfigScope === configScopeKey && isDeployedConfigError ? (
+          configurationRefreshNotice={isSelectedDeployed && snapshot && isDeployedConfigError ? (
             <div role="alert" className="rounded-lg border border-status-warning/30 bg-bg-surface p-4">
               <p><T>Could not refresh saved configuration. Your unsaved edits are kept.</T></p>
               {!historyUnavailable && <button type="button" onClick={() => void refetchDeployedConfig()} disabled={isFetchingDeployedConfig} className="mt-2 text-accent-cyan disabled:opacity-50"><T>Retry</T></button>}
@@ -1130,7 +1136,7 @@ export default function AppCatalogPage() {
         </div>
       )}
 
-      {selectedPackage && ((isSelectedStoreApp && !isLoadingStoreManifest) || (!isSelectedStoreApp && !isLoadingInstallers && selectedInstallers.length > 0)) && isSelectedDeployed && (missingConfig || isDeployedConfigError) && isDeployedConfigBlocked && (
+      {selectedPackage && manifestReady && isSelectedDeployed && (missingConfig || isDeployedConfigError) && isDeployedConfigBlocked && (
         <SavedConfigurationError historyUnavailable={historyUnavailable} missing={missingConfig} onClose={handleCloseConfig} onRetry={() => void refetchDeployedConfig()} isFetching={isFetchingDeployedConfig} />
       )}
 

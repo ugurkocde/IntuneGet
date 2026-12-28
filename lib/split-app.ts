@@ -4,6 +4,11 @@ export interface PairDifferences { categories: boolean; uninstall: boolean; excl
 
 export interface DeploymentPair { standard: string; companion: string }
 
+export function hasDeploymentEditLink(wingetId: unknown, appSource: unknown, sourceType: unknown) {
+  return typeof wingetId === 'string' && !!wingetId && !/^(Custom|IntuneGet\.Curated)\./i.test(wingetId) &&
+    appSource !== 'store' && sourceType !== 'custom';
+}
+
 export function splitAppRole(config: unknown) {
   if (!config || typeof config !== 'object') return null;
   if ('updateOnlyCompanion' in config && config.updateOnlyCompanion === true) return 'companion';

@@ -64,7 +64,7 @@ it('retries an HTTP failure with the same read and exposes the in-flight state',
   expect(fetch).toHaveBeenCalledTimes(2); expect(fetch.mock.calls[0]).toEqual(fetch.mock.calls[1]);
 });
 it('exposes a cached refetch failure even though the saved configuration remains cached', async () => {
-  await ready(); client.setQueryData(['catalog', 'deployed-config', 'Fixture.App', 'self'], { config: saved, intuneAppId: 'fixture-app', deployedAt: null }, { updatedAt: Date.now() - 180000 });
+  await ready(); client.setQueryData(['catalog', 'deployed-config', 'Fixture.App', 'self', null, cachedAccount.tenantId, cachedAccount.localAccountId], { config: saved, intuneAppId: 'fixture-app', deployedAt: null }, { updatedAt: Date.now() - 180000 });
   vi.stubGlobal('fetch', vi.fn(async () => response({}, 503))); await render();
   expect(latest.isError).toBe(true); expect(latest.deployedConfig).toEqual(saved);
 });
@@ -90,6 +90,19 @@ it('waits for startup, scopes the exact read and refetches it after a settings p
     headers: { Authorization: 'Bearer fixture-token' }, signal: expect.any(AbortSignal),
   }]);
   expect((fetch.mock.calls[2][1] as RequestInit).signal).not.toBe((fetch.mock.calls[0][1] as RequestInit).signal);
+});
+
+it('scopes catalog pairs to the signed-in account and selected MSP tenant', async () => {
+  await ready();
+  const fetch = vi.fn(async () => response({ pair: { standard: 'main', companion: 'child' }, config: saved, intuneAppId: 'child' }));
+  vi.stubGlobal('fetch', fetch);
+  state.tenant = 'first';
+  await render();
+  expect(JSON.parse(latest.scopeKey)).toEqual(['Fixture.App', 'first', null, cachedAccount.tenantId, cachedAccount.localAccountId]);
+  state.tenant = 'second';
+  await render();
+  expect(fetch).toHaveBeenLastCalledWith('/api/intune/apps/deployed/config?wingetId=Fixture.App',
+    expect.objectContaining({ headers: expect.objectContaining({ 'X-MSP-Tenant-Id': 'second' }) }));
 });
 
 it('separates MSP tenants and multiple deployments of a package', async () => {
