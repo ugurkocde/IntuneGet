@@ -1,3 +1,4 @@
+import { verifyMsixProvisioning } from '../../lib/qa/psadt-msix.fixture';
 import { verifyChromiumRetry } from '../../lib/qa/psadt-chromium.fixture';
 import { createHash } from 'node:crypto';
 import { installCases, productCode, verifyGuidLookup, verifyMissingPublisher, verifyUninstallScope } from '../../lib/qa/psadt-uninstall-scope.fixture';
@@ -1333,6 +1334,7 @@ describe('self-hosted MSIX PSADT generation', () => {
       'terminal.msixbundle'
     );
 
+    verifyMsixProvisioning(generator.generateDeployScript(job, 'terminal.msixbundle'));
     expect(install).toContain('Add-AppxProvisionedPackage -Online');
     expect(install).toContain("Wait-Job -Job $provisioningJob -Timeout 30");
     expect(install).toContain('MSIX/APPX provisioning is still in progress');
