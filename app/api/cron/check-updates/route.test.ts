@@ -103,7 +103,12 @@ function query(table: string) {
     },
     update: (value: Row) => { changes = value; return builder; },
     single: () => builder.maybeSingle(),
-    or: () => { filters.push(row => ['awaiting_qa', 'blocked_upstream', 'queued', 'packaging', 'uploading'].includes(String(row.status))); return builder; },
+    or: (expression: string) => {
+      expect(expression).toContain('archived_at.is.null,cancelled_at.is.null,status.in.');
+      filters.push(row => row.archived_at == null && row.cancelled_at == null &&
+        ['awaiting_qa', 'blocked_upstream', 'queued', 'packaging', 'uploading'].includes(String(row.status)));
+      return builder;
+    },
     gte: (column: string, value: string) => {
       filters.push(row => String(row[column]) >= value);
       return builder;
@@ -661,6 +666,22 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       expect(jobs.slice(2).map(job => (job.package_config as Row).updateOnlyCompanion)).toEqual([undefined, true]);
     });
 
+    it.each(['archived_at', 'cancelled_at'])('creates both jobs after a queued companion gets %s', async field => {
+      const policy = failedSplit('queued');
+      policy.last_auto_update_version = null;
+      state.tables.upload_history[0].version = '1.0.0';
+      const jobs = state.tables.packaging_jobs;
+      jobs[0][field] = recent();
+      await runCron();
+      expect(jobs.slice(1).map(job => (job.package_config as Row).updateOnlyCompanion)).toEqual([undefined, true]);
+    });
+
+    it.each([null, 'admin'])('respects cancelled_by %s on a queued companion with cancelled_at', async actor => {
+      failedSplit('queued');
+      Object.assign(state.tables.packaging_jobs[0], { cancelled_at: recent(), cancelled_by: actor });
+      expect((await runCron()).autoUpdates.triggered).toBe(actor ? 0 : 1);
+    });
+
     it('retries the companion alone after a manual duplicate skip', async () => {
       failedSplit();
       const jobs = state.tables.packaging_jobs;
@@ -772,7 +793,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
 
     it('fails closed on a companion read error without charging the policy', async () => {
       const policy = failedSplit();
-      state.failQuery = 'packaging_jobs:status,cancelled_at,cancelled_by,auto_update_policy_id,error_code,error_details,github_run_id,callback_run_id';
+      state.failQuery = 'packaging_jobs:status,archived_at,cancelled_at,cancelled_by,auto_update_policy_id,error_code,error_details,github_run_id,callback_run_id';
       expect((await runCron()).autoUpdates.failed).toBe(1);
       expect(state.tables.packaging_jobs).toHaveLength(1);
       expect(policy.consecutive_failures).toBe(1);
@@ -781,7 +802,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
 
     it('does not read companion jobs for an unsplit update', async () => {
       delete (state.tables.app_update_policies[0].deployment_config as Row).updateOnlyCompanion;
-      state.failQuery = 'packaging_jobs:status,cancelled_at,cancelled_by,auto_update_policy_id,error_code,error_details,github_run_id,callback_run_id';
+      state.failQuery = 'packaging_jobs:status,archived_at,cancelled_at,cancelled_by,auto_update_policy_id,error_code,error_details,github_run_id,callback_run_id';
       expect((await runCron()).autoUpdates.triggered).toBe(1);
       expect(state.tables.packaging_jobs).toHaveLength(1);
     });

@@ -55,6 +55,7 @@ import {
   shouldSkipUpdate,
   type AppUpdatePolicy,
   type DeploymentConfig,
+  type TriggerUpdateResponse,
 } from '@/types/update-policies';
 
 export interface SqliteUpdateInfo {
@@ -83,7 +84,7 @@ export interface SqliteTriggerResult {
   success: boolean;
   skipped?: boolean;
   skipReason?: string;
-  code?: 'SAVED_SETTINGS_UNVERIFIED' | 'UNINSTALL_DETECTION_INVALID' | 'INSTALLER_OVERRIDE_UNSUPPORTED' | 'PACKAGE_UNAVAILABLE' | 'CURATED_LICENCE_NOT_ACCEPTED' | 'INTUNE_APPROVAL_PENDING' | 'UPDATE_SCOPE_HELD';
+  code?: TriggerUpdateResponse['results'][number]['code'];
   error?: string;
   packagingJobId?: string;
   companionPackagingJobId?: string;

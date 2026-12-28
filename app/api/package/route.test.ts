@@ -1336,15 +1336,18 @@ describe('POST /api/package (workflow dispatch)', () => {
         expect(createMock.mock.calls[0][0].package_config).toMatchObject(link);
       });
 
-      it.each(['failed', 'qa_failed', 'active'])('checks the target and active jobs on a %s companion content retry', async status => {
+      it.each(['failed', 'qa_failed', 'active', 'archived', 'cancelled'])('checks the target and active jobs on a %s companion content retry', async status => {
         const retries = await import('@/lib/auto-update/companion-retry');
-        const read = vi.spyOn(retries, 'companionAttempts').mockResolvedValue(status === 'active'
-          ? [{ status: 'uploading', auto_update_policy_id: 'policy' } as PackagingJob] : []);
+        const read = vi.spyOn(retries, 'companionAttempts').mockResolvedValue(['active', 'archived', 'cancelled'].includes(status)
+          ? [{ status: 'uploading', auto_update_policy_id: 'policy',
+            archived_at: status === 'archived' ? new Date().toISOString() : null,
+            cancelled_at: status === 'cancelled' ? new Date().toISOString() : null,
+          } as PackagingJob] : []);
         onTestFinished(() => read.mockRestore());
         withPrevious({ updateOnlyCompanion: true, updateOnlyCompanionOf: 'current' });
         const item = sameApp({ updateOnlyCompanion: true, updateOnlyCompanionOf: 'old' });
         getDatabaseMock().jobs.getById = vi.fn(async () => ({
-          id: 'failed', user_id: 'user-1', tenant_id: 'tenant-1', status: status === 'active' ? 'failed' : status,
+          id: 'failed', user_id: 'user-1', tenant_id: 'tenant-1', status: status === 'qa_failed' ? 'qa_failed' : 'failed',
           winget_id: item.wingetId, version: item.version, display_name: item.displayName,
           publisher: item.publisher, installer_url: item.installerUrl, installer_sha256: item.installerSha256,
           architecture: item.architecture, installer_type: item.installerType, install_scope: item.installScope,

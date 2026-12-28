@@ -833,6 +833,39 @@ describe('sqlite auto-update trigger safety', () => {
     expect((await db.updatePolicies.getById(policy.id, 'u1'))?.last_auto_update_at).toBeNull();
   });
 
+  it('creates both jobs on the next check after a history write rolls back queued jobs', async ({ onTestFinished }) => {
+    const { db, run } = await failedSplit('failed', true);
+    const write = vi.spyOn(db.autoUpdateHistory, 'update').mockRejectedValueOnce(new Error('History write failed'));
+    const archive = vi.spyOn(db.jobs, 'deleteById');
+    onTestFinished(() => { write.mockRestore(); archive.mockRestore(); });
+
+    expect(await run()).toMatchObject({ triggered: 0, errors: 1 });
+    expect(archive).toHaveBeenCalledTimes(2);
+    // Let the failed history entry age past the normal cooldown.
+    await db.autoUpdateHistory.update(write.mock.calls[0][0], { triggered_at: '2020-01-01T00:00:00Z' });
+    for (const [id] of archive.mock.calls) {
+      expect(await db.jobs.getById(id)).toMatchObject({ status: 'queued', archived_at: expect.any(String) });
+    }
+    expect(await db.jobs.getByStatus('queued')).toHaveLength(0);
+    expect((await run()).triggered).toBe(1);
+    const jobs = await db.jobs.getByStatus('queued');
+    expect(jobs).toHaveLength(2);
+    expect(jobs.map(job => job.package_config)).toContainEqual(expect.objectContaining({ updateOnlyCompanion: true }));
+  });
+
+  it('retries a rolled-back lone attempt and counts it toward the limit of three', async () => {
+    const { db, run, policy } = await failedSplit();
+    for (const expected of [1, 1, 0]) {
+      expect((await run()).triggered).toBe(expected);
+      const jobs = await db.jobs.getByStatus('queued');
+      expect(jobs).toHaveLength(expected);
+      if (!expected) break;
+      expect(jobs[0].package_config).toMatchObject({ updateOnlyCompanion: true });
+      await db.jobs.deleteById(jobs[0].id);
+      await db.updatePolicies.update(policy.id, 'u1', { last_auto_update_at: null });
+    }
+  });
+
   it('retries the companion alone after a manual duplicate skip', async () => {
     const { db, child, run } = await failedSplit();
     await db.jobs.create({ ...child, id: crypto.randomUUID(), auto_update_policy_id: null, status: 'duplicate_skipped' });

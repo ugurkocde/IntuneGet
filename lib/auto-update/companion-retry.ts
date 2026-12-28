@@ -5,7 +5,7 @@ import { DEFAULT_SAFETY_CONFIG, type AppUpdatePolicy } from '@/types/update-poli
 import type { PackagingJob } from '@/lib/db/types';
 
 type Scope = Pick<AppUpdatePolicy, 'user_id' | 'tenant_id' | 'winget_id'>;
-type Attempt = Pick<PackagingJob, 'auto_update_policy_id' | 'cancelled_by' | 'status' | 'cancelled_at' | 'error_code' | 'error_details' | 'github_run_id' | 'callback_run_id'>;
+type Attempt = Pick<PackagingJob, 'auto_update_policy_id' | 'cancelled_by' | 'archived_at' | 'status' | 'cancelled_at' | 'error_code' | 'error_details' | 'github_run_id' | 'callback_run_id'>;
 type Claim = Pick<AppUpdatePolicy, 'updated_at' | 'last_auto_update_at'>;
 
 export function companionRetryVersion(policy: AppUpdatePolicy, version: string) {
@@ -29,7 +29,7 @@ function unresolved(row: Attempt) {
 export async function companionAttempts(client: SupabaseClient | null, scope: Scope, version: string): Promise<Attempt[]> {
   if (!client) return (await import('@/lib/db/sqlite')).sqliteDeployedConfig.companionAttempts(scope, version);
   const { data, error, count } = await client.from('packaging_jobs')
-    .select('status,cancelled_at,cancelled_by,auto_update_policy_id,error_code,error_details,github_run_id,callback_run_id', { count: 'exact' })
+    .select('status,archived_at,cancelled_at,cancelled_by,auto_update_policy_id,error_code,error_details,github_run_id,callback_run_id', { count: 'exact' })
     .eq('user_id', scope.user_id).eq('tenant_id', scope.tenant_id).eq('winget_id', scope.winget_id)
     .eq('version', version).eq('package_config->>updateOnlyCompanion', 'true');
   if (error || !data || data.length !== count) throw new Error('Incomplete companion history');
@@ -42,8 +42,14 @@ export const companionActive = {
   skipReason: 'An Update Only deployment of this version is still in progress. Check Deployments for its status.',
 };
 
+// Rollback can archive a queued job without changing its status. Keep the attempt for the retry limit.
+function attemptStatus(row: Attempt) {
+  if ((row.archived_at != null || row.cancelled_at != null) && ACTIVE_DEPLOYMENT_STATUSES.includes(row.status)) return 'failed';
+  return row.status;
+}
+
 export function companionInProgress(rows: Attempt[]) {
-  return rows.some(row => ACTIVE_DEPLOYMENT_STATUSES.includes(row.status));
+  return rows.some(row => ACTIVE_DEPLOYMENT_STATUSES.includes(attemptStatus(row)));
 }
 
 export async function companionRetryDue(client: SupabaseClient | null, policy: AppUpdatePolicy, version: string) {
@@ -54,7 +60,7 @@ export async function companionRetryDue(client: SupabaseClient | null, policy: A
   if (rows.some(row => row.cancelled_by || (row.status === 'cancelled' && !row.cancelled_at))) return false;
   const attempts = rows.filter(row => row.auto_update_policy_id === policy.id);
   return attempts.length > 0 && attempts.length < DEFAULT_SAFETY_CONFIG.maxConsecutiveFailures &&
-    attempts.every(row => row.status === 'cancelled' || FAILED_DEPLOYMENT_STATUSES.includes(row.status));
+    attempts.every(row => row.status === 'cancelled' || FAILED_DEPLOYMENT_STATUSES.includes(attemptStatus(row)));
 }
 
 export async function companionBlock(
