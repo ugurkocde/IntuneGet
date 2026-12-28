@@ -207,6 +207,8 @@ export const supabaseDb: DatabaseAdapter = {
       const { data, error } = await query
         .select('*')
         .eq('status', status)
+        .is('archived_at', null)
+        .is('cancelled_at', null)
         .order('created_at', { ascending })
         .limit(limit);
 
@@ -215,7 +217,7 @@ export const supabaseDb: DatabaseAdapter = {
         throw error;
       }
 
-      return (data || []).filter((job) => !job.archived_at);
+      return data || [];
     },
 
     /**
@@ -507,7 +509,7 @@ export const supabaseDb: DatabaseAdapter = {
           claimed_at: now,
           packaging_started_at: now,
         },
-        { status: 'queued' }
+        { status: 'queued', archived_at: null, cancelled_at: null }
       );
     },
 
@@ -515,7 +517,9 @@ export const supabaseDb: DatabaseAdapter = {
      * Release a job back to queued state
      */
     async release(jobId: string, packagerId: string): Promise<PackagingJob | null> {
-      return this.update(jobId, releasedClaim, { packager_id: packagerId });
+      return this.update(jobId, releasedClaim, {
+        packager_id: packagerId, status: 'packaging', archived_at: null, cancelled_at: null,
+      });
     },
 
     /**
@@ -534,6 +538,8 @@ export const supabaseDb: DatabaseAdapter = {
       const { data, error } = await owned
         .eq('id', jobId)
         .eq('status', 'packaging')
+        .is('archived_at', null)
+        .is('cancelled_at', null)
         .lt('packager_heartbeat_at', new Date(Date.now() - PACKAGER_TIMEOUT_MS).toISOString())
         .select()
         .single();
@@ -559,6 +565,8 @@ export const supabaseDb: DatabaseAdapter = {
       const { data, error } = await query
         .select('*')
         .eq('status', 'packaging')
+        .is('archived_at', null)
+        .is('cancelled_at', null)
         .lt('packager_heartbeat_at', staleThreshold.toISOString());
 
       if (isError(error)) {

@@ -7,13 +7,14 @@ import { sqliteDb as db, closeSqliteDb } from '@/lib/db/sqlite';
 import { staleJobFailurePatch } from '@/lib/stale-jobs';
 import { ApiClient } from '@/packager/src/api-client';
 import * as rewiring from '@/lib/auto-update/parent-dependency-rewire';
-import { PATCH } from './route';
+import { DELETE, GET, PATCH, POST } from './route';
 
 const server = createServer(async (req, res) => {
   let body = '';
   for await (const chunk of req) body += chunk;
-  const response = await PATCH(new NextRequest('http://localhost' + req.url, {
-    method: req.method, headers: { authorization: req.headers.authorization! }, body,
+  const handler = { GET, POST, DELETE, PATCH }[req.method as 'GET' | 'POST' | 'DELETE' | 'PATCH'];
+  const response = await handler(new NextRequest('http://localhost' + req.url, {
+    method: req.method, headers: { authorization: req.headers.authorization! }, body: body || undefined,
   }));
   res.writeHead(response.status).end(await response.text());
 });
@@ -44,6 +45,26 @@ afterEach(async () => {
   closeSqliteDb();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+});
+
+it.each(['archived_at', 'cancelled_at'])('skips %s before the SQLite queue limit and rejects an old ID', async field => {
+  const first = await db.jobs.create(app);
+  expect(await client.getQueuedJobs()).toMatchObject([{ id: first.id }]);
+  await db.jobs.update(first.id, { [field]: '2020-01-01', created_at: '2019-01-01' });
+  const next = await db.jobs.create(app);
+  expect.soft(await client.getQueuedJobs()).toMatchObject([{ id: next.id }]);
+  expect((await client.claimJob(first.id)).claimed).toBe(false);
+  expect(await db.jobs.getById(first.id)).toMatchObject({ status: 'queued', packager_id: null });
+  expect((await client.claimJob(next.id)).claimed).toBe(true);
+});
+
+it.each([{ archived_at: '2020-01-01' }, { cancelled_at: '2020-01-01' }, { status: 'cancelled' },
+  { status: 'uploading' }, { status: 'deployed' }] as const)('rejects SQLite release after %o', async change => {
+  const job = await db.jobs.create(app);
+  await db.jobs.claim(job.id, 'worker');
+  const current = await db.jobs.update(job.id, change);
+  expect(await client.releaseJob(job.id)).toBe(false);
+  expect(await db.jobs.getById(job.id)).toEqual(current);
 });
 
 const deploy = (id: string) => client.updateJob(id, { status: 'deployed', intuneAppId: 'app' });
