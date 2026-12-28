@@ -8,7 +8,9 @@ vi.mock('@/lib/msp/batch-orchestrator', () => ({ onJobCompleted: state.completed
 vi.mock('@/lib/auto-update/cleanup', () => ({ handleAutoUpdateJobCompletion: state.cleanup }));
 vi.mock('@/lib/auto-update/parent-dependency-rewire', () => ({ rewireParentsAfterDeployment: state.rewire }));
 vi.mock('@/lib/update-policies/ensure-policy', () => ({ ensureUpdatePolicy: state.policy, parseCartUpdatePolicy: state.chosenPolicy }));
-vi.mock('@/lib/installer-preflight', () => ({ quarantineInstaller: vi.fn() }));
+const upsert = vi.hoisted(() => vi.fn());
+vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ from: () => ({ upsert }) }) }));
+import { resetInstallerPreflightStateForTests } from '@/lib/installer-preflight';
 import { POST } from './route';
 
 const jobId = '4a4f09e2-cc56-4ad2-a264-38b8f91e79c7';
@@ -34,6 +36,40 @@ describe('retired customer run callback fences', () => {
     state.updatePolicy.mockReset().mockResolvedValue(null);
     state.update.mockReset().mockImplementation(async (_id, patch) => ({ ...state.job, ...patch }));
   });
+  it('logs only the database code when quarantine persistence fails', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      resetInstallerPreflightStateForTests();
+      vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://health.example.test');
+      vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-key');
+      Object.assign(state.job, { winget_id: 'Example.App', version: '1.0', installer_sha256: 'A'.repeat(64),
+        installer_url: 'https://example.test/setup.exe' });
+      upsert.mockResolvedValueOnce({ error: { code: '42501', message: 'private@example.test', details: 'private tenant', hint: 'private hint' } });
+      const response = await send('43', undefined, 'failed', { errorCode: 'HASH_MISMATCH' });
+      expect((await response.json()).success).toBe(true);
+      expect(upsert).toHaveBeenCalledOnce();
+      expect(log).toHaveBeenCalledWith('Could not persist installer quarantine from callback:',
+        'Installer health state could not be saved: database error (code: 42501)');
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private');
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each([
+    ['orchestrator', state.completed], ['cleanup', state.cleanup],
+  ] as const)('preserves %s client initialization errors', async (_, operation) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const error = new Error('Invalid supabaseUrl');
+      operation.mockRejectedValueOnce(error);
+      expect((await send('43', undefined, 'deployed')).status).toBe(200);
+      expect(log.mock.calls.at(-1)?.[1]).toBe(error);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('redacts upload history and policy errors after a successful deployment', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PostgrestError } from '@supabase/supabase-js';
 import { NextRequest } from 'next/server';
 type CacheRow = Record<string, unknown> & { tenant_id: string; discovered_app_id: string; last_synced: string };
 const { upsert, prune, from, cache, match } = vi.hoisted(() => ({
@@ -13,7 +14,7 @@ vi.mock('@/lib/matching/app-matcher', () => ({
   normalizeAppName: (name: string) => name.toLowerCase(),
   matchDiscoveredApp: match,
 }));
-import { GET } from './route';
+import { GET, POST } from './route';
 beforeEach(() => {
   vi.clearAllMocks();
   match.mockReturnValue({ status: 'unmatched', wingetId: null, wingetName: null, confidence: 0, partialMatches: [] });
@@ -72,10 +73,43 @@ beforeEach(() => {
     { id: 'app-two', displayName: 'Second app', platform: 'windows', deviceCount: 2 },
   ] }), { status: 200, headers: { 'content-type': 'application/json' } })));
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 const refresh = () => GET(new NextRequest('http://localhost/api/intune/unmanaged-apps?refresh=true', {
   headers: { Authorization: 'Bearer offline-test-token' },
 }));
+it.each([
+  ['GET', GET, 'Unmanaged apps API error:'],
+  ['POST', POST, 'Unmanaged apps stats API error:'],
+] as const)('logs only the database code for %s failures', async (method, handler, label) => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  from.mockImplementationOnce(() => {
+    throw { code: '42501', message: 'private@example.test', details: 'private tenant', hint: 'private hint' };
+  });
+  const response = await handler(new NextRequest('http://localhost/api/intune/unmanaged-apps', { method }));
+  expect(response.status).toBe(method === 'GET' ? 200 : 500);
+  expect(log.mock.calls).toEqual([[label, 'database error (code: 42501)']]);
+  expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
+});
+
+it.each([
+  ['database', new PostgrestError({ code: '42501', message: 'private@example.test', details: 'private tenant', hint: 'private hint' }), 'database error (code: 42501)'],
+  ['other', new Error('service unavailable'), 'service unavailable'],
+] as const)('preserves the stale response and logs the expected %s failure', async (kind, failure, summary) => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  from.mockImplementationOnce(() => { throw failure; });
+
+  const response = await refresh();
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    stale: true, staleReason: `${failure.message}; showing cached data from ${cache.rows[0].last_synced}`,
+  });
+  expect(log.mock.calls).toEqual([['Unmanaged apps API error:', kind === 'database' ? summary : failure]]);
+  expect(warn.mock.calls).toEqual([[`Serving stale discovered apps cache for tenant tenant-fixture: ${summary}`]]);
+  expect(JSON.stringify([log.mock.calls, warn.mock.calls])).not.toContain('private');
+});
+
 describe('discovered apps cache preservation', () => {
   it('returns the completed fresh scan and preserves the cache when the replacement rejects', async () => {
     const before = structuredClone(cache.rows);

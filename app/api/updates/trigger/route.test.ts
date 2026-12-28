@@ -104,6 +104,7 @@ function createTriggerSupabaseMocks(
   policy: AppUpdatePolicy | null,
   options?: {
     latestUploadIntuneAppId?: string;
+    settingsError?: Record<string, string>;
     userSettings?: Record<string, unknown>;
     storedJob?: Record<string, unknown>;
     readError?: boolean;
@@ -223,7 +224,7 @@ function createTriggerSupabaseMocks(
           eq: vi.fn(),
           maybeSingle: vi.fn().mockResolvedValue({
             data: options?.userSettings ? { settings: options.userSettings } : null,
-            error: null,
+            error: options?.settingsError ?? null,
           }),
         };
         for (const key of Object.keys(settingsChain)) {
@@ -290,6 +291,24 @@ describe('POST /api/updates/trigger', () => {
     expect(resolveTargetTenantIdMock).toHaveBeenCalledWith(
       expect.objectContaining({ requestedTenantId: 'tenant-1', requiredPermission: 'deploy_apps', tokenTenantId: 'home-tenant' })
     );
+  });
+
+  it('continues with defaults and logs only the user_settings error code', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      createServerClientMock.mockReturnValue(createTriggerSupabaseMocks(null, {
+        settingsError: { code: '42501', message: 'private@example.test', details: 'private tenant', hint: 'private hint' },
+      }).supabase);
+      const response = await POST(new NextRequest('http://localhost:3000/api/updates/trigger', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ winget_id: 'xAI.GrokBot', tenant_id: 'tenant-1' }),
+      }));
+      expect((await response.json()).results[0].error).toContain('No installer');
+      expect(warn.mock.calls).toEqual([['Failed to read user_settings: 42501']]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('reports the searched scope when a manual update needs a catalog default', async () => {
@@ -409,12 +428,14 @@ describe('POST /api/updates/trigger', () => {
     createServerClientMock.mockReturnValue(createTriggerSupabaseMocks(policy).supabase);
     getLatestInstallerInfoMock.mockResolvedValue({ ok: true, info: { wingetId: 'Microsoft.Edge', latestVersion: '2.0.0' } });
     const skipReason = 'An update to version 2.0.0 is already in progress.';
-    triggerAutoUpdateMock.mockResolvedValue({ success: false, skipped: true, code: 'UPDATE_IN_PROGRESS', skipReason });
+    triggerAutoUpdateMock.mockResolvedValue({ success: false, skipped: true, code: 'UPDATE_IN_PROGRESS', skipReason, logError: 'internal only' });
     const response = await POST(new NextRequest('http://localhost:3000/api/updates/trigger', {
       method: 'POST', headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
       body: JSON.stringify({ winget_id: 'Microsoft.Edge', tenant_id: 'tenant-1' }),
     }));
-    expect(await response.json()).toMatchObject({ triggered: 0, failed: 0, results: [{ skipped: true, error: skipReason }] });
+    const body = await response.json();
+    expect(body).toMatchObject({ triggered: 0, failed: 0, results: [{ skipped: true, error: skipReason }] });
+    expect(JSON.stringify(body)).not.toMatch(/logError|internal only/);
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
   });
 
@@ -511,8 +532,9 @@ describe('POST /api/updates/trigger', () => {
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
   });
 
-  it.each(['standard only', 'paired', 'standard cancelled', 'standard deferred'])(
+  it.each(['standard only', 'paired', 'standard cancelled', 'cancellation query failure', 'standard deferred'])(
     'sequences manual dispatch for %s', async mode => {
+    const cancellationError = mode === 'cancellation query failure' ? { code: '42501', message: 'private@example.test tenant-secret', details: 'tenant-secret private@example.test', hint: 'private hint' } : null;
     const withCompanion = mode !== 'standard only';
     const jobWrites: Array<{ id?: string; status: unknown }> = [];
     const relationships = [
@@ -570,6 +592,7 @@ describe('POST /api/updates/trigger', () => {
           select: () => query,
           maybeSingle: async () => {
             jobWrites.push({ id, status: patch.status });
+            if (id === 'companion-job' && cancellationError) return { data: null, error: cancellationError };
             return { data: { id }, error: null };
           },
         };
@@ -600,7 +623,7 @@ describe('POST /api/updates/trigger', () => {
     getAppConfigMock.mockReturnValue({ app: { url: 'http://localhost:3000' } });
     triggerPackagingWorkflowMock.mockImplementation(async ({ jobId }, _ref, options) => {
       await options.beforeDispatch('b'.repeat(64));
-      if (jobId === 'pkg-job-1' && mode === 'standard cancelled') {
+      if (jobId === 'pkg-job-1' && (mode === 'standard cancelled' || cancellationError)) {
         throw new QaGateNotPassedError({ wingetId: 'Microsoft.Edge', version: '2.0.0', architecture: 'x64',
           installerSha256: 'a'.repeat(64), packageProfileSha256: 'b'.repeat(64), reason: 'missing' });
       }
@@ -623,11 +646,24 @@ describe('POST /api/updates/trigger', () => {
       }),
     });
 
-    const response = await POST(request);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let response;
+    try {
+      response = await POST(request);
+      if (cancellationError) {
+        const logs = JSON.stringify([errors.mock.calls, warnings.mock.calls]);
+        expect(logs).not.toMatch(/private@example\.test|tenant-secret|private hint/);
+        expect(logs).toContain('42501');
+      }
+    } finally {
+      errors.mockRestore();
+      warnings.mockRestore();
+    }
     const body = await response.json();
 
     expect(response.status).toBe(200);
-    if (mode === 'standard cancelled') {
+    if (mode === 'standard cancelled' || cancellationError) {
       expect(body.success).toBe(false);
       expect(body.triggered).toBe(0);
       expect(triggerPackagingWorkflowMock.mock.calls.map(([input]) => input.jobId)).toEqual(['pkg-job-1']);

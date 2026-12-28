@@ -3,6 +3,7 @@
  * POST - Manually trigger update(s) for apps
  */
 
+import { databaseErrorCode, errorForLog } from '@/lib/db/error-log';
 import { NextRequest, NextResponse } from 'next/server';
 import { DISPATCH_IDENTITY_KEY, UNCONFIRMED_AT_KEY, dispatchRateLimitHold, WorkflowDispatchUnconfirmedError, WorkflowDispatchRateLimitError, WorkflowDispatchRetryStopped } from '@/lib/workflow-dispatch-rate-limit';
 import { buildStoredJobWorkflowInputs, storedJobItem } from '@/lib/auto-update/stored-job-workflow-inputs';
@@ -142,7 +143,7 @@ export async function POST(request: NextRequest) {
       .maybeSingle();
     if (userSettingsError) {
       console.warn(
-        `Failed to read user_settings for ${user.userId}: ${userSettingsError.message}`
+        `Failed to read user_settings: ${databaseErrorCode(userSettingsError.code)}`
       );
     }
     const userSettings = (userSettingsRow?.settings as Record<string, unknown> | null) || null;
@@ -577,10 +578,10 @@ export async function POST(request: NextRequest) {
                     .is('github_run_id', null).is('callback_run_id', null)
                     .is('cancelled_at', null).is('archived_at', null).is('error_details', null)
                     .select('id').maybeSingle();
-                  if (error) console.error('Update Only companion cancellation failed:', error);
+                  if (error) console.error('Update Only companion cancellation failed:', databaseErrorCode(error.code));
                 }
               } catch (error) {
-                console.error('Failed to process the Update Only companion:', error);
+                console.error('Failed to process the Update Only companion:', errorForLog(error));
               }
             }
           }

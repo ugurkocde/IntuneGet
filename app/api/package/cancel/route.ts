@@ -3,6 +3,7 @@
  * Cancels pending or in-process packaging jobs
  */
 
+import { errorForLog } from '@/lib/db/error-log';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@/lib/supabase';
 import { getDatabase, isSqliteMode } from '@/lib/db';
@@ -90,7 +91,7 @@ export async function POST(request: NextRequest) {
           ? typedJob.status as 'deployed' | 'duplicate_skipped'
           : 'cancelled';
         await handleAutoUpdateJobCompletion(jobId, dismissStatus).catch((err) => {
-          console.error('[Cancel] Auto-update cleanup error on dismiss:', err);
+          console.error('[Cancel] Auto-update cleanup error on dismiss:', errorForLog(err));
         });
       }
       await db.jobs.deleteById(jobId);
@@ -291,7 +292,7 @@ export async function POST(request: NextRequest) {
 
     // Clean up auto-update tracking
     handleAutoUpdateJobCompletion(jobId, 'cancelled', errorMessage).catch((err) => {
-      console.error('[Cancel] Auto-update cleanup error:', err);
+      console.error('[Cancel] Auto-update cleanup error:', errorForLog(err));
     });
 
     return NextResponse.json({

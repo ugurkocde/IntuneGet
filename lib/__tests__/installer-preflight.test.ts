@@ -34,8 +34,10 @@ import {
   createInstallerHealthKey,
   enforceInstallerPreflight,
   InstallerPreflightError,
+  quarantineInstaller,
   resetInstallerPreflightStateForTests,
 } from '@/lib/installer-preflight';
+import { errorForLog } from '@/lib/db/error-log';
 import { InstallerDownloadDeadlineError } from '@/lib/installer-download';
 
 const expectedSha256 = 'a'.repeat(64).toUpperCase();
@@ -68,6 +70,52 @@ describe('installer dispatch preflight', () => {
       bytes: 42,
       finalUrl: request.installerUrl,
     });
+  });
+
+  it.each([
+    ['read', 'Installer health state is unavailable'],
+    ['claim', 'Installer preflight could not acquire a verification lease'],
+    ['write', 'Installer health state could not be saved'],
+  ])('keeps the %s failure intact for callers and safe for logs', async (step, operation) => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://health.example.test');
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-key');
+    const failure = { code: '42501', message: 'private@example.test', details: 'private tenant', hint: 'private hint' };
+    const maybeSingle = async () => ({ data: null, error: step === 'read' ? failure : null });
+    createClientMock.mockReturnValue({
+      from: () => ({ select: () => ({ eq: () => ({ maybeSingle }) }), upsert: async () => ({ error: failure }) }),
+      rpc: async () => ({ data: null, error: failure }),
+    });
+    const result = step === 'write' ? quarantineInstaller(request) : enforceInstallerPreflight(request);
+    const error = await result.catch(e => e);
+    expect(error).toBeInstanceOf(InstallerPreflightError);
+    expect(error).toMatchObject({
+      code: 'PREFLIGHT_STATE_UNAVAILABLE', message: `${operation}: ${failure.message}`, retryable: true,
+      actualSha256: undefined, health: undefined,
+    });
+    expect(errorForLog(error)).toBe(`${operation}: database error (code: 42501)`);
+  });
+
+  it('keeps cached state failures intact for callers and safe for logs', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://health.example.test');
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-key');
+    const row = {
+      cache_key: createInstallerHealthKey(request), status: 'error', reason_code: 'PREFLIGHT_STATE_UNAVAILABLE',
+      reason_message: 'Installer health state could not be saved: private@example.test',
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const maybeSingle = async () => ({ data: row, error: null });
+    createClientMock.mockReturnValue({ from: () => ({ select: () => ({ eq: () => ({ maybeSingle }) }) }) });
+    const error = await enforceInstallerPreflight(request).catch(e => e);
+    expect(error).toBeInstanceOf(InstallerPreflightError);
+    expect(error).toMatchObject({ code: row.reason_code, message: row.reason_message, retryable: true, health: { cached: true } });
+    expect(errorForLog(error)).toBe('Cached installer health state is unavailable: database error (code: unknown)');
+  });
+
+  it('preserves the original validation error for logging', async () => {
+    const error = await quarantineInstaller({ ...request, installerSha256: 'invalid' }).catch(e => e);
+    expect(error).toBeInstanceOf(InstallerPreflightError);
+    expect(error.code).toBe('INVALID_EXPECTED_HASH');
+    expect(errorForLog(error)).toBe(error);
   });
 
   it('caches the size refusal for one day without suggesting retries or hash quarantine', async () => {
