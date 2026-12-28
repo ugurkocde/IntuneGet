@@ -4,6 +4,7 @@
  * Failures are logged but don't block main operations
  */
 
+import { databaseErrorText, errorForLog } from '@/lib/db/error-log';
 import type { SccmMigrationAction } from '@/types/sccm';
 
 interface HistoryLogEntry {
@@ -48,14 +49,14 @@ export async function logMigrationHistory(
       console.error('[SCCM History] Failed to log history entry:', {
         action: entry.action,
         migrationId: entry.migration_id,
-        error: error.message,
+        error: errorForLog(error),
       });
     }
   } catch (err) {
     console.error('[SCCM History] Unexpected error logging history:', {
       action: entry.action,
       migrationId: entry.migration_id,
-      error: err instanceof Error ? err.message : 'Unknown error',
+      error: databaseErrorText(err) ?? (err instanceof Error ? err.message : 'Unknown error'),
     });
   }
 }
@@ -70,7 +71,7 @@ export function logMigrationHistoryAsync(
 ): void {
   // Don't await - fire and forget
   logMigrationHistory(supabase, entry).catch((err) => {
-    console.error('[SCCM History] Async log failed:', err);
+    console.error('[SCCM History] Async log failed:', errorForLog(err));
   });
 }
 

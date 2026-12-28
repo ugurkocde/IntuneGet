@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { registerDatabaseError } from '@/lib/db/error-log';
 import { isValidInstallerUrl } from '@/lib/custom-app';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { assertCuratedInstaller } from '@/lib/curated-catalog/server';
@@ -194,11 +195,9 @@ async function readHealth(cacheKey: string): Promise<InstallerHealthRow | null> 
     .maybeSingle();
 
   if (error) {
-    throw new InstallerPreflightError(
-      'PREFLIGHT_STATE_UNAVAILABLE',
-      `Installer health state is unavailable: ${error.message}`,
-      true,
-    );
+    const operation = 'Installer health state is unavailable';
+    const failure = new InstallerPreflightError('PREFLIGHT_STATE_UNAVAILABLE', `${operation}: ${error.message}`, true);
+    throw registerDatabaseError(failure, operation, error.code);
   }
   return data as InstallerHealthRow | null;
 }
@@ -218,11 +217,9 @@ async function claimHealth(cacheKey: string, input: InstallerPreflightRequest): 
   });
 
   if (error) {
-    throw new InstallerPreflightError(
-      'PREFLIGHT_STATE_UNAVAILABLE',
-      `Installer preflight could not acquire a verification lease: ${error.message}`,
-      true,
-    );
+    const operation = 'Installer preflight could not acquire a verification lease';
+    const failure = new InstallerPreflightError('PREFLIGHT_STATE_UNAVAILABLE', `${operation}: ${error.message}`, true);
+    throw registerDatabaseError(failure, operation, error.code);
   }
   return data === true;
 }
@@ -240,11 +237,9 @@ async function writeHealth(row: InstallerHealthRow): Promise<void> {
   }, { onConflict: 'cache_key' });
 
   if (error) {
-    throw new InstallerPreflightError(
-      'PREFLIGHT_STATE_UNAVAILABLE',
-      `Installer health state could not be saved: ${error.message}`,
-      true,
-    );
+    const operation = 'Installer health state could not be saved';
+    const failure = new InstallerPreflightError('PREFLIGHT_STATE_UNAVAILABLE', `${operation}: ${error.message}`, true);
+    throw registerDatabaseError(failure, operation, error.code);
   }
 }
 

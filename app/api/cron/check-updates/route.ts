@@ -129,7 +129,8 @@ async function fetchAllRows(
     const lastId = (page[page.length - 1] as { id?: unknown }).id;
     if (typeof lastId !== 'string' || lastId === afterId) {
       // Never loop on a page that cannot advance the key.
-      return { data: rows, error: { message: 'Paged read did not return an advancing id' } };
+      const error = { code: 'PAGE_STUCK', message: 'Paged read did not return an advancing id', details: null, hint: null };
+      return { data: rows, error };
     }
     afterId = lastId;
   }

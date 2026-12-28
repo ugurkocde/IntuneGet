@@ -5,10 +5,13 @@ export function databaseErrorCode(code: unknown): string {
 // Keep the original Error and message for callers without serializing log metadata.
 const wrappedErrors = new WeakMap<Error, string>();
 
-export function databaseOperationError(operation: string, error: { message: string; code?: string }): Error {
-  const wrapped = new Error(`${operation}: ${error.message}`);
-  wrappedErrors.set(wrapped, `${operation}: database error (code: ${databaseErrorCode(error.code)})`);
+export function registerDatabaseError<T extends Error>(wrapped: T, operation: string, code: unknown): T {
+  wrappedErrors.set(wrapped, `${operation}: database error (code: ${databaseErrorCode(code)})`);
   return wrapped;
+}
+
+export function databaseOperationError(operation: string, error: { message: string; code?: string }): Error {
+  return registerDatabaseError(new Error(`${operation}: ${error.message}`), operation, error.code);
 }
 
 export function databaseErrorText(error: unknown): string | undefined {

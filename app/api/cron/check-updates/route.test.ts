@@ -437,6 +437,18 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     expectSafeLogs(body);
   });
 
+  it('distinguishes a stuck page from an unknown database error', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      state.tables.upload_history = [{ ...state.tables.upload_history[0], id: null }];
+      const response = await GET(new Request('http://localhost/api/cron/check-updates', { headers: { authorization: 'Bearer secret' } }));
+      expect((await response.json()).error).toContain('Paged read did not return an advancing id');
+      expect(JSON.stringify(log.mock.calls)).toContain('PAGE_STUCK');
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('does not delete any rows when the deployment fetch fails', async () => {
     state.failDeployedFetch = true;
     state.tables.update_check_results = [

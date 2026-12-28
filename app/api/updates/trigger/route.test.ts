@@ -104,6 +104,7 @@ function createTriggerSupabaseMocks(
   policy: AppUpdatePolicy | null,
   options?: {
     latestUploadIntuneAppId?: string;
+    settingsError?: Record<string, string>;
     userSettings?: Record<string, unknown>;
     storedJob?: Record<string, unknown>;
     readError?: boolean;
@@ -223,7 +224,7 @@ function createTriggerSupabaseMocks(
           eq: vi.fn(),
           maybeSingle: vi.fn().mockResolvedValue({
             data: options?.userSettings ? { settings: options.userSettings } : null,
-            error: null,
+            error: options?.settingsError ?? null,
           }),
         };
         for (const key of Object.keys(settingsChain)) {
@@ -290,6 +291,24 @@ describe('POST /api/updates/trigger', () => {
     expect(resolveTargetTenantIdMock).toHaveBeenCalledWith(
       expect.objectContaining({ requestedTenantId: 'tenant-1', requiredPermission: 'deploy_apps', tokenTenantId: 'home-tenant' })
     );
+  });
+
+  it('continues with defaults and logs only the user_settings error code', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      createServerClientMock.mockReturnValue(createTriggerSupabaseMocks(null, {
+        settingsError: { code: '42501', message: 'private@example.test', details: 'private tenant', hint: 'private hint' },
+      }).supabase);
+      const response = await POST(new NextRequest('http://localhost:3000/api/updates/trigger', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ winget_id: 'xAI.GrokBot', tenant_id: 'tenant-1' }),
+      }));
+      expect((await response.json()).results[0].error).toContain('No installer');
+      expect(warn.mock.calls).toEqual([['Failed to read user_settings: 42501']]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('reports the searched scope when a manual update needs a catalog default', async () => {

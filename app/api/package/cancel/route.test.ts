@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   deleteById: vi.fn(),
   updatedRows: [{ id: 'job' }] as Array<{ id: string }>,
   lookupError: false,
+  cleanup: vi.fn(async () => undefined),
 }));
 
 vi.mock('@/lib/auth-utils', () => ({
@@ -20,7 +21,7 @@ vi.mock('@/lib/github-actions', () => ({
   getWorkflowRun: state.getWorkflowRun,
   UNSTARTED_WORKFLOW_RUN_STATUSES: ['queued', 'waiting', 'pending', 'requested'],
 }));
-vi.mock('@/lib/auto-update/cleanup', () => ({ handleAutoUpdateJobCompletion: async () => undefined }));
+vi.mock('@/lib/auto-update/cleanup', () => ({ handleAutoUpdateJobCompletion: state.cleanup }));
 vi.mock('@/lib/db', () => ({ isSqliteMode: () => false, getDatabase: () => ({ jobs: {
   getById: async () => { if (state.lookupError) throw new Error('Database unavailable'); return state.job; },
   deleteById: state.deleteById,
@@ -62,6 +63,19 @@ describe('cancel packaging job', () => {
     state.updatedRows = [{ id: 'job' }];
     state.deleteById.mockReset();
     state.lookupError = false;
+  });
+
+  it.each([true, false])('preserves cleanup client initialization errors when dismiss is %s', async dismiss => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      state.job = { id: 'job', user_id: 'user', status: dismiss ? 'failed' : 'awaiting_qa', is_auto_update: true };
+      const error = new Error('Invalid supabaseUrl');
+      state.cleanup.mockRejectedValueOnce(error);
+      expect((await call({ jobId: 'job', dismiss })).status).toBe(200);
+      expect(log.mock.calls[0]?.[1]).toBe(error);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('returns not found without archiving or cancelling', async () => {
