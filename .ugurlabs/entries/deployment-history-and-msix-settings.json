@@ -1,0 +1,5 @@
+{
+  "title": "Keep deployment history in order and edit Update Only for custom MSIX apps",
+  "summary": "Repaired history entries use the original deployment time when available, so older uploads no longer change which version gets pinned. You can also enable Update Only for a custom MSIX app after an automatic update.",
+  "type": "fixed"
+}

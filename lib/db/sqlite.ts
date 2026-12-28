@@ -171,7 +171,7 @@ export const sqliteDeployedConfig = {
     const values = [userId, tenantId, wingetId];
     if (appId !== null) values.push(appId);
     const rows = getDb().prepare(`
-      SELECT id, package_config, is_auto_update, completed_at, intune_app_id, updated_at, packager_heartbeat_at, archived_at, version, architecture, install_scope, installer_type
+      SELECT id, package_config, is_auto_update, completed_at, intune_app_id, updated_at, packager_heartbeat_at, archived_at, version, architecture, install_scope, installer_type, uninstall_command
       FROM packaging_jobs
       WHERE user_id = ? AND tenant_id = ? AND winget_id = ? AND status = 'deployed'
         ${appId !== null ? 'AND intune_app_id = ?' : ''}

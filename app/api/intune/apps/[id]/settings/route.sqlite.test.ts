@@ -53,6 +53,14 @@ describe('deployed settings persistence with SQLite', () => {
   beforeEach(() => { closeSqliteDb(); vi.clearAllMocks(); state.authenticated = true; state.graphFails = false; });
 
 
+  it('uses the automatic MSIX job marker without saving it in the configuration', async () => {
+    const job = await create({ winget_id: 'Custom.App', installer_type: 'msix', install_scope: 'user',
+      uninstall_command: 'MSIX_UNINSTALL:Vendor.App', is_auto_update: true, package_config: {} });
+    const assignments = [{ type: 'allUsers', intent: 'updateOnly' }];
+    expect((await call({ wingetId: 'Custom.App', assignments })).status).toBe(200);
+    expect((await sqliteDb.jobs.getById(job.id))?.package_config).toEqual({ assignments, assignmentsSource: 'settings' });
+  });
+
   it('saves both halves separately and leaves other tenants alone', async () => {
     const job = await create();
     await create({ intune_app_id: 'companion', package_config: { updateOnlyCompanion: true } });
@@ -95,14 +103,16 @@ describe('deployed settings persistence with SQLite', () => {
   });
 
   it('persists the edited assignment intent and preserves other configuration', async () => {
-    const job = await create();
+    const job = await create({ uninstall_command: 'remove.exe' });
     expect((await call()).status).toBe(200);
     expect((await sqliteDb.jobs.getById(job.id))?.package_config).toEqual({ ...original, assignmentsSource: 'settings', assignments });
     expect(state.assign).toHaveBeenCalledWith('fixture-token', 'fixture-app', assignments);
     const reopened = await GET(new NextRequest('http://localhost/api/intune/apps/deployed/config?wingetId=Fixture.App', {
       headers: { Authorization: 'Bearer fixture' },
     }));
-    expect(await reopened.json()).toMatchObject({ config: { ...original, assignments }, intuneAppId: 'fixture-app' });
+    const data = await reopened.json();
+    expect(data).toMatchObject({ config: { ...original, assignments }, intuneAppId: 'fixture-app' });
+    expect(data.config).not.toHaveProperty('uninstallCommand');
   });
 
   it('keeps concurrent assignment and category edits after both Graph calls complete', async () => {
