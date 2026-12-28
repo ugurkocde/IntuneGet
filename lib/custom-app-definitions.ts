@@ -1,5 +1,5 @@
 import { isMsixPackageName } from './custom-msix';
-import type { CustomAppInput } from './custom-app';
+import { isCustomInstallerType, type CustomAppInput } from './custom-app';
 
 export type CustomAppDefinition = Omit<CustomAppInput, 'version' | 'installerUrl' | 'sha256'>;
 export interface SavedCustomAppDefinition {
@@ -27,7 +27,7 @@ export function parseCustomAppDefinition(value: unknown): CustomAppDefinition {
     if ((!text && !optional.has(key)) || text.includes('\0') || !text.isWellFormed() || text.length > (key === 'description' ? 4000 : 2048)) throw new Error('Invalid definition field');
     result[key] = text;
   }
-  if (!['exe', 'msix', 'msi', 'inno', 'nullsoft', 'burn'].includes(result.installerType) || !['x64', 'x86', 'arm64'].includes(result.architecture) || !['user', 'machine'].includes(result.installScope)) throw new Error('Invalid definition options');
+  if (!isCustomInstallerType(result.installerType) || !['x64', 'x86', 'arm64'].includes(result.architecture) || !['user', 'machine'].includes(result.installScope)) throw new Error('Invalid definition options');
   if (result.installerType === 'exe' && !result.silentSwitches) throw new Error('Silent switches are required');
   if (result.installerType === 'msix') {
     if (!isMsixPackageName(result.packageName)) throw new Error('Invalid MSIX package name or package family name');

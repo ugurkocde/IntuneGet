@@ -44,6 +44,10 @@ export const CUSTOM_SILENT_SWITCH_DEFAULTS: Record<CustomInstallerType, string> 
   burn: '/quiet /norestart',
 };
 
+export function isCustomInstallerType(value: unknown): value is CustomInstallerType {
+  return typeof value === 'string' && Object.hasOwn(CUSTOM_SILENT_SWITCH_DEFAULTS, value);
+}
+
 export interface CustomAppInput {
   displayName: string;
   publisher: string;
