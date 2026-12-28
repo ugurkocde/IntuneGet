@@ -35,6 +35,8 @@ export async function ensureUpdatePolicy(args: {
   policyType: CartUpdatePolicyChoice | null;
   deployedVersion: string;
   packagingJobId?: string;
+  /** A delayed local result may only apply to the policy seen at deployment. */
+  expectedPolicy?: string;
   separateUpdateOnlyApp?: boolean;
   updateOnlyCompanion?: boolean;
   intuneAppId?: string;
@@ -54,6 +56,10 @@ export async function ensureUpdatePolicy(args: {
     const isUnsplitNotify = !policyType && !args.separateUpdateOnlyApp && !args.updateOnlyCompanion;
     for (let attempt = 0; attempt < 3; attempt++) {
       const existing = await policies.getByKey(userId, tenantId, wingetId);
+      if (args.expectedPolicy !== undefined &&
+          args.expectedPolicy !== (existing ? existing.id + ':' + existing.updated_at : 'absent')) {
+        return { status: 'skipped', reason: 'no_policy_change' };
+      }
       const storedCompanion = existing?.deployment_config?.updateOnlyCompanion;
       if (!storedCompanion && (isUnsplitNotify || (args.updateOnlyCompanion && !args.separateUpdateOnlyApp))) {
         return { status: 'skipped', reason: 'no_policy_change' };

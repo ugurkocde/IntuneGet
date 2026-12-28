@@ -342,6 +342,8 @@ export interface DatabaseAdapter {
   };
 
   updateCheckResults: {
+    deleteBeforeDeployment(userId: string, tenantId: string, wingetId: string, completedAt: string): Promise<void>;
+
     /**
      * List detected updates for a user with the optional filters.
      */

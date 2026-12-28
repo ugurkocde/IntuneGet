@@ -39,6 +39,7 @@ it.each([
     intuneAppId: 'app', intuneAppUrl: 'https://example.invalid/app' },
 ])('stores a Supabase $progressPercent% update with its message', async (fields) => {
   const columns = new Set([
+    'error_message', 'error_stage', 'error_category', 'error_code', 'error_details',
     'status', 'packager_heartbeat_at', 'progress_percent', 'status_message',
     'upload_started_at', 'packaging_completed_at', 'completed_at', 'intune_app_id', 'intune_app_url',
   ]);
@@ -61,7 +62,8 @@ it.each([
       ? { status: 'uploading', upload_started_at: expect.any(String), packaging_completed_at: expect.any(String) }
       : {}),
     ...(fields.status === 'deployed'
-      ? { status: 'deployed', completed_at: expect.any(String), intune_app_id: 'app', intune_app_url: fields.intuneAppUrl }
+      ? { status: 'deployed', error_message: null, error_stage: null, error_category: null, error_code: null,
+        error_details: null, completed_at: expect.any(String), intune_app_id: 'app', intune_app_url: fields.intuneAppUrl }
       : {}),
   }, { packager_id: 'worker', ...(fields.status ? { status: 'packaging' } : {}) });
   expect(state.history).toHaveBeenCalledTimes(fields.status === 'deployed' ? 1 : 0);

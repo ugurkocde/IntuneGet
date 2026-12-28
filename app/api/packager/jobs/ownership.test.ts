@@ -25,6 +25,7 @@ const unclaimed = {
 };
 const queued = {
   ...unclaimed, id: 'job', user_id: 'user', winget_id: 'Fixture.App', version: '1', display_name: 'Fixture',
+  package_config: null, updated_at: '2024-01-01', error_message: null, error_details: null, error_code: null, error_category: null, error_stage: null,
   status_message: null, progress_percent: 0, completed_at: null, intune_app_id: null, intune_app_url: null,
 };
 let row: Record<string, unknown>;
@@ -35,8 +36,12 @@ const records = new Map<string, Record<string, unknown>>();
 let beforeWrite: (() => void) | undefined;
 
 function from(table: string) {
+  if (table === 'app_update_policies') {
+    const query = { select: () => query, eq: () => query, maybeSingle: async () => ({ data: null, error: null }) };
+    return query;
+  }
   if (table === 'update_check_results') {
-    const query = { eq: () => query };
+    const query = { eq: () => query, lt: async () => ({ error: null }) };
     return { delete: () => { cleanup(); return query; } };
   }
   if (table === 'upload_history') {
@@ -75,7 +80,8 @@ function from(table: string) {
     },
     select: () => query,
     eq(key: string, value: string) {
-      filters.push(() => row[key] === value);
+      filters.push(() => key === 'package_config->>pendingPackagerPolicy'
+        ? (row.package_config as Record<string, unknown>)?.pendingPackagerPolicy === value : row[key] === value);
       return query;
     },
     lt(key: string, value: string) {
@@ -195,16 +201,64 @@ it('finishes deployment once when the history insert response is lost', async ()
   expect(records.size).toBe(1);
   expect(history).toHaveBeenCalledTimes(1);
   expect(ensureUpdatePolicy).toHaveBeenCalledTimes(1);
-  expect(rewireParentsAfterDeployment).toHaveBeenCalledTimes(1);
-  expect(cleanup).toHaveBeenCalledTimes(1);
+  expect(rewireParentsAfterDeployment).toHaveBeenCalledTimes(2);
+  expect(cleanup).toHaveBeenCalledTimes(2);
 });
 
 it('repairs missing history once for simultaneous retries of a stored deployment', async () => {
-  Object.assign(row, stale, { tenant_id: 'tenant', status: 'deployed', intune_app_id: 'app' });
+  Object.assign(row, stale, { tenant_id: 'tenant', status: 'deployed', intune_app_id: 'app',
+    package_config: { pendingPackagerPolicy: 'absent' } });
   const deploy = () => request('PATCH', 'A', { status: 'deployed', intuneAppId: 'app' });
   expect((await Promise.all([deploy(), deploy()])).map(r => r.status)).toEqual([200, 200]);
   expect(history).toHaveBeenCalledTimes(1);
   expect(conflict).toHaveBeenCalledTimes(1);
   expect(ensureUpdatePolicy).toHaveBeenCalledTimes(1);
   expect(records.get('job')).toMatchObject({ packaging_job_id: 'job' });
+});
+
+it('finishes interrupted work when the insert response and recheck both fail', async () => {
+  Object.assign(row, stale, { tenant_id: 'tenant', package_config: { updatePolicy: 'auto_update' } });
+  history.mockImplementationOnce(() => {
+    vi.spyOn(supabaseDb.uploadHistory, 'hasForJob').mockRejectedValueOnce({ code: '08006' });
+    return { code: '08006' };
+  });
+  const deploy = () => request('PATCH', 'A', { status: 'deployed', intuneAppId: 'app' });
+  try {
+    expect((await deploy()).status).toBe(500);
+    expect(ensureUpdatePolicy).not.toHaveBeenCalled();
+    const completion = row.completed_at;
+    expect((await Promise.all([deploy(), deploy()])).map(r => r.status)).toEqual([200, 200]);
+    expect(ensureUpdatePolicy).toHaveBeenCalledTimes(1);
+    expect(rewireParentsAfterDeployment).toHaveBeenCalled();
+    expect(cleanup).toHaveBeenCalled();
+    expect(history).toHaveBeenCalledTimes(1);
+    expect(row.completed_at).toBe(completion);
+    expect((await request('PATCH', 'A', { status: 'deployed', intuneAppId: 'other' })).status).toBe(409);
+    expect((await request('PATCH', 'B', { status: 'deployed', intuneAppId: 'app' })).status).toBe(409);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+it('clears all failure fields when a timed out job deploys', async () => {
+  Object.assign(row, stale, { status: 'failed', error_message: 'timeout', error_code: 'TIMEOUT',
+    error_category: 'network', error_stage: 'upload', error_details: { reason: 'timeout' } });
+  expect((await request('PATCH', 'A', { status: 'deployed', intuneAppId: 'app' })).status).toBe(200);
+  expect(row).toMatchObject({ error_message: null, error_code: null, error_category: null, error_stage: null, error_details: null });
+});
+
+it('logs the job and history failure code without the response details', async () => {
+  Object.assign(row, stale);
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  history.mockImplementationOnce(() => {
+    records.clear();
+    return { code: '42501', message: 'private details' };
+  });
+  try {
+    expect((await request('PATCH', 'A', { status: 'deployed', intuneAppId: 'app' })).status).toBe(500);
+    expect(log).toHaveBeenCalledWith('[Packager Jobs API] History write failed for job job (code: 42501)');
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/private details|object Object/);
+  } finally {
+    log.mockRestore();
+  }
 });

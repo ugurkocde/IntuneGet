@@ -112,3 +112,12 @@ describe('SQLite claim release', () => {
     expect(released).toMatchObject({ status: 'queued', progress_percent: 0, progress_message: null, status_message: null });
   });
 });
+
+it('reverses only the failure from this job once and leaves the policy disabled', async () => {
+  const { policy, job } = await seed();
+  await db.jobs.update(job.id, { status: 'failed', error_message: 'timeout' });
+  for (let i = 0; i < 2; i++) await db.jobs.update(job.id, { status: 'deployed', error_message: null });
+  expect((await db.autoUpdateHistory.list('user', { limit: 10, offset: 0 }))[0])
+    .toMatchObject({ status: 'completed', error_message: null });
+  expect(await db.updatePolicies.getById(policy.id, 'user')).toMatchObject({ consecutive_failures: 2, is_enabled: false });
+});
