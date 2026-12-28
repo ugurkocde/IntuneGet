@@ -4,6 +4,7 @@
  * Fallback: Direct fetch from GitHub winget-pkgs repository
  */
 
+import { errorForLog } from '@/lib/db/error-log';
 import YAML from 'yaml';
 import { resolveApplicationInstallScope, resolveApplicationInstallerSelectionScope } from '@/lib/packaging-adapters';
 import { createClient } from '@supabase/supabase-js';
@@ -174,7 +175,7 @@ export async function fetchAvailableVersions(wingetId: string): Promise<string[]
       return versions;
     }
   } catch (error) {
-    console.warn(`Supabase version lookup failed for ${wingetId}:`, error);
+    console.warn(`Supabase version lookup failed for ${wingetId}:`, errorForLog(error));
   }
 
   return fetchAvailableVersionsLive(wingetId);
@@ -262,7 +263,7 @@ export async function fetchAvailableVersionsLive(
     console.log(`Found ${versions.length} versions for ${wingetId} from GitHub`);
     return versions.slice();
   } catch (error) {
-    console.error(`Failed to fetch versions for ${wingetId}:`, error);
+    console.error(`Failed to fetch versions for ${wingetId}:`, errorForLog(error));
     if (options.strict) {
       throw error instanceof GitHubUnavailableError ? error : new GitHubUnavailableError(0);
     }
@@ -373,7 +374,7 @@ export async function fetchInstallerManifest(
   try {
     return await fetchInstallerManifestFromGitHub(wingetId, version);
   } catch (error) {
-    console.error(`Failed to fetch installer manifest for ${wingetId}@${version}:`, error);
+    console.error(`Failed to fetch installer manifest for ${wingetId}@${version}:`, errorForLog(error));
     return null;
   }
 }
@@ -595,7 +596,7 @@ async function getManifestFromSupabase(
 
     return manifest;
   } catch (error) {
-    console.error(`Failed to get manifest from Supabase for ${wingetId}:`, error);
+    console.error(`Failed to get manifest from Supabase for ${wingetId}:`, errorForLog(error));
     return null;
   }
 }
@@ -779,7 +780,7 @@ export async function getFullManifest(
 
     return manifest;
   } catch (error) {
-    console.error(`Failed to get full manifest for ${wingetId}:`, error);
+    console.error(`Failed to get full manifest for ${wingetId}:`, errorForLog(error));
     return null;
   }
 }
@@ -1303,7 +1304,7 @@ export async function fetchSimilarPackages(wingetId: string): Promise<string[]> 
       .slice(0, 5)
       .map((s) => s.pkg);
   } catch (error) {
-    console.error(`Failed to fetch similar packages for ${wingetId}:`, error);
+    console.error(`Failed to fetch similar packages for ${wingetId}:`, errorForLog(error));
     return [];
   }
 }

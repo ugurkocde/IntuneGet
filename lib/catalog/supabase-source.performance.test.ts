@@ -23,6 +23,25 @@ describe('catalog request performance', () => {
     expect(result?.data[0].winget_id).toBe('Example.App');
   }, 1500);
 
+  it('redacts database errors while retaining page query context', async () => {
+    setup();
+    const error = { code: '42501', message: 'private message', details: 'private details', hint: 'private hint' };
+    vi.stubGlobal('fetch', vi.fn(async (_input: string, init: RequestInit) =>
+      init.method === 'HEAD'
+        ? new Response(null, { headers: { 'content-range': '0-0/42' } })
+        : Response.json(error, { status: 403 })));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const options = { limit: 20, offset: 5, category: 'Tools', sort: 'popular' } as const;
+      await expect(new SupabaseCatalogSource().getPopularApps(options)).resolves.toBeNull();
+      expect(log.mock.calls).toEqual([['Failed to query curated packages', {
+        ...options, error: 'database error (code: 42501)',
+      }]]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('loads a public presentation without variant RPCs or full version history', async () => {
     setup();
     const urls: URL[] = [];

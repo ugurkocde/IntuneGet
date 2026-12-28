@@ -18,6 +18,7 @@ import type { CatalogRelease, ReleaseHistoryFilters, ReleaseHistoryResult } from
 
 import type BetterSqlite3 from 'better-sqlite3';
 import { getSnapshotDb, SnapshotUnavailableError } from './snapshot-store';
+import { registerDatabaseError } from '@/lib/db/error-log';
 import { getLocaleDisplay } from '@/lib/locale-utils';
 import type { LocaleVariant } from '@/types/winget';
 import type { CuratedAppMatch } from '@/lib/app-mappings';
@@ -96,16 +97,23 @@ async function withDb<T>(
   run: (db: DB) => T,
   onUnavailable: () => T
 ): Promise<T> {
-  let db: DB;
   try {
-    db = await getSnapshotDb();
+    let db: DB;
+    try {
+      db = await getSnapshotDb();
+    } catch (err) {
+      if (err instanceof SnapshotUnavailableError) {
+        return onUnavailable();
+      }
+      throw err;
+    }
+    return run(db);
   } catch (err) {
-    if (err instanceof SnapshotUnavailableError) {
-      return onUnavailable();
+    if (err instanceof Error && 'code' in err && typeof err.code === 'string' && err.code.startsWith('SQLITE_')) {
+      registerDatabaseError(err, 'Catalog snapshot', err.code);
     }
     throw err;
   }
-  return run(db);
 }
 
 /** Columns selected for the RPC-row mapping (curated_apps). */
