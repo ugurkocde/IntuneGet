@@ -1,0 +1,5 @@
+{
+  "title": "Split app assignments in the catalog",
+  "summary": "Opening a split app from the catalog now shows standard and Update Only assignments together when both parts are deployed and linked. You can edit and save both lists from the same screen.",
+  "type": "fixed"
+}
