@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
-import { buildCartItemRequirementRules, refreshUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
+import { removeUpdateOnlyRequirementRules, buildCartItemRequirementRules, refreshUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import { pwshAvailable } from './powershell-ast-helper';
 import type { PackageAssignment } from '@/types/upload';
 
@@ -166,5 +166,37 @@ describe('refreshing managed requirements', () => {
     const newRules = buildCartItemRequirementRules('Contoso App', 'msi', '{APP}', updateOnlyAssignments, '2.0');
 
     expect(refreshUpdateOnlyRequirementRules('Contoso App', 'msi', '2.0', true, previousRules)).toEqual(newRules);
+  });
+});
+
+describe('custom MSIX Update Only', () => {
+  const identity = { wingetId: 'Custom.App', uninstallCommand: 'MSIX_UNINSTALL:Vendor.App', installScope: 'user' };
+  const build = (type: string, item = identity, version = '2.1') =>
+    buildCartItemRequirementRules('App', type, undefined, updateOnlyAssignments, version, item)!;
+  it.each(['user', 'machine', 'system'])('uses package lookup for %s', installScope => {
+    const rule = build('msix', { ...identity, installScope })[0];
+    if (!('scriptContent' in rule)) throw new Error('Expected script');
+    const script = Buffer.from(rule.scriptContent, 'base64').toString();
+    expect(rule.runAsAccount).toBe(installScope === 'user' ? 'user' : 'system');
+    expect(script).toContain(installScope === 'user' ? "Get-AppxPackage -Name 'Vendor.App'" :
+      'Get-AppxProvisionedPackage -Online');
+    if (installScope !== 'user') expect(script).toContain("DisplayName -eq 'Vendor.App'");
+    expect(script).not.toMatch(/-AllUsers|HKLM|[^\x00-\x7f]/);
+    expect(script).toContain('2.1.0.0');
+  });
+  it('refreshes only the managed rule and removes it when dropped', () => {
+    const other = buildCartItemRequirementRules('Dependency', 'msi', '{OTHER}', updateOnlyAssignments)![0];
+    const refreshed = refreshUpdateOnlyRequirementRules('App', 'msix', '3.0', true,
+      [other, ...build('msix')], undefined, identity);
+    expect(refreshed).toEqual([other, ...build('msix', identity, '3.0')]);
+    expect(removeUpdateOnlyRequirementRules(refreshed)).toEqual([other]);
+  });
+  it('rejects invalid custom targets', () => {
+    expect(() => build('msix', { ...identity, uninstallCommand: 'MSIX_UNINSTALL:bad name' })).toThrow();
+    expect(() => build('msix', identity, '65536.0')).toThrow();
+  });
+  it.each(['msix', 'exe', 'msi'])('leaves catalog %s unchanged', type => {
+    expect(build(type, { ...identity, wingetId: 'Vendor.App' })).toEqual(
+      buildCartItemRequirementRules('App', type, undefined, updateOnlyAssignments, '2.1'));
   });
 });

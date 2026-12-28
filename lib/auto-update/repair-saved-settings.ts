@@ -49,7 +49,9 @@ async function savedLists(client: Client, policy: AppUpdatePolicy, uploadId: str
       fields.assignments = assignments;
       if (!current.requirementRules?.length) {
         const rules = buildCartItemRequirementRules(policy.deployment_config!.displayName, job.installer_type ?? 'exe',
-          typeof source.productCode === 'string' ? source.productCode : undefined, assignments, job.version);
+          typeof source.productCode === 'string' ? source.productCode : undefined, assignments, job.version,
+          { wingetId: policy.winget_id, uninstallCommand: source.uninstallCommand ?? policy.deployment_config!.uninstallCommand,
+            installScope: source.installScope ?? policy.deployment_config!.installScope });
         if (rules) fields.requirementRules = rules;
       }
     }

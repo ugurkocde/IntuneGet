@@ -32,4 +32,7 @@ export function isMsixInstallerPath(url: string): boolean {
 
 export const MSIX_VERSION_ERROR = 'Enter an MSIX version with 2 to 4 numbers from 0 to 65535 separated by periods.';
 export const MSIX_URL_ERROR = 'Use an MSIX package or bundle URL instead of an EXE, MSI, ZIP or App Installer file.';
-export const MSIX_UPDATE_ERROR = 'Update Only is unavailable for custom MSIX apps. Choose another assignment intent.';
+
+export function msixPackageFromMarker(command: unknown): string | undefined {
+  return typeof command === 'string' ? /^MSIX_UNINSTALL:([A-Za-z0-9.-]{3,50})$/.exec(command)?.[1] : undefined;
+}
