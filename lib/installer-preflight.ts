@@ -169,7 +169,7 @@ function isFresh(row: InstallerHealthRow): boolean {
 }
 
 function throwForRow(row: InstallerHealthRow): never {
-  throw new InstallerPreflightError(
+  const failure = new InstallerPreflightError(
     row.reason_code || 'INSTALLER_QUARANTINED',
     row.reason_message || 'This installer tuple is quarantined and cannot be dispatched',
     row.status === 'error' && ![
@@ -182,6 +182,10 @@ function throwForRow(row: InstallerHealthRow): never {
     row.actual_sha256 || undefined,
     { cacheKey: row.cache_key, cached: true },
   );
+  if (row.reason_code === 'PREFLIGHT_STATE_UNAVAILABLE') {
+    throw registerDatabaseError(failure, 'Cached installer health state is unavailable', undefined);
+  }
+  throw failure;
 }
 
 async function readHealth(cacheKey: string): Promise<InstallerHealthRow | null> {

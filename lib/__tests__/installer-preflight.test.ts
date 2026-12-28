@@ -95,6 +95,22 @@ describe('installer dispatch preflight', () => {
     expect(errorForLog(error)).toBe(`${operation}: database error (code: 42501)`);
   });
 
+  it('keeps cached state failures intact for callers and safe for logs', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://health.example.test');
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-key');
+    const row = {
+      cache_key: createInstallerHealthKey(request), status: 'error', reason_code: 'PREFLIGHT_STATE_UNAVAILABLE',
+      reason_message: 'Installer health state could not be saved: private@example.test',
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const maybeSingle = async () => ({ data: row, error: null });
+    createClientMock.mockReturnValue({ from: () => ({ select: () => ({ eq: () => ({ maybeSingle }) }) }) });
+    const error = await enforceInstallerPreflight(request).catch(e => e);
+    expect(error).toBeInstanceOf(InstallerPreflightError);
+    expect(error).toMatchObject({ code: row.reason_code, message: row.reason_message, retryable: true, health: { cached: true } });
+    expect(errorForLog(error)).toBe('Cached installer health state is unavailable: database error (code: unknown)');
+  });
+
   it('preserves the original validation error for logging', async () => {
     const error = await quarantineInstaller({ ...request, installerSha256: 'invalid' }).catch(e => e);
     expect(error).toBeInstanceOf(InstallerPreflightError);

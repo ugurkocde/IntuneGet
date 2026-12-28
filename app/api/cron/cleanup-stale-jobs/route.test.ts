@@ -158,6 +158,21 @@ describe('cleanup stale jobs cron', () => {
     expect(await response.json()).toMatchObject({ cleaned: empty ? 0 : 1, deploymentWaiting: { error: expect.any(String) } });
   });
 
+  it('logs only the database code during stale job cleanup', async () => {
+    state.localPackager = true;
+    Object.assign(state.staleJobs[0], { github_run_id: null, is_auto_update: true });
+    state.cleanup.mockRejectedValue({ code: '42501', message: 'private@example.test', details: 'private tenant', hint: 'private hint' });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await call();
+      expect(response.status).toBe(500);
+      expect(await response.json()).toMatchObject({ autoUpdateCleanupFailures: 1 });
+      expect(log.mock.calls).toEqual([[expect.stringContaining('Auto-update cleanup failed for job'), 'database error (code: 42501)']]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it.each(['rejected', 'reported'])('returns a failed response when auto-update tracking cleanup is %s', async failure => {
     state.localPackager = true;
     state.staleJobs = [{ id: 'fixture-stale', status: 'packaging', tenant_id: null,
@@ -604,6 +619,20 @@ describe('once-only runner recovery integration', () => {
     expect(state.queries.find(q => q.kind === 'update')?.data).toMatchObject({ status: 'failed', error_code: 'WORKFLOW_RUNNER_LOST' });
     expect(state.cleanup).toHaveBeenCalledTimes(1);
   });
+  it('logs only the database code during runner loss cleanup', async () => {
+    state.recentJobs[0].infrastructure_retry_count = 1;
+    state.cleanup.mockRejectedValue({ code: '42501', message: 'private@example.test', details: 'private tenant', hint: 'private hint' });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await call();
+      expect(response.status).toBe(500);
+      expect(await response.json()).toMatchObject({ autoUpdateCleanupFailures: 1 });
+      expect(log.mock.calls).toEqual([[expect.stringContaining('Auto-update cleanup failed for job'), 'database error (code: 42501)']]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('reports an auto-update cleanup failure during runner-loss reconciliation', async () => {
     state.recentJobs[0].infrastructure_retry_count = 1;
     state.cleanup.mockResolvedValue(false);

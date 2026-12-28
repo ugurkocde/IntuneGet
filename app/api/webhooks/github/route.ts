@@ -3,6 +3,7 @@
  * Processes /implemented and /declined commands on app-request issues.
  */
 
+import { errorForLog } from '@/lib/db/error-log';
 import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@/lib/supabase';
@@ -94,7 +95,7 @@ export async function POST(request: NextRequest) {
     .single();
 
   if (lookupError || !suggestion) {
-    console.error('Suggestion not found for issue #' + issueNumber, lookupError);
+    console.error('Suggestion not found for issue #' + issueNumber, errorForLog(lookupError));
     return NextResponse.json({ error: 'Suggestion not found' }, { status: 404 });
   }
 
@@ -109,7 +110,7 @@ export async function POST(request: NextRequest) {
     .eq('id', suggestion.id);
 
   if (updateError) {
-    console.error('Failed to update suggestion:', updateError);
+    console.error('Failed to update suggestion:', errorForLog(updateError));
     return NextResponse.json({ error: 'Failed to update suggestion' }, { status: 500 });
   }
 

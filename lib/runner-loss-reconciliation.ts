@@ -1,3 +1,4 @@
+import { errorForLog } from '@/lib/db/error-log';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/types/database';
 import { isGitHubActionsConfigured, getGitHubActionsConfig, getWorkflowRun, getWorkflowRunAttemptJobs, getCheckRunAnnotations, findPackagingWorkflowRun, WorkflowReadRateLimitError } from './github-actions';
@@ -91,7 +92,7 @@ export async function reconcileRunnerLosses(supabase: SupabaseClient) {
       result.reconciled++;
       if (!retry && job.is_auto_update) {
         const cleaned = await handleAutoUpdateJobCompletion(job.id, 'failed', message).catch(error => {
-          console.error(`[CronCleanup] Auto-update cleanup failed for job ${job.id}:`, error);
+          console.error(`[CronCleanup] Auto-update cleanup failed for job ${job.id}:`, errorForLog(error));
           return false;
         });
         if (cleaned === false) {

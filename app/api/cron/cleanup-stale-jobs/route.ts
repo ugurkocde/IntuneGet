@@ -5,6 +5,7 @@
  * jobs without progress for longer than STALE_JOB_TIMEOUT_MINUTES.
  */
 
+import { errorForLog } from '@/lib/db/error-log';
 import { TERMINAL_DEPLOYMENT_STATUSES } from '@/lib/deployment-status-groups';
 import { NextResponse } from 'next/server';
 import { isAuthorizedCronRequest } from '@/lib/cron-auth';
@@ -179,7 +180,7 @@ async function runStaleCleanup(supabase: SupabaseClient) {
           autoUpdateCleanupFailures++;
           console.error(
             `[CronCleanup] Auto-update cleanup failed for job ${autoUpdateJobs[i].job.id}:`,
-            result.reason
+            errorForLog(result.reason)
           );
         } else if (result.value === false) {
           autoUpdateCleanupFailures++;
