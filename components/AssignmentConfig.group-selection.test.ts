@@ -17,7 +17,7 @@ const getAccessToken = vi.hoisted(() => vi.fn(async () => 'token'));
 vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ getAccessToken }) }));
 vi.mock('@/hooks/useMspOptional', () => ({ useMspOptional: () => ({ isMspUser: false }) }));
 vi.mock('@/components/providers/UserSettingsProvider', () => ({
-  useUserSettings: () => ({ packageDefaults: { assignmentGroupPatterns: { available: '-Avl', uninstall: '-Uni' } } }),
+  useUserSettings: () => ({ packageDefaults: { assignmentGroupPatterns: { available: '-Avl', uninstall: '-Uni', updateOnly: '-Already-Included' } } }),
 }));
 
 let root: Root;
@@ -66,6 +66,22 @@ async function render(assignments: PackageAssignment[] = []) {
 }
 
 describe('AssignmentConfig group selection', () => {
+  it('blocks a bulk selection containing an Update Only preset for custom MSIX', async () => {
+    await act(async () => root.render(createElement(AssignmentConfig, { assignments: [], onChange, disableUpdateOnly: true })));
+    await act(async () => button('Configure Assignments')!.click());
+    await search('7Zip');
+    await act(async () => { checkbox('7Zip-Uni').click(); checkbox('7Zip-Already-Included').click(); });
+    await act(async () => button('Add 2 groups')!.click());
+    expect(onChange).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('7Zip-Already-Included defaults to Update Only');
+    await act(async () => checkbox('7Zip-Already-Included').click());
+    await act(async () => button('Add 1 group')!.click());
+    expect(onChange).toHaveBeenCalledExactlyOnceWith([
+      { type: 'group', groupId: 'two', groupName: '7Zip-Uni', intent: 'uninstall' },
+    ]);
+    expect(document.querySelector<HTMLOptionElement>('option[value="updateOnly"]')?.disabled).toBe(true);
+  });
+
   it('keeps search results in normal flow so the section grows with them', async () => {
     await render();
     expect(checkbox('7Zip-Uni').closest('.absolute')).toBeNull();

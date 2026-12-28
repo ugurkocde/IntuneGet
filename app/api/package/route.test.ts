@@ -426,6 +426,24 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [{ uninstallCommand: 'MSIX_UNINSTALL:Bad name' }, 'marker'],
+    [{ uninstallCommand: 'MSIX_UNINSTALL:Vendor.App_8wekyb3d8bbwe' }, 'marker'],
+    [{ version: '1.65536' }, 'version'],
+    [{ assignments: [{ type: 'allUsers', intent: 'updateOnly' }] }, 'Update Only'],
+    [{ installerUrl: 'https://example.test/app.exe' }, 'URL'],
+  ] as const)('rejects invalid custom MSIX before dispatch %j', async (patch, message) => {
+    const item = makeWin32Item({ sourceType: 'custom', wingetId: 'Custom.Vendor.App', installerType: 'msix',
+      installerUrl: 'https://example.test/app.msix', uninstallCommand: 'MSIX_UNINSTALL:Vendor.App', ...patch });
+    const response = await POST(new NextRequest('http://localhost:3000/api/package', {
+      method: 'POST', headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [item] }),
+    }));
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toContain(message);
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
   it('preserves trusted catalog HTTP inputs without applying the custom app restriction', async () => {
     isSupabaseServerConfiguredMock.mockReturnValue(false);
     getLiveInstallersMock.mockResolvedValue([{
@@ -3318,6 +3336,22 @@ describe('POST /api/package (workflow dispatch)', () => {
     }));
     expect(ensureQaDemandMock).not.toHaveBeenCalled();
     expect(triggerPackagingWorkflowMock.mock.calls[0][0]).toMatchObject({ qaOverride: true });
+  });
+
+  it('dispatches the generated custom MSIX identity and detection script', async () => {
+    const { buildCustomAppCartItem } = await import('@/lib/custom-app');
+    const item = buildCustomAppCartItem({
+      displayName: 'App', publisher: 'Vendor', installerType: 'msix', architecture: 'x64',
+      installScope: 'machine', packageName: 'Vendor.App', version: '1.2', installerUrl: 'https://example.test/a.msix',
+    });
+    const response = await POST(new NextRequest('http://localhost:3000/api/package', {
+      method: 'POST', headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [item] }),
+    }));
+    expect(response.status).toBe(200);
+    expect(triggerPackagingWorkflowMock.mock.calls[0][0]).toMatchObject({
+      uninstallCommand: 'MSIX_UNINSTALL:Vendor.App', detectionRules: JSON.stringify(item.detectionRules),
+    });
   });
 
   it('calculates the hash in the workflow for a custom app without a supplied SHA256', async () => {
