@@ -7,10 +7,15 @@
  * SupabaseCatalogSource semantics it replaces.
  */
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { inspect } from 'node:util';
+import * as catalog from './index';
+import * as store from './snapshot-store';
+import { searchPackages } from '../winget-api';
+import { fetchAvailableVersions } from '../manifest-api';
 import Database from 'better-sqlite3';
 import { buildSqlite, markQaDeploymentBlocks } from '../../scripts/build-catalog-snapshot.mjs';
 import { hasCompatibleQaResultsTable, SnapshotCatalogSource } from './snapshot-source';
@@ -200,6 +205,54 @@ afterAll(() => {
   _resetSnapshotStoreForTest();
   delete process.env.CATALOG_SNAPSHOT_FILE;
   rmSync(tmpDir, { recursive: true, force: true });
+});
+
+describe('snapshot API logging', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  async function failSnapshot(stage: 'open' | 'query', error: Error) {
+    vi.spyOn(catalog, 'getCatalogSource').mockReturnValue(new SnapshotCatalogSource());
+    if (stage === 'open') {
+      vi.spyOn(store, 'getSnapshotDb').mockRejectedValue(error);
+    } else {
+      const db = await store.getSnapshotDb();
+      vi.spyOn(db, 'prepare').mockImplementation(() => { throw error; });
+    }
+    const methods = ['log', 'info', 'warn', 'error', 'debug'] as const;
+    const spies = methods.map(method => vi.spyOn(console, method).mockImplementation(() => {}));
+    return () => inspect(spies.map(spy => spy.mock.calls), { depth: null });
+  }
+
+  it.each(['open', 'query'] as const)('redacts SQLite errors during %s and preserves search rejection', async stage => {
+    const error = new Database.SqliteError('no such column: PRIVATE_COLUMN', 'SQLITE_ERROR');
+    const logs = await failSnapshot(stage, error);
+    await expect(searchPackages('Example')).rejects.toBe(error);
+    expect(logs()).not.toContain('PRIVATE_COLUMN');
+    expect(console.error).toHaveBeenCalledWith(
+      'Error searching packages:', 'Catalog snapshot: database error (code: SQLITE_ERROR)'
+    );
+  });
+
+  it('redacts snapshot errors before falling back to upstream versions', async () => {
+    const error = new Database.SqliteError('no such column: PRIVATE_COLUMN', 'SQLITE_ERROR');
+    const logs = await failSnapshot('query', error);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json([{ name: '1.0', type: 'dir' }])));
+    await expect(fetchAvailableVersions('Example.App')).resolves.toEqual(['1.0']);
+    expect(logs()).not.toContain('PRIVATE_COLUMN');
+    expect(console.warn).toHaveBeenCalledWith(
+      'Supabase version lookup failed for Example.App:', 'Catalog snapshot: database error (code: SQLITE_ERROR)'
+    );
+  });
+
+  it('logs ordinary errors unchanged', async () => {
+    const error = Object.assign(new Error('read failed'), { code: 'EIO' });
+    await failSnapshot('query', error);
+    await expect(searchPackages('Example')).rejects.toBe(error);
+    expect(vi.mocked(console.error).mock.calls[0][1]).toBe(error);
+  });
 });
 
 describe('SnapshotCatalogSource', () => {

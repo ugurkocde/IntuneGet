@@ -1,3 +1,4 @@
+import { databaseErrorCode } from '@/lib/db/error-log';
 import { unityHubMsixConflict } from '@/lib/unity-hub-msix';
 import { resolveUninstallDetection, UninstallDetectionError } from '@/lib/uninstall-detection';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
@@ -348,6 +349,6 @@ async function healCatalogInstaller(
     updated_at: new Date().toISOString(),
   }, { onConflict: 'winget_id,version' });
   if (error) {
-    console.warn(`Could not refresh catalog installer for ${wingetId} ${version}: ${error.message}`);
+    console.warn(`Could not refresh catalog installer for ${wingetId} ${version}: database error (code: ${databaseErrorCode(error.code)})`);
   }
 }
