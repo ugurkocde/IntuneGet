@@ -4,6 +4,7 @@
  */
 
 import { databaseErrorCode, databaseErrorText, databaseOperationError } from '@/lib/db/error-log';
+import { compareVersions } from '@/lib/version-compare';
 import { unityHubUpdateSkip } from '@/lib/unity-hub-msix';
 import { repairSavedSettings, savedSettingsUnverified } from './repair-saved-settings';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
@@ -296,6 +297,17 @@ export class AutoUpdateTrigger {
           skipped: true,
           skipReason: 'Policy does not allow auto-update or is disabled',
         };
+      }
+
+      if (policy.deployment_config?.updateOnlyCompanion) {
+        try {
+          await this.refreshCompanion(policy);
+        } catch {
+          return { success: false, error: 'Could not verify earlier Update Only jobs.' };
+        }
+        if (options?.retryStandardJobId) {
+          updateInfo = { ...updateInfo, currentVersion: policy.deployment_config.updateOnlyCompanion.deployedVersion };
+        }
       }
 
       const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.auto_update_scope, updateInfo.currentVersion, updateInfo.latestVersion);
@@ -906,6 +918,33 @@ export class AutoUpdateTrigger {
       carryOverAssignments: Boolean(settings?.carryOverAssignments),
       supersedePreviousApp: Boolean(settings?.supersedePreviousApp),
     };
+  }
+
+  private async refreshCompanion(policy: AppUpdatePolicy) {
+    const config = policy.deployment_config;
+    const companion = config?.updateOnlyCompanion;
+    if (!companion) return;
+
+    // Direct packagers write the job and then its history without a policy callback.
+    // Include hosted jobs in the ordering so an older local deployment cannot win.
+    const { data: job, error } = await this.supabase.from('packaging_jobs')
+      .select('version,intune_app_id,packager_id,upload_history(id,user_id,intune_tenant_id,winget_id,intune_app_id)')
+      .eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id).eq('winget_id', policy.winget_id)
+      .eq('status', 'deployed').contains('package_config', { updateOnlyCompanion: true })
+      .order('completed_at', { ascending: false, nullsFirst: false }).limit(1).maybeSingle();
+    if (error) throw error;
+    if (!job?.packager_id || compareVersions(job.version, companion.deployedVersion) <= 0) return;
+
+    const upload = job.upload_history.find(row => row.user_id === policy.user_id &&
+      row.intune_tenant_id === policy.tenant_id && row.winget_id === policy.winget_id && row.intune_app_id === job.intune_app_id);
+    if (!job.intune_app_id || !upload?.id) throw new Error('Missing Update Only deployment history');
+
+    const next = { ...config, updateOnlyCompanion: { ...companion,
+      currentIntuneAppId: job.intune_app_id, uploadHistoryId: upload.id, deployedVersion: job.version,
+    } };
+    const writeError = await this.savePolicyConfig(policy, next);
+    if (writeError) throw writeError;
+    policy.deployment_config = next;
   }
 
   private async savePolicyConfig(policy: AppUpdatePolicy, config: DeploymentConfig) {

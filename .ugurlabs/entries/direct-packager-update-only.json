@@ -1,0 +1,5 @@
+{
+  "title": "Reuse Update Only apps after a partial update",
+  "summary": "When a local packager connects directly to Supabase and only the Update Only app succeeds, the next update retries the standard app without creating another Update Only app.",
+  "type": "fixed"
+}
