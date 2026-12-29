@@ -98,6 +98,21 @@ describe('IntuneUploader Win32 app payload', () => {
     });
   });
 
+  it.each([
+    { package_config: null },
+    { package_config: { psadtConfig: null } },
+    { package_config: { psadtConfig: 'Force' } },
+    { package_config: { psadtConfig: [{ restartBehavior: 'Force' }] } },
+  ])('suppresses restarts for invalid package_config $package_config', async ({ package_config }) => {
+    const graph = graphMock();
+    const uploader = new IntuneUploader(config) as unknown as TestableUploader;
+    await uploader.createWin32App(graph, packagingJob({ package_config }), 'app.intunewin');
+
+    expect(graph.post.mock.calls[0][1]).toMatchObject({
+      installExperience: { deviceRestartBehavior: 'suppress' },
+    });
+  });
+
   it('creates the app with package metadata and unified detection rules', async () => {
     const graph = graphMock();
     const uploader = new IntuneUploader(config) as unknown as TestableUploader;
