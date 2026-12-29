@@ -2630,9 +2630,34 @@ jobs:
           $maxUploadRetries = 3
           $uploadRetry = 0
           $uploadSuccess = $false
+          $uploadClock = [Diagnostics.Stopwatch]::StartNew()
+          $uploadBudget = [TimeSpan]::FromMinutes(15)
+
+          function Test-StorageConnectionFailure([Exception]$Failure) {
+            while ($Failure) {
+              if ($Failure -is [AggregateException]) {
+                foreach ($inner in $Failure.InnerExceptions) {
+                  if (Test-StorageConnectionFailure $inner) { return $true }
+                }
+                return $false
+              }
+              if ($Failure -is [Net.Http.HttpRequestException] -or
+                  $Failure -is [IO.IOException] -or $Failure -is [Net.Sockets.SocketException] -or
+                  $Failure -is [Security.Authentication.AuthenticationException] -or
+                  $Failure -is [OperationCanceledException] -or $Failure -is [TimeoutException]) {
+                return $true
+              }
+              $Failure = $Failure.InnerException
+            }
+            return $false
+          }
 
           while (-not $uploadSuccess -and $uploadRetry -lt $maxUploadRetries) {
             $uploadRetry++
+            $authFailed = $false
+            $sending = $false
+            $tasks = @()
+            $requests = @()
             $fileStream = $null
             $httpClient = $null
             try {
@@ -2641,7 +2666,7 @@ jobs:
               $uploadFilePath = $env:ENCRYPTED_FILE_PATH
               $fileSize = (Get-Item $uploadFilePath).Length
               $totalChunks = [Math]::Ceiling($fileSize / $chunkSize)
-              Write-Host "Uploading file: $uploadFilePath (attempt $uploadRetry/$maxUploadRetries)"
+              Write-Host "Uploading encrypted file (attempt $uploadRetry/$maxUploadRetries)"
               Write-Host "Upload strategy: $totalChunks chunks x 25MB, ${concurrency}x parallel"
 
               # Pre-compute all block IDs upfront for the final commit
@@ -2694,36 +2719,30 @@ jobs:
                   $request.Content = $content
 
                   $requests += $request
+                  $sending = $true
                   $tasks += $httpClient.SendAsync($request)
+                  $sending = $false
                 }
 
-                # Wait for all parallel uploads in this batch to complete
+                # WaitAll observes every task. Check returned HTTP errors even when
+                # a sibling connection dropped, so an expired URI can still be renewed.
+                $batchFailure = $null
                 try {
                   [System.Threading.Tasks.Task]::WaitAll($tasks)
                 } catch {
-                  # Network-level failure: dispose any completed task responses before rethrowing
-                  for ($r = 0; $r -lt $batchSize; $r++) {
-                    try { if ($tasks[$r].IsCompleted -and -not $tasks[$r].IsFaulted) { $tasks[$r].Result.Dispose() } } catch {}
-                    try { $requests[$r].Dispose() } catch {}
-                  }
-                  throw
+                  $batchFailure = $_.Exception
                 }
 
-                # Validate responses and handle errors
-                $authFailed = $false
                 for ($slot = 0; $slot -lt $batchSize; $slot++) {
+                  if (-not $tasks[$slot].IsCompletedSuccessfully) { continue }
                   $response = $tasks[$slot].Result
                   $statusCode = [int]$response.StatusCode
 
                   if ($statusCode -ge 200 -and $statusCode -lt 300) {
-                    $response.Dispose()
-                    $requests[$slot].Dispose()
                     continue
                   }
 
                   $responseBody = $response.Content.ReadAsStringAsync().Result
-                  $response.Dispose()
-                  $requests[$slot].Dispose()
 
                   # Retry the same SAS URI first. Azure can return a transient 403
                   # during propagation even though the URI becomes valid seconds later.
@@ -2731,6 +2750,11 @@ jobs:
                   $lastRetryStatus = $statusCode
                   $lastRetryBody = $responseBody
                   for ($retry = 1; $retry -le 3; $retry++) {
+                    if ($lastRetryStatus -ge 400 -and $lastRetryStatus -lt 500 -and
+                        $lastRetryStatus -notin @(403, 408, 429) -and $lastRetryBody -notmatch "AuthenticationFailed|SAS identifier") {
+                      Write-Host "Azure Storage rejected chunk $($chunkIndex + $slot)"
+                      throw "Azure Storage rejected a chunk (HTTP $lastRetryStatus)"
+                    }
                     Start-Sleep -Seconds ([Math]::Pow(2, $retry))
                     $retryBlockId = $blockIds[$chunkIndex + $slot]
                     $retryUri = "$azureStorageUri&comp=block&blockid=$([System.Uri]::EscapeDataString($retryBlockId))"
@@ -2739,14 +2763,20 @@ jobs:
                     $retryReq = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Put, $retryUri)
                     [void]$retryReq.Headers.TryAddWithoutValidation("x-ms-blob-type", "BlockBlob")
                     $retryReq.Content = $retryContent
-                    $retryResp = $httpClient.SendAsync($retryReq).Result
-                    $retryStatus = [int]$retryResp.StatusCode
-                    $lastRetryStatus = $retryStatus
-                    if ($retryStatus -lt 200 -or $retryStatus -ge 300) {
-                      $lastRetryBody = $retryResp.Content.ReadAsStringAsync().Result
+                    $retryResp = $null
+                    try {
+                      $sending = $true
+                      $retryResp = $httpClient.SendAsync($retryReq).GetAwaiter().GetResult()
+                      $sending = $false
+                      $retryStatus = [int]$retryResp.StatusCode
+                      $lastRetryStatus = $retryStatus
+                      if ($retryStatus -lt 200 -or $retryStatus -ge 300) {
+                        $lastRetryBody = $retryResp.Content.ReadAsStringAsync().Result
+                      }
+                    } finally {
+                      if ($retryResp) { $retryResp.Dispose() }
+                      $retryReq.Dispose()
                     }
-                    $retryResp.Dispose()
-                    $retryReq.Dispose()
                     if ($retryStatus -ge 200 -and $retryStatus -lt 300) {
                       Write-Host "Chunk $($chunkIndex + $slot) succeeded on retry $retry"
                       $chunkRetried = $true
@@ -2757,19 +2787,21 @@ jobs:
                     if ($lastRetryStatus -eq 403 -or $lastRetryBody -match "AuthenticationFailed|SAS identifier") {
                       $authFailed = $true
                       Write-Host "Persistent Azure Storage authorization failure on chunk $($chunkIndex + $slot) after same-URI retries"
-                      for ($r = $slot + 1; $r -lt $batchSize; $r++) {
-                        $tasks[$r].Result.Dispose()
-                        $requests[$r].Dispose()
-                      }
-                      break
+                      throw "Azure Storage authorization failed"
                     }
-                    throw "Chunk $($chunkIndex + $slot) failed after retries: HTTP $lastRetryStatus - $lastRetryBody"
+                    Write-Host "Chunk $($chunkIndex + $slot) failed after retries"
+                    throw "Chunk upload failed after retries: HTTP $lastRetryStatus"
                   }
                 }
 
-                if ($authFailed) {
-                  throw [System.Net.Http.HttpRequestException]::new("AuthenticationFailed: SAS URI expired during upload")
+                if ($batchFailure) {
+                  $sending = $true
+                  throw $batchFailure
                 }
+                foreach ($task in $tasks) { $task.Result.Dispose() }
+                foreach ($request in $requests) { $request.Dispose() }
+                $tasks = @()
+                $requests = @()
 
                 # Progress reporting (80-95% range, every 4th batch or final batch)
                 if ($batchCount % 4 -eq 0 -or ($chunkIndex + $batchSize) -ge $totalChunks) {
@@ -2804,12 +2836,15 @@ jobs:
                 $commitContent = [System.Net.Http.StringContent]::new($blockListXml, [System.Text.Encoding]::UTF8, "text/plain")
                 $commitResp = $null
                 try {
-                  $commitResp = $httpClient.PutAsync($commitUri, $commitContent).Result
+                  $sending = $true
+                  $commitResp = $httpClient.PutAsync($commitUri, $commitContent).GetAwaiter().GetResult()
+                  $sending = $false
                   $commitStatusCode = [int]$commitResp.StatusCode
                   if ($commitStatusCode -lt 300) { break }
                   $commitErr = $commitResp.Content.ReadAsStringAsync().Result
                   if ($commitStatusCode -notin @(500, 503) -or $blockCommitAttempt -eq 3) {
-                    throw "Block list commit failed: HTTP $commitStatusCode - $commitErr"
+                    $authFailed = $commitStatusCode -eq 403 -or $commitErr -match "AuthenticationFailed|SAS identifier|Forbidden"
+                    throw "Block list commit failed: HTTP $commitStatusCode"
                   }
                 } finally {
                   if ($commitResp) { $commitResp.Dispose() }
@@ -2822,13 +2857,21 @@ jobs:
               $httpClient.Dispose(); $httpClient = $null
               $uploadSuccess = $true
             } catch {
-              if ($fileStream) { $fileStream.Close(); $fileStream = $null }
-              if ($httpClient) { $httpClient.Dispose(); $httpClient = $null }
-              $errorMsg = $_.Exception.Message
+              # A local read or synchronous send can fail while earlier PUTs are in flight.
+              # Drain them before releasing their request content and buffers.
+              if ($tasks.Count) {
+                $httpClient.CancelPendingRequests()
+                try { [System.Threading.Tasks.Task]::WaitAll($tasks) } catch {}
+                foreach ($task in $tasks) {
+                  if ($task.IsCompletedSuccessfully) { $task.Result.Dispose() }
+                }
+              }
+              foreach ($request in $requests) { $request.Dispose() }
+              if ($fileStream) { $fileStream.Dispose() }
+              if ($httpClient) { $httpClient.Dispose() }
 
-              # Check if this is an Azure Storage authentication error
-              if ($errorMsg -match "AuthenticationFailed|SAS identifier|403|Forbidden") {
-                Write-Host "Azure Storage authentication failed (attempt $uploadRetry/$maxUploadRetries): $errorMsg"
+              if ($authFailed) {
+                Write-Host "Azure Storage authentication failed (attempt $uploadRetry/$maxUploadRetries)"
                 if ($uploadRetry -lt $maxUploadRetries) {
                   $backoffSeconds = 10 * $uploadRetry
                   Write-Host "Renewing SAS URI on existing content version (backoff ${backoffSeconds}s)..."
@@ -2852,25 +2895,31 @@ jobs:
                     throw "Azure Storage URI renewal failed with state: $($fileStatus.uploadState)"
                   }
                 } else {
-                  # Final retry failed - send error callback
+                  # Preserve the authorization outcome through the outer handler.
                   Send-ErrorCallback -Stage 'upload' -Category 'permission' -Code 'AZURE_AUTH_FAILED' `
                     -Message "Azure Storage authentication failed after $maxUploadRetries retries" `
-                    -Details @{ statusCode = 403; retries = $maxUploadRetries; error = $errorMsg }
+                    -Details @{ statusCode = 403; retries = $maxUploadRetries }
+                  throw "Azure Storage authentication failed after $maxUploadRetries attempts"
                 }
+              } elseif ($sending -and (Test-StorageConnectionFailure $_.Exception)) {
+                $delay = 2 * $uploadRetry
+                if ($uploadRetry -ge $maxUploadRetries -or ($uploadBudget - $uploadClock.Elapsed).TotalSeconds -le $delay) { break }
+                Write-Host "Azure Storage connection interrupted. Retrying upload in ${delay}s."
+                Start-Sleep -Seconds $delay
               } else {
-                # Non-auth error, rethrow immediately
                 throw
               }
             }
           }
 
           if (-not $uploadSuccess) {
+            $uploadMessage = "The connection to Azure Storage was interrupted or timed out. Please retry the deployment."
             if ($env:ERROR_SENT -ne "true") {
               Send-ErrorCallback -Stage 'upload' -Category 'intune_api' -Code 'AZURE_UPLOAD_FAILED' `
-                -Message "Azure Storage upload failed after $maxUploadRetries attempts" `
-                -Details @{ retries = $maxUploadRetries }
+                -Message $uploadMessage `
+                -Details @{ retries = $uploadRetry }
             }
-            throw "Azure Storage upload failed after $maxUploadRetries attempts"
+            throw $uploadMessage
           }
 
           # 7. Commit file with encryption info - mask sensitive keys from logs
