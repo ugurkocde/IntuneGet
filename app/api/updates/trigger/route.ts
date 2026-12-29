@@ -92,6 +92,7 @@ export async function POST(request: NextRequest) {
           results: updateRequests.map((req) => ({
             winget_id: req.winget_id,
             tenant_id: req.tenant_id,
+            intune_app_id: req.intune_app_id,
             success: false,
             error: unavailableError,
           })),
@@ -155,16 +156,16 @@ export async function POST(request: NextRequest) {
     const globalCarryOver = Boolean(userSettings?.carryOverAssignments);
 
     // A dispatch can fail or finish before the next card, leaving no active job to detect.
-    const started = new Set<string>();
+    const dispatches = new Map<string, 'started' | 'failed'>();
     for (const req of updateRequests) {
+      const card = { winget_id: req.winget_id, tenant_id: req.tenant_id, intune_app_id: req.intune_app_id };
       try {
         // Self-updating apps are excluded from update detection; guard here
         // too in case a stale check result from before the exclusion remains
         if (isSelfUpdatingApp(req.winget_id)) {
           response.failed++;
           response.results.push({
-            winget_id: req.winget_id,
-            tenant_id: req.tenant_id,
+            ...card,
             success: false,
             error: `${req.winget_id} keeps itself up to date on the device (Click-to-Run); IntuneGet does not deploy updates for it. Refresh the updates list to remove it.`,
           });
@@ -187,13 +188,14 @@ export async function POST(request: NextRequest) {
         if (!updateResult) {
           response.failed++;
           response.results.push({
-            winget_id: req.winget_id,
-            tenant_id: req.tenant_id,
+            ...card,
             success: false,
             error: 'Update not found. Refresh the updates list and try again.',
           });
           continue;
         }
+
+        card.intune_app_id = updateResult.intune_app_id;
 
         // Get or create policy for this app
         const { data: existing, error: readError } = await supabase
@@ -214,11 +216,11 @@ export async function POST(request: NextRequest) {
             latestVersion: updateResult.latest_version,
           });
 
+          if (built.status === 'read_error') throw new Error(built.message);
           if (built.status === 'orphaned_job') {
             response.failed++;
             response.results.push({
-              winget_id: req.winget_id,
-              tenant_id: req.tenant_id,
+              ...card,
               success: false,
               error: 'Could not retrieve deployment configuration',
             });
@@ -232,8 +234,7 @@ export async function POST(request: NextRequest) {
             const catalogRow = !built.failure && await getCatalogSource().appExists(req.winget_id);
             response.failed++;
             response.results.push({
-              winget_id: req.winget_id,
-              tenant_id: req.tenant_id,
+              ...card,
               success: false,
               error: built.failure?.message ?? (catalogRow
                 ? `No installer data is available for ${req.winget_id} ${updateResult.latest_version} yet - the catalog has not synced this version's manifest. Try again after the next catalog sync.`
@@ -285,8 +286,7 @@ export async function POST(request: NextRequest) {
         if (!installerResolution.ok) {
           response.failed++;
           response.results.push({
-            winget_id: req.winget_id,
-            tenant_id: req.tenant_id,
+            ...card,
             success: false,
             error: installerResolution.failure.message,
           });
@@ -295,9 +295,16 @@ export async function POST(request: NextRequest) {
         const installerInfo = installerResolution.info;
 
         const jobKey = JSON.stringify([req.tenant_id, req.winget_id, installerInfo.latestVersion]);
-        if (started.has(jobKey)) {
+        const previousDispatch = dispatches.get(jobKey);
+        if (previousDispatch) {
+          if (previousDispatch === 'failed') {
+            response.failed++;
+            response.results.push({ ...card, success: false, skipped: true,
+              error: 'The first request for this version did not start. Check Deployments before trying again.' });
+            continue;
+          }
           response.results.push({
-            winget_id: req.winget_id, tenant_id: req.tenant_id, success: false,
+            ...card, success: false,
             skipped: true, code: 'UPDATE_IN_PROGRESS',
             error: 'This version was already requested. Check Deployments for its status.',
           });
@@ -310,8 +317,7 @@ export async function POST(request: NextRequest) {
         if (!source && deploymentConfig?.intuneDisplayName) {
           response.failed++;
           response.results.push({
-            winget_id: req.winget_id,
-            tenant_id: req.tenant_id,
+            ...card,
             success: false,
             error: 'Could not find the named Intune deployment for this update',
           });
@@ -381,7 +387,7 @@ export async function POST(request: NextRequest) {
                 }
               }
               response.failed++;
-              response.results.push({ winget_id: req.winget_id, tenant_id: req.tenant_id,
+              response.results.push({ ...card,
                 success: false, packaging_job_id: packagingJobId,
                 error: readError ? 'Packaging could not start safely. Refresh the deployment status.'
                   : 'Deployment status changed before packaging could start. Refresh the deployment status.',
@@ -467,7 +473,7 @@ export async function POST(request: NextRequest) {
             } catch (error) {
               if (error instanceof WorkflowDispatchRetryStopped) {
                 response.failed++;
-                response.results.push({ winget_id: req.winget_id, tenant_id: req.tenant_id,
+                response.results.push({ ...card,
                   success: false, packaging_job_id: job.id,
                   error: 'Deployment status changed before packaging could start. Refresh the deployment status.' });
                 return false;
@@ -500,7 +506,7 @@ export async function POST(request: NextRequest) {
                   if (ownsHistory) standardDeferred = true;
                   response.triggered++;
                   response.results.push({
-                    winget_id: req.winget_id, tenant_id: req.tenant_id,
+                    ...card,
                     success: true, packaging_job_id: packagingJobId,
                     code: error.code,
                   });
@@ -514,7 +520,7 @@ export async function POST(request: NextRequest) {
                 }
                 response.failed++;
                 response.results.push({
-                  winget_id: req.winget_id, tenant_id: req.tenant_id, success: false,
+                  ...card, success: false,
                   packaging_job_id: packagingJobId, code: error.code,
                   error: writeError ? 'Could not schedule the automatic retry. Refresh the deployment status.'
                     : won ? 'Packaging could not start safely. Refresh the deployment status.'
@@ -558,8 +564,7 @@ export async function POST(request: NextRequest) {
 
               response.failed++;
               response.results.push({
-                winget_id: req.winget_id,
-                tenant_id: req.tenant_id,
+                ...card,
                 success: false,
                 skipped: true,
                 code: error.code,
@@ -572,12 +577,12 @@ export async function POST(request: NextRequest) {
         };
 
         if (triggerResult.success && triggerResult.packagingJobId) {
-          started.add(jobKey);
           const companionJobId = triggerResult.companionPackagingJobId;
           let dispatched = false;
           try {
             dispatched = await dispatchJob(triggerResult.packagingJobId, triggerResult.historyId, true, response);
           } finally {
+            dispatches.set(jobKey, dispatched || standardDeferred ? 'started' : 'failed');
             if (companionJobId) {
               try {
                 if (dispatched || standardDeferred) {
@@ -610,8 +615,7 @@ export async function POST(request: NextRequest) {
 
           response.triggered++;
           response.results.push({
-            winget_id: req.winget_id,
-            tenant_id: req.tenant_id,
+            ...card,
             success: true,
             packaging_job_id: triggerResult.packagingJobId,
             ...(triggerResult.companionPackagingJobId
@@ -620,8 +624,7 @@ export async function POST(request: NextRequest) {
         } else if (!triggerResult.success) {
           if (triggerResult.code !== 'UPDATE_IN_PROGRESS') response.failed++;
           response.results.push({
-            winget_id: req.winget_id,
-            tenant_id: req.tenant_id,
+            ...card,
             success: false,
             skipped: triggerResult.skipped || undefined,
             code: triggerResult.code,
@@ -631,8 +634,7 @@ export async function POST(request: NextRequest) {
       } catch (error) {
         response.failed++;
         response.results.push({
-          winget_id: req.winget_id,
-          tenant_id: req.tenant_id,
+          ...card,
           success: false,
           error: error instanceof Error ? error.message : 'Unknown error',
         });

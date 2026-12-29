@@ -369,6 +369,7 @@ async function buildCatalogConfig(wingetId: string, latestVersion: string): Prom
 /**
  * Result of buildDeploymentConfigForApp.
  *  - ok: a config was built (from a prior deployment or the catalog default).
+ *  - read_error: deployment history or its job could not be read.
  *  - orphaned_job: a prior deployment exists but its packaging job is gone, so
  *    the saved config cannot be retrieved (distinct from "no deployment").
  *  - unavailable: no prior packaging job AND the catalog cannot produce a
@@ -376,6 +377,7 @@ async function buildCatalogConfig(wingetId: string, latestVersion: string): Prom
  */
 export type BuildDeploymentConfigResult =
   | { status: 'ok'; deploymentConfig: DeploymentConfig; originalUploadHistoryId: string | null }
+  | { status: 'read_error'; message: string }
   | { status: 'orphaned_job' }
   | { status: 'unavailable'; failure?: ReturnType<typeof incompatibleInstaller> };
 
@@ -475,7 +477,8 @@ export async function buildDeploymentConfigForApp(
     ? history.select('id, packaging_job_id').eq('packaging_job_id', packagingJobId)
     : history.select('id, packaging_job_id, companion_job:packaging_jobs()')
       .eq('companion_job.package_config->>updateOnlyCompanion', 'true').is('companion_job', null);
-  const { data: uploadHistory } = await uploadQuery
+  const readError = { status: 'read_error', message: 'Could not load deployment settings. Try again.' } as const;
+  const { data: uploadHistory, error: historyError } = await uploadQuery
     .eq('user_id', userId)
     .eq('intune_tenant_id', tenantId)
     .eq('winget_id', wingetId)
@@ -483,14 +486,16 @@ export async function buildDeploymentConfigForApp(
     .limit(1)
     .maybeSingle();
 
+  if (historyError) return readError;
   if (uploadHistory?.packaging_job_id) {
     // Has prior deployment: extract config from packaging job
-    const { data: packagingJob } = await supabase
+    const { data: packagingJob, error: jobError } = await supabase
       .from('packaging_jobs')
       .select('*')
       .eq('id', uploadHistory.packaging_job_id)
       .maybeSingle();
 
+    if (jobError) return readError;
     if (!packagingJob) {
       // Prior deployment exists but its packaging job is gone.
       return { status: 'orphaned_job' };

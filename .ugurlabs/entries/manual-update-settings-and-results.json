@@ -1,0 +1,5 @@
+{
+  "title": "Manual updates stop when settings cannot be read",
+  "summary": "If deployment settings cannot be read, you can retry without losing saved settings. Bulk update results now name the right Intune app when several apps share a package.",
+  "type": "fixed"
+}
