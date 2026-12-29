@@ -703,9 +703,17 @@ if ($psadtConfig.Contains('reviewedUninstallProcessGuard') -and
     $reviewedUninstallProcessGuardConfigured = $true
 }
 
-$reviewedUninstallProcessGuardMsiLines = @(
-    '        Start-ADTMsiProcess -Action ''Uninstall'' -ProductCode $capturedMsiProductCode -SuccessExitCodes @(0, 1605, 1614) -RebootExitCodes @(1641, 3010)'
-)
+function Get-MsiUninstallLines([string]$Indent) {
+    $command = 'Start-ADTMsiProcess -Action ''Uninstall'' -ProductCode $capturedMsiProductCode -SuccessExitCodes @(0, 1605, 1614) -RebootExitCodes @(1641, 3010)'
+    if (-not $restartRequired) { return "$Indent$command" }
+
+    # Only this uninstall's result can excuse a registration that remains after verification.
+    "${Indent}`$msiUninstallResult = $command -PassThru"
+    "${Indent}`$uninstallProcessExitCode = `$msiUninstallResult.ExitCode"
+    "${Indent}if (`$uninstallProcessExitCode -in @(1641, 3010)) { `$script:UninstallRebootExitCode = 3010 }"
+}
+
+$reviewedUninstallProcessGuardMsiLines = @(Get-MsiUninstallLines '        ')
 if ($reviewedUninstallProcessGuardConfigured) {
     $reviewedUninstallProcessGuardNameLiteral = ConvertTo-PSSingleQuotedContent $reviewedUninstallProcessGuardName
     $reviewedUninstallProcessGuardPatternLiteral = ConvertTo-PSSingleQuotedContent $reviewedUninstallProcessGuardPattern
@@ -740,7 +748,7 @@ if ($reviewedUninstallProcessGuardConfigured) {
         '            } while ([DateTime]::UtcNow -lt $deadline)'
         '        } -ArgumentList $reviewedGuardProcessName, $reviewedGuardArgumentsPattern, $reviewedGuardStartedAt, $reviewedGuardGraceSeconds'
         '        try {'
-        '            Start-ADTMsiProcess -Action ''Uninstall'' -ProductCode $capturedMsiProductCode -SuccessExitCodes @(0, 1605, 1614) -RebootExitCodes @(1641, 3010)'
+        Get-MsiUninstallLines '            '
         '        } finally {'
         '            if ($null -ne $reviewedGuardJob) {'
         '                if ($reviewedGuardJob.State -in @(''NotStarted'', ''Running'')) {'
@@ -3051,6 +3059,11 @@ if ($removeExistingInstall) {
         '        }'
         '    }'
         '    catch {'
+        if ($restartRequired -and $postInstallPowerShell) {
+            # A dependency reboot already takes precedence over this warning. Clear it
+            # here so even a hook that later reports the same failure code wins.
+            '        if ($script:DependencyRebootExitCode) { $adtSession.SetExitCode(0) }'
+        }
         '        Write-ADTLogEntry -Message "Pre-install removal failed: $($_.Exception.Message)" -Severity ''Warning'' -Source ''Install-ADTDeployment'''
         '    }'
         ''
