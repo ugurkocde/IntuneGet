@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { toolCacheLoss } from '@/lib/__tests__/runner-loss-records.json';
+
 type Filter = [string, ...unknown[]];
 
 const state = vi.hoisted(() => ({
@@ -64,7 +66,10 @@ vi.mock('@supabase/supabase-js', () => ({
           }
           if (entry.filters.some(([op, column]) => op === 'is' && column === 'github_run_id')) return resolve({ data: state.missingJobs, count: state.missingJobs.length, error: null });
           if (entry.filters.some(([op, column]) => op === 'eq' && column === 'github_run_id')) return resolve({ data: state.recentJobs.filter(j => j.github_run_id === entry.filters.find(([op, column]) => op === 'eq' && column === 'github_run_id')?.[2]).map(j => ({ id: j.id })), error: null });
-          if (entry.filters.some(([op, column]) => op === 'not' && column === 'github_run_id')) return resolve({ data: state.recentJobs, error: null });
+          if (entry.filters.some(([op, column]) => op === 'not' && column === 'github_run_id')) {
+            const statuses = entry.filters.find(([op, column]) => op === 'in' && column === 'status')?.[2] as string[];
+            return resolve({ data: state.recentJobs.filter(job => statuses.includes(String(job.status))), error: null });
+          }
           if (entry.filters.some(([op, column]) => op === 'not' && column === 'callback_run_id')) {
             const statuses = entry.filters.find(([op, column]) => op === 'in' && column === 'status')?.[2] as string[];
             const [, timestamp, cutoff] = entry.filters.find(([op]) => op === 'gte') ?? [];
@@ -564,6 +569,82 @@ describe('once-only runner recovery integration', () => {
       run_attempt: 1, status: 'completed', conclusion: 'failure', steps: [],
       check_run_url: 'https://api.github.com/repos/ugurkocde/IntuneGet-Workflows/check-runs/101' }] });
     state.getCheckRunAnnotations.mockReset().mockResolvedValue([{ message: 'The self-hosted runner lost communication with the server.' }]);
+  });
+  async function cacheLoss() {
+    Object.assign(state.recentJobs[0], { callback_run_id: '42', progress_percent: 5, package_config: { forceCreate: true } });
+    const attempt = await state.getWorkflowRunAttemptJobs();
+    attempt.jobs[0].steps = toolCacheLoss.jobs[0].steps;
+    state.getCheckRunAnnotations.mockResolvedValue(toolCacheLoss.annotations);
+    return attempt;
+  }
+  it('retires the lost cache run without cleaning up the automatic update', async () => {
+    await cacheLoss();
+    expect(await (await call()).json()).toMatchObject({ reconciled: 1 });
+    expect(state.queries.find(q => q.kind === 'update')?.data).toMatchObject({
+      status: 'awaiting_qa', infrastructure_retry_count: 1, infrastructure_retry_run_id: '42',
+      callback_run_id: null, github_run_id: null, progress_percent: 0,
+      status_message: 'The build machine was lost before the app reached Intune. Retrying once automatically.',
+    });
+    expect(state.cleanup).not.toHaveBeenCalled();
+  });
+  it.each([true, false])('skips unavailable annotations with steps=%s', async withSteps => {
+    if (withSteps) await cacheLoss();
+    state.getCheckRunAnnotations.mockRejectedValue(new Error('unavailable'));
+    await call();
+    expect(state.queries.some(q => q.kind === 'update')).toBe(false);
+    expect(state.cleanup).not.toHaveBeenCalled();
+  });
+  it('skips an invalid check address', async () => {
+    (await cacheLoss()).jobs[0].check_run_url = 'https://example.test/check-runs/1';
+    await call();
+    expect(state.getCheckRunAnnotations).not.toHaveBeenCalled();
+    expect(state.queries.some(q => q.kind === 'update')).toBe(false);
+  });
+  it('explains why an ineligible job stopped before Intune', async () => {
+    await cacheLoss();
+    state.recentJobs[0].qa_candidate_id = null;
+    await call();
+    expect(state.queries.find(q => q.kind === 'update')?.data).toMatchObject({
+      status: 'failed', error_code: 'WORKFLOW_RUNNER_LOST',
+      error_message: 'The build machine was lost before the app reached Intune. Nothing was changed in Intune. No automatic retry was made.',
+    });
+  });
+  it('ends a second cache loss and cleans up once', async () => {
+    await cacheLoss();
+    state.recentJobs[0].infrastructure_retry_count = 1;
+    await call();
+    expect(state.queries.find(q => q.kind === 'update')?.data).toMatchObject({
+      status: 'failed', error_code: 'WORKFLOW_RUNNER_LOST',
+      error_message: 'The build machine was lost again before the app reached Intune. Nothing was changed in Intune. Deploy again to retry.',
+    });
+    expect(state.cleanup).toHaveBeenCalledOnce();
+  });
+  it('preserves the grace period after a cache loss', async () => {
+    await cacheLoss();
+    (await state.getWorkflowRun()).updated_at = new Date().toISOString();
+    await call();
+    expect(state.queries.some(q => q.kind === 'update')).toBe(false);
+  });
+  it('stops the pass on annotation rate limits', async () => {
+    await cacheLoss();
+    state.getCheckRunAnnotations.mockRejectedValue(new WorkflowReadRateLimitError());
+    expect(await (await call()).json()).toMatchObject({ deferred: true });
+    expect(state.queries.some(q => q.kind === 'update')).toBe(false);
+  });
+  it('claims separate retries for a standard app and its companion', async () => {
+    const attempt = await cacheLoss();
+    const run = await state.getWorkflowRun();
+    const companion = { ...state.recentJobs[0], id: '11111111-2222-3333-4444-555555555555',
+      github_run_id: '43', callback_run_id: '43', package_config: { forceCreate: true, updateOnlyCompanionOf: state.recentJobs[0].id } };
+    state.recentJobs.push(companion);
+    state.getWorkflowRun.mockImplementation(async id => id === 42 ? run : { ...run, id, display_title: 'Package ' + companion.id });
+    state.getWorkflowRunAttemptJobs.mockImplementation(async id => ({ total_count: 1, jobs: [{ ...attempt.jobs[0], run_id: id }] }));
+    expect(await (await call()).json()).toMatchObject({ reconciled: 2 });
+    expect(state.queries.filter(q => q.kind === 'update').map(q => q.data?.infrastructure_retry_run_id)).toEqual(['42', '43']);
+    Object.assign(state.recentJobs[0], { status: 'deployed', intune_app_id: 'standard-app' });
+    state.queries = [];
+    await call();
+    expect(state.queries.filter(q => q.kind === 'update').map(q => q.data?.infrastructure_retry_run_id)).toEqual(['43']);
   });
   it('claims a single retry with every observed identity and revision fence, not an Actions rerun', async () => {
     expect(await (await call()).json()).toMatchObject({ reconciled: 1, cleaned: 0 });

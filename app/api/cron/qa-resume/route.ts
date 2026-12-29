@@ -8,6 +8,7 @@ import { storedJobItem, buildStoredJobWorkflowInputs, resolveStoredJobInstallCom
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
 import {
   classifyInstallerSecuritySummary,
+  installerHoldReleasedAt,
   INSTALLER_SECURITY_REVIEW_MESSAGE,
   installerSecurityReason,
   loadInstallerSecurityHolds,
@@ -42,7 +43,7 @@ import { getPackageCompatibilityBlock, PACKAGE_VERSION_UNAVAILABLE_MESSAGE } fro
 import { enforceQaGate, describeQaGateError, QaGateError, QaGateNotPassedError, QaSecurityGateError, QaCompatibilityGateError } from '@/lib/qa/gate';
 import { CuratedCatalogError, CuratedEvidenceMismatchError, isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import type { Win32CartItem } from '@/types/upload';
-import type { Json } from '@/types/database';
+import type { Database, Json } from '@/types/database';
 import { holdCustomerUpstreamJob, reopenCustomerUpstreamJobs } from '@/lib/customer-upstream-recovery';
 import { RESUME_BATCH_SIZE, RESUME_PROBE_LIMIT, resumeProbeShares, loadDecidedResumeJobs, mergeResumeLanes } from '@/lib/qa/resume-lanes';
 
@@ -118,6 +119,12 @@ export async function GET(request: Request) {
   type IdentityGuard = <T extends { eq: (key: string, value: string) => T; is: (key: string, value: null) => T }>(query: T) => T;
   const queuedHolds = new Map<string, { next: number; malicious: number; guard: IdentityGuard }>();
   let schedulingHolds: ReturnType<typeof loadInstallerSecurityHolds> | undefined;
+
+  const dispatchHash = (row: Pick<(typeof jobs)[number], 'package_config' | 'installer_sha256'>) => {
+    const config = row.package_config as unknown as Win32CartItem | null;
+    const hash = (!features.localPackager && config?.installerSha256) || row.installer_sha256;
+    return typeof hash === 'string' ? hash : '';
+  };
 
   async function rotateObservedJob(job: (typeof jobs)[number], dueAt: string) {
     const isDueLane = !priorityIds.has(job.id);
@@ -223,17 +230,15 @@ export async function GET(request: Request) {
       let customerResultDependencies: Awaited<ReturnType<typeof resolveWingetPackageDependencies>> | undefined;
       let demandWasEvaluated = false;
 
+      const loadSkip = () => loadVerifiedSecurityHoldSkip(supabase, {
+        jobId: job.id,
+        tenantId: job.tenant_id,
+        wingetId: job.winget_id,
+        version: job.version,
+        installerSha256: dispatchHash(observed),
+      });
       if (!skipCandidateQa && candidateStatus !== 'passed' && job.tenant_id) {
-        const effectiveSha256 = features.localPackager
-          ? observed.installer_sha256 || ''
-          : (observed.package_config as unknown as Win32CartItem | null)?.installerSha256 || observed.installer_sha256 || '';
-        const verifiedSkip = await loadVerifiedSecurityHoldSkip(supabase, {
-          jobId: job.id,
-          tenantId: job.tenant_id,
-          wingetId: job.winget_id,
-          version: job.version,
-          installerSha256: effectiveSha256,
-        });
+        const verifiedSkip = await loadSkip();
         if (verifiedSkip) {
           securityHoldSkipped = true;
           skipCandidateQa = true;
@@ -427,9 +432,7 @@ export async function GET(request: Request) {
           architecture: features.localPackager
             ? observed.architecture || 'x64'
             : observedConfig?.architecture || observed.architecture || 'x64',
-          installerSha256: features.localPackager
-            ? observed.installer_sha256 || ''
-            : observedConfig?.installerSha256 || observed.installer_sha256 || '',
+          installerSha256: dispatchHash(observed),
         });
       } catch {
         // An unavailable lookup is not evidence of eligibility. Keep this job
@@ -520,6 +523,70 @@ export async function GET(request: Request) {
         continue;
       }
 
+      // Rebuild the profile from the stored dispatch inputs and current trusted dependencies.
+      const currentProfile = async (linked: NonNullable<typeof candidate>) => {
+        const inputs = buildStoredJobWorkflowInputs(job, item, {
+          callbackUrl, qaOverride: false, sanitizeAssignments: false,
+        });
+        if (item.sourceType === 'curated' || item.sourceType === 'custom' ||
+            !/^[a-f0-9]{64}$/i.test(job.execution_profile_sha256 || '') ||
+            linked.id !== observed.qa_candidate_id || linked.winget_id !== job.winget_id ||
+            linked.version !== job.version || linked.architecture !== inputs.architecture ||
+            linked.installer_sha256?.toUpperCase() !== inputs.installerSha256.toUpperCase() ||
+            inputs.architecture !== observed.architecture ||
+            inputs.installerSha256.toUpperCase() !== observed.installer_sha256?.toUpperCase()) throw new Error('Unverified customer identity');
+        const installScope = resolveApplicationInstallScope(inputs.wingetId, inputs.installScope);
+        const packageDependencies = await resolveWingetPackageDependencies({
+          wingetId: inputs.wingetId, version: inputs.version, architecture: inputs.architecture,
+          installerSha256: inputs.installerSha256, installScope,
+        });
+        const identity = buildQaPackageIdentityFromWorkflowInput({ ...inputs, installScope, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies });
+        return { inputs, installScope, identity, packageDependencies };
+      };
+      const relinkProfile = (patch: Database['public']['Tables']['packaging_jobs']['Update']) => {
+        let relink = supabase.from('packaging_jobs').update(patch).eq('id', job.id).eq('status', 'awaiting_qa').eq('updated_at', job.updated_at)
+          .eq('winget_id', job.winget_id).eq('version', job.version)
+          .is('github_run_id', null).is('callback_run_id', null).is('intune_app_id', null)
+          .is('cancelled_at', null).is('archived_at', null);
+        relink = job.execution_profile_sha256 == null
+          ? relink.is('execution_profile_sha256', null)
+          : relink.eq('execution_profile_sha256', job.execution_profile_sha256);
+        relink = guardObservedIdentity(relink, true);
+        return relink.select('id').maybeSingle();
+      };
+
+      const saveDemand = async (
+        identity: ReturnType<typeof buildQaPackageIdentityFromWorkflowInput>,
+        demand: Awaited<ReturnType<typeof ensureQaDemand>>,
+        terminal: boolean,
+        pending: string,
+      ) => {
+        const now = new Date().toISOString();
+        if (terminal && await stopRepeat()) return;
+        const changed = await relinkProfile({
+          execution_profile_sha256: identity.executionProfileSha256,
+          presentation_profile_sha256: identity.presentationProfileSha256,
+          qa_candidate_id: demand.candidateId, qa_requested_at: now,
+          ...(terminal ? {
+            status: 'qa_failed', status_message: demand.failureSummary || 'The required installation test could not complete.',
+            error_message: demand.failureSummary || 'The required installation test could not complete.',
+            error_code: 'QA_FAILED_EXECUTION_PROFILE', error_stage: 'validation', error_category: 'installer',
+            qa_completed_at: now, completed_at: now,
+          } : { status_message: pending }),
+        });
+        if (changed.error) throw new Error('Customer requalification unavailable');
+        if (changed.data && terminal) {
+          failed++;
+          try {
+            await handleAutoUpdateJobCompletion(job.id, 'failed', demand.failureSummary || 'The required installation test could not complete.');
+          } catch {
+            console.error('[QA Resume] Could not finish auto update tracking after validation failure.');
+          }
+        } else if (changed.data) {
+          waiting++;
+        }
+      };
+
       // A completed VM run may still be awaiting result publication. Keep its
       // customer jobs waiting for normal QA reconciliation, including during
       // continuity, without treating publication failure as installer failure.
@@ -530,22 +597,7 @@ export async function GET(request: Request) {
         // Recompute from dispatch inputs and today's trusted dependency graph;
         // the stored profile hash alone cannot authorize changed commands.
         try {
-          const inputs = buildStoredJobWorkflowInputs(job, item, {
-            callbackUrl, qaOverride: false, sanitizeAssignments: false,
-          });
-          if (item.sourceType === 'curated' || item.sourceType === 'custom' ||
-              !/^[a-f0-9]{64}$/i.test(job.execution_profile_sha256 || '') ||
-              candidate.id !== observed.qa_candidate_id || candidate.winget_id !== job.winget_id ||
-              candidate.version !== job.version || candidate.architecture !== inputs.architecture ||
-              candidate.installer_sha256?.toUpperCase() !== inputs.installerSha256.toUpperCase() ||
-              inputs.architecture !== observed.architecture ||
-              inputs.installerSha256.toUpperCase() !== observed.installer_sha256?.toUpperCase()) throw new Error('Unverified customer identity');
-          const installScope = resolveApplicationInstallScope(inputs.wingetId, inputs.installScope);
-          const packageDependencies = await resolveWingetPackageDependencies({
-            wingetId: inputs.wingetId, version: inputs.version, architecture: inputs.architecture,
-            installerSha256: inputs.installerSha256, installScope,
-          });
-          const identity = buildQaPackageIdentityFromWorkflowInput({ ...inputs, installScope, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies });
+          const { inputs, installScope, identity, packageDependencies } = await currentProfile(candidate);
           if (identity.executionProfileSha256 !== job.execution_profile_sha256?.toUpperCase()) {
             // A fresh run cannot clear a hold on the current QA result.
             if (differsOnlyByPackagerCommit({
@@ -568,32 +620,7 @@ export async function GET(request: Request) {
             // this request, do not persist a profile other than the one observed.
             if (demand.identity.executionProfileSha256 !== identity.executionProfileSha256 ||
                 (demand.state === 'waiting' && !demand.candidateId)) throw new Error('Requalification pending');
-            const now = new Date().toISOString();
-            if (demand.state === 'failed' && await stopRepeat()) continue;
-            let relink = supabase.from('packaging_jobs').update({
-              execution_profile_sha256: identity.executionProfileSha256,
-              presentation_profile_sha256: identity.presentationProfileSha256,
-              qa_candidate_id: demand.candidateId, qa_requested_at: now,
-              ...(demand.state === 'failed' ? {
-                status: 'qa_failed', status_message: demand.failureSummary || 'The required installation test could not complete.',
-                error_message: demand.failureSummary || 'The required installation test could not complete.',
-                error_code: 'QA_FAILED_EXECUTION_PROFILE', error_stage: 'validation', error_category: 'installer',
-                qa_completed_at: now, completed_at: now,
-              } : { status_message: 'Waiting for installation validation before deployment' }),
-            }).eq('id', job.id).eq('status', 'awaiting_qa').eq('updated_at', job.updated_at)
-              .eq('execution_profile_sha256', job.execution_profile_sha256!)
-              .eq('winget_id', job.winget_id).eq('version', job.version)
-              .is('github_run_id', null).is('callback_run_id', null).is('intune_app_id', null)
-              .is('cancelled_at', null).is('archived_at', null);
-            relink = guardObservedIdentity(relink, true);
-            const changed = await relink.select('id').maybeSingle();
-            if (changed.error) throw new Error('Customer requalification unavailable');
-            if (changed.data && demand.state === 'failed') {
-              failed++;
-              await handleAutoUpdateJobCompletion(job.id, 'failed', demand.failureSummary || 'The required installation test could not complete.');
-            } else if (changed.data) {
-              waiting++;
-            }
+            await saveDemand(identity, demand, demand.state === 'failed', 'Waiting for installation validation before deployment');
             // No claim or dispatch in the requalification cycle. The next tick
             // observes the new candidate through all existing security gates.
             continue;
@@ -693,6 +720,77 @@ export async function GET(request: Request) {
       }
 
       if (candidateSecurityStatus === 'hold') {
+        const releasedAt = candidate && candidate.installer_sha256?.toLowerCase() === observed.installer_sha256?.toLowerCase()
+          ? await installerHoldReleasedAt(supabase, candidate.installer_sha256, candidate.finished_at) : null;
+        if (candidate && releasedAt) {
+          const deferRelease = async (reason: string, pending?: string) => {
+            console.warn(`[QA Resume] Released hold: ${reason}`);
+            waiting++;
+            try {
+              const result = await relinkProfile({
+                qa_resume_due_at: new Date(Date.now() + 300_000).toISOString(),
+                ...(pending && { status_message: pending }),
+              });
+              if (!result.error) return;
+            } catch {
+              // The ordinary rotation can still schedule this job.
+            }
+            console.warn('[QA Resume] Released hold: retry schedule unavailable');
+          };
+          const validationPending = 'Waiting for installation validation before deployment';
+          if (!/^[a-f0-9]{64}$/i.test(job.execution_profile_sha256 || '')) {
+            await deferRelease('invalid stored profile', validationPending);
+            continue;
+          }
+          try {
+            const requestValidation = (inputs: ReturnType<typeof buildStoredJobWorkflowInputs>,
+              packageDependencies?: Awaited<ReturnType<typeof resolveWingetPackageDependencies>>) =>
+              ensureQaDemand(supabase, {
+                ...inputs, installScope: resolveApplicationInstallScope(inputs.wingetId, inputs.installScope),
+                packageDependencies, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG),
+                priority: customerPriority, demandSource: job.is_auto_update ? 'auto_update' : 'customer',
+                requireExactProfile: true,
+              });
+            let profile;
+            try {
+              profile = await currentProfile(candidate);
+            } catch (error) {
+              if (!(error instanceof WingetDependencyCompatibilityError)) throw error;
+              // Demand independently confirms and records the block. The next tick
+              // applies the normal compatibility outcome without guessing a profile.
+              await requestValidation(buildStoredJobWorkflowInputs(job, item, {
+                callbackUrl, qaOverride: false, sanitizeAssignments: false,
+              }));
+              await deferRelease('dependency compatibility check', validationPending);
+              continue;
+            }
+            const { inputs, identity, packageDependencies } = profile;
+            // Only a linked request marks this release and profile as requested.
+            const pending = 'Waiting for installation validation after security review';
+            if (job.status_message === pending && job.execution_profile_sha256 === identity.executionProfileSha256 &&
+                Date.parse(job.qa_requested_at || '') >= releasedAt) {
+              await deferRelease('already requested');
+              continue;
+            }
+            const demand = await requestValidation(inputs, packageDependencies);
+            if (demand.identity.executionProfileSha256 !== identity.executionProfileSha256) {
+              await deferRelease('profile changed');
+              continue;
+            }
+            if (demand.state === 'waiting' && !demand.candidateId) {
+              // Keep the old link and request time. A different profile may own the queue.
+              await deferRelease('no candidate available', validationPending);
+              continue;
+            }
+            // A linked failure needs the normal candidate checks on the next tick.
+            // In particular, the stopped row itself is not a new failure.
+            await saveDemand(identity, demand, demand.state === 'failed' && !demand.candidateId, pending);
+          } catch {
+            await deferRelease('requalification unavailable');
+          }
+          // The next tick checks the linked candidate through all normal gates.
+          continue;
+        }
         const schedule = await nextHeldCheck();
         const { data: heldJob, error: holdError } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
           status_message: INSTALLER_SECURITY_REVIEW_MESSAGE,
@@ -836,19 +934,18 @@ export async function GET(request: Request) {
 
       // Maintenance can defer candidate checks, but curated releases never allow an override.
       const qaOverride = skipCustomerQa && !isCuratedPackageId(job.winget_id);
+      const installerSha256 = dispatchHash(observed);
       // Keep reputation holds waiting before any claim. Local packaging has no
       // later workflow gate, and a hosted dispatch failure must not turn a
       // pending verdict into a terminal job failure.
       try {
-        await enforceQaGate({
+        const gateInput = {
           wingetId: job.winget_id,
           version: job.version,
           architecture: features.localPackager
             ? observed.architecture || 'x64'
             : observedConfig?.architecture || observed.architecture || 'x64',
-          installerSha256: features.localPackager
-            ? observed.installer_sha256 || ''
-            : observedConfig?.installerSha256 || observed.installer_sha256 || '',
+          installerSha256,
           packageProfileSha256: job.execution_profile_sha256 || '',
           resolvedPackageDependencies: customerResultDependencies,
           qaOverride,
@@ -857,7 +954,35 @@ export async function GET(request: Request) {
           curatedReleaseId: observedConfig?.curatedReleaseId,
           jobId: job.id,
           tenantId: job.tenant_id || undefined,
-        });
+        };
+        await enforceQaGate(gateInput);
+
+        // A clean receipt can predate a renewed hold. Read each job's effective
+        // hash after the gate so its terminal decisions take precedence.
+        if (observedConfig?.sourceType !== 'custom' && observedConfig?.sourceType !== 'curated' &&
+            !isCuratedPackageId(job.winget_id)) {
+          const hash = installerSha256.trim().toLowerCase();
+          const holds = await loadInstallerSecurityHolds(supabase, [hash]).catch(() => null);
+          const hold = holds?.get(hash);
+          if (hold && !securityHoldSkipped && await loadSkip()) {
+            // A late skip must also pass the gate's audit and exact failure checks.
+            await enforceQaGate({ ...gateInput, securityHoldSkipped: true });
+            securityHoldSkipped = true;
+          }
+          const validHash = /^[a-f0-9]{64}$/.test(hash);
+          if (!holds || (hold && !securityHoldSkipped) || !validHash) {
+            const now = Date.now();
+            const { data: heldJob, error } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
+              status_message: validHash ? INSTALLER_SECURITY_REVIEW_MESSAGE : 'Waiting for installer verification before deployment',
+              qa_resume_due_at: hold ? securityResumeDueAt(Date.parse(hold.nextCheckAt), now, hold.malicious)
+                : new Date(now + 300_000).toISOString(),
+            }).eq('id', job.id).eq('status', 'awaiting_qa').eq('winget_id', job.winget_id).eq('version', job.version)
+              .is('cancelled_at', null).is('archived_at', null), true).select('id').maybeSingle();
+            if (error) waiting++;
+            else if (heldJob) held++;
+            continue;
+          }
+        }
       } catch (error) {
         if (!hasUnconfirmedDispatch && candidate?.status === 'passed' && !demandWasEvaluated && !qaDeferred &&
             error instanceof QaGateNotPassedError && error.details.reason === 'reputation' &&

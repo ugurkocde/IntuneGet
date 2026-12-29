@@ -2,8 +2,14 @@ import { errorForLog } from '@/lib/db/error-log';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/types/database';
 import { isGitHubActionsConfigured, getGitHubActionsConfig, getWorkflowRun, getWorkflowRunAttemptJobs, getCheckRunAnnotations, findPackagingWorkflowRun, WorkflowReadRateLimitError } from './github-actions';
-import { classifyRunnerLoss, isExactPackagingRun, type RunnerLossJob } from './runner-loss';
+import { classifyRunnerLoss, isExactPackagingRun, stoppedBeforeIntune, type RunnerLossJob } from './runner-loss';
 import { handleAutoUpdateJobCompletion } from './auto-update/cleanup';
+
+function beforeIntuneMessage(retry: boolean, count: number | undefined): string {
+  if (retry) return 'The build machine was lost before the app reached Intune. Retrying once automatically.';
+  if (count === 1) return 'The build machine was lost again before the app reached Intune. Nothing was changed in Intune. Deploy again to retry.';
+  return 'The build machine was lost before the app reached Intune. Nothing was changed in Intune. No automatic retry was made.';
+}
 
 /** One bounded pass through existing customer jobs, never an Actions rerun. */
 export async function reconcileRunnerLosses(supabase: SupabaseClient) {
@@ -36,16 +42,15 @@ export async function reconcileRunnerLosses(supabase: SupabaseClient) {
       const run = await getWorkflowRun(Number(job.github_run_id), expected, timeout());
       if (!isExactPackagingRun(job, run, expected) || run.status !== 'completed' || run.conclusion === 'success') continue;
       const attempt = await getWorkflowRunAttemptJobs(run.id, expected, timeout());
-      let annotations: Array<{ message: string }> = [];
+      let annotations: Awaited<ReturnType<typeof getCheckRunAnnotations>> = [];
+      const beforeIntune = stoppedBeforeIntune(attempt);
       const failures = Array.isArray(attempt.jobs) ? attempt.jobs.filter(j => j.conclusion === 'failure') : [];
-      if (failures.length === 1 && attempt.jobs.every(j => Array.isArray(j.steps) && j.steps.length === 0)) {
+      if (beforeIntune || (failures.length === 1 && attempt.jobs.every(j => Array.isArray(j.steps) && j.steps.length === 0))) {
         const prefix = `https://api.github.com/repos/${expected.owner}/${expected.workflowsRepo}/check-runs/`;
         const url = failures[0].check_run_url;
         const id = typeof url === 'string' && url.startsWith(prefix) ? url.slice(prefix.length) : '';
-        if (/^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id))) {
-          try { annotations = await getCheckRunAnnotations(Number(id), expected, timeout()); }
-          catch (e) { if (e instanceof WorkflowReadRateLimitError) throw e; }
-        }
+        if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) continue;
+        annotations = await getCheckRunAnnotations(Number(id), expected, timeout());
       }
       if (Date.now() >= deadline) { result.deferred = true; break; }
       const { data: siblings, error: sharedError } = await supabase.from('packaging_jobs')
@@ -53,22 +58,26 @@ export async function reconcileRunnerLosses(supabase: SupabaseClient) {
       if (sharedError || !siblings || siblings.length !== 1 || siblings[0].id !== job.id) continue;
       const disposition = classifyRunnerLoss(job, run, attempt, annotations, expected, siblings.length);
       if (disposition === 'ambiguous' || disposition === 'pending') continue;
-      if (disposition === 'terminal_steps_ran'
+      if ((beforeIntune || disposition === 'terminal_steps_ran')
         && (!Number.isFinite(Date.parse(run.updated_at)) || Date.parse(run.updated_at) > started - 10 * 60_000)) continue;
       const retry = disposition === 'retry_eligible';
-      const runnerLost = run.conclusion === 'failure' && annotations.some(a => /\bself-hosted runner lost communication with the server\b/i.test(a.message));
+      const runnerLost = disposition === 'terminal_before_intune'
+        || (disposition === 'terminal_no_steps' && run.conclusion === 'failure'
+          && annotations.some(a => /\bself-hosted runner lost communication with the server\b/i.test(a.message)));
       const exhausted = job.infrastructure_retry_count === 1 && disposition === 'terminal_no_steps' && runnerLost;
       const mayHaveStarted = disposition === 'terminal_steps_ran' || job.callback_run_id != null
         || (job.progress_percent ?? 0) > 0 || job.status === 'uploading';
-      const message = retry
-        ? mayHaveStarted
-          ? 'The build runner lost contact. Retrying once automatically.'
-          : 'The build runner lost contact before any packaging step started. Retrying once automatically.'
-        : mayHaveStarted
-          ? 'The packaging run ended without reporting a result. No further automatic retry was made because it may have reached Intune. Check Intune before deploying again.'
-          : exhausted ? 'The packaging run ended before any step started after one automatic retry. Deploy again to retry.'
-            : runnerLost ? 'The build runner lost contact before any packaging step started. No automatic retry was made.'
-              : `The packaging run ended (${run.conclusion}) before any step started. No automatic retry was made.`;
+      const message = beforeIntune && (retry || disposition === 'terminal_before_intune')
+        ? beforeIntuneMessage(retry, job.infrastructure_retry_count)
+        : retry
+          ? mayHaveStarted
+            ? 'The build runner lost contact. Retrying once automatically.'
+            : 'The build runner lost contact before any packaging step started. Retrying once automatically.'
+          : mayHaveStarted
+            ? 'The packaging run ended without reporting a result. No further automatic retry was made because it may have reached Intune. Check Intune before deploying again.'
+            : exhausted ? 'The packaging run ended before any step started after one automatic retry. Deploy again to retry.'
+              : runnerLost ? 'The build runner lost contact before any packaging step started. No automatic retry was made.'
+                : `The packaging run ended (${run.conclusion}) before any step started. No automatic retry was made.`;
       const now = new Date().toISOString();
       const patch: Database['public']['Tables']['packaging_jobs']['Update'] = retry ? {
         status: 'awaiting_qa', status_message: message, infrastructure_retry_count: 1,
