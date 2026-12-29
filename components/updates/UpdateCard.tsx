@@ -98,6 +98,7 @@ export function UpdateCard({
   const isPaused = isAutoUpdatePaused(policyStatus);
   const isAutoUpdateEnabled =
     policyStatus?.policy_type === 'auto_update' && policyStatus?.is_enabled && !isPaused;
+  const linkAction = isAutoUpdateEnabled && policyStatus.link_action;
   const scopeReason = isAutoUpdateEnabled ? autoUpdateScopeReason(policyStatus?.auto_update_scope, update.current_version, update.latest_version) : null;
   const hasFailures = (policyStatus?.consecutive_failures || 0) > 0;
   const updateType = classifyUpdateType(update.current_version, update.latest_version);
@@ -183,7 +184,7 @@ export function UpdateCard({
             <span
               className={cn(
                 'flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-lg border flex-shrink-0',
-                isPaused ? 'text-status-warning bg-status-warning/10 border-status-warning/20' :
+                isPaused || linkAction ? 'text-status-warning bg-status-warning/10 border-status-warning/20' :
                   policyColors[policyStatus.policy_type] || 'text-text-muted bg-overlay/5 border-overlay/10'
               )}
             >
@@ -226,13 +227,13 @@ export function UpdateCard({
 
         {/* Status metadata line */}
         <div className="flex items-center gap-2.5 mb-3.5 flex-wrap">
-          {!update.has_prior_deployment && update.is_managed && (
+          {!linkAction && !update.has_prior_deployment && update.is_managed && (
             <span className="flex items-center gap-1 text-[11px] font-medium text-violet-500">
               <Plus className="w-3 h-3" />
               <T>New to IntuneGet</T>
             </span>
           )}
-          {isAutoUpdateEnabled && (
+          {isAutoUpdateEnabled && !linkAction && (
             <span className="flex items-center gap-1 text-[11px] font-medium text-status-success">
               <Zap className="w-3 h-3" />
               <T>Auto-update</T>
@@ -258,6 +259,17 @@ export function UpdateCard({
           )}
         </div>
 
+        {linkAction && (
+          <p className="mb-3 text-xs text-amber-800 dark:text-status-warning" role="status">
+            <T>Automatic updates cannot start. IntuneGet has no linked deployment for this app. If a deployment is running, wait for it to finish.</T>
+            <br />
+            {linkAction === 'reselect' ? (
+              <T>Choose “Notify only” below, then “Auto-update”. This replaces saved groups, categories and other settings with those from the latest deployment. Your update scope stays the same.</T>
+            ) : (
+              <T>Check groups and settings before deploying from the catalog with “Auto update”. This creates a new Intune app. Existing apps and assignments stay in place. If skipped as a duplicate, open Deployments and choose “Deploy as new app anyway”.</T>
+            )}
+          </p>
+        )}
         {isPaused && (
           <p className="mb-3 text-xs text-status-warning" role="status">
             <T>Automatic updates are paused.</T>{' '}

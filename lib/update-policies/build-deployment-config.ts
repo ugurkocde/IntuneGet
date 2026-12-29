@@ -476,6 +476,35 @@ async function buildFromUpload(
   return { status: 'ok', deploymentConfig: assembleDeploymentConfigFromJob(job, appSettings), originalUploadHistoryId: upload.id };
 }
 
+// Policy selection uses the newest standard upload across names. Preview only
+// the upload branch: catalog fallback always produces a null link. Propagate
+// lookup failures so the portal never turns an outage into redeployment advice.
+export async function canRelinkFromDeployment(
+  source: ReturnType<typeof createServerClient> | DatabaseAdapter,
+  userId: string, tenantId: string, wingetId: string,
+): Promise<boolean> {
+  const args = { userId, tenantId, wingetId };
+  if ('uploadHistory' in source) {
+    const upload = await source.uploadHistory.getLatest(userId, tenantId, wingetId);
+    if (!upload?.packaging_job_id) return false;
+    const job = await source.jobs.getById(upload.packaging_job_id);
+    if (!job || job.user_id !== userId || job.tenant_id !== tenantId || job.winget_id !== wingetId) return false;
+    const built = await buildFromUpload(upload, job, null, args);
+    return built.status === 'ok' && !!built.originalUploadHistoryId;
+  }
+
+  const upload = await getLatestSupabaseUpload(source, userId, tenantId, wingetId);
+  if (!upload?.packaging_job_id) return false;
+  const { data: job, error } = await source.from('packaging_jobs')
+    .select('display_name,publisher,architecture,installer_type,install_command,uninstall_command,install_scope,detection_rules,package_config')
+    .eq('id', upload.packaging_job_id).eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!job) return false;
+  const built = await buildFromUpload(upload, job, source, args);
+  return built.status === 'ok' && !!built.originalUploadHistoryId;
+}
+
 /**
  * Orchestrator: build a deployment config for an app, replicating the
  * trigger route's "no policy yet" branch.
