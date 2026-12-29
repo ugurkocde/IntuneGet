@@ -105,7 +105,7 @@ export async function GET(request: NextRequest) {
     // A hosted row cap can be lower than our limit. Only an empty page ends the read.
     while (true) {
       let query = supabase.from('upload_history')
-        .select('id, winget_id')
+        .select('id, winget_id').is('removed_at', null)
         .eq('user_id', user.userId)
         .eq('intune_tenant_id', tenantResolution.tenantId)
         .order('id', { ascending: true })

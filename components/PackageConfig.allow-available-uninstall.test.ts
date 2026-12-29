@@ -34,7 +34,8 @@ vi.mock('@/components/providers/UserSettingsProvider', () => ({
   }),
 }));
 vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ getAccessToken: async () => 'fixture' }) }));
-vi.mock('@/hooks/useMspOptional', () => ({ useMspOptional: () => ({ isMspUser: false }) }));
+const msp = vi.hoisted(() => ({ isMspUser: false, selectedTenantId: 'customer' }));
+vi.mock('@/hooks/useMspOptional', () => ({ useMspOptional: () => msp }));
 vi.mock('@/hooks/use-update-app-settings', () => ({
   useUpdateAppSettings: () => ({ updateSettings: updateSettingsMock, isUpdating: false }),
 }));
@@ -569,6 +570,92 @@ it.each(['categories', 'uninstall'])('can undo a partial %s save after a setting
   expect(updateSettingsMock).toHaveBeenLastCalledWith(expect.objectContaining({
     categories: category ? deployedConfig.categories : undefined, allowAvailableUninstall: category ? undefined : true,
   }));
+});
+
+describe('stop tracking', () => {
+  const confirm = () => [...document.querySelectorAll('button')].find(b => b.textContent === 'Stop tracking')!;
+  const show = async (props = {}) => {
+    const client = new QueryClient();
+    const success = vi.fn();
+    const draw = () => act(async () => root.render(createElement(QueryClientProvider, { client },
+      createElement(PackageConfig, { package: pkg, installers: [installer], onClose: vi.fn(), isDeployed: true,
+        deployedConfig: deployedWin32, onStopTracking: success, latestJobId: 'newest', intuneAppId: 'old',
+        trackedAppCount: 2, ...props } as never))));
+    await draw();
+    return { client, success, draw };
+  };
+  beforeEach(() => { msp.isMspUser = true; msp.selectedTenantId = 'customer'; });
+  afterEach(() => { msp.isMspUser = false; vi.unstubAllGlobals(); });
+  it('30 preserves edits on cancel and Escape and returns keyboard focus', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    await show();
+    await act(async () => button('Assignment Configuration')!.click());
+    const toggle = switchByLabel('Allow available uninstall')!;
+    await act(async () => toggle.click());
+    const checked = toggle.getAttribute('aria-checked');
+    const trigger = button('Stop tracking this app')!;
+    for (const escape of [true, false]) {
+      await act(async () => trigger.click());
+      expect(document.activeElement?.textContent).toBe('Keep tracking');
+      await act(async () => {
+        if (escape) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        else button('Keep tracking')!.click();
+      });
+      await vi.waitFor(() => expect(document.activeElement === trigger).toBe(true));
+      expect(toggle.getAttribute('aria-checked')).toBe(checked);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it('31 and 32 submit once and refresh deployed apps, policies and updates', async () => {
+    const fetch = vi.fn(async () => Response.json({ removed: true }));
+    vi.stubGlobal('fetch', fetch);
+    const { client, success } = await show();
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    client.setQueryData(['catalog', 'deployed-config', pkg.id, 'customer'], {});
+    await act(async () => button('Stop tracking this app')!.click());
+    await act(async () => { confirm().click(); confirm().click(); });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledWith('/api/intune/apps/deployed/config?wingetId=Contoso.App&expectedJobId=newest', {
+      method: 'DELETE', headers: { Authorization: 'Bearer fixture', 'X-MSP-Tenant-Id': 'customer' },
+    });
+    expect(client.getQueryData(['catalog', 'deployed-config', pkg.id, 'customer'])).toBeUndefined();
+    expect(invalidate.mock.calls.map(args => args[0]?.queryKey)).toEqual([['catalog', 'deployed'], ['availableUpdates'], ['updatePolicies']]);
+    expect(success).toHaveBeenCalledWith(false);
+  });
+  it.each([['DEPLOYMENT_ACTIVE', 'in progress'], ['CONFIGURATION_CHANGED', 'deployed again'],
+    ['REMOVAL_INCOMPLETE', 'Automatic updates are off'], ['denied', 'No permission'],
+    ['unknown', 'Nothing was changed'], ['network', 'Could not confirm']])('33 retries %s in place', async (code, message) => {
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ code, error: 'No permission' }, { status: code === 'denied' ? 403 : 500 }));
+    if (code === 'network') fetch.mockReset().mockRejectedValueOnce(new Error());
+    fetch.mockResolvedValueOnce(Response.json({ removed: true }));
+    vi.stubGlobal('fetch', fetch);
+    const { success } = await show();
+    await act(async () => button('Stop tracking this app')!.click());
+    confirm().focus();
+    await act(async () => confirm().click());
+    expect(document.activeElement).toBe(button('Keep tracking'));
+    expect(document.querySelector('[role=dialog] [role=alert]')?.textContent).toContain(message);
+    await act(async () => confirm().click());
+    expect(success).toHaveBeenCalledOnce();
+  });
+  it.each(['ordinary', 'split', 'exact', 'store', 'custom', 'curated', 'new', 'cart', 'startedOver'])('34 visibility for %s', async kind => {
+    await show({ isDeployed: kind !== 'new', startedOver: kind === 'startedOver', replaceCartItemId: kind === 'cart' ? 'cart' : undefined,
+      exactDeployment: kind === 'exact', package: { ...pkg, appSource: kind === 'store' ? 'store' : 'win32' },
+      deployedConfig: { ...deployedWin32, sourceType: kind, separateUpdateOnlyApp: kind === 'split' } });
+    expect(!!button('Stop tracking this app')).toBe(!['new', 'cart', 'startedOver'].includes(kind));
+  });
+  it('35 ignores a late completion after changing tenant', async () => {
+    let finish!: (response: Response) => void;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { finish = resolve; })));
+    const { success, draw } = await show();
+    await act(async () => button('Stop tracking this app')!.click());
+    await act(async () => confirm().click());
+    msp.selectedTenantId = 'another';
+    await draw();
+    await act(async () => finish(Response.json({ removed: true })));
+    expect(success).not.toHaveBeenCalled();
+  });
 });
 
 it.each(['clean', 'edited', 'discard'])('respects handled Escape after the dialog closes (%s)', async mode => {

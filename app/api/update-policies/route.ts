@@ -299,7 +299,7 @@ export async function POST(request: NextRequest) {
         if (!derivedPinnedVersion) {
           const { data: latestUpload } = await supabase
             .from('upload_history')
-            .select('version')
+            .select('version').is('removed_at', null)
             .eq('user_id', user.userId)
             .eq('intune_tenant_id', body.tenant_id)
             .eq('winget_id', body.winget_id)

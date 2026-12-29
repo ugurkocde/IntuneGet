@@ -3,6 +3,8 @@
  * Handles automated app update deployments based on configured policies
  */
 
+import { SOURCE_CHECK_CANCELLED, SOURCE_CHECK_ERROR } from '@/lib/auto-update/source-check';
+import { isRemoved, resetPolicy } from '@/lib/db/stop-tracking';
 import { createHash } from 'node:crypto';
 import { databaseErrorCode, databaseErrorText, databaseOperationError } from '@/lib/db/error-log';
 import { findDeploymentLink } from './deployment-link';
@@ -73,6 +75,9 @@ import {
   type AllowAvailableUninstallGraphReadStatus,
   type AllowAvailableUninstallSource,
 } from '@/lib/allow-available-uninstall';
+
+// A cancelled verification attempt never reached dispatch. Preserve the limits for other cancellations.
+const countableHistory = `status.neq.cancelled,error_message.is.null,error_message.neq."${SOURCE_CHECK_CANCELLED}"`;
 
 interface TriggerResult {
   success: boolean;
@@ -607,12 +612,14 @@ export class AutoUpdateTrigger {
         return deferDependencyUpdate();
       }
 
+      let claimVersion: string | undefined;
       if (retryId && skipCompanion) return companionHeld;
       try {
         const block = await companionBlock(this.supabase, policy, updateInfo.latestVersion, Boolean(retryId), async patch => {
           const { data, error } = await this.supabase.from('app_update_policies').update(patch)
             .eq('id', policy.id).eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
-            .eq('updated_at', policy.updated_at).select('id').maybeSingle();
+            .eq('updated_at', policy.updated_at).select('updated_at').maybeSingle();
+          claimVersion = data?.updated_at;
           return !error && Boolean(data);
         });
         if (block) return block;
@@ -639,6 +646,40 @@ export class AutoUpdateTrigger {
         skipCompanion,
         retryId
       );
+      // Removal checks for jobs after marking history. Check in the opposite
+      // order here so a concurrent insert cannot silently resume tracking.
+      const source = updateInfo.currentIntuneAppId;
+      const removed = source
+        ? await isRemoved(this.supabase, policy.user_id, policy.tenant_id, source).catch(() => undefined)
+        : false;
+      if (removed !== false) {
+        const ids = [retryId ? undefined : packagingJob.id, packagingJob.companionPackagingJobId]
+          .filter((id): id is string => !!id);
+        const now = new Date().toISOString();
+        const cancelJobs = async () => this.supabase.from('packaging_jobs').update({
+            status: 'cancelled', cancelled_at: now, ...(!removed && { error_code: SOURCE_CHECK_ERROR }),
+          })
+            .in('id', ids).eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
+            .in('status', ['queued', 'awaiting_qa']).is('github_run_id', null).is('callback_run_id', null).throwOnError();
+        const cleanup = await Promise.allSettled([
+          cancelJobs().catch(cancelJobs),
+          removed && resetPolicy(this.supabase, policy),
+          // Release only our companion retry claim, never a concurrent settings edit.
+          !removed && claimVersion && this.supabase.from('app_update_policies')
+            .update({ last_auto_update_at: policy.last_auto_update_at, updated_at: policy.updated_at })
+            .eq('id', policy.id).eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
+            .eq('updated_at', claimVersion).throwOnError(),
+          historyRecord && this.updateHistoryRecord(historyRecord.id, {
+            status: 'cancelled', completed_at: now, packaging_job_id: packagingJob.id,
+            ...(!removed && { error_message: SOURCE_CHECK_CANCELLED }),
+          }),
+        ]);
+        if (cleanup.some(result => result.status === 'rejected')) {
+          console.error('Stop tracking after job insert', 'CANCELLATION_INCOMPLETE');
+        }
+        if (!removed) return savedSettingsUnverified;
+        throw new PolicyChangedError();
+      }
       if (!historyRecord) return { success: true, companionPackagingJobId: packagingJob.companionPackagingJobId };
 
       // Update history with job reference
@@ -740,6 +781,8 @@ export class AutoUpdateTrigger {
         .in('policy_id', policyIds.slice(start, start + RATE_LIMIT_ID_CHUNK_SIZE));
       if (completedOnly) {
         query = query.eq('status', 'completed');
+      } else {
+        query = query.or(countableHistory);
       }
       const { count, error } = await query;
       if (error || typeof count !== 'number') {
@@ -825,6 +868,7 @@ export class AutoUpdateTrigger {
       .select('id')
       .eq('policy_id', policyId)
       .gte('triggered_at', cooldownTime)
+      .or(countableHistory)
       .limit(1);
 
     if (recentUpdateError) {
@@ -937,7 +981,7 @@ export class AutoUpdateTrigger {
     // Direct packagers write the job and then its history without a policy callback.
     // Include hosted jobs in the ordering so an older local deployment cannot win.
     const { data: job, error } = await this.supabase.from('packaging_jobs')
-      .select('id,version,display_name,publisher,intune_app_url,intune_app_id,completed_at,packager_id,upload_history(id,user_id,intune_tenant_id,winget_id,intune_app_id)')
+      .select('id,version,display_name,publisher,intune_app_url,intune_app_id,completed_at,packager_id,upload_history(removed_at,id,user_id,intune_tenant_id,winget_id,intune_app_id)')
       .eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id).eq('winget_id', policy.winget_id)
       .eq('upload_history.user_id', policy.user_id)
       .eq('status', 'deployed').contains('package_config', { updateOnlyCompanion: true })
@@ -948,7 +992,9 @@ export class AutoUpdateTrigger {
 
     const matches = (row: typeof job.upload_history[number]) => row.user_id === policy.user_id &&
       row.intune_tenant_id === policy.tenant_id && row.winget_id === policy.winget_id && row.intune_app_id === job.intune_app_id;
-    let uploadHistoryId = job.upload_history.find(matches)?.id;
+    const upload = job.upload_history.find(matches);
+    if (upload?.removed_at) return;
+    let uploadHistoryId = upload?.id;
     if (!uploadHistoryId) {
       // job-poller retries both writes: 2 x 68s backoff + 7 x 3 requests at 15s.
       // Legacy rows without a completion time can be repaired immediately by job ID.
@@ -967,10 +1013,13 @@ export class AutoUpdateTrigger {
         if (!insertError) break;
         if (insertError.code !== '23505') throw insertError;
         const { data: existing, error: readError } = await this.supabase.from('upload_history')
-          .select('id,user_id,intune_tenant_id,winget_id,intune_app_id')
+          .select('removed_at,id,user_id,intune_tenant_id,winget_id,intune_app_id')
           .eq('id', uploadHistoryId).eq('packaging_job_id', job.id).maybeSingle();
         if (readError || !existing) throw readError || insertError;
-        if (matches(existing)) break;
+        if (matches(existing)) {
+          if (existing.removed_at) return;
+          break;
+        }
         if (uploadHistoryId !== job.id) throw insertError;
         // Preserve contradictory history. Concurrent repairs must share a separate UUID.
         const hash = createHash('sha256').update('companion-history:' + job.id).digest('hex');
@@ -1018,7 +1067,7 @@ export class AutoUpdateTrigger {
     // Exclude every companion version before limiting, keeping unmarked legacy jobs.
     return this.supabase
       .from('upload_history')
-      .select('packaging_job_id,companion_job:packaging_jobs()')
+      .select('packaging_job_id,companion_job:packaging_jobs()').is('removed_at', null)
       .eq('companion_job.package_config->>updateOnlyCompanion', 'true')
       .is('companion_job', null)
       .eq('user_id', policy.user_id)

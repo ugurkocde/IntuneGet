@@ -467,6 +467,55 @@ async function blockReplacement() {
 }
 const newer = { winget_id: item.wingetId, architecture: item.architecture, outcome: 'Passed', tested_version: '2.0',
   installer_sha256: 'C'.repeat(64), tested_at_utc: '2026-02-01T00:00:00Z' };
+it.each([false, true])('ends a removed version on the first check, automatic update with retry due: %s', async automatic => {
+  if (automatic) {
+    compactJob();
+    job().auto_update_policy_id = 'policy';
+  }
+  rows.installer_health = [{ ...missingInstaller, cache_key: createInstallerHealthKey(automatic ? zipItem : item) }];
+  await block();
+  expect(job().error_code).toBe('UPSTREAM_VERSION_REMOVED');
+  if (automatic) (job().error_details as Row).upstreamRetryAt = served.expires_at;
+  rows.qa_package_results = [newer];
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+  const message = 'The publisher removed the download for this version. Version 2.0 has since passed validation. Deploy 2.0 instead.';
+  expect(job()).toMatchObject({
+    status: 'failed', error_code: 'QA_SUPERSEDED_BY_NEWER_VERSION', error_category: 'installer',
+    status_message: message, error_message: message, completed_at: expect.any(String),
+    version: item.version, package_config: automatic ? compactConfig : item, github_run_id: null, intune_app_id: null,
+  });
+  expect(reconcile).not.toHaveBeenCalled();
+  expect(complete).toHaveBeenCalledExactlyOnceWith(job().id, 'failed', message);
+});
+it('defers a removed version past retry when the newer pass lookup fails', async () => {
+  rows.installer_health = [missingInstaller];
+  await block();
+  (job().error_details as Row).upstreamRetryAt = served.expires_at;
+  errors.add('qa_package_results');
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
+  expect(job().status).toBe('blocked_upstream');
+  expect(Date.parse(job().qa_resume_due_at)).toBeGreaterThan(Date.now());
+  expect(reconcile).not.toHaveBeenCalled();
+  expect(complete).not.toHaveBeenCalled();
+});
+it.each(['archived_at', 'cancelled_at', 'updated_at'])('leaves a removed version alone after a concurrent change to %s', async field => {
+  rows.installer_health = [missingInstaller];
+  await block();
+  rows.qa_package_results = [newer];
+  beforeWrite = () => { rows.packaging_jobs[0][field] = served.checked_at; };
+  await reopenCustomerUpstreamJobs(client());
+  expect(calls).toEqual([]);
+  expect(complete).not.toHaveBeenCalled();
+});
+it.each(['UPSTREAM_SOURCE_BACKOFF', 'UPSTREAM_METADATA_MISMATCH'])('ignores a newer pass for %s', async code => {
+  await block();
+  job().error_code = code;
+  rows.qa_package_results = [newer];
+  (job().error_details as Row).upstreamRetryAt = served.expires_at;
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(1);
+  expect(job()).toMatchObject({ status: 'awaiting_qa', version: item.version });
+  expect(complete).not.toHaveBeenCalled();
+});
 it.each([false, true])('ends a replaced job only after winning the newer pass update, concurrent cancellation: %s', async cancel => {
   await blockReplacement();
   rows.qa_package_results = [newer];

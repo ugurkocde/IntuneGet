@@ -388,7 +388,9 @@ export async function enforceQaGate(input: {
     }
   }
 
-  const row = await getCatalogSource().getQaResult(input.wingetId);
+  // The fallback checks version and architecture only. A display pass for
+  // a different hash must never change this catalog decision.
+  const row = await getCatalogSource().getQaResult(input.wingetId, undefined, { catalogOnly: true });
 
   if (
     !row ||

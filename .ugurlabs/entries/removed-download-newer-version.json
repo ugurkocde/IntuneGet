@@ -1,0 +1,5 @@
+{
+  "title": "Deployments stop waiting for removed downloads",
+  "summary": "When a publisher removes a download and a newer version passes validation, the waiting deployment now ends and tells you which version to deploy. Automatic updates can continue without counting this as a policy failure.",
+  "type": "fixed"
+}

@@ -647,6 +647,7 @@ describe('POST /api/package (workflow dispatch)', () => {
   });
 
   it.each([
+    ['21 removed deployment', null, 200, 409, 'SAME_APP_TARGET_NOT_DEPLOYED'],
     ['history miss', null, 200, 409, 'SAME_APP_TARGET_NOT_DEPLOYED'],
     ['missing Graph app', true, 404, 409, 'SAME_APP_TARGET_MISSING'],
     ['Graph error', true, 500, 503, 'SAME_APP_TARGET_UNAVAILABLE'],
@@ -660,6 +661,17 @@ describe('POST /api/package (workflow dispatch)', () => {
   ])('reauthorizes same-app admission and retry: %s', async (scenario, history, graphStatus, status, code) => {
     const target = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
     getLatestDeployedMock.mockResolvedValue(history ? makeJob({ user_id: scenario === 'wrong user history' ? 'other-user' : 'user-1', tenant_id: scenario === 'wrong tenant history' ? 'other-tenant' : 'tenant-1', winget_id: 'Test.App', intune_app_id: target.toLowerCase(), status: 'deployed', archived_at: scenario === 'archived history' ? '2026-01-01T00:00:00Z' : null }) : null);
+    if (scenario === '21 removed deployment') {
+      vi.stubEnv('DATABASE_PATH', ':memory:');
+      const { sqliteDb, getDb } = await import('@/lib/db/sqlite');
+      const { stopLocalTracking } = await import('@/lib/db/stop-tracking');
+      const key = { user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Test.App' };
+      const job = await sqliteDb.jobs.create({ ...key, version: '1', display_name: 'Test', installer_type: 'exe',
+        installer_url: 'fixture', status: 'deployed' });
+      await sqliteDb.jobs.update(job.id, { completed_at: '2021-01-01', intune_app_id: target.toLowerCase() });
+      stopLocalTracking(getDb(), key, job.id);
+      getLatestDeployedMock.mockImplementationOnce(sqliteDb.jobs.getLatestDeployed);
+    }
     vi.mocked(acquireGraphToken).mockResolvedValue({ accessToken: 'fake-token' } as Awaited<ReturnType<typeof acquireGraphToken>>);
     const graph = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: scenario === 'wrong app id' ? '22222222-2222-4222-8222-222222222222' : target.toLowerCase(), '@odata.type': scenario === 'wrong app type' ? '#microsoft.graph.microsoftStoreForBusinessApp' : '#microsoft.graph.win32LobApp' }), { status: graphStatus as number }));
     if (scenario === 'Graph network error') graph.mockRejectedValue(new Error('synthetic network failure'));
@@ -678,7 +690,13 @@ describe('POST /api/package (workflow dispatch)', () => {
         expect(createMock).not.toHaveBeenCalled();
         expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
       }
-    } finally { vi.unstubAllGlobals(); }
+    } finally {
+      vi.unstubAllGlobals();
+      if (scenario === '21 removed deployment') {
+        (await import('@/lib/db/sqlite')).closeSqliteDb();
+        vi.unstubAllEnvs();
+      }
+    }
   });
 
   it('creates a queued local-packager job without Supabase or QA', async () => {

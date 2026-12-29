@@ -2,7 +2,7 @@
 
 import type { AutoUpdateScope } from '@/types/update-policies';
 
-import { T, Var } from "gt-next";
+import { T, Var, useLocale } from "gt-next";
 import { motion, useReducedMotion, AnimatePresence } from 'framer-motion';
 import {
   ArrowRight,
@@ -79,6 +79,33 @@ const updateTypeConfig: Record<string, { label: string; color: string; bgColor: 
     dotColor: 'bg-status-warning',
   },
 };
+
+function HoldNotice({ update, automatic }: { update: AvailableUpdate; automatic: boolean }) {
+  const locale = useLocale();
+  const hold = update.hold;
+  if (!hold) return null;
+  const version = update.latest_version;
+  const passedRetest = hold.reason === 'failed_test' && hold.latest_test_passed;
+  const date = hold.latest_test_at && new Date(hold.latest_test_at).toLocaleDateString(locale, { dateStyle: 'medium' });
+  return (
+    <p id={`hold-${update.id}`} className="mb-3 text-xs leading-relaxed text-text-secondary break-words">
+      {hold.scope === 'app' ? <T>This app is not available for automated deployment.</T>
+        : passedRetest ? <T>Version <Var>{version}</Var> is still on hold.</T>
+        : hold.reason === 'failed_test' ? <T>Version <Var>{version}</Var> is on hold because it did not pass our installation test.</T>
+        : hold.reason === 'security' ? <T>Version <Var>{version}</Var> is on hold because its installer did not pass our security checks.</T>
+        : hold.reason === 'dependency' && hold.dependency ? <T>Version <Var>{version}</Var> is on hold because it needs <Var>{hold.dependency}</Var>, which automated deployment does not support yet.</T>
+        : hold.reason === 'dependency' ? <T>Version <Var>{version}</Var> is on hold because it needs a dependency that automated deployment does not support yet.</T>
+        : <T>Version <Var>{version}</Var> is on hold because it cannot be deployed automatically.</T>}{' '}
+      {date && <>{passedRetest ? <T>A later installation test passed on <Var>{date}</Var>.</T>
+        : <T>Latest published test: <Var>{date}</Var>.</T>}{' '}</>}
+      <T>Your deployed version <Var>{update.current_version}</Var> stays in place.</T>{' '}
+      {hold.retest === 'open' && <><T>We are still working on this version.</T>{' '}</>}
+      {hold.retest === 'closed' && <><T>No further test is planned for this version. A newer version is checked separately.</T>{' '}</>}
+      {automatic ? <T>You do not need to do anything. The automatic update is tried again after the hold is lifted.</T>
+        : <T>You can update here after the hold is lifted.</T>}
+    </p>
+  );
+}
 
 export function UpdateCard({
   update,
@@ -180,7 +207,12 @@ export function UpdateCard({
           </div>
 
           {/* Policy badge */}
-          {policyStatus?.policy_type && PolicyIcon && (
+          {update.hold ? (
+            <span className="flex items-center gap-1 px-2 py-1 text-xs rounded-lg shrink-0 bg-status-warning/10 text-amber-800 dark:text-status-warning">
+              <AlertTriangle aria-hidden="true" className="w-3 h-3" />
+              <T>On hold</T>
+            </span>
+          ) : policyStatus?.policy_type && PolicyIcon && (
             <span
               className={cn(
                 'flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-lg border flex-shrink-0',
@@ -233,7 +265,7 @@ export function UpdateCard({
               <T>New to IntuneGet</T>
             </span>
           )}
-          {isAutoUpdateEnabled && !linkAction && (
+          {!update.hold && isAutoUpdateEnabled && !linkAction && (
             <span className="flex items-center gap-1 text-[11px] font-medium text-status-success">
               <Zap className="w-3 h-3" />
               <T>Auto-update</T>
@@ -259,6 +291,7 @@ export function UpdateCard({
           )}
         </div>
 
+        {update.hold && <HoldNotice update={update} automatic={!!isAutoUpdateEnabled && !linkAction && !scopeReason} />}
         {linkAction && (
           <p className="mb-3 text-xs text-amber-800 dark:text-status-warning" role="status">
             <T>Automatic updates cannot start. IntuneGet has no linked deployment for this app. If a deployment is running, wait for it to finish.</T>
@@ -293,7 +326,8 @@ export function UpdateCard({
           <Button
             size="sm"
             onClick={() => onTriggerUpdate(update)}
-            disabled={isUpdating}
+            disabled={isUpdating || !!update.hold}
+            aria-describedby={update.hold ? `hold-${update.id}` : undefined}
             className={cn(
               'font-medium text-[13px] h-8 px-3.5',
               isUpdating
@@ -302,7 +336,7 @@ export function UpdateCard({
             )}
           >
             <AnimatePresence mode="wait" initial={false}>
-              {isUpdating ? (
+              {update.hold ? <span key="held"><T>On hold</T></span> : isUpdating ? (
                 <motion.span
                   key="updating"
                   initial={{ opacity: 0, scale: 0.9 }}

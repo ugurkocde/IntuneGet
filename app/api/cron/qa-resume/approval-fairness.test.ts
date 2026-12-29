@@ -22,7 +22,7 @@ type Row = Record<string, unknown> & { id: string; status: string; qa_resume_due
 const epoch = Date.parse('2026-10-08T00:00:00Z');
 function job(i: number, extra: Record<string, unknown> = {}): Row {
   return { id: String(i).padStart(4, '0'), tenant_id: 'tenant-a', winget_id: 'Vendor.App',
-    version: '1.0',
+    version: '1.0', installer_sha256: 'A'.repeat(64),
     status: 'awaiting_qa', created_at: new Date(epoch - 60_000 + i).toISOString(),
     qa_resume_due_at: new Date(epoch - 60_000 + i).toISOString(), qa_candidate_id: 'candidate',
     is_auto_update: false, package_config: { sourceType: 'winget', version: '1.0', installerType: 'exe' }, ...extra };

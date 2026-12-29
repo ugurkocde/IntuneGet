@@ -56,7 +56,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
   state.real = false; state.loading = false; state.deployed = true; state.params = new URLSearchParams(); state.editor.mockClear(); state.retry.mockReset();
-  state.config = { pairUnavailable: undefined, retryPair: vi.fn(), scopeKey: 'fixture-self', deployedConfig: null, deployedAt: null, intuneAppId: null, isLoading: false, isFetching: false, isPending: false, isError: true, error: new Error('private config failure'), refetch: state.retry };
+  state.config = { latestJobId: 'job', trackedAppCount: 1, pairUnavailable: undefined, retryPair: vi.fn(), scopeKey: 'fixture-self', deployedConfig: null, deployedAt: null, intuneAppId: null, isLoading: false, isFetching: false, isPending: false, isError: true, error: new Error('private config failure'), refetch: state.retry };
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); onlineManager.setOnline(true); vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -448,6 +448,30 @@ it('waits for the new opening if closed during an expired read', async () => {
 
 const currentEditor = () => state.editor.mock.calls.at(-1)![0];
 
+it('33 keeps the editor available for retry when an incomplete removal refreshes badges', async () => {
+  Object.assign(state.config, { isError: false, deployedConfig: { displayName: 'Saved' } });
+  await select();
+  await typeDraft();
+  await act(async () => currentEditor().onStopTrackingOpenChange(true));
+  state.deployed = false;
+  await render();
+  await act(async () => currentEditor().onStopTrackingOpenChange(false));
+  expect(currentEditor().onStopTracking).toBeTypeOf('function');
+  expect(host.querySelector<HTMLInputElement>('[data-draft]')?.value).toBe('Unsaved');
+});
+
+it('32 closes the draft, announces success and focuses a catalog heading', async () => {
+  Object.assign(state.config, { isError: false, deployedConfig: { displayName: 'Saved' } });
+  await select();
+  await typeDraft();
+  await act(async () => currentEditor().onStopTracking(true));
+  expect(editor()).toBeNull();
+  const status = [...host.querySelectorAll('[role=status]')].find(node => node.textContent?.includes('no longer tracks'));
+  expect(status?.textContent).toContain('The app is still in Intune');
+  expect(status?.textContent).toContain('An update had already started');
+  await vi.waitFor(() => expect(document.activeElement?.tagName).toMatch(/^H[12]$/));
+});
+
 it.each(['ordinary', 'split', 'exact', 'reopen', 'scope', 'refresh'])('start over isolates the editor for %s', async scenario => {
   const saved = { displayName: 'Saved', separateUpdateOnlyApp: scenario === 'split' };
   Object.assign(state.config, { isError: false, deployedConfig: saved, intuneAppId: 'main',
@@ -457,12 +481,14 @@ it.each(['ordinary', 'split', 'exact', 'reopen', 'scope', 'refresh'])('start ove
     await render();
   } else await select();
   await typeDraft();
+  expect(currentEditor().onStopTracking).toBeTypeOf('function');
   expect(currentEditor().onStartOver).toBeTypeOf('function');
   await act(async () => currentEditor().onStartOver());
   expect(host.querySelector<HTMLInputElement>('[data-draft]')?.value).toBe('');
   expect(currentEditor()).toMatchObject({ isDeployed: false, startedOver: true, exactDeployment: false,
     deployedConfig: null, intuneAppId: null });
   expect(currentEditor().pair).toBeUndefined();
+  expect(currentEditor().onStopTracking).toBeUndefined();
   expect(currentEditor().onStartOver).toBeUndefined();
   if (scenario === 'reopen') {
     await act(async () => currentEditor().onClose());
@@ -496,5 +522,6 @@ it.each(['custom', 'curated', 'new'])('does not offer start over for %s', async 
   state.deployed = sourceType !== 'new';
   Object.assign(state.config, { isError: false, deployedConfig: state.deployed ? { sourceType } : null });
   await select();
+  expect(typeof currentEditor().onStopTracking).toBe(state.deployed ? 'function' : 'undefined');
   expect(currentEditor().onStartOver).toBeUndefined();
 });

@@ -123,6 +123,44 @@ describe('sqlite auto-update check', () => {
     detectionType: 'version', operator: 'greaterThanOrEqual', detectionValue: version,
   }];
 
+  it.each([false, true])('24 and 25 cancel both local jobs after concurrent removal or read failure (%s)', async failure => {
+    const { db, triggerSqliteAutoUpdate } = await load();
+    const policy = await seedDeployment(db);
+    policy.deployment_config = { ...deploymentConfig, assignments: [], assignmentsSource: 'settings',
+      updateOnlyCompanion: { intuneDisplayName: 'Vendor App (Update Only)', assignments: [],
+        currentIntuneAppId: 'previous-companion', uploadHistoryId: 'companion-upload', deployedVersion: '1.0.0' } };
+    await db.updatePolicies.update(policy.id, 'u1', { deployment_config: policy.deployment_config });
+    const readPolicy = () => db.updatePolicies.getByKey('u1', 't1', 'Vendor.App');
+    const before = await readPolicy();
+    const sqlite = await import('@/lib/db/sqlite');
+    const original = db.jobs.create.bind(db.jobs);
+    const spy = vi.spyOn(db.jobs, 'create').mockImplementationOnce(async input => {
+      const job = await original(input);
+      sqlite.getDb().exec(failure ? 'ALTER TABLE upload_history RENAME TO unavailable'
+        : "UPDATE upload_history SET removed_at = datetime('now')");
+      return job;
+    });
+    try {
+      const result = await triggerSqliteAutoUpdate(db, policy, {
+        ...installerResolution().info, currentVersion: '1.0.0', currentIntuneAppId: 'app-1',
+      });
+      expect(result).toMatchObject({ success: false, skipped: true, code: failure ? 'SAVED_SETTINGS_UNVERIFIED' : 'POLICY_CHANGED' });
+      expect((await db.jobs.getByTenantId('t1')).map(row => row.status)).toEqual(['cancelled', 'cancelled']);
+      expect(sqlite.getDb().prepare('SELECT status FROM auto_update_history').pluck().get()).toBe('cancelled');
+      if (failure) {
+        sqlite.getDb().exec('ALTER TABLE unavailable RENAME TO upload_history');
+        const restored = await readPolicy();
+        expect(restored).toEqual(before);
+        expect(await triggerSqliteAutoUpdate(db, restored!, {
+          ...installerResolution().info, currentVersion: '1.0.0', currentIntuneAppId: 'app-1',
+        })).toMatchObject({ success: true, companionPackagingJobId: expect.any(String) });
+        expect((await db.jobs.getByTenantId('t1')).filter(row => row.status === 'queued')).toHaveLength(2);
+      } else {
+        expect(await readPolicy()).toMatchObject({ policy_type: 'notify', deployment_config: null });
+      }
+    } finally { spy.mockRestore(); }
+  });
+
   it('does not create update results for companion deployments', async () => {
     const { db, runSqliteUpdateCheck } = await load();
     const policy = await seedDeployment(db);
@@ -911,6 +949,20 @@ describe('sqlite auto-update trigger safety', () => {
       ...child, id: crypto.randomUUID(), auto_update_policy_id: null, status: 'failed',
     });
     expect((await run()).triggered).toBe(1);
+  });
+
+  it('releases the companion claim and preserves the last retry after an unreadable source', async () => {
+    const { db, policy, child, run } = await failedSplit();
+    await db.jobs.create({ ...child, id: crypto.randomUUID() });
+    const before = await db.updatePolicies.getById(policy.id, 'u1');
+    const storage = await import('@/lib/db/stop-tracking');
+    const check = vi.spyOn(storage, 'localRemoved').mockImplementationOnce(() => { throw new Error('offline'); });
+    try {
+      expect((await run()).triggered).toBe(0);
+      expect((await db.jobs.getByTenantId('t1')).filter(row => row.status === 'cancelled')).toHaveLength(1);
+      expect(await db.updatePolicies.getById(policy.id, 'u1')).toEqual(before);
+      expect((await run()).triggered).toBe(1);
+    } finally { check.mockRestore(); }
   });
 
   it('claims a failed companion once across overlapping checks', async () => {

@@ -68,7 +68,7 @@ function query(table: string) {
     if (table === 'update_check_results' && mode === 'select' && state.failPriorFetch) {
       return { data: null, error: { message: 'temporary failure' } };
     }
-    if (table === 'upload_history' && single) state.uploadLookup(eqPairs);
+    if (table === 'upload_history' && single && projection !== 'removed_at') state.uploadLookup(eqPairs);
     const matched = rows().filter((row) => filters.every((filter) => filter(row)));
     if (changes) matched.forEach(row => Object.assign(row, changes));
     if (mode === 'delete') {
@@ -122,6 +122,12 @@ function query(table: string) {
     update: (value: Row) => { changes = value; return builder; },
     single: () => builder.maybeSingle(),
     or: (expression: string) => {
+      if (table === 'auto_update_history') {
+        const excluded = expression.match(/^status\.neq\.cancelled,error_message\.is\.null,error_message\.neq\."(.+)"$/)?.[1];
+        expect(excluded).toBeTruthy();
+        filters.push(row => row.status !== 'cancelled' || row.error_message !== excluded);
+        return builder;
+      }
       expect(expression).toContain('archived_at.is.null,cancelled_at.is.null,status.in.');
       filters.push(row => row.archived_at == null && row.cancelled_at == null &&
         ['awaiting_qa', 'blocked_upstream', 'queued', 'packaging', 'uploading'].includes(String(row.status)));
@@ -131,6 +137,11 @@ function query(table: string) {
       filters.push(row => String(row[column]) >= value);
       return builder;
     },
+    match: (values: Row) => {
+      filters.push(row => Object.entries(values).every(([key, value]) => row[key] === value));
+      return builder;
+    },
+    throwOnError: async () => run(),
     delete: () => {
       mode = 'delete';
       return builder;
@@ -151,7 +162,7 @@ function query(table: string) {
       return builder;
     },
     is: (column: string, value: null) => {
-      if (table === 'packaging_jobs' || table === 'app_update_policies') { filters.push(row => row[column] == null); return builder; }
+      if (column === 'removed_at' || table === 'packaging_jobs' || table === 'app_update_policies') { filters.push(row => row[column] == null); return builder; }
       if (column === 'content_job') {
         expect(value).toBeNull();
         expect(projection).toContain('content_job:packaging_jobs()');
@@ -189,7 +200,8 @@ function query(table: string) {
       // named_job null check applies the join to upload_history.
       expect(operator).toBe('is');
       expect(value).toBeNull();
-      if (column === 'packaging_job_id') filters.push(row => row.packaging_job_id != null);
+      if (column === 'removed_at') filters.push(row => row.removed_at != null);
+      else if (column === 'packaging_job_id') filters.push(row => row.packaging_job_id != null);
       else if (column === 'named_job') filters.push((row) => matchesNamedJob(row));
       else expect(column).toBe('named_job.package_config->>intuneDisplayName');
       return builder;
@@ -408,6 +420,22 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
   });
 
+  it('16 drops leftover results and never queues a removed deployment', async () => {
+    state.tables.upload_history = [{ ...state.tables.upload_history[0], removed_at: recent() }];
+    state.tables.update_check_results = [updateRow('stale', 'Own.Outdated', 'intune-outdated')];
+    await runCron();
+    expect(rowIds()).toEqual([]);
+    expect(state.tables.packaging_jobs ?? []).toHaveLength(0);
+  });
+
+  it('28 compares a new lower version after removal', async () => {
+    state.tables.upload_history.push({ ...deployment('older', 'Own.Outdated', 'old', '99'), removed_at: recent() });
+    await runCron();
+    expect(state.tables.update_check_results).toContainEqual(expect.objectContaining({
+      intune_app_id: 'intune-outdated', current_version: '1.0.0',
+    }));
+  });
+
   it('reports a WinGet outage while recording curated updates and keeping WinGet results', async () => {
     const curatedId = 'IntuneGet.Curated.Chrome';
     vi.mocked(getCatalogSource).mockReturnValueOnce(withCuratedUpdates({
@@ -498,7 +526,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
   });
 
   it.each([
-    'upload_history:id,user_id,winget_id,version,display_name,intune_app_id,intune_tenant_id,deployed_at,packaging_jobs(updateOnlyCompanion:package_config->updateOnlyCompanion)',
+    'upload_history:id,user_id,winget_id,version,display_name,intune_app_id,intune_tenant_id,deployed_at,removed_at,packaging_jobs(updateOnlyCompanion:package_config->updateOnlyCompanion)',
     'update_check_results:id, user_id, tenant_id, winget_id, intune_app_id, current_version, display_name, latest_version, is_managed, notified_at',
     'upsert', 'update_check_results:stale', 'update_check_results:cleanup', 'app_update_policies:*',
     'notification_preferences:user_id, notify_critical_only',
@@ -644,6 +672,32 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     });
     afterEach(() => { vi.unstubAllEnvs(); });
 
+    it.each([false, true])('24 and 25 cancel both hosted jobs after removal or unreadable history (failure %s)', async failure => {
+      const config = state.tables.app_update_policies[0].deployment_config as { updateOnlyCompanion: typeof companion };
+      config.updateOnlyCompanion.allowAvailableUninstall = false;
+      // Use current defaults so the separate pre-QA legacy migration has nothing to repair.
+      Object.assign(config, { detectionRules: [], uninstallCommand: '' });
+      const before = structuredClone(state.tables.app_update_policies[0]);
+      state.afterSelect = table => {
+        if (table !== 'packaging_jobs' || !state.tables.packaging_jobs.length) return;
+        if (failure) state.failQuery = 'upload_history:removed_at';
+        else state.tables.upload_history[0].removed_at = recent();
+      };
+      await runCron();
+      expect(state.tables.packaging_jobs.map(row => row.status)).toEqual(['cancelled', 'cancelled']);
+      expect(state.tables.auto_update_history[0].status).toBe('cancelled');
+      expect(state.dispatch).not.toHaveBeenCalled();
+      if (failure) {
+        expect(state.tables.app_update_policies[0]).toEqual(before);
+        state.afterSelect = null;
+        state.failQuery = null;
+        expect((await runCron()).autoUpdates.triggered).toBe(1);
+        expect(state.tables.auto_update_history.map(row => row.status)).toEqual(['cancelled', 'packaging']);
+      } else {
+        expect(state.tables.app_update_policies[0]).toMatchObject({ deployment_config: null, policy_type: 'notify' });
+      }
+    });
+
     function failedSplit(status = 'failed') {
       const policy = state.tables.app_update_policies[0];
       const config = policy.deployment_config as { updateOnlyCompanion: typeof companion };
@@ -657,7 +711,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       return policy;
     }
 
-    const lookup = 'packaging_jobs:id,version,display_name,publisher,intune_app_url,intune_app_id,completed_at,packager_id,upload_history(id,user_id,intune_tenant_id,winget_id,intune_app_id)';
+    const lookup = 'packaging_jobs:id,version,display_name,publisher,intune_app_url,intune_app_id,completed_at,packager_id,upload_history(removed_at,id,user_id,intune_tenant_id,winget_id,intune_app_id)';
 
     function directDeployment() {
       const policy = failedSplit('deployed');
@@ -1126,6 +1180,24 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     it('allows a failed dispatch with a linked run', async () => {
       failedSplit();
       Object.assign(state.tables.packaging_jobs[0], { error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED', github_run_id: '42' });
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+    });
+
+    it('releases the companion claim and preserves the last retry after an unreadable source', async () => {
+      const policy = failedSplit();
+      policy.last_auto_update_at = null;
+      Object.assign(policy.deployment_config as Row, { detectionRules: [], uninstallCommand: '' });
+      const before = structuredClone(policy);
+      const jobs = state.tables.packaging_jobs;
+      jobs.push({ ...jobs[0], id: 'also-failed' });
+      state.afterSelect = table => {
+        if (table === 'packaging_jobs' && jobs.length === 3) state.failQuery = 'upload_history:removed_at';
+      };
+      expect((await runCron()).autoUpdates.triggered).toBe(0);
+      expect(jobs[2].status).toBe('cancelled');
+      expect(policy).toEqual(before);
+      state.failQuery = null;
+      state.afterSelect = null;
       expect((await runCron()).autoUpdates.triggered).toBe(1);
     });
 
@@ -1646,7 +1718,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
         state.scan = async (_, projection) => { projections.push(projection); };
         await runCron();
         expect(projections).toEqual([
-          'id,user_id,winget_id,version,display_name,intune_app_id,intune_tenant_id,deployed_at,packaging_jobs(updateOnlyCompanion:package_config->updateOnlyCompanion)',
+          'id,user_id,winget_id,version,display_name,intune_app_id,intune_tenant_id,deployed_at,removed_at,packaging_jobs(updateOnlyCompanion:package_config->updateOnlyCompanion)',
         ]);
         expect(state.tables.update_check_results.map(row => row.intune_app_id).sort())
           .toEqual(['app-1', 'app-2', 'app-3', 'app-4']);

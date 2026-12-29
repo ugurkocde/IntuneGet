@@ -657,10 +657,12 @@ export class SnapshotCatalogSource implements CatalogSource {
         const placeholders = ids.map(() => '?').join(', ');
         const columns = db.prepare('PRAGMA table_info(qa_results)').all() as Array<{ name: string }>;
         const hasBlocked = columns.some(column => column.name === 'deployment_blocked');
+        const hasMalicious = columns.some(column => column.name === 'virustotal_malicious');
         return db
           .prepare(
             `SELECT winget_id, outcome, tested_version, architecture, tested_at_utc,
                     test_level, package_profile_sha256, installer_sha256${hasBlocked ? ', deployment_blocked' : ''}
+                    ${hasMalicious ? ', virustotal_malicious' : ''}
              FROM qa_results
              WHERE test_level = 'psadt-package' AND winget_id IN (${placeholders})`
           )

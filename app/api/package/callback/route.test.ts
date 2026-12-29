@@ -8,8 +8,25 @@ vi.mock('@/lib/msp/batch-orchestrator', () => ({ onJobCompleted: state.completed
 vi.mock('@/lib/auto-update/cleanup', () => ({ handleAutoUpdateJobCompletion: state.cleanup }));
 vi.mock('@/lib/auto-update/parent-dependency-rewire', () => ({ rewireParentsAfterDeployment: state.rewire }));
 vi.mock('@/lib/update-policies/ensure-policy', () => ({ ensureUpdatePolicy: state.policy, parseCartUpdatePolicy: state.chosenPolicy }));
+import { toolCacheLoss } from '@/lib/__tests__/runner-loss-records.json';
+import { GET as cleanupStaleJobs } from '../../cron/cleanup-stale-jobs/route';
+
+const recovery = vi.hoisted(() => ({ from: vi.fn(), run: vi.fn() }));
+vi.mock('@/lib/features', () => ({ getFeatureFlags: () => ({ localPackager: false }) }));
+vi.mock('@/lib/deployment-waiting-notices', () => ({ sendDeploymentWaitingNotices: async () => ({}) }));
+vi.mock('@/lib/github-actions', () => ({
+  isGitHubActionsConfigured: () => true,
+  getGitHubActionsConfig: () => ({ owner: 'org', workflowsRepo: 'repo', workflowFile: 'package.yml', ref: 'main' }),
+  getWorkflowRun: recovery.run,
+  getWorkflowRunAttemptJobs: async () => ({ total_count: 1, jobs: [{
+    ...toolCacheLoss.jobs[0], id: 101, run_id: 43, run_attempt: 1,
+    check_run_url: 'https://api.github.com/repos/org/repo/check-runs/101',
+  }] }),
+  getCheckRunAnnotations: async () => toolCacheLoss.annotations,
+  WorkflowReadRateLimitError: class extends Error {},
+}));
 const upsert = vi.hoisted(() => vi.fn());
-vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ from: () => ({ upsert }) }) }));
+vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ from: (table: string) => table === 'packaging_jobs' ? recovery.from() : { upsert } }) }));
 import { resetInstallerPreflightStateForTests } from '@/lib/installer-preflight';
 import { POST } from './route';
 
@@ -36,6 +53,92 @@ describe('retired customer run callback fences', () => {
     state.updatePolicy.mockReset().mockResolvedValue(null);
     state.update.mockReset().mockImplementation(async (_id, patch) => ({ ...state.job, ...patch }));
   });
+  const oldUpload = (run = '43') => send(run, undefined, 'uploading', {
+    heartbeatAt: '2026-11-10T09:59:00Z', progress: 70,
+  });
+  it('records the upload fence despite clock skew for the confirmed owner', async () => {
+    expect(await (await oldUpload()).json()).toMatchObject({ success: true, job: { status: 'uploading' } });
+    expect(state.update).toHaveBeenCalledOnce();
+  });
+  it.each(['packaging', 'uploading'])('checks the saved fence after losing the progress write to %s', async status => {
+    state.update.mockResolvedValueOnce(null);
+    state.get.mockResolvedValueOnce(state.job).mockResolvedValueOnce({ ...state.job, status });
+    const response = await send('43', undefined, 'uploading');
+    expect(response.status).toBe(status === 'uploading' ? 200 : 409);
+    expect(await response.json()).toMatchObject({ ignored: true, success: status === 'uploading' });
+  });
+  it.each(['awaiting_qa', 'packaging', 'uploading', 'failed'])('rejects retired uploads during %s', async status => {
+    Object.assign(state.job, { status, callback_run_id: null });
+    expect(await (await oldUpload('42')).json()).toMatchObject({ success: false });
+    expect(state.update).not.toHaveBeenCalled();
+  });
+  it('does not waive the timestamp for an unconfirmed owner', async () => {
+    state.job.callback_run_id = null;
+    expect(await (await oldUpload()).json()).toMatchObject({ success: false });
+    expect(state.update).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('allows only one deployment across the cron and callback routes (upload first=%s)', async uploadFirst => {
+    vi.stubEnv('CRON_SECRET', 'cron');
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'http://localhost');
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'fixture');
+    const started = new Date(Date.now() - 20 * 60_000).toISOString();
+    const row = state.job;
+    Object.assign(row, { updated_at: started, packaging_started_at: started, infrastructure_retry_count: 0,
+      infrastructure_retry_run_id: null, progress_percent: 5, qa_candidate_id: 'candidate',
+      execution_profile_sha256: 'a'.repeat(64), package_config: { forceCreate: true } });
+    recovery.run.mockResolvedValue({ id: 43, status: 'completed', conclusion: 'failure', created_at: started,
+      updated_at: started, repository: { full_name: 'org/repo' }, path: '.github/workflows/package.yml',
+      event: 'repository_dispatch', run_attempt: 1, head_branch: 'main', display_title: 'Package ' + jobId });
+    state.get.mockImplementation(async () => ({ ...row }));
+    state.update.mockImplementation(async (id, patch, guard) => {
+      if (id !== row.id || !Object.entries(guard).every(([key, value]) => row[key] === value)) return null;
+      Object.assign(row, patch, { updated_at: new Date().toISOString() });
+      return { ...row };
+    });
+    let upload: Response | undefined;
+    recovery.from.mockImplementation(() => {
+      const filters: (() => boolean)[] = [];
+      let patch: Record<string, unknown> | undefined;
+      const query = {
+        select: () => query, limit: () => query, order: () => query, abortSignal: () => query,
+        update: (data: Record<string, unknown>) => { patch = data; return query; },
+        eq: (k: string, v: unknown) => { filters.push(() => row[k] === v); return query; },
+        is: (k: string, v: unknown) => { filters.push(() => (row[k] ?? null) === v); return query; },
+        not: (k: string, op: string, v: unknown) => { filters.push(() => op === 'is' && (row[k] ?? null) !== v); return query; },
+        in: (k: string, values: unknown[]) => { filters.push(() => values.includes(row[k])); return query; },
+        lt: (k: string, v: string) => { filters.push(() => String(row[k]) < v); return query; },
+        then: async (resolve: (value: unknown) => void) => {
+          if (patch && uploadFirst) upload = await send('43', undefined, 'uploading', { progress: 70 });
+          const matches = filters.every(test => test());
+          if (matches && patch) Object.assign(row, patch);
+          resolve({ data: matches ? [{ ...row }] : [], count: Number(matches), error: null });
+        },
+      };
+      return query;
+    });
+    const response = await cleanupStaleJobs(new Request('http://localhost/api/cron/cleanup-stale-jobs',
+      { headers: { authorization: 'Bearer cron' } }));
+    expect(await response.json()).toMatchObject({ reconciled: uploadFirst ? 0 : 1 });
+    if (uploadFirst) {
+      expect(await upload!.json()).toMatchObject({ success: true });
+      expect(row).toMatchObject({ status: 'uploading', infrastructure_retry_count: 0 });
+    } else {
+      expect(row).toMatchObject({ status: 'awaiting_qa', infrastructure_retry_run_id: '43' });
+      // Simulate the QA dispatcher starting a replacement on the same row.
+      Object.assign(row, { status: 'packaging', github_run_id: '44', packaging_started_at: new Date().toISOString() });
+      expect(await (await send('43', undefined, 'uploading')).json()).toMatchObject({ success: false });
+      expect(await (await send('44', undefined, 'packaging', { progress: 5 })).json()).toMatchObject({ success: true });
+      expect(await (await send('44', undefined, 'uploading', { progress: 70 })).json()).toMatchObject({ success: true });
+    }
+    const winner = uploadFirst ? '43' : '44';
+    await send(winner, undefined, 'deployed', { intuneAppId: 'one-app' });
+    await send('43', undefined, 'deployed', { intuneAppId: 'late' });
+    expect(row).toMatchObject({ status: 'deployed', intune_app_id: 'one-app', callback_run_id: winner });
+    expect(state.history).toHaveBeenCalledOnce();
+    expect(state.history).toHaveBeenCalledWith(expect.objectContaining({ id: jobId, intune_app_id: 'one-app' }));
+  });
+
   it('logs only the database code when quarantine persistence fails', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
@@ -152,6 +255,7 @@ describe('retired customer run callback fences', () => {
       expect.any(Object),
       expect.objectContaining({ id: jobId, status: 'deployed', intune_app_id: intuneAppId }),
     );
+    expect(state.history).toHaveBeenCalledWith(expect.objectContaining({ id: jobId, packaging_job_id: jobId }));
     expect(state.rewire.mock.invocationCallOrder[0]).toBeGreaterThan(state.history.mock.invocationCallOrder[0]);
   });
 

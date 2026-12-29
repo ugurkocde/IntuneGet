@@ -3,10 +3,12 @@
  * GET - Get all available updates with policy information
  */
 
+import { historyPages } from '@/lib/db/stop-tracking';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getDatabase, isSqliteMode } from '@/lib/db';
 import { canRelinkFromDeployment } from '@/lib/update-policies/build-deployment-config';
+import { loadUpdateHolds, type UpdateTarget } from '@/lib/auto-update/update-holds';
 import { findDeploymentLink } from '@/lib/auto-update/deployment-link';
 import { isUpdateOnlyCompanion } from '@/lib/auto-update/update-only-companion';
 import { parseAccessToken } from '@/lib/auth-utils';
@@ -182,6 +184,7 @@ export async function GET(request: NextRequest) {
       .select(`
         id, winget_id, tenant_id, policy_type, auto_update_scope, is_enabled, pinned_version,
         last_auto_update_at, last_auto_update_version, consecutive_failures, original_upload_history_id,
+        architecture:deployment_config->>architecture, install_scope:deployment_config->>installScope,
         intune_display_name:deployment_config->>intuneDisplayName, companion:deployment_config->updateOnlyCompanion,
         display_name:deployment_config->>displayName, pending_standard:deployment_config->pendingStandard
       `)
@@ -192,7 +195,7 @@ export async function GET(request: NextRequest) {
       policiesQuery = policiesQuery.eq('tenant_id', tenantId);
     }
 
-    const { data: policies } = await policiesQuery;
+    const { data: policies, error: policyError } = await policiesQuery;
 
     const recentErrors = new Map<string, string>();
     const pausedIds = (policies ?? []).filter(isAutoUpdatePaused).map(policy => policy.id);
@@ -221,7 +224,7 @@ export async function GET(request: NextRequest) {
     // Query upload_history to determine which apps were deployed through IntuneGet
     let deployedQuery = supabase
       .from('upload_history')
-      .select('winget_id, intune_tenant_id, packaging_jobs(package_config)')
+      .select('winget_id, intune_tenant_id, intune_app_id, removed_at, packaging_jobs(package_config, architecture, install_scope)')
       .eq('user_id', user.userId)
       .in('winget_id', wingetIds);
 
@@ -229,16 +232,24 @@ export async function GET(request: NextRequest) {
       deployedQuery = deployedQuery.eq('intune_tenant_id', tenantId);
     }
 
-    const { data: deployedApps } = await deployedQuery;
+    deployedQuery = deployedQuery.order('id');
+    const deployedApps = await historyPages((from, to) => deployedQuery.range(from, to));
+    const removed = new Set(deployedApps.filter(d => d.removed_at).map(d => `${d.intune_tenant_id}:${d.intune_app_id}`));
+    for (const d of deployedApps) if (!d.removed_at) removed.delete(`${d.intune_tenant_id}:${d.intune_app_id}`);
 
+    const targets = new Map<string, UpdateTarget[]>();
+    function addTarget(key: string, target: UpdateTarget) {
+      const list = targets.get(key) ?? [];
+      list.push(target);
+      targets.set(key, list);
+    }
     const deployedSet = new Set<string>();
-    if (deployedApps) {
-      for (const d of deployedApps as unknown as Array<{
-        winget_id: string; intune_tenant_id: string | null; packaging_jobs?: { package_config: unknown } | null;
-      }>) {
-        if (isUpdateOnlyCompanion(d.packaging_jobs?.package_config)) continue;
-        deployedSet.add(`${d.winget_id}:${d.intune_tenant_id}`);
-      }
+    for (const deployment of deployedApps) {
+      const job = deployment.packaging_jobs as unknown as (UpdateTarget & { package_config: unknown }) | null;
+      if (deployment.removed_at || isUpdateOnlyCompanion(job?.package_config)) continue;
+      const key = `${deployment.winget_id}:${deployment.intune_tenant_id}`;
+      if (job) addTarget(key, job);
+      deployedSet.add(key);
     }
 
     // Create policy lookup
@@ -246,6 +257,7 @@ export async function GET(request: NextRequest) {
     if (policies) {
       policies.forEach((policy) => {
         const key = `${policy.winget_id}:${policy.tenant_id}`;
+        if (policy.architecture || policy.install_scope) addTarget(key, policy);
         policyMap.set(key, {
           id: policy.id,
           policy_type: policy.policy_type,
@@ -262,6 +274,7 @@ export async function GET(request: NextRequest) {
 
     // Combine updates with policy info and filter out Unknown versions
     const updatesWithPolicies: AvailableUpdate[] = updates
+      .filter(update => !removed.has(`${update.tenant_id}:${update.intune_app_id}`))
       .map((update) => {
         const policyKey = `${update.winget_id}:${update.tenant_id}`;
         return {
@@ -283,6 +296,17 @@ export async function GET(request: NextRequest) {
       if (policy.companion && policy.display_name && !policy.pending_standard) return 'redeploy';
       return await canRelinkFromDeployment(supabase, user.userId, policy.tenant_id, policy.winget_id) ? 'reselect' : 'redeploy';
     });
+
+    // A truncated policy list cannot establish that every installer is held.
+    if (!policyError && policies && policies.length < 1000) {
+      const holds = await loadUpdateHolds(supabase, updatesWithPolicies.map(update => ({
+        update, targets: targets.get(`${update.winget_id}:${update.tenant_id}`) ?? [],
+      }))).catch(() => null);
+      for (const update of updatesWithPolicies) {
+        const hold = holds?.get(update.id);
+        if (hold) update.hold = hold;
+      }
+    }
 
     // Count critical updates
     const criticalCount = updatesWithPolicies.filter((u) => u.is_critical).length;

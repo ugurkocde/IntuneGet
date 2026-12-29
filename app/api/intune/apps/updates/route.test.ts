@@ -52,6 +52,7 @@ function createSupabaseMock(
     }>;
     companionHistoryRows?: Array<{ intune_app_id: string }>;
     uploadHistoryRows?: Array<{
+      removed_at?: string;
       intune_app_id: string;
       winget_id: string;
       version: string | null;
@@ -71,13 +72,16 @@ function createSupabaseMock(
       if (table === 'upload_history') {
         let companionOnly = false;
         const chain: Record<string, unknown> = {};
+        let offset = 0;
+        chain.order = () => chain;
+        chain.range = (from: number) => { offset = from; return chain; };
         chain.select = vi.fn(() => chain);
         chain.eq = vi.fn((column: string, value: string) => {
           if (column === 'companion_job.package_config->>updateOnlyCompanion' && value === 'true') companionOnly = true;
           return chain;
         });
         chain.then = (resolve: (value: { data: unknown; error: unknown }) => unknown) =>
-          Promise.resolve({ data: (companionOnly ? options.companionHistoryRows : options.uploadHistoryRows) ?? [], error: null }).then(resolve);
+          Promise.resolve({ data: ((companionOnly ? options.companionHistoryRows : options.uploadHistoryRows) ?? []).slice(offset), error: null }).then(resolve);
         return chain;
       }
 
@@ -385,6 +389,23 @@ describe('GET /api/intune/apps/updates', () => {
     expect(body.updates[0].isManaged).toBe(true);
     expect(matchAppToWingetMock).not.toHaveBeenCalled();
     expect(matchAppToWingetWithDatabaseMock).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('17 and 18 skip removed description, claim and mapping matches (teammate companion %s)', async companion => {
+    const row = { intune_app_id: 'app-git', winget_id: 'Git.Git', version: '1', removed_at: 'today' };
+    const claim = { intune_app_id: 'app-git', discovered_app_name: 'Git', winget_package_id: 'Git.Git' };
+    createServerClientMock.mockReturnValue(createSupabaseMock([{ winget_id: 'Git.Git', latest_version: '2' }], {
+      claimedRows: companion ? [] : [claim], manualMappingRows: companion ? [] : [claim], uploadHistoryRows: companion ? [] : [row],
+      companionHistoryRows: companion ? [row] : [],
+    }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ access_token: 'fixture' }))
+      .mockResolvedValueOnce(Response.json({ value: [{ id: 'app-git', displayName: 'Git', description: companion ? '' : 'Winget: Git.Git',
+        publisher: 'Git', displayVersion: '1', lastModifiedDateTime: '2026-02-02T00:00:00Z' }] })));
+    const result = await GET(new NextRequest('http://localhost/api/intune/apps/updates', {
+      headers: { Authorization: 'Bearer fixture' },
+    }));
+    expect(await result.json()).toMatchObject({ updateCount: 0 });
+    expect(matchAppToWingetMock).not.toHaveBeenCalled();
   });
 
   it('tags deployment-history matches as managed without fuzzy matching', async () => {

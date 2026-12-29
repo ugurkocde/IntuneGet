@@ -18,6 +18,8 @@
  * dispatch. Those remain hosted behaviour.
  */
 
+import { SOURCE_CHECK_CANCELLED, SOURCE_CHECK_ERROR } from '@/lib/auto-update/source-check';
+import { localRemoved, resetLocalPolicy } from '@/lib/db/stop-tracking';
 import { unityHubUpdateSkip } from '@/lib/unity-hub-msix';
 import { repairSavedSettings, savedSettingsUnverified } from './repair-saved-settings';
 import type { DatabaseAdapter, UploadHistoryRecord } from '@/lib/db/types';
@@ -279,8 +281,12 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       return deferDependencyUpdate();
     }
 
-    const block = await companionBlock(null, policy, updateInfo.latestVersion, Boolean(retryId),
-      async patch => Boolean(await db.updatePolicies.update(policy.id, policy.user_id, patch, policy.updated_at)));
+    let claimVersion: string | undefined;
+    const block = await companionBlock(null, policy, updateInfo.latestVersion, Boolean(retryId), async patch => {
+      const claimed = await db.updatePolicies.update(policy.id, policy.user_id, patch, policy.updated_at);
+      claimVersion = claimed?.updated_at;
+      return Boolean(claimed);
+    });
     if (block) return block;
 
     const updateType = classifyUpdateType(updateInfo.currentVersion, updateInfo.latestVersion);
@@ -409,7 +415,6 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
               version: jobData.version, productCode: updateInfo.productCode, supersede: true,
             }) as unknown as Json,
           });
-          if (retryId) return { success: true, companionPackagingJobId: companionJob.id };
           companionPackagingJobId = companionJob.id;
         } catch (error) {
           if (retryId) throw error;
@@ -417,6 +422,38 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
         }
       }
 
+      if (sourceIntuneAppId) {
+        const { getDb } = await import('@/lib/db/sqlite');
+        let removed: boolean | undefined;
+        try {
+          removed = localRemoved(getDb(), policy.user_id, policy.tenant_id, sourceIntuneAppId);
+        } catch {
+          // A failed read cannot authorize a dispatch.
+        }
+        if (removed !== false) {
+          const ids = [packagingJobId, companionPackagingJobId].filter((id): id is string => !!id);
+          const completed = new Date().toISOString();
+          const cleanup = await Promise.allSettled([
+            ...ids.map(id => db.jobs.update(id, {
+              status: 'cancelled', cancelled_at: completed, ...(!removed && { error_code: SOURCE_CHECK_ERROR }),
+            }, { status: 'queued' })),
+            !removed && claimVersion && db.updatePolicies.update(policy.id, policy.user_id, {
+              last_auto_update_at: policy.last_auto_update_at, updated_at: policy.updated_at,
+            }, claimVersion),
+            history && db.autoUpdateHistory.update(history.id, {
+              status: 'cancelled', completed_at: completed, packaging_job_id: job.id,
+              ...(!removed && { error_message: SOURCE_CHECK_CANCELLED }),
+            }),
+            removed && Promise.resolve().then(() => resetLocalPolicy(getDb(), policy)),
+          ]);
+          if (cleanup.some(result => result.status === 'rejected')) {
+            console.error('Stop tracking after job insert', 'CANCELLATION_INCOMPLETE');
+          }
+          if (!removed) return savedSettingsUnverified;
+          return { success: false, skipped: true, code: 'POLICY_CHANGED', skipReason: 'The policy changed. Try again.' };
+        }
+      }
+      if (retryId && companionPackagingJobId) return { success: true, companionPackagingJobId };
       if (!history) return companionHeld;
       await db.autoUpdateHistory.update(history.id, {
         packaging_job_id: job.id,

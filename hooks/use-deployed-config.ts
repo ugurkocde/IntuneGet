@@ -8,6 +8,8 @@ import type { CartItem } from '@/types/upload';
 import { splitAppRole, type DeploymentPair, type PairDifferences } from '@/lib/split-app';
 
 interface DeployedConfigResponse {
+  latestJobId?: string | null;
+  trackedAppCount?: number;
   historyUnavailable?: boolean;
   pair?: DeploymentPair;
   pairUnavailable?: boolean;
@@ -84,6 +86,8 @@ export function useDeployedConfig(wingetId: string | null, intuneAppId?: string 
   // through background fetches and exposes a paused read via Retry and Close.
   const awaitingRead = retrying?.scopeKey === scopeKey || query.isFetching || !query.isEnabled;
   return {
+    latestJobId: query.data?.latestJobId ?? null,
+    trackedAppCount: query.data?.trackedAppCount ?? 0,
     pairDifferences: query.data?.pairDifferences,
     historyUnavailable: query.data?.historyUnavailable,
     pair: query.data?.pair,

@@ -1,3 +1,4 @@
+import { toolCacheLoss } from '@/lib/__tests__/runner-loss-records.json';
 import { WorkflowDispatchUnconfirmedError, WorkflowDispatchRateLimitError } from '@/lib/workflow-dispatch-rate-limit';
 import { QaGateNotPassedError } from '@/lib/qa/gate';
 import { NextRequest } from 'next/server';
@@ -56,11 +57,11 @@ vi.mock('@/lib/github-actions', () => ({
   triggerPackagingWorkflow: triggerPackagingWorkflowMock,
   getGitHubActionsConfig: () => ({ owner: 'org', workflowsRepo: 'repo', workflowFile: 'package.yml', ref: 'main' }),
   getWorkflowRun: vi.fn(),
-  getWorkflowRunAttemptJobs: async () => ({ total_count: 1, jobs: [{
+  getWorkflowRunAttemptJobs: vi.fn(async () => ({ total_count: 1, jobs: [{
     id: 1, run_id: 42, run_attempt: 1, status: 'completed', conclusion: 'failure', steps: [],
     check_run_url: 'https://api.github.com/repos/org/repo/check-runs/1',
-  }] }),
-  getCheckRunAnnotations: async () => [{ message: 'The self-hosted runner lost communication with the server.' }],
+  }] })),
+  getCheckRunAnnotations: async () => toolCacheLoss.annotations,
 }));
 
 vi.mock('@/lib/config', () => ({
@@ -103,6 +104,7 @@ interface TriggerSupabaseMocks {
 function createTriggerSupabaseMocks(
   policy: AppUpdatePolicy | null,
   options?: {
+    removed?: boolean;
     latestUploadIntuneAppId?: string;
     settingsError?: Record<string, string>;
     userSettings?: Record<string, unknown>;
@@ -137,7 +139,7 @@ function createTriggerSupabaseMocks(
         return {
           select: vi.fn(() =>
             createSingleResultChain({
-              id: 'update-1',
+              id: 'update-1', intune_app_id: 'target',
               current_version: '1.0.0', latest_version: '2.0.0',
             })
           ),
@@ -169,7 +171,7 @@ function createTriggerSupabaseMocks(
           order: vi.fn(),
           limit: vi.fn(),
           maybeSingle: vi.fn().mockResolvedValue({
-            data: options?.latestUploadIntuneAppId
+            data: options?.removed ? { removed_at: 'today' } : options?.latestUploadIntuneAppId
               ? { intune_app_id: options.latestUploadIntuneAppId, version: '1.0.0' }
               : null,
             error: null,
@@ -298,6 +300,16 @@ describe('POST /api/updates/trigger', () => {
     expect(resolveTargetTenantIdMock).toHaveBeenCalledWith(
       expect.objectContaining({ requestedTenantId: 'tenant-1', requiredPermission: 'deploy_apps', tokenTenantId: 'home-tenant' })
     );
+  });
+
+  it('19 rejects manual updates from a stale result after removal', async () => {
+    createServerClientMock.mockReturnValue(createTriggerSupabaseMocks(null, { removed: true }).supabase);
+    const response = await POST(new NextRequest('http://localhost/api/updates/trigger', {
+      method: 'POST', headers: { Authorization: 'Bearer fixture' },
+      body: JSON.stringify({ winget_id: 'Vendor.App', tenant_id: 'tenant-1' }),
+    }));
+    expect((await response.json()).results[0].error).toContain('Update not found');
+    expect(triggerAutoUpdateMock).not.toHaveBeenCalled();
   });
 
   it('continues with defaults and logs only the user_settings error code', async () => {
@@ -1093,7 +1105,12 @@ describe('POST /api/updates/trigger', () => {
           github_run_id: '42', github_run_url: 'https://example.test/42' });
         if (mode === 'queued') {
           expect(triggerPackagingWorkflowMock.mock.calls[0][0]).toMatchObject({ forceCreate: true });
-          await expectRunnerLossRetry(row);
+          await expectRunnerLossRetry({ ...row });
+          const { getWorkflowRunAttemptJobs } = await import('@/lib/github-actions');
+          const attempt = await getWorkflowRunAttemptJobs(42);
+          attempt.jobs[0].steps = toolCacheLoss.jobs[0].steps;
+          vi.mocked(getWorkflowRunAttemptJobs).mockResolvedValueOnce(attempt);
+          await expectRunnerLossRetry({ ...row, callback_run_id: '42', progress_percent: 5 });
         }
       }
       return;

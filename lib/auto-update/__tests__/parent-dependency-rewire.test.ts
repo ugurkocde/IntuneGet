@@ -136,6 +136,17 @@ afterEach(() => {
 });
 
 describe('dependency replacement completion', () => {
+  it('20 leaves the removed parent untouched after dependency deployment', async () => {
+    const row = await managedParent(parent);
+    const { stopLocalTracking } = await import('@/lib/db/stop-tracking');
+    const { getDb } = await import('@/lib/db/sqlite');
+    stopLocalTracking(getDb(), { user_id: row.user_id, tenant_id: tenant, winget_id: row.winget_id }, row.id);
+    expect((await complete()).status).toBe(200);
+    expect(reads.has(parent)).toBe(false);
+    expect(writes.has(parent)).toBe(false);
+    expect(live.get(parent)).toEqual([dependency(source)]);
+  });
+
   it.each(['callback', 'packager'] as const)('rewires the current managed parent from the %s and keeps other live edges', async mode => {
     await managedParent(previousParent);
     const current = await managedParent(parent, { sourceIntuneAppId: previousParent });

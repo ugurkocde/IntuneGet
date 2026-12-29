@@ -93,11 +93,12 @@ interface PackageApiErrorResponse {
   };
 }
 
-function hasFailedQaForItem(item: CartItem, status: QaStatus | null | undefined): boolean {
+function hasQaNotice(item: CartItem, status: QaStatus | null | undefined): boolean {
   return Boolean(
     status &&
       isWin32CartItem(item) &&
-      status.outcome === 'Failed' &&
+      (status.deploymentBlocked || (status.outcome === 'Failed' && !item.qaOverride)) &&
+      (!item.installerSha256 || item.installerSha256.toUpperCase() === status.installerSha256?.toUpperCase()) &&
       status.testedVersion === item.version &&
       status.architecture.toLowerCase() === item.architecture.toLowerCase()
   );
@@ -625,14 +626,20 @@ export function UploadCart() {
                         )}
                       </div>
 
-                      {hasFailedQaForItem(item, qaStatusesData?.statuses[item.wingetId]) && !item.qaOverride && (
+                      {hasQaNotice(item, qaStatusesData?.statuses[item.wingetId]) && (
                         <div className="mt-3 flex items-start gap-2 rounded-lg border border-status-error/20 bg-status-error/10 p-2.5">
                           <ShieldAlert className="mt-0.5 h-4 w-4 flex-shrink-0 text-status-error" />
                           <div className="flex-1 text-xs">
-                            <p className="font-medium text-status-error">Installation test failed for this version</p>
-                            <p className="mt-0.5 text-text-secondary">
-                              Version {item.version} did not complete the install, detection, or uninstall checks. Review the result before deploying.
-                            </p>
+                            {qaStatusesData?.statuses[item.wingetId]?.deploymentBlocked ? (
+                              <p className="font-medium text-status-error">This version is on hold and cannot be deployed. Choose another version or remove it.</p>
+                            ) : (
+                              <>
+                                <p className="font-medium text-status-error">Installation test failed for this version</p>
+                                <p className="mt-0.5 text-text-secondary">
+                                  Version {item.version} did not complete the install, detection, or uninstall checks. Review the result before deploying.
+                                </p>
+                              </>
+                            )}
                             <div className="mt-2 flex flex-wrap gap-3">
                               <button
                                 type="button"
@@ -641,14 +648,14 @@ export function UploadCart() {
                               >
                                 View test details
                               </button>
-                              <button
+                              {!qaStatusesData?.statuses[item.wingetId]?.deploymentBlocked && <button
                                 type="button"
                                 onClick={() => updateItem(item.id, { qaOverride: true })}
                                 disabled={isDeploying}
                                 className="font-medium text-status-error underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-error disabled:opacity-50"
                               >
                                 Deploy anyway
-                              </button>
+                              </button>}
                             </div>
                           </div>
                         </div>

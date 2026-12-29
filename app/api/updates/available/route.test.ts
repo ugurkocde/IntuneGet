@@ -27,32 +27,33 @@ function createAwaitableQuery(
 ) {
   const query: Record<string, unknown> = {};
 
-  query.select = (...args: unknown[]) => {
-    operations.push({ method: 'select', args });
-    return query;
-  };
-  query.eq = (...args: unknown[]) => {
-    operations.push({ method: 'eq', args });
-    return query;
-  };
-  query.order = (...args: unknown[]) => {
-    operations.push({ method: 'order', args });
-    return query;
-  };
-  query.is = (...args: unknown[]) => {
-    operations.push({ method: 'is', args });
-    return query;
-  };
-  query.in = (...args: unknown[]) => {
-    operations.push({ method: 'in', args });
-    return query;
-  };
-  for (const method of ['not', 'limit']) query[method] = (...args: unknown[]) => {
-    operations.push({ method, args });
-    return query;
-  };
-  query.then = (resolve: (value: { data: unknown; error: unknown }) => unknown) =>
-    Promise.resolve(result).then(resolve);
+  let rows = Array.isArray(result.data) ? [...result.data] : null;
+  let start = 0;
+  let end: number | undefined;
+  for (const method of ['select', 'eq', 'is', 'in', 'not', 'order', 'limit', 'range', 'abortSignal']) {
+    query[method] = (...args: unknown[]) => {
+      operations.push({ method, args });
+      const [column, value] = args;
+      const key = String(column);
+      if (method === 'eq') rows = rows?.filter(row => row[key] === value) ?? null;
+      if (method === 'is') rows = rows?.filter(row => (row[key] ?? null) === value) ?? null;
+      if (method === 'in') rows = rows?.filter(row => (value as unknown[]).includes(row[key])) ?? null;
+      if (method === 'not' && value === 'is') rows = rows?.filter(row => (row[key] ?? null) !== args[2]) ?? null;
+      if (method === 'order') {
+        const direction = (value as { ascending?: boolean })?.ascending === false ? -1 : 1;
+        rows?.sort((a, b) => direction * String(a[key]).localeCompare(String(b[key])));
+      }
+      if (method === 'limit') end = Number(column);
+      if (method === 'range') {
+        start = Number(column);
+        end = Number(value) + 1;
+      }
+      if (method === 'abortSignal') (column as AbortSignal).throwIfAborted();
+      return query;
+    };
+  }
+  query.then = (resolve: (value: typeof result) => unknown) =>
+    Promise.resolve({ ...result, data: rows?.slice(start, end) ?? result.data }).then(resolve);
 
   return query;
 }
@@ -61,6 +62,60 @@ describe('GET /api/updates/available', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sqliteModeMock.mockReturnValue(false);
+  });
+
+  it('19 hides a stale result for a removed app', async () => {
+    parseAccessTokenMock.mockResolvedValue({ userId: 'user-1', tenantId: 'tenant-a' });
+    const data: Record<string, unknown[]> = {
+      update_check_results: [{ id: 'result', user_id: 'user-1', tenant_id: 'tenant-a', winget_id: 'Pkg', intune_app_id: 'app',
+        current_version: '1', latest_version: '2', is_managed: true }],
+      upload_history: [{ user_id: 'user-1', intune_tenant_id: 'tenant-a', winget_id: 'Pkg', intune_app_id: 'app', removed_at: 'today' }],
+      app_update_policies: [],
+    };
+    createServerClientMock.mockReturnValue({ from: (table: string) => createAwaitableQuery({ data: data[table], error: null }, []) });
+    const response = await GET(new NextRequest('http://localhost/api/updates/available?tenant_id=tenant-a'));
+    expect(await response.json()).toMatchObject({ count: 0, updates: [] });
+  });
+
+  it('ignores removed targets across history pages when the active installer is held', async () => {
+    parseAccessTokenMock.mockResolvedValue({ userId: 'owner' });
+    const app = { user_id: 'owner', winget_id: 'Example.App' };
+    const tables: Record<string, unknown[]> = {
+      update_check_results: ['active', 'removed'].map(id => ({
+        ...app, id, intune_app_id: id, tenant_id: 'tenant', current_version: '1', latest_version: '2',
+      })),
+      upload_history: [
+        ...Array.from({ length: 1000 }, (_, i) => ({
+          ...app, id: String(i).padStart(4, '0'), intune_tenant_id: 'tenant', intune_app_id: 'removed',
+          removed_at: '2026-12-28', packaging_jobs: { architecture: 'x64', install_scope: 'user' },
+        })),
+        { ...app, id: '1000', intune_tenant_id: 'tenant', intune_app_id: 'active', removed_at: null,
+          packaging_jobs: { architecture: 'x86', install_scope: 'machine' } },
+      ],
+      qa_package_blocks: [{ winget_id: app.winget_id, version: '2', architecture: 'x86',
+        installer_sha256: 'A'.repeat(64), block_code: 'failed_managed_lifecycle' }],
+    };
+    const ops: Array<{ method: string; args: unknown[] }> = [];
+    createServerClientMock.mockReturnValue({ from: (table: string) => createAwaitableQuery(
+      { data: tables[table] ?? [], error: null }, table === 'upload_history' ? ops : []
+    ) });
+    const response = await GET(new NextRequest('http://localhost/api/updates/available?tenant_id=tenant'));
+    expect(await response.json()).toMatchObject({ count: 1, updates: [
+      { id: 'active', has_prior_deployment: true, hold: { reason: 'failed_test' } },
+    ] });
+    expect(ops).toContainEqual({ method: 'range', args: [1000, 1499] });
+    expect(ops).toContainEqual({ method: 'select', args: [
+      'winget_id, intune_tenant_id, intune_app_id, removed_at, packaging_jobs(package_config, architecture, install_scope)',
+    ] });
+  });
+
+  it('returns 500 when upload history cannot be read', async () => {
+    parseAccessTokenMock.mockResolvedValue({ userId: 'owner' });
+    createServerClientMock.mockReturnValue({ from: (table: string) => createAwaitableQuery({
+      data: table === 'update_check_results' ? [{ user_id: 'owner', winget_id: 'Example.App' }] : [],
+      error: table === 'upload_history' ? { message: 'unavailable' } : null,
+    }, []) });
+    expect((await GET(new NextRequest('http://localhost/api/updates/available'))).status).toBe(500);
   });
 
   it('applies tenant filter to updates and policy lookup', async () => {
@@ -102,6 +157,7 @@ describe('GET /api/updates/available', () => {
         data: [
           {
             id: 'pol-1',
+            user_id: 'user-1',
             winget_id: 'Microsoft.Edge',
             tenant_id: 'tenant-a',
             policy_type: 'notify',
@@ -229,8 +285,8 @@ describe('GET /api/updates/available', () => {
 
 
 describe('paused policy failure details', () => {
-  const update = { id: 'fixture-update', winget_id: 'Fixture.App', tenant_id: 'fixture-tenant', current_version: '1.0', latest_version: '1.1', is_managed: true };
-  const paused = { id: 'fixture-policy', winget_id: 'Fixture.App', tenant_id: 'fixture-tenant', policy_type: 'auto_update', is_enabled: false, consecutive_failures: 3 };
+  const update = { id: 'fixture-update', user_id: 'fixture-owner', winget_id: 'Fixture.App', tenant_id: 'fixture-tenant', current_version: '1.0', latest_version: '1.1', is_managed: true };
+  const paused = { id: 'fixture-policy', user_id: 'fixture-owner', winget_id: 'Fixture.App', tenant_id: 'fixture-tenant', policy_type: 'auto_update', is_enabled: false, consecutive_failures: 3 };
   const history = [
     { policy_id: 'fixture-policy', status: 'cancelled', error_message: 'Latest fixture failure', triggered_at: '2026-11-13T12:00:00Z' },
     { policy_id: 'fixture-policy', status: 'failed', error_message: 'Earlier fixture failure', triggered_at: '2026-11-13T11:00:00Z' },
@@ -246,7 +302,9 @@ describe('paused policy failure details', () => {
     } });
     const response = await GET(new NextRequest('http://localhost/api/updates/available'));
     expect(response.status).toBe(200);
-    expect((await response.json()).updates[0].policy.last_error).toBe('Latest fixture failure');
+    const [item] = (await response.json()).updates;
+    expect(item.policy.last_error).toBe('Latest fixture failure');
+    expect(item).not.toHaveProperty('hold'); // 15 G: SQLite has no availability data.
     expect(tables.filter(t => t === 'auto_update_history')).toHaveLength(1);
     expect(historyOps).toContainEqual({ method: 'in', args: ['policy_id', ['fixture-policy']] });
     expect(historyOps).toContainEqual({ method: 'limit', args: [200] });
@@ -258,7 +316,9 @@ describe('paused policy failure details', () => {
     databaseMock.mockReturnValue({ updateCheckResults: { list: vi.fn().mockResolvedValue([update]) }, updatePolicies: { list: vi.fn().mockResolvedValue([paused]) }, autoUpdateHistory: { list } });
     const response = await GET(new NextRequest('http://localhost/api/updates/available?tenant_id=fixture-tenant'));
     expect(response.status).toBe(200);
-    expect((await response.json()).updates[0].policy.last_error).toBe('Latest fixture failure');
+    const [item] = (await response.json()).updates;
+    expect(item.policy.last_error).toBe('Latest fixture failure');
+    expect(item).not.toHaveProperty('hold'); // 15 G: SQLite has no availability data.
     expect(list).toHaveBeenCalledWith('fixture-owner', { tenantId: 'fixture-tenant', limit: 200, offset: 0 });
   });
   it('skips history for active policies and preserves updates when paused history is unavailable', async () => {
@@ -294,4 +354,28 @@ describe('paused policy failure details', () => {
     expect(body.updates[0].policy.last_error).toBeNull();
   });
 
+});
+
+vi.mock('@/lib/auto-update/trigger', () => ({
+  getLatestInstallerInfo: async () => ({ ok: true, info: { latestVersion: '2', installerSha256: 'a'.repeat(64) } }),
+}));
+it.each([false, true])('7 B, 11 G returns all updates with exact evidence unless lookup fails (%s)', async fail => {
+  sqliteModeMock.mockReturnValue(false);
+  parseAccessTokenMock.mockResolvedValue({ userId: 'owner' });
+  const tuple = { winget_id: 'Example.App', version: '2', architecture: 'x64', installer_sha256: 'A'.repeat(64) };
+  const tables: Record<string, unknown[]> = {
+    update_check_results: ['Example.App', 'Other.App'].map(winget_id => ({ id: winget_id, user_id: 'owner', winget_id, tenant_id: 'tenant',
+      current_version: '1', latest_version: '2', is_managed: true })),
+    qa_package_blocks: [{ ...tuple, block_code: 'failed_managed_lifecycle', detail: 'private' }],
+    qa_package_results: [{ ...tuple, tested_version: '2', tested_at_utc: '2026-12-24T00:00:00Z' }],
+  };
+  createServerClientMock.mockReturnValue({ from: (table: string) => createAwaitableQuery({
+    data: tables[table] ?? [], error: fail && table === 'qa_package_blocks' ? { message: 'private' } : null,
+  }, []) });
+  const body = await (await GET(new NextRequest('http://localhost/api/updates/available'))).json();
+  expect(body.count).toBe(2);
+  expect(body.updates[1].hold).toBeFalsy();
+  if (fail) expect(body.updates[0].hold).toBeFalsy();
+  else expect(body.updates[0].hold).toMatchObject({ reason: 'failed_test', latest_test_at: '2026-12-24T00:00:00Z' });
+  expect(JSON.stringify(body)).not.toContain('private');
 });

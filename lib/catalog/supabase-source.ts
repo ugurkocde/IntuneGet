@@ -67,6 +67,8 @@ function serviceOrAnonClient() {
   return createClient(url, key);
 }
 
+const PACKAGE_DETAIL_COLUMNS = 'package_profile_sha256, winget_id, display_name, publisher, tested_version, architecture, installer_sha256, outcome, tested_at_utc, overall_duration_seconds, installer_type, install_command, uninstall_command, detection, phase_results, changes, relevant_event_count, environment, effective_configuration, qa_schema_version, psadt_version, psadt_template_sha256, psadt_config_sha256, detection_rules_sha256, packager_commit, package_content_sha256, virustotal_status, virustotal_malicious, virustotal_suspicious, virustotal_total_engines, virustotal_scanned_at_utc';
+
 let warnedMissingQaServiceRole = false;
 
 // Stage diagnostics pair one history read across its RPC and metadata summaries.
@@ -700,6 +702,51 @@ export class SupabaseCatalogSource implements CatalogSource {
     return data[0] as InstallationSnapshot;
   }
 
+  // The catalog snapshot only covers default profiles. Deployment tests can
+  // publish newer evidence for the same payload without updating that snapshot.
+  private async withPackageEvidence<T extends QaStatusRow>(rows: T[], details = false): Promise<T[] | null> {
+    if (!rows.length || !process.env.SUPABASE_SERVICE_ROLE_KEY) return rows;
+    const deadline = AbortSignal.timeout(3000);
+    // On timeout, check exact blocks before suppressing unverified passes.
+    const fallback = () => deadline.aborted ? null : rows;
+    try {
+      const { data, error } = await createServerClient().from('qa_package_results')
+        .select(details ? PACKAGE_DETAIL_COLUMNS :
+          'winget_id, tested_version, architecture, installer_sha256, outcome, tested_at_utc, package_profile_sha256, virustotal_malicious')
+        .in('winget_id', [...new Set(rows.map(row => row.winget_id))])
+        .in('tested_version', [...new Set(rows.map(row => row.tested_version))])
+        .order('tested_at_utc', { ascending: false }).limit(1000).abortSignal(deadline);
+      if (deadline.aborted || error || !data || data.length >= 1000) return fallback();
+
+      const key = (row: QaStatusRow) => JSON.stringify([row.winget_id, row.tested_version,
+        row.architecture, row.installer_sha256?.toUpperCase()]);
+      const best = new Map<string, QaResultRow>();
+      const flagged = new Map<string, QaResultRow>();
+      for (const run of data as unknown as QaResultRow[]) {
+        if ((run.virustotal_malicious ?? 0) >= 1 && !flagged.has(key(run))) flagged.set(key(run), run);
+        const previous = best.get(key(run));
+        if (!previous || (previous.outcome === 'Failed' && run.outcome === 'Passed')) best.set(key(run), run);
+      }
+      return rows.map(row => {
+        // A later lifecycle pass cannot clear reputation evidence for the same bytes.
+        if ((row.virustotal_malicious ?? 0) >= 1) return { ...row, virustotal_status: 'flagged' };
+        const flag = row.installer_sha256 && flagged.get(key(row));
+        if (flag) return {
+          ...row, virustotal_status: 'flagged', virustotal_malicious: flag.virustotal_malicious,
+          virustotal_suspicious: flag.virustotal_suspicious, virustotal_total_engines: flag.virustotal_total_engines,
+          virustotal_scanned_at_utc: flag.virustotal_scanned_at_utc,
+        };
+        const run = row.installer_sha256 && best.get(key(row));
+        if (!run || (row.outcome === 'Passed' && run.outcome !== 'Passed') ||
+          (row.outcome === run.outcome && Date.parse(row.tested_at_utc) >= Date.parse(run.tested_at_utc))) return row;
+        if (details && (!run.detection || !run.phase_results || !run.install_command || !run.uninstall_command)) return row;
+        return { ...row, ...run, ...(details ? { display_name: run.display_name || row.winget_id, publisher: run.publisher || '' } : {}) };
+      });
+    } catch {
+      return fallback();
+    }
+  }
+
   async getQaStatuses(ids: string[]): Promise<QaStatusRow[]> {
     if (ids.length === 0) return [];
 
@@ -709,7 +756,7 @@ export class SupabaseCatalogSource implements CatalogSource {
     const { data, error } = await supabase
       .from('qa_results')
       .select(
-        'winget_id, outcome, tested_version, architecture, tested_at_utc, test_level, package_profile_sha256, installer_sha256'
+        'winget_id, outcome, tested_version, architecture, tested_at_utc, test_level, package_profile_sha256, installer_sha256, virustotal_status, virustotal_malicious'
       )
       .in('winget_id', ids)
       .eq('test_level', 'psadt-package');
@@ -719,21 +766,30 @@ export class SupabaseCatalogSource implements CatalogSource {
       return [];
     }
 
-    const rows = (data || []) as QaStatusRow[];
-    try { return await this.withDeploymentBlocks(rows); }
-    catch { return rows.filter(row => row.outcome !== 'Passed'); }
+    return this.withQaAvailability((data || []) as QaStatusRow[]);
+  }
+
+  private async withQaAvailability<T extends QaStatusRow>(rows: T[], details = false): Promise<T[]> {
+    const evidence = await this.withPackageEvidence(rows, details);
+    const marked = await this.withDeploymentBlocks(evidence ?? rows);
+    if (evidence) return marked;
+    const safe = marked.filter(row => row.outcome !== 'Passed' || row.deployment_blocked ||
+      (row.virustotal_malicious ?? 0) >= 1);
+    if (details && !safe.length) throw new Error('QA evidence timed out');
+    return safe;
   }
 
   async getQaResult(
     wingetId: string,
-    packageProfileSha256?: string
+    packageProfileSha256?: string,
+    options?: { catalogOnly?: boolean }
   ): Promise<QaResultRow | null> {
     if (packageProfileSha256) {
       const supabase = createServerClient();
       const { data, error } = await supabase
         .from('qa_package_results')
         .select(
-          'package_profile_sha256, winget_id, display_name, publisher, tested_version, architecture, installer_sha256, outcome, tested_at_utc, overall_duration_seconds, installer_type, install_command, uninstall_command, detection, phase_results, changes, relevant_event_count, environment, effective_configuration, qa_schema_version, psadt_version, psadt_template_sha256, psadt_config_sha256, detection_rules_sha256, packager_commit, package_content_sha256, virustotal_status, virustotal_malicious, virustotal_suspicious, virustotal_total_engines, virustotal_scanned_at_utc'
+          PACKAGE_DETAIL_COLUMNS
         )
         .eq('winget_id', wingetId)
         .eq('package_profile_sha256', packageProfileSha256.toUpperCase())
@@ -771,7 +827,12 @@ export class SupabaseCatalogSource implements CatalogSource {
       throw new Error(`Failed to read QA result: ${error.message}`);
     }
 
-    return data ? ((await this.withDeploymentBlocks([data as QaResultRow]))[0] ?? null) : null;
+    if (!data) return null;
+    const rows = [data as QaResultRow];
+    const results = options?.catalogOnly
+      ? await this.withDeploymentBlocks(rows)
+      : await this.withQaAvailability(rows, true);
+    return results[0] ?? null;
   }
 
   async getQaCandidateStatuses(ids: string[]): Promise<QaCandidateStatusRow[]> {

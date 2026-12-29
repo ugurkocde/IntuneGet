@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@supabase/supabase-js', () => ({ createClient: vi.fn() }));
 vi.mock('@/lib/notification-service', () => ({ notifyAutoUpdatePaused: vi.fn() }));
 vi.mock('@/lib/qa/demand', () => ({ ensureQaDemand: mocks.ensureQaDemand }));
-vi.mock('@/lib/db/sqlite', () => ({ sqliteDeployedConfig: { companionAttempts: () => [], uploadJob: () => undefined } }));
+vi.mock('@/lib/db/sqlite', () => ({ getDb: () => ({ prepare: () => ({ get: () => undefined }) }), sqliteDeployedConfig: { companionAttempts: () => [], uploadJob: () => undefined } }));
 vi.mock('@/lib/db/supabase-adapter', () => ({
   supabaseDb: { jobs: {
     getApprovalFailures: mocks.getApprovalFailures,

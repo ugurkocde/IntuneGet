@@ -3,6 +3,7 @@
  * Wraps the existing Supabase client to conform to the DatabaseAdapter interface
  */
 
+import { removalCutoff, isRemoved } from './stop-tracking';
 import { PACKAGER_TIMEOUT_MS } from '@/lib/config';
 import { createServerClient } from '@/lib/supabase';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
@@ -249,9 +250,12 @@ export const supabaseDb: DatabaseAdapter = {
      * Auto-excludes terminal-state jobs older than 7 days
      */
     async getLatestDeployed(userId, tenantId, wingetId, intuneAppId) {
-      let query = createServerClient().from('packaging_jobs').select('*')
+      const client = createServerClient();
+      const cutoff = await removalCutoff(client, userId, tenantId, wingetId);
+      let query = client.from('packaging_jobs').select('*')
         .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId)
         .eq('status', 'deployed');
+      if (cutoff) query = query.gt('completed_at', cutoff);
       query = intuneAppId === undefined ? query.is('archived_at', null) : query.eq('intune_app_id', intuneAppId);
       const { data, error } = await query
         .order('completed_at', { ascending: false, nullsFirst: false })
@@ -262,13 +266,15 @@ export const supabaseDb: DatabaseAdapter = {
     },
 
     async getLatestDeployedByApp(tenantId, intuneAppId) {
-      const { data, error } = await createServerClient().from('packaging_jobs').select('id, package_config, updated_at')
+      const client = createServerClient();
+      const { data, error } = await client.from('packaging_jobs').select('id, user_id, package_config, updated_at')
         .eq('tenant_id', tenantId).eq('status', 'deployed').eq('intune_app_id', intuneAppId)
         .or('package_config->>updateMode.is.null,package_config->>updateMode.neq.sameApp,package_config->>relationships.not.is.null')
         .order('completed_at', { ascending: false, nullsFirst: false })
         .order('created_at', { ascending: false }).order('id', { ascending: false })
         .limit(1).maybeSingle();
       if (error) throw error;
+      if (data && await isRemoved(client, data.user_id, tenantId, intuneAppId)) return null;
       return data;
     },
 
@@ -731,6 +737,7 @@ export const supabaseDb: DatabaseAdapter = {
     async listAll(limit: number = 1000, excludeUpdateOnlyCompanions = false): Promise<UploadHistoryRecord[]> {
       const supabase = createServerClient();
       let query = getUploadHistoryQuery(supabase).select(excludeUpdateOnlyCompanions ? '*,companion_job:packaging_jobs()' : '*');
+      query = query.is('removed_at', null);
       if (excludeUpdateOnlyCompanions) {
         query = query.eq('companion_job.package_config->>updateOnlyCompanion', 'true').is('companion_job', null);
       }
