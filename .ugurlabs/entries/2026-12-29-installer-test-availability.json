@@ -1,0 +1,5 @@
+{
+  "title": "App pages distinguish unavailable installer tests from missing results",
+  "summary": "When IntuneGet cannot check whether deployment is blocked, app details now show that test results are temporarily unavailable. Failed tests still show as failed when deployment is blocked.",
+  "type": "fixed"
+}
