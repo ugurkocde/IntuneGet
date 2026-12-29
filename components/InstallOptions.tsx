@@ -11,6 +11,7 @@ export { supportsSkipCurrentInstall } from '@/lib/uninstall-detection';
 // Keep transient choices in the editor, including when a submit happens before blur.
 export function installOptionsForSave(config: PSADTConfig, skipSupported: boolean): PSADTConfig {
   const next = { ...config };
+  if (next.restartRequired !== true) delete next.restartRequired;
   if (!skipSupported) delete next.skipInstallIfCurrentVersionPresent;
   if (!next.installTitlePattern?.trim()) {
     delete next.installTitlePattern;

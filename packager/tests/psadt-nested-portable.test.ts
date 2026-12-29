@@ -108,7 +108,7 @@ describe('self-hosted current-version check', () => {
         ...overrides,
       }), 'setup.exe');
     expect(createHash('sha256').update(generate()).digest('hex'))
-      .toBe('b7a1b7240cadd074848c83d57c61e084affbf7639df027d7700295e5715aa9f5');
+      .toBe('ab3b58353a8d4dfb33f7f54b3ab47bbf942809e19339aabbc88cba0ef679c4f4');
     expect(generate(false)).toBe(generate());
     expect(generate('true')).toBe(generate());
     expect(generate(1)).toBe(generate());
@@ -1393,4 +1393,84 @@ describe('self-hosted MSIX PSADT generation', () => {
       generator.getUninstallCommand.call(generator, job, 'terminal.msixbundle')
     ).toContain('refusing an ambiguous removal');
   });
+});
+
+describe('self-hosted restart reporting', () => {
+  function generate(type: string, config: Record<string, unknown>) {
+    return generator.generateDeployScript(packagingJob({
+      installer_type: type, version: '2.0', install_command: 'setup.exe /S',
+      uninstall_command: type === 'msix' ? 'MSIX_UNINSTALL:Example.App' : 'remove.exe',
+      install_scope: type === 'msix' ? 'user' : 'machine',
+      package_config: {
+        ...(type === 'zip' ? { nestedInstallerType: 'exe', nestedInstallerPath: 'setup.exe' } : {}),
+        psadtConfig: config,
+      },
+    }), 'setup.' + type);
+  }
+
+  it('omits reporting when false and rejects invalid flags', () => {
+    expect(generate('exe', { restartRequired: false })).toBe(generate('exe', {}));
+    expect(() => generate('exe', { restartRequired: 'true' })).toThrow(/restartRequired/);
+  });
+
+  it.runIf(process.platform === 'win32').each([
+    ['plain', 'exe', 0, {}, 0],
+    ['required', 'exe', 0, { restartRequired: true }, 3010],
+    ['post command', 'exe', 0, { restartRequired: true, postInstallCommands: ['echo test'] }, 3010],
+    ['hard reboot', 'exe', 1641, { restartRequired: true, postInstallCommands: ['echo test'] }, 1641],
+    ['reviewed', 'zip', 3010, { reviewedInstallCompletionTimeoutMinutes: 15 }, 3010],
+    ['reviewed hard reboot', 'zip', 1641, { restartRequired: true, reviewedInstallCompletionTimeoutMinutes: 15 }, 1641],
+    ['current', 'exe', 0, { restartRequired: true, skipInstallIfCurrentVersionPresent: true }, 0],
+    ['MSI installed', 'msi', 0, { restartRequired: true }, 3010],
+    ['MSI skipped', 'msi', 1638, { restartRequired: true }, 0],
+    ['MSIX current', 'msix', 0, { restartRequired: true }, 0],
+    ['failed verification', 'exe', 0, { restartRequired: true, verifyInstall: true }, 60001],
+    ['failed after reboot request', 'exe', 3010, { restartRequired: true, verifyInstall: true }, 60001],
+    ['failed session', 'exe', 1603, { restartRequired: true }, 1603],
+    ['uninstall', 'exe', 0, { restartRequired: true }, 0],
+  ] as const)('%s returns the expected code under strict mode', (scenario, type, code, config, expected) => {
+    const script = generate(type, config);
+    expect(script).not.toContain('Show-ADTInstallationRestartPrompt');
+    const stubs = `
+function Import-Module {}
+function Get-ADTBoundParametersAndDefaultValues { @{} }
+function Remove-ADTHashtableNullOrEmptyValues { param($Hashtable) $Hashtable }
+function Open-ADTSession {
+    $adtSession.DeploymentType = '${scenario === 'uninstall' ? 'Uninstall' : 'Install'}'
+    $adtSession.DirFiles = $env:TEMP
+    $adtSession.MsiRan = $false
+    $adtSession.Code = 0
+    Add-Member -InputObject $adtSession -MemberType ScriptMethod -Name GetExitCode -Value { $this.Code }
+    Add-Member -InputObject $adtSession -MemberType ScriptMethod -Name SetExitCode -Value { param($code) $this.Code = $code }
+    $adtSession
+}
+function Close-ADTSession { param($ExitCode = $adtSession.Code) if ($adtSession.Code) { $ExitCode = $adtSession.Code }; Write-Output "closed=$ExitCode" }
+function Write-ADTLogEntry {}
+function Resolve-ADTErrorRecord { param($ErrorRecord) [Console]::Error.WriteLine($ErrorRecord) }
+function Set-ADTRegistryKey {}
+function Remove-ADTRegistryKey {}
+function Test-Path { param($LiteralPath) $LiteralPath -like '*setup.exe' }
+function Expand-Archive {}
+function New-Item {}
+function Remove-Item {}
+function Get-AppxPackage { [pscustomobject]@{Version='2.0'} }
+function Get-ADTApplication {
+    if ('${scenario}' -eq 'current' -or $adtSession.MsiRan) {
+        [pscustomobject]@{PSChildName='fixture';DisplayName='PIICrawler CLI';PSPath='HKEY_LOCAL_MACHINE\\Software';Publisher='EligianLabs';Is64BitApplication=$true;DisplayVersion='2.0'}
+    }
+}
+function Start-ADTMsiProcess { param([switch]$PassThru) $adtSession.MsiRan = $true; if ($PassThru) { [pscustomobject]@{ExitCode=${code}} } }
+function Start-ADTProcess {
+    param($FilePath, [switch]$NoWait)
+    if ($NoWait) { return @{Task=[Threading.Tasks.Task]::FromResult([pscustomobject]@{ExitCode=${code}})} }
+    $adtSession.Code = if ($FilePath -like '*cmd.exe') { 0 } else { ${code} }
+}
+`;
+    const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command',
+      '& ([scriptblock]::Create([Console]::In.ReadToEnd()))'], {
+      input: script.replace('## MARK: Variables', () => stubs), encoding: 'utf8', timeout: 20000,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim(), result.stderr).toBe('closed=' + expected);
+  }, 30000);
 });

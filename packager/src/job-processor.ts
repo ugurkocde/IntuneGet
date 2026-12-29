@@ -541,6 +541,11 @@ export class JobProcessor {
     // This generator does not yet mirror hosted in-session PowerShell hooks.
     // Refuse rather than silently packaging an application without its hook.
     const hookConfig = this.getPsadtConfig(job);
+    const restartRequired = hookConfig?.restartRequired;
+    if (restartRequired !== undefined && typeof restartRequired !== 'boolean') {
+      throw new Error('PSADT restartRequired must be a boolean.');
+    }
+    const sessionFailed = '$sessionExitCode -ne 0 -and $sessionExitCode -notin $adtSession.AppRebootExitCodes -and $sessionExitCode -notin $adtSession.AppSuccessExitCodes';
     for (const field of ['postInstallPowerShell', 'postUninstallPowerShell']) {
       const value = hookConfig?.[field];
       if (value !== undefined && (typeof value !== 'string' || value.trim().length > 0)) {
@@ -623,12 +628,18 @@ function Install-ADTDeployment
 ${currentVersionCheck}${processLifecycle.installBlock}
 ${this.getRegistryInstallSnapshotBlock(job, appName)}
 ${this.getPreInstallRemovalBlock(job, appName)}
-    ## Install the application
+    ## Install the application${restartRequired ? '\n    $shouldInstallPackage = $true' : ''}
     ${this.getInstallCommand(job, installerFileName, silentSwitches)}
-${this.getPostInstallVerificationBlock(job, appName, installerFileName)}
+${this.getPostInstallVerificationBlock(job, appName, installerFileName)}${restartRequired ? `
+    # A later post-install command can overwrite the installer session code.
+    $installerInitiatedRestart = $script:InstallRebootExitCode -eq 1641 -or $adtSession.GetExitCode() -eq 1641` : ''}
 ${this.getPostCommandsBlock(job, 'postInstallCommands', 'Install-ADTDeployment')}${currentVersionCheck ? '\n    }' : ''}
     ## Create IntuneGet detection marker for Intune detection rules
-    ${this.getRegistryMarkerCreation(job, !!currentVersionCheck)}
+    ${this.getRegistryMarkerCreation(job, !!currentVersionCheck)}${restartRequired ? `
+    ${currentVersionCheck ? 'if ($skipInstall) { return }' : ''}
+    if ($shouldInstallPackage) {
+        $script:InstallRebootExitCode = if ($installerInitiatedRestart) { 1641 } else { 3010 }
+    }` : ''}
 }
 
 function Uninstall-ADTDeployment
@@ -659,6 +670,7 @@ function Repair-ADTDeployment
 
 $ErrorActionPreference = [System.Management.Automation.ActionPreference]::Stop
 $ProgressPreference = [System.Management.Automation.ActionPreference]::SilentlyContinue
+$script:InstallRebootExitCode = $null
 $script:UninstallRebootExitCode = $null
 Set-StrictMode -Version 1
 
@@ -691,7 +703,14 @@ catch
 try
 {
     & "$($adtSession.DeploymentType)-ADTDeployment"
-    if ($script:UninstallRebootExitCode) {
+    $sessionExitCode = $adtSession.GetExitCode()
+    if (${sessionFailed}) {
+        Close-ADTSession
+    } elseif ($script:InstallRebootExitCode) {
+        if ($sessionExitCode -eq 1641) { $script:InstallRebootExitCode = 1641 }
+        $adtSession.SetExitCode(0)
+        Close-ADTSession -ExitCode $script:InstallRebootExitCode
+    } elseif ($script:UninstallRebootExitCode) {
         Close-ADTSession -ExitCode $script:UninstallRebootExitCode
     } else {
         Close-ADTSession
@@ -700,6 +719,9 @@ try
 catch
 {
     Write-ADTLogEntry -Message "An error occurred: $(Resolve-ADTErrorRecord -ErrorRecord $_)" -Severity 'Error' -Source 'Main'
+    # PSADT retains a stored nonzero exit code even when closing with 60001.
+    $sessionExitCode = $adtSession.GetExitCode()
+    if (-not (${sessionFailed})) { $adtSession.SetExitCode(60001) }
     Close-ADTSession -ExitCode 60001
 }
 `;
@@ -1807,10 +1829,8 @@ ${appxLookup}
 
     if (ext === '.msi' || installerType === 'msi' || installerType === 'wix') {
       const msiProperties = this.extractMsiProperties(silentSwitches);
-      if (msiProperties) {
-        return `Start-ADTMsiProcess -Action 'Install' -FilePath '${psSingleQuotedContent(fileName)}' -AdditionalArgumentList '${msiProperties}'`;
-      }
-      return `Start-ADTMsiProcess -Action 'Install' -FilePath '${psSingleQuotedContent(fileName)}'`;
+      const command = `Start-ADTMsiProcess -Action 'Install' -FilePath '${psSingleQuotedContent(fileName)}'`;
+      return this.msiInstallCommand(job, msiProperties ? `${command} -AdditionalArgumentList '${msiProperties}'` : command);
     }
 
     if (
@@ -1857,6 +1877,13 @@ ${appxLookup}
     }
 
     return `${argumentLines}Start-ADTProcess -FilePath "$($adtSession.DirFiles)\\${psDoubleQuotedContent(fileName)}" -ArgumentList ${argumentExpression} -WindowStyle Hidden -WaitForMsiExec`;
+  }
+
+  private msiInstallCommand(job: PackagingJob, command: string): string {
+    if (this.getPsadtConfig(job)?.restartRequired !== true) return command;
+    // PSADT can skip an already installed product without launching msiexec.
+    return `$msiResult = ${command} -PassThru
+    $shouldInstallPackage = $null -ne $msiResult -and $msiResult.ExitCode -ne 1638`;
   }
 
   /**
@@ -1979,6 +2006,7 @@ ${appxLookup}
       executeLine = msiProperties
         ? `Start-ADTMsiProcess -Action 'Install' -FilePath $nestedInstallerPath -AdditionalArgumentList '${msiProperties}'`
         : `Start-ADTMsiProcess -Action 'Install' -FilePath $nestedInstallerPath`;
+      executeLine = this.msiInstallCommand(job, executeLine);
     } else if (nestedType === 'msix' || nestedType === 'appx') {
       executeLine = this.getMsixInstallCommand(job, '', '$nestedInstallerPath');
     } else {
@@ -1999,7 +2027,7 @@ ${appxLookup}
         }
         $installProcessExitCode = $installHandle.Task.GetAwaiter().GetResult().ExitCode
         if ($installProcessExitCode -in @(1641, 3010)) {
-            $script:InstallRebootExitCode = 3010
+            $script:InstallRebootExitCode = $installProcessExitCode
             Write-ADTLogEntry -Message "The reviewed nested vendor installer requested a reboot with exit code [$installProcessExitCode]." -Severity 'Warning' -Source 'Install-ADTDeployment'
         } elseif ($installProcessExitCode -ne 0) {
             throw "The reviewed nested vendor installer exited with code [$installProcessExitCode]."
