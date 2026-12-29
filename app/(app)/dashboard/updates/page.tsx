@@ -254,8 +254,8 @@ export default function UpdatesPage() {
         tenant_id: update.tenant_id,
         intune_app_id: update.intune_app_id,
       });
-      const result = response.results.find((r) => r.winget_id === update.winget_id)
-        ?? response.results[0];
+      const result = response.results.find((r) => r.winget_id === update.winget_id &&
+        r.tenant_id === update.tenant_id && r.intune_app_id === update.intune_app_id);
       if (result?.success) {
         router.push('/dashboard/uploads');
       } else if (result?.code === 'UPDATE_IN_PROGRESS') {
@@ -351,7 +351,8 @@ export default function UpdatesPage() {
           failed += response.failed;
           for (const result of response.results) {
             if (!result.success && result.error) {
-              const app = batch.find((u) => u.winget_id === result.winget_id);
+              const app = batch.find((u) => u.winget_id === result.winget_id &&
+                u.tenant_id === result.tenant_id && u.intune_app_id === result.intune_app_id);
               if (result.code === 'UPDATE_IN_PROGRESS') {
                 alreadyRunning.push(app?.display_name || result.winget_id);
                 continue;

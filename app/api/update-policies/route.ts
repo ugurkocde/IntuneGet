@@ -80,6 +80,7 @@ async function savePolicySqlite(userId: string, body: AppUpdatePolicyInput): Pro
         latestVersion: catalogApp?.latest_version || '',
       });
 
+      if (built.status === 'read_error') return NextResponse.json({ error: built.message }, { status: 503 });
       if (built.status !== 'ok') {
         return NextResponse.json(
           {
@@ -343,6 +344,7 @@ export async function POST(request: NextRequest) {
           latestVersion,
         });
 
+        if (built.status === 'read_error') return NextResponse.json({ error: built.message }, { status: 503 });
         if (built.status !== 'ok') {
           return NextResponse.json(
             {
