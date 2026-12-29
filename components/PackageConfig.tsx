@@ -2634,7 +2634,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
         </div>
       </div>
 
-      {/* Discard unsaved changes confirmation */}
+      {/* Start over confirmation */}
       <AlertDialog open={showStartOver} onOpenChange={setShowStartOver}>
         <AlertDialogContent
           className="max-h-[90dvh] overflow-y-auto"
@@ -2661,6 +2661,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
         </AlertDialogContent>
       </AlertDialog>
 
+      {/* Discard unsaved changes confirmation */}
       <AlertDialog open={showDiscardConfirm} onOpenChange={setShowDiscardConfirm}>
         <AlertDialogContent>
           <AlertDialogHeader>

@@ -1094,7 +1094,7 @@ export default function AppCatalogPage() {
                 <Loader2 className="mx-auto mb-4 h-10 w-10 animate-spin text-accent-cyan motion-reduce:animate-none" aria-hidden="true" />
                 <p className="font-medium text-text-primary"><T>Opening your selected app</T></p>
                 <p className="mt-1 text-sm text-text-secondary">
-                  <T>Confirming the exact package in the supported catalogÃ¢â‚¬Â¦</T>
+                  <T>Confirming the exact package in the supported catalog…</T>
                 </p>
               </div>
             </div>
