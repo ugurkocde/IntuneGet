@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { generateRegistryMarkerDetectionRules } from '@/lib/detection-rules';
 import { uninstallDetectionRule } from '@/lib/requirement-rules';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { applyApplicationPackagingAdapter } from '@/lib/packaging-adapters';
@@ -881,7 +882,7 @@ describe('PSADT QA package identity', () => {
     expect(normalized.uninstallCommand).toBe(exact);
     const profile = normalized.identity.profile as { installer: { uninstallCommand: string }; toolchain: { packagerCommit: string } };
     expect(profile.installer.uninstallCommand).toBe(exact);
-    expect(profile.toolchain.packagerCommit).toBe('4b775c4f6e508f9c3323b1a7efd4777b126c95d4');
+    expect(profile.toolchain.packagerCommit).toBe('dddddddddddddddddddddddddddddddddddddddd');
     const oldProfile = structuredClone(normalized.identity.profile) as typeof profile;
     oldProfile.installer.uninstallCommand = workflow.uninstallCommand;
     expect(qaSha256(canonicalQaJson(oldProfile))).not.toBe(normalized.identity.packageProfileSha256);
@@ -3560,6 +3561,56 @@ describe('current catalog QA package validation', () => {
       prior, currentCanonicalJson: current.canonicalJson,
       currentPackageProfileSha256: current.packageProfileSha256,
     })).toEqual({ valid: false, reason: 'compatible-execution-profile-changed' });
+  });
+
+  describe('verified exit code compatibility', () => {
+    const previousPin = '4b775c4f6e508f9c3323b1a7efd4777b126c95d4';
+    const marker = generateRegistryMarkerDetectionRules(input.wingetId, input.version, 'machine');
+    const file = {
+      type: 'file', path: '%ProgramFiles%\\Example', fileOrFolderName: 'Example.exe', detectionType: 'exists',
+    } as const;
+
+    function check(config = {}, detectionRules = marker, pin = previousPin) {
+      const identity = buildQaPackageIdentity({
+        ...input, detectionRules, psadtConfig: { ...input.psadtConfig, ...config, detectionRules },
+      });
+      return validateCompatiblePassedCatalogQaProfile(candidateFromIdentity(identityWithPackagerCommit(identity, pin)));
+    }
+
+    it('requires fresh coverage for required restarts', () => {
+      expect(check({ restartRequired: true })).toEqual({ valid: false, reason: 'compatible-required-restart-changed' });
+    });
+
+    it.each(['postInstallPowerShell', 'postUninstallPowerShell'])('requires fresh coverage for %s failures', field => {
+      expect(check({ [field]: 'throw 1' })).toEqual({ valid: false, reason: 'compatible-hook-exit-code-changed' });
+    });
+
+    it.each([
+      ['file', {}, [file]],
+      ['mixed', {}, [...marker, file]],
+      ['custom', { customDetection: true }, marker],
+      ['uninstall', { uninstallRegistryDetection: true }, [uninstallDetectionRule(input.displayName, 'inno', undefined, input.version, 'machine')]],
+      ['other registry key', {}, [{ ...marker[0], keyPath: 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Example' }]],
+    ] as const)('requires fresh coverage for %s detection', (_, config, rules) => {
+      expect(check(config, [...rules])).toEqual({ valid: false, reason: 'compatible-detection-exit-code-changed' });
+    });
+
+    it('requires fresh coverage for reviewed installer timeouts', () => {
+      expect(check({ reviewedInstallCompletionTimeoutMinutes: 10 }))
+        .toEqual({ valid: false, reason: 'compatible-reviewed-install-exit-code-changed' });
+    });
+
+    it('retains managed marker passes including a configured marker root', () => {
+      expect(check()).toMatchObject({ valid: true });
+      const registryMarkerPath = 'SOFTWARE\\Example\\Apps';
+      expect(check({ registryMarkerPath }, generateRegistryMarkerDetectionRules(input.wingetId, input.version, 'machine', registryMarkerPath)))
+        .toMatchObject({ valid: true });
+    });
+
+    it('accepts fresh coverage for changed profiles', () => {
+      expect(check({ restartRequired: true, postInstallPowerShell: 'throw 1', reviewedInstallCompletionTimeoutMinutes: 10 },
+        [file], QA_PSADT_TOOLCHAIN.packagerCommit)).toMatchObject({ valid: true });
+    });
   });
 
   describe('machine provisioning and WebView2 compatibility', () => {

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import curatedDefinitions from '@/lib/curated-catalog/definitions.json';
 import { normalizeCatalogDetectionRules } from '@/lib/catalog-detection';
+import { generateRegistryMarkerDetectionRules } from '@/lib/detection-rules';
 import { assertPackagingContract } from '@/lib/packaging-contract';
 import { inferSavedCustomMarkerPath } from '@/lib/registry-marker';
 import { validateCustomDetectionRules } from '@/lib/custom-detection';
@@ -17,7 +18,7 @@ import type { PackagedWingetDependency } from '@/lib/winget-dependencies';
 
 export const QA_PSADT_TOOLCHAIN = {
   packagerRepository: 'ugurkocde/IntuneGet',
-  packagerCommit: '4b775c4f6e508f9c3323b1a7efd4777b126c95d4',
+  packagerCommit: 'dddddddddddddddddddddddddddddddddddddddd',
   packagerScriptPath: '.github/scripts/Create-PSADTPackage.ps1',
   psadtVersion: '4.1.8',
   templateUrl:
@@ -662,6 +663,7 @@ export const QA_PACKAGER_RELEASE_HISTORY = [
   'a92931fe1316f00b3e5a4bacfb09e64310fd2b3f',
   '804a9d58c3b7baad6282c01a524a837d979a6250',
   'c527fd9f8831bf6d6e5e101912b39f4358342e3e',
+  '4b775c4f6e508f9c3323b1a7efd4777b126c95d4',
   QA_PSADT_TOOLCHAIN.packagerCommit,
 ] as const;
 
@@ -881,6 +883,31 @@ function passingProfileCompatibilityReason(
     : [];
 
   for (const release of QA_PACKAGER_RELEASE_HISTORY.slice(priorIndex + 1, currentIndex + 1)) {
+    if (release === 'dddddddddddddddddddddddddddddddddddddddd') {
+      if (psadtConfig.restartRequired === true) return 'compatible-required-restart-changed';
+      if (textValue(psadtConfig.postInstallPowerShell) || textValue(psadtConfig.postUninstallPowerShell)) {
+        return 'compatible-hook-exit-code-changed';
+      }
+      // Empty catalog rules fall back to the managed marker. A profile cannot
+      // rule out a stored reboot code masking a later verification failure.
+      const app = record(profile.app);
+      const marker = generateRegistryMarkerDetectionRules(
+        textValue(app?.wingetId), textValue(app?.version),
+        String(installer.installScope).toLowerCase() === 'user' ? 'user' : 'machine',
+        textValue(psadtConfig.registryMarkerPath)
+      );
+      if (
+        psadtConfig.customDetection === true || psadtConfig.uninstallRegistryDetection === true ||
+        [profile.detectionRules, psadtConfig.detectionRules].some(rules =>
+          Array.isArray(rules) && rules.length > 0 && canonicalQaJson(rules) !== canonicalQaJson(marker)
+        )
+      ) {
+        return 'compatible-detection-exit-code-changed';
+      }
+      if (psadtConfig.reviewedInstallCompletionTimeoutMinutes != null) {
+        return 'compatible-reviewed-install-exit-code-changed';
+      }
+    }
     if (
       release === '4b775c4f6e508f9c3323b1a7efd4777b126c95d4' &&
       String(installer.installScope).toLowerCase() !== 'user'
