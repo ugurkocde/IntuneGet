@@ -240,6 +240,7 @@ export interface TriggerUpdateResponse {
   results: {
     winget_id: string;
     tenant_id: string;
+    intune_app_id?: string;
     success: boolean;
     skipped?: boolean;
     code?:

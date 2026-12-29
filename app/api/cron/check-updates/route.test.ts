@@ -78,6 +78,7 @@ function query(table: string) {
       });
     }
     const limited = matched.slice(0, Math.min(limit ?? state.maxRows, state.maxRows));
+    if (single && limited.length > 1) return { data: null, error: { code: 'PGRST116' } };
     const copies = limited.map(row => ({
       ...row,
       ...(projection?.includes('upload_history(') ? {
@@ -821,6 +822,34 @@ describe('check-updates cron stale cleanup (hosted)', () => {
         state.tables.upload_history[0].intune_app_id = second;
       });
 
+      it('rejects a single-row lookup for two cards', async () => {
+        expect(await query('update_check_results').select('*').single()).toMatchObject({
+          data: null, error: { code: 'PGRST116' },
+        });
+      });
+
+      it.each(['upload_history:id, packaging_job_id, companion_job:packaging_jobs()', 'packaging_jobs:*'])(
+        'stops manual and policy saves when reading %s fails', async failed => {
+          const policy = state.tables.app_update_policies[0];
+          policy.deployment_config = null;
+          state.tables.upload_history[0].packaging_job_id = 'prior';
+          state.tables.update_check_results.pop();
+          state.failQuery = failed;
+          const before = structuredClone(policy);
+          const result = await (await manual({ ...target, intune_app_id: second })).json();
+          expect(result.results[0]).toMatchObject({ success: false, error: 'Could not load deployment settings. Try again.' });
+          expect(state.triggerAutoUpdate).not.toHaveBeenCalled();
+          expect(policy).toEqual(before);
+          const { POST } = await import('@/app/api/update-policies/route');
+          const response = await POST(new NextRequest('http://localhost/api/update-policies', {
+            method: 'POST', headers: { Authorization: 'Bearer fixture' },
+            body: JSON.stringify({ ...target, policy_type: 'auto_update' }),
+          }));
+          expect(response.status).toBe(503);
+          expect(await response.json()).toEqual({ error: 'Could not load deployment settings. Try again.' });
+          expect(policy).toEqual(before);
+        });
+
       it.each(['deployment', 'catalog', 'conflict'])('repairs missing settings from %s safely', async source => {
         const policy = state.tables.app_update_policies[0];
         const settings = { policy_type: 'pin_version', pinned_version: '1', is_enabled: false, auto_update_scope: 'minor' };
@@ -862,7 +891,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       it.each(['exact', 'latest', 'ordered'])('selects the %s check result', async mode => {
         if (mode !== 'latest') state.tables.upload_history = [];
         const response = await manual({ ...target, intune_app_id: mode === 'exact' ? second : undefined });
-        expect(await response.json()).toMatchObject({ triggered: 1 });
+        expect(await response.json()).toMatchObject({ triggered: 1, results: [{ intune_app_id: mode === 'ordered' ? first : second }] });
         expect(state.triggerAutoUpdate.mock.calls[0][1]).toMatchObject({
           currentIntuneAppId: mode === 'ordered' ? first : second, currentVersion: mode === 'ordered' ? '1.0.0' : '1.2',
         });
@@ -870,8 +899,22 @@ describe('check-updates cron stale cleanup (hosted)', () => {
 
       it('starts one job for two cards of one package', async () => {
         const response = await manual({ updates: [first, second].map(intune_app_id => ({ ...target, intune_app_id })) });
-        expect(await response.json()).toMatchObject({ triggered: 1, failed: 0, results: [{ success: true }, { code: 'UPDATE_IN_PROGRESS' }] });
+        expect(await response.json()).toMatchObject({ triggered: 1, failed: 0, results: [{ success: true, intune_app_id: first }, { code: 'UPDATE_IN_PROGRESS', intune_app_id: second }] });
         expect(state.tables.packaging_jobs).toHaveLength(1);
+      });
+
+      it('reports the version as already requested after a thrown dispatch is deferred for retry', async () => {
+        state.dispatch.mockImplementationOnce(async (_inputs, _token, options) => {
+          await options.beforeDispatch();
+          await options.beforeRunCapture();
+          throw new Error('Dispatch failed');
+        });
+        const response = await manual({ updates: [first, second].map(intune_app_id => ({ ...target, intune_app_id })) });
+        expect(state.tables.packaging_jobs).toMatchObject([{ status: 'awaiting_qa', qa_resume_due_at: expect.any(String) }]);
+        expect(await response.json()).toMatchObject({ triggered: 0, failed: 1, results: [
+          { intune_app_id: first, success: false, error: 'Dispatch failed' },
+          { intune_app_id: second, skipped: true, code: 'UPDATE_IN_PROGRESS', error: expect.stringMatching(/already requested/i) },
+        ] });
       });
 
       it('does not repackage a failed dispatch for the second card', async () => {
@@ -880,7 +923,10 @@ describe('check-updates cron stale cleanup (hosted)', () => {
           installerSha256: 'a'.repeat(64), packageProfileSha256: 'b'.repeat(64), reason: 'missing',
         }));
         const response = await manual({ updates: [first, second].map(intune_app_id => ({ ...target, intune_app_id })) });
-        expect(await response.json()).toMatchObject({ triggered: 0, failed: 1 });
+        expect(await response.json()).toMatchObject({ triggered: 0, failed: 2, results: [
+          { intune_app_id: first, success: false },
+          { intune_app_id: second, success: false, error: expect.stringMatching(/did not start/i) },
+        ] });
         expect(state.tables.packaging_jobs.map(job => job.status)).toEqual(['cancelled']);
       });
 
