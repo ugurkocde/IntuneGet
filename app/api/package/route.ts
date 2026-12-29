@@ -952,18 +952,23 @@ export async function POST(request: NextRequest) {
                 completed_at: new Date().toISOString(),
               });
 
-              // Write upload history
-              await db.uploadHistory.create({
-                packaging_job_id: jobId,
-                user_id: userId,
-                winget_id: item.wingetId,
-                version: item.version,
-                display_name: item.displayName,
-                publisher: item.publisher,
-                intune_app_id: result.intuneAppId,
-                intune_app_url: result.intuneAppUrl,
-                intune_tenant_id: tenantId,
-              });
+              // A removal marker may already own this ID. Never replace it or undo deployment.
+              try {
+                await db.uploadHistory.create({
+                  id: jobId,
+                  packaging_job_id: jobId,
+                  user_id: userId,
+                  winget_id: item.wingetId,
+                  version: item.version,
+                  display_name: item.displayName,
+                  publisher: item.publisher,
+                  intune_app_id: result.intuneAppId,
+                  intune_app_url: result.intuneAppUrl,
+                  intune_tenant_id: tenantId,
+                });
+              } catch {
+                console.error('Store deployment', 'UPLOAD_HISTORY_WRITE_FAILED');
+              }
 
               return {
                 jobId,

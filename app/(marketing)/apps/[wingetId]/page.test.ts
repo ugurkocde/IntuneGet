@@ -83,6 +83,18 @@ describe('catalog QA result availability', () => {
     expect(html).not.toContain('QA results are temporarily unavailable.');
   });
 
+  it.each([[0, 'QA Blocked'], [1, 'VirusTotal flagged']] as const)(
+    'shows the warning for a blocked installer with %i malicious detections', async (count, label) => {
+      source.getQaResult.mockResolvedValue({
+        outcome: 'Passed', deployment_blocked: true, virustotal_malicious: count, tested_at_utc: '2026-12-01', tested_version: '1.0',
+        install_command: 'BLOCKED_INSTALL_SENTINEL',
+      });
+      const html = await renderPage('Fixture.Blocked');
+      expect(html).toContain(label);
+      expect(html).not.toContain('Passed');
+      expect(html).not.toContain('BLOCKED_INSTALL_SENTINEL');
+    });
+
   it('keeps verified commands and QA presentation for a passed result', async () => {
     source.getQaResult.mockResolvedValue({
       outcome: 'Passed', tested_version: '1.0', tested_at_utc: '2026-01-01T00:00:00Z',

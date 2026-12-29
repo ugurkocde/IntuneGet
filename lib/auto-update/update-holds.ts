@@ -76,7 +76,7 @@ async function addEvidence(
     const reasons = rows.map(describeBlock);
     const same = reasons.every(r => r.reason === reasons[0].reason && r.dependency === reasons[0].dependency);
     holds.set(id, { scope: 'version', ...(same ? reasons[0] : { reason: 'unsupported' }),
-      latest_test_at: latest?.date ?? null, ...(latest?.passed ? { latest_test_passed: true } : {}),
+      latest_test_at: latest?.date ?? null, ...(keys.every(key => tests.get(key)?.passed) ? { latest_test_passed: true } : {}),
       retest: states.every(state => state === states[0]) ? states[0] : 'unknown' });
   }
 }

@@ -456,6 +456,26 @@ describe('SnapshotCatalogSource', () => {
 });
 
 describe('snapshot QA schema compatibility', () => {
+  it('includes the malicious count for badges when the snapshot has the column', async () => {
+    const file = path.join(tmpDir, 'flagged.sqlite');
+    buildSqlite(file, { curatedApps, versionHistory, sccmMappings,
+      qaResults: [{ ...qaResults[0], virustotal_malicious: 2 }] });
+    _resetSnapshotStoreForTest(); process.env.CATALOG_SNAPSHOT_FILE = file;
+    try {
+      const source = new SnapshotCatalogSource();
+      expect(await source.getQaStatuses(['Google.Chrome'])).toEqual([
+        expect.objectContaining({ virustotal_malicious: 2 }),
+      ]);
+      _resetSnapshotStoreForTest();
+      const db = new Database(file);
+      db.exec('ALTER TABLE qa_results DROP COLUMN virustotal_malicious');
+      db.close();
+      expect(await source.getQaStatuses(['Google.Chrome'])).toHaveLength(1);
+    } finally {
+      _resetSnapshotStoreForTest(); process.env.CATALOG_SNAPSHOT_FILE = dbPath;
+    }
+  });
+
   it('preserves exact blocked availability and truthful outcome in the exported snapshot', async () => {
     const file = path.join(tmpDir, 'blocked.sqlite');
     const rows = markQaDeploymentBlocks(qaResults, [{ winget_id: 'Google.Chrome', version: '120.0',

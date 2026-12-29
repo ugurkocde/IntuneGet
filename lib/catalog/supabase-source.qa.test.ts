@@ -134,6 +134,46 @@ describe('exact installer evidence', () => {
       }
     }
   });
+  it('reports unavailable details for a pass when evidence times out', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort());
+    try {
+      await expect(read(row, [], true, false)).rejects.toThrow('QA evidence');
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('keeps the exact block in status and details when evidence times out', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort());
+    try {
+      for (const result of await read(row, [])) expect(result).toMatchObject({ deployment_blocked: true });
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('keeps failures and suppresses unverified passes when package evidence times out', async () => {
+    setup([]);
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort());
+    try {
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
+        const url = new URL(input);
+        if (url.pathname.endsWith('/qa_package_results')) {
+          init.signal?.throwIfAborted();
+          return Response.json([{ ...latest, outcome: 'Passed' }]);
+        }
+        if (url.pathname.endsWith('/qa_package_blocks')) return Response.json([]);
+        return Response.json(url.searchParams.get('winget_id')?.startsWith('eq.') ? failed : [row]);
+      }));
+      const { SupabaseCatalogSource } = await import('./supabase-source');
+      const source = new SupabaseCatalogSource();
+      expect(await source.getQaResult(row.winget_id)).toMatchObject(failed);
+      expect(await source.getQaStatuses([row.winget_id])).toEqual([]);
+      expect(timeout).toHaveBeenCalledWith(3000);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
   it('keeps the catalog failure for dispatch of B after a later pass of A', async () => {
     setup([]);
     const b = { ...failed, installer_sha256: 'C'.repeat(64), virustotal_status: 'clean',

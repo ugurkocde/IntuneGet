@@ -159,7 +159,8 @@ export default async function AppDetailPage({ params }: PageProps) {
   // Prefer values captured during a passed QA run: those commands were actually
   // executed in an isolated VM with the reviewed packaging adapters applied,
   // while version_history values come from the WinGet manifest.
-  const qaVerified = qa?.outcome === 'Passed';
+  const flagged = (qa?.virustotal_malicious ?? 0) >= 1;
+  const qaVerified = qa?.outcome === 'Passed' && !qa.deployment_blocked && !flagged;
   const installerType = (qaVerified ? qa.installer_type : null) ?? installer?.installer_type;
   const silentArgs =
     (qaVerified ? qa.effective_configuration?.vendorSilentArguments : null) ?? installer?.silent_args;
@@ -269,8 +270,8 @@ export default async function AppDetailPage({ params }: PageProps) {
           <section className="space-y-4 rounded-2xl border border-overlay/10 bg-bg-elevated p-6">
             <h2 className="text-2xl font-semibold text-text-primary"><T>Tested by IntuneGet QA</T></h2>
             <div className="flex items-center gap-2">
-              {qa.outcome === 'Passed' ? <CheckCircle2 className="h-5 w-5 text-green-400" /> : <XCircle className="h-5 w-5 text-red-400" />}
-              <span className="font-medium text-text-primary"><Var>{qa.outcome}</Var></span>
+              {qaVerified ? <CheckCircle2 className="h-5 w-5 text-green-400" /> : <XCircle className="h-5 w-5 text-red-400" />}
+              <span className="font-medium text-text-primary">{flagged ? <T>VirusTotal flagged</T> : qa.deployment_blocked ? <T>QA Blocked</T> : <Var>{qa.outcome}</Var>}</span>
             </div>
             <p className="text-sm text-text-secondary"><T>Version <Var>{qa.tested_version}</Var> tested on <Var>{new Date(qa.tested_at_utc).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })}</Var>.</T></p>
             {virusTotal && (

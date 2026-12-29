@@ -106,6 +106,20 @@ it('limits distinct installer reads to twenty with four in flight', async () => 
 });
 
 const passed = { ...block, tested_version: '2', outcome: 'Passed', tested_at_utc: '2026-12-28T12:00:00Z' };
+it.each(['Failed', 'missing', 'Passed'])('checks both installers when the other result is %s', async outcome => {
+  const other = { ...block, installer_sha256: 'B'.repeat(64) };
+  resolveInstaller.mockImplementation((_db, _id, _arch, scope) => ({ ok: true,
+    info: scope === 'machine' ? { ...info, installerSha256: other.installer_sha256 } : info }));
+  const holds = await load([{ install_scope: 'user' }, { install_scope: 'machine' }], client({
+    qa_package_blocks: [block, other],
+    qa_package_results: [passed, ...(outcome === 'missing' ? [] : [
+      { ...passed, ...other, outcome, tested_at_utc: '2026-12-27T00:00:00Z' },
+    ])],
+  }));
+  expect(holds.get('card')?.latest_test_at).toBe(passed.tested_at_utc);
+  expect(holds.get('card')?.latest_test_passed).toBe(outcome === 'Passed' ? true : undefined);
+});
+
 it('uses the newest matching test and repair after filtering and ordering', async () => {
   const db = client({
     qa_package_results: [
