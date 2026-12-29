@@ -870,9 +870,12 @@ export function getWorkflowRunAttemptJobs(runId: number, config = getGitHubActio
   return workflowEvidence('/actions/runs/' + runId + '/attempts/1/jobs?per_page=100', config, timeoutMs);
 }
 
-export async function getCheckRunAnnotations(checkId: number, config = getGitHubActionsConfig(), timeoutMs = 8_000): Promise<Array<{ message: string }>> {
+export async function getCheckRunAnnotations(checkId: number, config = getGitHubActionsConfig(), timeoutMs = 8_000): Promise<Array<{ message: string; annotation_level?: string }>> {
   if (!Number.isSafeInteger(checkId) || checkId <= 0) throw new Error('Invalid check run ID');
   const rows = await workflowEvidence<unknown>('/check-runs/' + checkId + '/annotations?per_page=100', config, timeoutMs);
   if (!Array.isArray(rows)) throw new Error('Invalid check annotations');
-  return rows.filter((x): x is { message: string } => !!x && typeof x.message === 'string').map(x => ({ message: x.message }));
+  return rows.filter((x): x is { message: string } => !!x && typeof x.message === 'string').map(x => ({
+    message: x.message,
+    ...('annotation_level' in x && typeof x.annotation_level === 'string' ? { annotation_level: x.annotation_level } : {}),
+  }));
 }

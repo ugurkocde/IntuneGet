@@ -1699,9 +1699,9 @@ describe('bounded runner evidence reads', () => {
       expect.objectContaining({ signal: expect.any(AbortSignal), redirect: 'error' }));
   });
   it('reads only the configured repository check annotations', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify([{ message: 'runner lost' }, { invalid: true }])));
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify([{ message: 'runner lost', annotation_level: 'failure' }, { invalid: true }])));
     vi.stubGlobal('fetch', fetchMock);
-    expect(await getCheckRunAnnotations(101, config)).toEqual([{ message: 'runner lost' }]);
+    expect(await getCheckRunAnnotations(101, config)).toEqual([{ message: 'runner lost', annotation_level: 'failure' }]);
     expect(fetchMock.mock.calls[0][0]).toBe('https://api.github.com/repos/example/workflow-repo/check-runs/101/annotations?per_page=100');
   });
   it.each([429, 403])('stops all evidence reads on quota HTTP %i', async status => {
