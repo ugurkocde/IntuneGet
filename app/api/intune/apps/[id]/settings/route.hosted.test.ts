@@ -21,7 +21,7 @@ vi.mock('@/lib/supabase', () => ({ getServerClientOrNull: () => ({
     let patch: Record<string, unknown> | undefined;
     let columns = '';
     const chain = {
-      select: (fields: string) => { columns = fields; return chain; }, order: () => chain, limit: () => chain,
+      select: (fields: string) => { columns = fields; return chain; }, not: () => chain, order: () => chain, limit: () => chain,
       eq: (column: string, value: unknown) => { filters.push([column, value]); return chain; },
       is: (column: string, value: unknown) => { filters.push([column, value]); return chain; },
       single: async () => ({ data: table === 'tenant_consent', error: null }),

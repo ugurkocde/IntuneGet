@@ -1,4 +1,6 @@
+import { SOURCE_CHECK_CANCELLED } from '@/lib/auto-update/source-check';
 import { saveAssignmentList } from '@/lib/intune/assignment-settings';
+import { localRemoved } from './stop-tracking';
 import type { AppRelationship } from '@/types/intune';
 /**
  * SQLite Database Implementation for Self-Hosted Mode
@@ -45,7 +47,7 @@ let db: Database.Database | null = null;
 /**
  * Get or create the SQLite database instance
  */
-function getDb(): Database.Database {
+export function getDb(): Database.Database {
   if (db) return db;
 
   const dbPath = process.env.DATABASE_PATH || './data/intuneget.db';
@@ -143,10 +145,17 @@ function buildSetClause(
   return { clause: assignments.join(', '), values };
 }
 
+const afterRemoval = `NOT EXISTS (
+  SELECT 1 FROM upload_history h WHERE h.user_id = packaging_jobs.user_id
+    AND (h.intune_tenant_id = packaging_jobs.tenant_id OR h.intune_tenant_id IS NULL)
+    AND h.winget_id = packaging_jobs.winget_id AND h.removed_at IS NOT NULL
+    AND (julianday(packaging_jobs.completed_at) IS NULL OR julianday(packaging_jobs.completed_at) <= julianday(h.removed_at))
+)`;
+
 export const sqliteDeployedConfig = {
   deployedWingetIds(userId: string, tenantId: string) {
     const rows = getDb().prepare(`SELECT DISTINCT winget_id FROM upload_history
-      WHERE user_id = ? AND (intune_tenant_id = ? OR intune_tenant_id IS NULL)`)
+      WHERE removed_at IS NULL AND user_id = ? AND (intune_tenant_id = ? OR intune_tenant_id IS NULL)`)
       .all(userId, tenantId) as { winget_id: string }[];
     return rows.map(row => row.winget_id).filter(Boolean);
   },
@@ -161,7 +170,7 @@ export const sqliteDeployedConfig = {
 
   uploadJob(policy: AppUpdatePolicy, uploadId: string, appId: string) {
     const row = getDb().prepare(`SELECT packaging_job_id FROM upload_history
-      WHERE id = ? AND user_id = ? AND intune_tenant_id = ? AND winget_id = ? AND intune_app_id = ?`)
+      WHERE removed_at IS NULL AND id = ? AND user_id = ? AND intune_tenant_id = ? AND winget_id = ? AND intune_app_id = ?`)
       .get(uploadId, policy.user_id, policy.tenant_id, policy.winget_id, appId) as { packaging_job_id: string | null } | undefined;
     return row?.packaging_job_id;
   },
@@ -181,6 +190,7 @@ export const sqliteDeployedConfig = {
       SELECT id, package_config, is_auto_update, completed_at, intune_app_id, updated_at, packager_heartbeat_at, archived_at, version, architecture, install_scope, installer_type, uninstall_command
       FROM packaging_jobs
       WHERE user_id = ? AND tenant_id = ? AND winget_id = ? AND status = 'deployed'
+        AND ${afterRemoval}
         ${appId !== null ? 'AND intune_app_id = ?' : ''}
       ORDER BY completed_at DESC, created_at DESC, id DESC LIMIT ? OFFSET ?
     `).all(...values, limit, offset) as Record<string, unknown>[];
@@ -375,7 +385,7 @@ export const sqliteDb: DatabaseAdapter = {
       const row = getDb().prepare(`
         SELECT * FROM packaging_jobs
         WHERE user_id = ? AND tenant_id = ? AND winget_id = ?
-          AND status = 'deployed'${appFilter}
+          AND status = 'deployed'${appFilter} AND ${afterRemoval}
         ORDER BY completed_at DESC, created_at DESC, id DESC LIMIT 1
       `).get(...values) as Record<string, unknown> | undefined;
       return row ? parseJobRow(row) : null;
@@ -383,12 +393,13 @@ export const sqliteDb: DatabaseAdapter = {
 
     async getLatestDeployedByApp(tenantId, intuneAppId) {
       const row = getDb().prepare(`
-        SELECT id, package_config, updated_at FROM packaging_jobs
+        SELECT id, user_id, package_config, updated_at FROM packaging_jobs
         WHERE tenant_id = ? AND intune_app_id = ? AND status = 'deployed'
           AND (json_extract(package_config, '$.updateMode') IS NOT 'sameApp'
             OR json_type(package_config, '$.relationships') = 'array')
         ORDER BY completed_at DESC, created_at DESC, id DESC LIMIT 1
-      `).get(tenantId, intuneAppId) as { id: string; package_config: string | null; updated_at: string } | undefined;
+      `).get(tenantId, intuneAppId) as { id: string; user_id: string; package_config: string | null; updated_at: string } | undefined;
+      if (row && localRemoved(getDb(), row.user_id, tenantId, intuneAppId)) return null;
       return row ? { ...row, package_config: row.package_config ? JSON.parse(row.package_config) as Json : null } : null;
     },
 
@@ -793,7 +804,7 @@ export const sqliteDb: DatabaseAdapter = {
 
     async getLatest(userId, tenantId, wingetId, filter): Promise<UploadHistoryRecord | null> {
       const database = getDb();
-      const filters = ['history.user_id = ?', 'history.intune_tenant_id = ?', 'history.winget_id = ?'];
+      const filters = ['history.removed_at IS NULL', 'history.user_id = ?', 'history.intune_tenant_id = ?', 'history.winget_id = ?'];
       const params = [userId, tenantId, wingetId];
       if (filter?.packagingJobId !== undefined) {
         filters.push('history.packaging_job_id = ?');
@@ -827,9 +838,9 @@ export const sqliteDb: DatabaseAdapter = {
       const query = excludeUpdateOnlyCompanions
         ? `SELECT history.* FROM upload_history AS history
            LEFT JOIN packaging_jobs AS job ON job.id = history.packaging_job_id
-           WHERE json_extract(job.package_config, '$.updateOnlyCompanion') IS NOT 1
+           WHERE history.removed_at IS NULL AND json_extract(job.package_config, '$.updateOnlyCompanion') IS NOT 1
            ORDER BY history.deployed_at DESC LIMIT ?`
-        : 'SELECT * FROM upload_history ORDER BY deployed_at DESC LIMIT ?';
+        : 'SELECT * FROM upload_history WHERE removed_at IS NULL ORDER BY deployed_at DESC LIMIT ?';
       return getDb().prepare(query).all(limit) as UploadHistoryRecord[];
     },
   },
@@ -1080,6 +1091,10 @@ export const sqliteDb: DatabaseAdapter = {
       if (status) {
         conditions.push('status = ?');
         values.push(status);
+      } else {
+        // Rate limits ignore only attempts cancelled before dispatch by the source check.
+        conditions.push("(status <> 'cancelled' OR error_message IS NOT ?)");
+        values.push(SOURCE_CHECK_CANCELLED);
       }
       const row = database
         .prepare(`SELECT COUNT(*) AS count FROM auto_update_history WHERE ${conditions.join(' AND ')}`)
@@ -1110,7 +1125,11 @@ export const sqliteDb: DatabaseAdapter = {
       }
       const rows = database
         .prepare(
-          `SELECT * FROM update_check_results WHERE ${conditions.join(' AND ')} ORDER BY detected_at DESC`
+          `SELECT * FROM update_check_results r WHERE ${conditions.join(' AND ')}
+            AND NOT EXISTS (SELECT 1 FROM upload_history h WHERE h.user_id = r.user_id
+              AND (h.intune_tenant_id = r.tenant_id OR h.intune_tenant_id IS NULL)
+              AND h.intune_app_id = r.intune_app_id GROUP BY h.intune_app_id HAVING count(*) = count(h.removed_at))
+            ORDER BY detected_at DESC`
         )
         .all(...values) as Record<string, unknown>[];
       return rows.map(parseCheckResultRow);

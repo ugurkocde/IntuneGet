@@ -1,0 +1,5 @@
+{
+  "title": "Stop tracking a deployed app",
+  "summary": "Open a deployed app to forget its saved settings, stop updates and remove it from Deployed by you. The app, assignments and devices in Intune stay unchanged. If you host your own Supabase database, apply the upload_history.removed_at migration before upgrading.",
+  "type": "new"
+}

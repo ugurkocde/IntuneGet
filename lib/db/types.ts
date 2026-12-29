@@ -179,6 +179,7 @@ export interface UploadHistoryRecord {
   intune_tenant_id: string | null;
   app_source: string | null;
   deployed_at: string;
+  removed_at?: string | null;
 }
 
 /**

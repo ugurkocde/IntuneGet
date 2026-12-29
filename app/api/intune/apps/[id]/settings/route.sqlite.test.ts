@@ -148,7 +148,7 @@ describe('deployed settings persistence with SQLite', () => {
       headers: { Authorization: 'Bearer fixture' },
     }));
     expect(await (await get('older-app')).json()).toMatchObject({ intuneAppId: 'older-app', config: { ...original, assignments } });
-    expect(await (await get('unknown-app')).json()).toEqual({ intuneAppId: null, config: null, deployedAt: null });
+    expect(await (await get('unknown-app')).json()).toEqual({ intuneAppId: null, config: null, deployedAt: null, latestJobId: expect.any(String), trackedAppCount: 0 });
   });
 
   it('does not save fields that were null and therefore not sent to Graph', async () => {
@@ -563,6 +563,17 @@ describe('paired settings with SQLite', () => {
       method: 'PATCH', body: JSON.stringify({ wingetId: 'Fixture.App', pair: claim, baselineAssignments: [...original.assignments, ...updates], assignments: list, categories: [], ...extra }),
     }), { params: Promise.resolve({ id: 'child' }) });
   };
+
+  it('15 rejects removed single and paired edits before Graph writes', async () => {
+    await seed();
+    const info = await open('child');
+    const { DELETE } = await import('../../deployed/config/route');
+    await DELETE(new NextRequest('https://example.test/config?wingetId=Fixture.App&expectedJobId=' + info.latestJobId));
+    expect((await call()).status).toBe(409);
+    expect((await save([])).status).toBe(409);
+    expect(state.assign).not.toHaveBeenCalled();
+    expect(state.categories).not.toHaveBeenCalled();
+  });
 
   it.each([undefined, null, {}, [null], [{ intent: 'required' }], [{ type: 'group', intent: 'required' }],
     [{ type: 'allUsers', intent: 'required', filterType: 'invalid' }]].map(baselineAssignments => ({ baselineAssignments })))('requires a valid baseline %j', async ({ baselineAssignments }) => {

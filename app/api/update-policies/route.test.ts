@@ -83,7 +83,7 @@ function createSupabaseMock(data: TableData) {
     chain.single = vi.fn(async () => result);
     let excludeCompanion = false;
     chain.is = vi.fn((column: string, value: unknown) => {
-      excludeCompanion = column === 'companion_job' && value === null;
+      excludeCompanion ||= column === 'companion_job' && value === null;
       return chain;
     });
     chain.maybeSingle = vi.fn(async () => table === 'upload_history' && data.companion_upload && !excludeCompanion

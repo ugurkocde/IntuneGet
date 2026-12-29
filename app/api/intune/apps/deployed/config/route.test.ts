@@ -5,7 +5,14 @@ const { fetchMock } = vi.hoisted(() => ({ fetchMock: vi.fn() }));
 vi.mock('@/lib/supabase', async () => {
   const { createClient } = await import('@supabase/supabase-js');
   return { getServerClientOrNull: () => createClient('https://database.example.test', 'fixture-only', {
-    auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: fetchMock },
+    auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: async (input, init) => {
+      const url = new URL(String(input));
+      const select = url.searchParams.get('select');
+      if (url.pathname.endsWith('/upload_history') && select === 'removed_at') return Response.json(null);
+      if (url.pathname.endsWith('/upload_history') && select === 'intune_app_id') return Response.json([]);
+      if (select === 'id,completed_at,intune_app_id,version,display_name') return Response.json(null);
+      return fetchMock(input, init);
+    } },
   }) };
 });
 vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => ({ userId: 'fixture-owner', tenantId: 'fixture-tenant' }) }));
@@ -102,7 +109,7 @@ describe('hosted deployed config selection', () => {
   it('returns no config for an unknown app without retrying the latest deployment', async () => {
     fetchMock.mockResolvedValue(Response.json(null));
     const response = await GET(new NextRequest('https://website.example.test/api/intune/apps/deployed/config?wingetId=Fixture.App&intuneAppId=unknown-app'));
-    expect(await response.json()).toEqual({ config: null, intuneAppId: null, deployedAt: null });
+    expect(await response.json()).toEqual({ config: null, intuneAppId: null, deployedAt: null, latestJobId: null, trackedAppCount: 0 });
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 });

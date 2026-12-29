@@ -37,7 +37,7 @@ export async function getLatestSupabaseUpload(
   if (standardOnly) {
     query.eq('companion_job.package_config->>updateOnlyCompanion', 'true').is('companion_job', null);
   }
-  query
+  query.is('removed_at', null)
     .eq('user_id', userId)
     .eq('intune_tenant_id', tenantId)
     .eq('winget_id', wingetId);

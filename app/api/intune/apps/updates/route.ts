@@ -4,6 +4,7 @@
  * Uses curated_apps table from Supabase for fast version lookups
  */
 
+import { historyPages, removedIds } from '@/lib/db/stop-tracking';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
@@ -40,6 +41,7 @@ interface CuratedPackageRow {
 }
 
 interface UploadHistoryMappingRow {
+  removed_at?: string | null;
   intune_app_id: string;
   winget_id: string;
   version: string | null;
@@ -148,35 +150,38 @@ async function scanUpdates(request: NextRequest, deadlineAt: number) {
       );
     }
 
-    const apps = await fetchUpdateInventory(graphToken, deadlineAt);
+    const inventory = await fetchUpdateInventory(graphToken, deadlineAt);
 
-    const liveIntuneAppIds = new Set(apps.map((a) => a.id));
+    const liveIntuneAppIds = new Set(inventory.map((a) => a.id));
 
     // Build explicit app-id to winget-id mappings from deployment history.
     // The app is separate in Intune but belongs to the standard app's update
     // policy. Exclude companions even when a teammate deployed them.
-    const { data: companionHistory } = await supabase.from('upload_history')
+    const companionHistory = await historyPages((from, to) => supabase.from('upload_history')
       .select('intune_app_id,companion_job:packaging_jobs!inner()')
       .eq('intune_tenant_id', tenantId)
-      .eq('companion_job.package_config->>updateOnlyCompanion', 'true');
-    const companionAppIds = new Set(companionHistory?.map(row => row.intune_app_id));
+      .eq('companion_job.package_config->>updateOnlyCompanion', 'true')
+      .order('id').range(from, to));
+    const companionAppIds = new Set(companionHistory.map(row => row.intune_app_id));
 
     const uploadHistoryWingetMap = new Map<string, string>();
     const uploadHistoryVersionMap = new Map<string, string>();
-    const { data: tenantHistoryRows } = await supabase
+    const tenantHistoryRows = await historyPages((from, to) => supabase
       .from('upload_history')
-      .select('intune_app_id, winget_id, version')
+      .select('intune_app_id, winget_id, version, removed_at')
       .eq('user_id', user.userId)
-      .eq('intune_tenant_id', tenantId);
+      .eq('intune_tenant_id', tenantId)
+      .order('id').range(from, to));
 
-    if (tenantHistoryRows) {
-      for (const row of tenantHistoryRows as UploadHistoryMappingRow[]) {
-        if (row.intune_app_id && row.winget_id) {
-          uploadHistoryWingetMap.set(row.intune_app_id, row.winget_id);
-        }
-        if (row.intune_app_id && row.version && liveIntuneAppIds.has(row.intune_app_id)) {
-          uploadHistoryVersionMap.set(row.intune_app_id, row.version);
-        }
+    const removed = removedIds(tenantHistoryRows);
+    const apps = inventory.filter(app => !removed.has(app.id) && !companionAppIds.has(app.id));
+    for (const row of tenantHistoryRows as UploadHistoryMappingRow[]) {
+      if (row.removed_at) continue;
+      if (row.intune_app_id && row.winget_id) {
+        uploadHistoryWingetMap.set(row.intune_app_id, row.winget_id);
+      }
+      if (row.intune_app_id && row.version && liveIntuneAppIds.has(row.intune_app_id)) {
+        uploadHistoryVersionMap.set(row.intune_app_id, row.version);
       }
     }
 
@@ -242,7 +247,6 @@ async function scanUpdates(request: NextRequest, deadlineAt: number) {
     const matchedApps: MatchedApp[] = [];
 
     for (const app of apps) {
-      if (companionAppIds.has(app.id)) continue;
       const historyWingetId = uploadHistoryWingetMap.get(app.id);
       if (historyWingetId) {
         matchedApps.push({

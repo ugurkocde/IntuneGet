@@ -1,3 +1,4 @@
+import { removalCutoff } from './stop-tracking';
 import { splitAppRole } from '@/lib/split-app';
 import type { Json } from '@/types/database';
 import { isSqliteMode } from '@/lib/db';
@@ -31,10 +32,12 @@ export async function readDeployedApp(
   supabase: ReturnType<typeof getServerClientOrNull>,
   userId: string, tenantId: string, wingetId: string, intuneAppId: string | null
 ) {
+  const cutoff = supabase && await removalCutoff(supabase, userId, tenantId, wingetId);
   let job;
   if (supabase) {
     let query = supabase.from('packaging_jobs').select('id, package_config, is_auto_update, completed_at, intune_app_id, updated_at, packager_heartbeat_at, archived_at, version, architecture, install_scope, installer_type, uninstall_command')
       .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId).eq('status', 'deployed');
+    if (cutoff) query = query.gt('completed_at', cutoff);
     if (intuneAppId !== null) query = query.eq('intune_app_id', intuneAppId);
     const { data, error } = await query
       .order('completed_at', { ascending: false }).order('created_at', { ascending: false })
@@ -66,11 +69,12 @@ export async function readDeployedApp(
     const maxRows = 200;
     let found = false;
     history: for (let offset = 0; appId && !found && offset < maxRows; offset += pageSize) {
-      const rows = supabase
-        ? (await supabase.from('packaging_jobs').select('id, package_config, is_auto_update')
+      const historyQuery = supabase?.from('packaging_jobs').select('id, package_config, is_auto_update')
           .eq('user_id', userId).eq('tenant_id', tenantId).eq('winget_id', wingetId)
-          .eq('intune_app_id', appId).eq('status', 'deployed')
-          .order('completed_at', { ascending: false }).order('created_at', { ascending: false })
+          .eq('intune_app_id', appId).eq('status', 'deployed');
+      if (cutoff) historyQuery?.gt('completed_at', cutoff);
+      const rows = historyQuery
+        ? (await historyQuery.order('completed_at', { ascending: false }).order('created_at', { ascending: false })
           .order('id', { ascending: false }).range(offset, offset + pageSize - 1).throwOnError()).data
         : (await import('@/lib/db/sqlite')).sqliteDeployedConfig.history(userId, tenantId, wingetId, appId, offset, pageSize);
       if (!offset && rows[0]?.id !== job.id) throw new Error('Deployment changed during lookup');

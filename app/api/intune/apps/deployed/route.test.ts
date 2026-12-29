@@ -44,7 +44,7 @@ function createAwaitableUploadHistoryQuery(
     operations.push({ method: 'eq', args });
     return query;
   };
-  for (const method of ['order', 'limit', 'gt']) {
+  for (const method of ['order', 'limit', 'gt', 'is']) {
     query[method] = (...args: unknown[]) => {
       operations.push({ method, args });
       return query;

@@ -15,7 +15,9 @@ vi.mock('@/lib/supabase', () => ({ getServerClientOrNull: () => {
   for (const name of ['select', 'eq', 'order', 'limit', 'update']) query[name] = () => query;
   query.single = mocks.single;
   query.maybeSingle = mocks.job;
-  return { from: () => query };
+  const history = { select: () => history, eq: () => history, not: () => history,
+    order: () => history, limit: () => history, maybeSingle: async () => ({ data: null, error: null }) };
+  return { from: (table: string) => table === 'upload_history' ? history : query };
 } }));
 import { PATCH } from './route';
 const body = { assignments: [{ type: 'allUsers', intent: 'available' }], categories: [{ id: 'fixture-category' }], wingetId: 'Fixture.App' };

@@ -77,8 +77,9 @@ async function localFetch(input: string, init: RequestInit) {
   if (fault === 'race' && body?.original_upload_history_id) {
     Object.assign(policy, { updated_at: date(10), policy_type: 'ignore' });
   }
-  if (fault === table && (params.has('limit') || params.has('auto_update_policy_id'))) return Response.json({}, { status: 403 });
-  if (fault === 'policySource' && table === 'upload_history' && params.has('limit') && !params.has('named_job')) {
+  // Recovery probes read one upload. The paged history scan is independent.
+  if (fault === table && (params.get('limit') === '1' || params.has('auto_update_policy_id'))) return Response.json({}, { status: 403 });
+  if (fault === 'policySource' && table === 'upload_history' && params.get('limit') === '1' && !params.has('named_job')) {
     return Response.json({}, { status: 403 });
   }
   let result = rows.slice();
@@ -622,7 +623,8 @@ it.each(['linked', 'paused', 'disabled', 'notify', 'upload_history', 'packaging_
     expect(summary.link_action).toBeUndefined();
     expect(summary).not.toHaveProperty('deployment_config');
     const reads = fetches.mock.calls.filter(([url]) => url.includes('/upload_history?'));
-    expect(reads).toHaveLength(['recoverable', 'upload_history', 'packaging_jobs'].includes(scenario) ? 2 : 1);
+    // The deployment list also reads the empty page after the last upload.
+    expect(reads).toHaveLength(['recoverable', 'upload_history', 'packaging_jobs'].includes(scenario) ? 3 : 2);
     expect(policy.original_upload_history_id).toBe(scenario === 'linked' ? 'upload-A' : null);
   });
 
@@ -639,7 +641,7 @@ it('bounds recovery reads and checks a shared policy once across cards', async (
   let reads = 0;
   vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
     const url = new URL(input);
-    if (!url.pathname.endsWith('/upload_history') || !url.searchParams.has('limit')) return localFetch(input, init);
+    if (!url.pathname.endsWith('/upload_history') || url.searchParams.get('limit') !== '1') return localFetch(input, init);
     reads++;
     peak = Math.max(peak, ++active);
     await new Promise(resolve => setImmediate(resolve));

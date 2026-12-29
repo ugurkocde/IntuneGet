@@ -20,7 +20,7 @@ async function savedLists(client: Client, policy: AppUpdatePolicy, uploadId: str
   const { user_id: user, tenant_id: tenant, winget_id: winget } = policy;
   let jobId;
   if (client) {
-    const { data, error } = await client.from('upload_history').select('packaging_job_id')
+    const { data, error } = await client.from('upload_history').select('packaging_job_id').is('removed_at', null)
       .eq('id', uploadId).eq('user_id', user).eq('intune_tenant_id', tenant)
       .eq('winget_id', winget).eq('intune_app_id', appId).maybeSingle();
     if (error) throw error;

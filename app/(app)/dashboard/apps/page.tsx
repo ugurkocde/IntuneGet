@@ -115,8 +115,8 @@ export default function AppCatalogPage() {
   const [selectedPackage, setSelectedPackage] = useState<NormalizedPackage | null>(null);
   const [startOverScope, setStartOverScope] = useState<string | null>(null);
   const [openedConfig, setOpenedConfig] = useState<Pick<ReturnType<typeof useDeployedConfig>,
-    'scopeKey' | 'deployedConfig' | 'intuneAppId' | 'pair' | 'pairDifferences' | 'contentReplacementUnavailable' | 'pairUnavailable'
-  > | null>(null);
+    'scopeKey' | 'latestJobId' | 'trackedAppCount' | 'deployedConfig' | 'intuneAppId' | 'pair' | 'pairDifferences' | 'contentReplacementUnavailable' | 'pairUnavailable'
+  > & { packageId: string; personalScope: string; retainEditor?: boolean } | null>(null);
   const [deploymentIntentError, setDeploymentIntentError] = useState<string | null>(null);
   const processedDeploymentIntentRef = useRef<string | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(searchParams.get('category') || null);
@@ -143,6 +143,9 @@ export default function AppCatalogPage() {
   const { bulkAdd } = useBulkAdd();
 
   const loadMoreRef = useRef<HTMLDivElement>(null);
+  const resultsHeading = useRef<HTMLHeadingElement>(null);
+  const catalogHeading = useRef<HTMLHeadingElement>(null);
+  const [stopped, setStopped] = useState<{ name: string; running: boolean } | null>(null);
   const resultsSectionRef = useRef<HTMLElement>(null);
   const resultsContentRef = useRef<HTMLDivElement>(null);
   const mobileFilterRef = useRef<HTMLDivElement>(null);
@@ -277,6 +280,7 @@ export default function AppCatalogPage() {
   const [previousScope, setPreviousScope] = useState(personalScope);
   if (previousScope !== personalScope) {
     setPreviousScope(personalScope);
+    setStopped(null);
     if (deployedOnly) {
       setSelectedPackageIds(new Set());
       setSelectedPackage(null);
@@ -294,7 +298,10 @@ export default function AppCatalogPage() {
     isFetching: isFetchingDeploymentIntent,
   } = useCatalogPackage(deploymentIntentId, !!intentAppId);
 
-  const isSelectedDeployed = selectedPackage ? !!targetAppId || deployedSet.has(selectedPackage.id) : false;
+  // A partial removal can drop the badge before its retry finishes. Keep the
+  // open editor attached to its original account and package until close.
+  const isSelectedDeployed = selectedPackage ? !!targetAppId || deployedSet.has(selectedPackage.id) ||
+    (!!openedConfig?.retainEditor && openedConfig.packageId === selectedPackage.id && openedConfig.personalScope === personalScope) : false;
   const liveConfig = useDeployedConfig(isSelectedDeployed ? selectedPackage?.id ?? null : null, targetAppId);
   const {
     historyUnavailable, scopeKey: configScopeKey, isPending: isDeployedConfigPending,
@@ -303,7 +310,7 @@ export default function AppCatalogPage() {
   // A background read can change both the role and save endpoint. Keep them
   // together with the draft until the editor closes or its scope changes.
   const snapshot = openedConfig?.scopeKey === configScopeKey ? openedConfig : null;
-  const { deployedConfig, intuneAppId, pair, pairDifferences, contentReplacementUnavailable, pairUnavailable } = snapshot ?? liveConfig;
+  const { latestJobId, trackedAppCount, deployedConfig, intuneAppId, pair, pairDifferences, contentReplacementUnavailable, pairUnavailable } = snapshot ?? liveConfig;
   const startedOver = isSelectedDeployed && startOverScope === configScopeKey;
   if (startOverScope !== null && startOverScope !== configScopeKey) setStartOverScope(null);
   const sourceType = deployedConfig?.sourceType;
@@ -356,13 +363,13 @@ export default function AppCatalogPage() {
   const manifestReady = isSelectedStoreApp ? !isLoadingStoreManifest : !isLoadingInstallers && selectedInstallers.length > 0;
   useEffect(() => {
     if (snapshot && isSelectedDeployed) return;
-    if (!isSelectedDeployed || isDeployedConfigBlocked || !manifestReady) {
+    if (!selectedPackage || !isSelectedDeployed || isDeployedConfigBlocked || !manifestReady) {
       setOpenedConfig(null);
     } else {
-      setOpenedConfig({ scopeKey: configScopeKey, deployedConfig, intuneAppId, pair, pairDifferences,
+      setOpenedConfig({ packageId: selectedPackage.id, personalScope, scopeKey: configScopeKey, latestJobId, trackedAppCount, deployedConfig, intuneAppId, pair, pairDifferences,
         contentReplacementUnavailable, pairUnavailable });
     }
-  }, [isSelectedDeployed, isDeployedConfigBlocked, manifestReady, snapshot, configScopeKey, deployedConfig,
+  }, [selectedPackage, personalScope, isSelectedDeployed, isDeployedConfigBlocked, manifestReady, snapshot, configScopeKey, latestJobId, trackedAppCount, deployedConfig,
     intuneAppId, pair, pairDifferences, contentReplacementUnavailable, pairUnavailable]);
 
   const showSearchResults = !deployedOnly && hasSearched;
@@ -757,7 +764,7 @@ export default function AppCatalogPage() {
           <div className="absolute right-0 top-0 h-28 w-28 md:h-40 md:w-40 bg-gradient-to-bl from-accent-violet/10 via-accent-cyan/5 to-transparent blur-2xl" />
 
           <div className="relative">
-            <h1 className="text-display-sm text-text-primary"><T>App Catalog</T></h1>
+            <h1 ref={catalogHeading} tabIndex={-1} className="text-display-sm text-text-primary"><T>App Catalog</T></h1>
             <p className="text-text-secondary mt-2 max-w-2xl">
               <T>Browse Winget applications or choose reviewed releases from the IntuneGet Curated Catalog.</T>
             </p>
@@ -1022,7 +1029,7 @@ export default function AppCatalogPage() {
                       <LayoutGrid className="w-5 h-5 text-accent-violet" />
                     )}
 
-                    <h2 className="text-xl font-bold tracking-tight text-text-primary">
+                    <h2 ref={resultsHeading} tabIndex={-1} className="text-xl font-bold tracking-tight text-text-primary">
                       {deployedOnly
                         ? <T>Deployed by you</T>
                         : showSearchResults
@@ -1197,10 +1204,29 @@ export default function AppCatalogPage() {
           </div>
         )}
 
+      <div role="status" className="fixed bottom-6 left-1/2 z-40 w-[90%] max-w-lg -translate-x-1/2">
+        {stopped && <div className="rounded-lg border border-overlay/10 bg-bg-elevated p-4 text-text-primary shadow-lg">
+          <T>IntuneGet no longer tracks {stopped.name}. The app is still in Intune.</T>
+          {stopped.running && <p><T>An update had already started. If it finishes, the app appears here again and you can remove it again.</T></p>}
+          <button type="button" className="ml-2 underline" onClick={() => setStopped(null)}><T>Dismiss</T></button>
+        </div>}
+      </div>
       {selectedPackage && manifestReady && !isDeployedConfigBlocked && (
         <PackageConfig
           key={startedOver ? configScopeKey + ':start-over' : isSelectedDeployed ? configScopeKey : undefined}
           startedOver={startedOver}
+          latestJobId={latestJobId}
+          trackedAppCount={trackedAppCount}
+          onStopTrackingOpenChange={stopOpen => {
+            // A partial removal can clear the badge while the draft is still open.
+            if (stopOpen) setOpenedConfig(current => current?.scopeKey === configScopeKey
+              ? { ...current, retainEditor: true } : current);
+          }}
+          onStopTracking={isSelectedDeployed && !startedOver ? running => {
+            handleCloseConfig();
+            setStopped({ name: selectedPackage.name, running });
+            requestAnimationFrame(() => (resultsHeading.current ?? catalogHeading.current)?.focus());
+          } : undefined}
           onStartOver={canStartOver ? () => setStartOverScope(configScopeKey) : undefined}
           onRetryPair={!startedOver && pairUnavailable ? () => {
             setOpenedConfig(null);
