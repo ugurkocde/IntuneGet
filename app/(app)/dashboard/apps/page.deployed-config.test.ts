@@ -23,6 +23,7 @@ vi.mock('next/dynamic', () => ({ default: () => function Editor(props: { isDeplo
 vi.mock('gt-next', () => ({ T: ({ children }: { children: ReactNode }) => children, Var: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/components/providers/UserSettingsProvider', () => ({ useUserSettings: () => ({ settings: { viewMode: 'grid' }, setViewMode: vi.fn() }) }));
 vi.mock('@/hooks/use-near-viewport', () => ({ useNearViewport: () => ({ ref: { current: null }, near: false }) }));
+vi.mock('@/hooks/use-deployed-catalog', () => ({ useDeployedCatalog: () => ({ query: {}, scopeKey: 'fixture' }) }));
 vi.mock('@/hooks/use-deployed-packages', () => ({ useDeployedPackages: () => ({ deployedSet: new Set(state.deployed ? [state.pkg.id] : []) }) }));
 vi.mock('@/hooks/use-tenant-deployments', () => ({ useTenantDeployments: () => ({ tenantDeployments: new Map() }) }));
 vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ isAuthenticated: true, getAccessToken: async () => 'fixture' }) }));
