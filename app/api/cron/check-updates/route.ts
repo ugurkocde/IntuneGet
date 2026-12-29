@@ -27,6 +27,7 @@ import { logValue } from '@/lib/server-log';
 import { filterPoliciesByCurrentAccess } from '@/lib/msp/revocation';
 
 const BATCH_SIZE = 50;
+const SCAN_CONCURRENCY = 3;
 // Overlap network waits within the cron budget while bounding database load.
 const AUTO_UPDATE_CONCURRENCY = 4;
 const UTC_DAY_MS = 24 * 60 * 60 * 1000;
@@ -42,6 +43,7 @@ interface UploadHistoryRecord {
   intune_app_id: string;
   intune_tenant_id: string | null;
   deployed_at?: string | null;
+  packaging_jobs: { updateOnlyCompanion: unknown } | null;
 }
 
 interface UpdateCheckInsert {
@@ -550,7 +552,7 @@ export async function GET(request: Request) {
 
     let totalUpdatesFound = 0;
     let totalUsersChecked = 0;
-    const allUpdates: ScheduledUpdate[] = [];
+    const updatesByBatch: ScheduledUpdate[][] = [];
 
     const userIdArray = Array.from(userIds);
     const batchCount = Math.ceil(userIdArray.length / BATCH_SIZE);
@@ -558,17 +560,14 @@ export async function GET(request: Request) {
     const firstBatch = Math.floor(startedAt / UTC_DAY_MS) % batchCount;
     let usersDeferred = userIdArray.length;
 
-    for (let i = 0; i < batchCount; i++) {
-      if (budgetSpent()) {
-        break;
-      }
-      const start = ((firstBatch + i) % batchCount) * BATCH_SIZE;
-      const batch = userIdArray.slice(start, start + BATCH_SIZE);
-      usersDeferred -= batch.length;
-
+    async function scanBatch(batch: string[], scheduled: ScheduledUpdate[]) {
       // Get deployed apps for this batch of users
       const { data: deployedRows, error: deployedError } = await fetchAllRows((afterId) => {
-        const query = supabase.from('upload_history').select('*,packaging_jobs(package_config)').in('user_id', batch);
+        // PostgREST -> preserves the JSON type. ->> would turn true and "true" into the same text.
+        const query = supabase.from('upload_history').select(
+          'id,user_id,winget_id,version,display_name,intune_app_id,intune_tenant_id,deployed_at,' +
+          'packaging_jobs(updateOnlyCompanion:package_config->updateOnlyCompanion)'
+        ).in('user_id', batch);
         return (afterId ? query.gt('id', afterId) : query).order('id').limit(PAGE_SIZE);
       });
 
@@ -576,16 +575,16 @@ export async function GET(request: Request) {
         const failure = queryFailure('Skipped a batch, could not load deployed apps', deployedError);
         console.error(`[check-updates] ${failure.log}`);
         errors.push(failure);
-        continue;
+        return;
       }
 
-      const deployments = deployedRows as (UploadHistoryRecord & { packaging_jobs?: { package_config: unknown } | null })[];
-      const isCompanion = (row: typeof deployments[number]) => isUpdateOnlyCompanion(row.packaging_jobs?.package_config);
+      const deployments = deployedRows as UploadHistoryRecord[];
+      const isCompanion = (row: typeof deployments[number]) => isUpdateOnlyCompanion(row.packaging_jobs);
       const deployedApps = deployments.filter(row => !isCompanion(row));
       const companionUpdateKeys = new Set(deployments.filter(isCompanion)
         .map(row => `${row.user_id}:${row.intune_tenant_id || 'default'}:${row.winget_id}:${row.intune_app_id}`));
       if (deployments.length === 0) {
-        continue;
+        return;
       }
 
       // Load prior update rows for this batch so the upsert can preserve
@@ -606,7 +605,7 @@ export async function GET(request: Request) {
         const failure = queryFailure('Skipped a batch, could not load existing update rows', priorError);
         console.error(`[check-updates] ${failure.log}`);
         errors.push(failure);
-        continue;
+        return;
       }
 
       const priorRows = priorData as ExistingUpdateCheckRow[];
@@ -695,7 +694,7 @@ export async function GET(request: Request) {
           // A companion retry participates in the same budget and tenant queue,
           // without creating an available update or notifying the user.
           if (splitApps.has(appKey) && compareVersions(app.version, latestVersion) === 0) {
-            allUpdates.push({ user_id: userId, tenant_id: tenantId, winget_id: app.winget_id,
+            scheduled.push({ user_id: userId, tenant_id: tenantId, winget_id: app.winget_id,
               intune_app_id: app.intune_app_id, current_version: app.version, latest_version: latestVersion,
               is_managed: true, companionOnly: true });
           }
@@ -763,7 +762,7 @@ export async function GET(request: Request) {
 
             updates.push(updateRecord);
             // Auto-updates act on this user's own deployment.
-            allUpdates.push({
+            scheduled.push({
               ...updateRecord,
               intune_app_id: app.intune_app_id,
               current_version: app.version,
@@ -816,16 +815,34 @@ export async function GET(request: Request) {
           errors.push(queryFailure('Error deleting stale updates', staleDeleteError));
         }
       }
-
-      // Rate limiting between batches
-      if (i + 1 < batchCount && !budgetSpent()) {
-        await new Promise((r) => setTimeout(r, 100));
-      }
     }
+
+    // Stagger starts to avoid a burst of reads, but overlap slow batches.
+    // Observe every rejection immediately and drain started work before returning a 500.
+    const activeScans = new Set<Promise<void>>();
+    const scanFailures: unknown[] = [];
+    for (let i = 0; i < batchCount; i++) {
+      if (activeScans.size === SCAN_CONCURRENCY) await Promise.race(activeScans);
+      if (scanFailures.length || budgetSpent()) break;
+
+      const start = ((firstBatch + i) % batchCount) * BATCH_SIZE;
+      const batch = userIdArray.slice(start, start + BATCH_SIZE);
+      usersDeferred -= batch.length;
+      // Preserve the rotated order for policies tied on last trigger time.
+      const scheduled: ScheduledUpdate[] = [];
+      updatesByBatch.push(scheduled);
+      const task = scanBatch(batch, scheduled)
+        .catch(error => { scanFailures.push(error); })
+        .finally(() => activeScans.delete(task));
+      activeScans.add(task);
+      if (i + 1 < batchCount) await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    await Promise.all(activeScans);
+    if (scanFailures.length) throw scanFailures[0];
 
     // Process auto-updates for all detected updates
     const autoUpdateResult = await processAutoUpdates(
-      supabase, autoUpdateTrigger, allUpdates, budgetSpent
+      supabase, autoUpdateTrigger, updatesByBatch.flat(), budgetSpent
     );
 
     if (usersDeferred > 0 || autoUpdateResult.deferred > 0) {
