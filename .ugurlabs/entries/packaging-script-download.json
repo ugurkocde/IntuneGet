@@ -1,0 +1,5 @@
+{
+  "title": "Deployments download fewer files during packaging",
+  "summary": "Packaging now downloads only the scripts and the selected app's icons. If the scripts cannot be downloaded, the deployment tells you that nothing changed in Intune and asks you to deploy again.",
+  "type": "fixed"
+}
