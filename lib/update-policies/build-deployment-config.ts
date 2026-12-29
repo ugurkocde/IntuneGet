@@ -9,8 +9,9 @@
 
 import { createServerClient } from '@/lib/supabase';
 import { isValidIntuneDisplayName } from '@/lib/intune-display-name';
+import { readDeployedApp } from '@/lib/db/deployed-app';
 import { getLatestSupabaseUpload } from '@/lib/db/supabase-upload-history';
-import type { DatabaseAdapter } from '@/lib/db/types';
+import type { DatabaseAdapter, UploadHistoryRecord } from '@/lib/db/types';
 import { getCatalogSource } from '@/lib/catalog';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { getApprovedCuratedRelease } from '@/lib/curated-catalog/server';
@@ -404,7 +405,7 @@ export function parseAllowAvailableUninstall(packageConfig: unknown): boolean | 
  * Assemble a deployment config from a stored packaging job. Shared by the
  * Supabase and adapter-backed builders so both produce identical configs.
  */
-function assembleDeploymentConfigFromJob(job: {
+type DeploymentJob = {
   display_name: string;
   publisher: string | null;
   architecture: string | null;
@@ -414,17 +415,19 @@ function assembleDeploymentConfigFromJob(job: {
   install_scope: string | null;
   detection_rules: unknown;
   package_config: unknown;
-}): DeploymentConfig {
+};
+
+function assembleDeploymentConfigFromJob(job: DeploymentJob, appSettings: unknown): DeploymentConfig {
   const packageConfig = job.package_config;
-  const parsedAssignments = parsePackageAssignments(packageConfig);
-  const parsedCategories = parsePackageCategories(packageConfig);
+  const parsedAssignments = parsePackageAssignments(appSettings);
+  const parsedCategories = parsePackageCategories(appSettings);
   const parsedRequirementRules = parseRequirementRules(packageConfig);
-  const parsedRelationships = parseAppRelationships(packageConfig);
+  const parsedRelationships = parseAppRelationships(appSettings);
   // Explicit per-app choice only. When the packaging job stored no migration
   // config, leave it undefined so the auto-update trigger falls back to the
   // user's current global carryOverAssignments setting at update time.
-  const assignmentMigration = parseAssignmentMigration(packageConfig);
-  const allowAvailableUninstall = parseAllowAvailableUninstall(packageConfig);
+  const assignmentMigration = parseAssignmentMigration(appSettings);
+  const allowAvailableUninstall = parseAllowAvailableUninstall(appSettings);
   const intuneDisplayName = isObject(packageConfig) ? packageConfig.intuneDisplayName : undefined;
 
   return {
@@ -442,7 +445,7 @@ function assembleDeploymentConfigFromJob(job: {
     installScope: job.install_scope || 'system',
     detectionRules: parseDetectionRules(job.detection_rules),
     assignments: parsedAssignments,
-    ...(isObject(packageConfig) && packageConfig.assignmentsSource === 'settings'
+    ...(isObject(appSettings) && appSettings.assignmentsSource === 'settings'
       ? { assignmentsSource: 'settings' as const } : {}),
     categories: parsedCategories,
     requirementRules: parsedRequirementRules,
@@ -452,6 +455,25 @@ function assembleDeploymentConfigFromJob(job: {
     ...(allowAvailableUninstall !== undefined ? { allowAvailableUninstall } : {}),
     assignmentMigration,
   };
+}
+
+const readError = { status: 'read_error', message: 'Could not load deployment settings. Try again.' } as const;
+
+async function buildFromUpload(
+  upload: UploadHistoryRecord,
+  job: DeploymentJob,
+  supabase: ReturnType<typeof createServerClient> | null,
+  args: { userId: string; tenantId: string; wingetId: string; packagingJobId?: string; excludeContentUpdates?: boolean },
+): Promise<BuildDeploymentConfigResult> {
+  let appSettings = job.package_config;
+  if (!args.packagingJobId && !args.excludeContentUpdates && isObject(appSettings) && appSettings.updateMode === 'sameApp') {
+    // Content jobs omit retained settings at creation, but later edits can be saved on them.
+    const deployed = upload.intune_app_id && await readDeployedApp(
+      supabase, args.userId, args.tenantId, args.wingetId, upload.intune_app_id);
+    if (deployed && isObject(deployed.package_config)) appSettings = deployed.package_config;
+    else if (!Array.isArray(appSettings.assignments)) return { status: 'orphaned_job' };
+  }
+  return { status: 'ok', deploymentConfig: assembleDeploymentConfigFromJob(job, appSettings), originalUploadHistoryId: upload.id };
 }
 
 /**
@@ -471,31 +493,18 @@ export async function buildDeploymentConfigForApp(
 ): Promise<BuildDeploymentConfigResult> {
   const { userId, tenantId, wingetId, latestVersion, packagingJobId } = args;
 
-  const readError = { status: 'read_error', message: 'Could not load deployment settings. Try again.' } as const;
-  let uploadHistory;
   try {
-    uploadHistory = await getLatestSupabaseUpload(supabase, userId, tenantId, wingetId,
+    const uploadHistory = await getLatestSupabaseUpload(supabase, userId, tenantId, wingetId,
       packagingJobId ? { packagingJobId } : { excludeContentUpdates: args.excludeContentUpdates });
+    if (uploadHistory?.packaging_job_id) {
+      const { data: job, error } = await supabase.from('packaging_jobs').select('*')
+        .eq('id', uploadHistory.packaging_job_id).maybeSingle();
+      if (error) return readError;
+      if (!job) return { status: 'orphaned_job' };
+      return await buildFromUpload(uploadHistory, job, supabase, args);
+    }
   } catch {
     return readError;
-  }
-  if (uploadHistory?.packaging_job_id) {
-    // Has prior deployment: extract config from packaging job
-    const { data: packagingJob, error: jobError } = await supabase
-      .from('packaging_jobs')
-      .select('*')
-      .eq('id', uploadHistory.packaging_job_id)
-      .maybeSingle();
-
-    if (jobError) return readError;
-    if (!packagingJob) {
-      // Prior deployment exists but its packaging job is gone.
-      return { status: 'orphaned_job' };
-    }
-
-    const deploymentConfig = assembleDeploymentConfigFromJob(packagingJob);
-
-    return { status: 'ok', deploymentConfig, originalUploadHistoryId: uploadHistory.id };
   }
 
   if (packagingJobId) return { status: 'unavailable' };
@@ -521,21 +530,16 @@ export async function buildDeploymentConfigFromAdapter(
 ): Promise<BuildDeploymentConfigResult> {
   const { userId, tenantId, wingetId, latestVersion, packagingJobId } = args;
 
-  // Filtered in the query so a deployment older than a fixed window is still found.
-  const uploadHistory = packagingJobId
-    ? await db.uploadHistory.getLatest(userId, tenantId, wingetId, { packagingJobId })
-    : await db.uploadHistory.getLatest(userId, tenantId, wingetId);
-
-  if (uploadHistory?.packaging_job_id) {
-    const packagingJob = await db.jobs.getById(uploadHistory.packaging_job_id);
-    if (!packagingJob) {
-      return { status: 'orphaned_job' };
+  try {
+    const uploadHistory = await db.uploadHistory.getLatest(userId, tenantId, wingetId,
+      packagingJobId ? { packagingJobId } : undefined);
+    if (uploadHistory?.packaging_job_id) {
+      const job = await db.jobs.getById(uploadHistory.packaging_job_id);
+      if (!job) return { status: 'orphaned_job' };
+      return await buildFromUpload(uploadHistory, job, null, args);
     }
-    return {
-      status: 'ok',
-      deploymentConfig: assembleDeploymentConfigFromJob(packagingJob),
-      originalUploadHistoryId: uploadHistory.id,
-    };
+  } catch {
+    return readError;
   }
 
   if (packagingJobId) return { status: 'unavailable' };
