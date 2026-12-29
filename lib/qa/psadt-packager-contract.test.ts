@@ -762,6 +762,10 @@ function Get-ADTApplication {
         $global:lookupFailed = $true
         throw 'lookup failed'
     }
+    if ($case -like 'msiUninstall*') {
+        return [pscustomobject]@{ PSChildName='fixture'; DisplayName='Contract Test App'; Publisher='IntuneGet'
+            WindowsInstaller=$true; ProductCode=$productCode; UninstallStringFilePath='C:\Windows\System32\msiexec.exe' }
+    }
     if ($case -eq 'vendorUninstall') {
         if (-not $global:started) {
             [pscustomobject]@{ PSChildName='fixture'; DisplayName='Contract Test App'; Publisher='IntuneGet'
@@ -784,6 +788,13 @@ function Start-ADTMsiProcess {
         throw "Unexpected MSI properties: <$AdditionalArgumentList>"
     }
     $global:msiCalled = $true
+    if ($Action -eq 'Uninstall' -and $case -match '^msiUninstall(\d+)$') {
+        $global:started = $true
+        $adtSession.Code = [int]$Matches[1]
+        if ($adtSession.Code -in 1603, 1618) { throw 'MSI uninstall failed' }
+        if ($PassThru) { return @{ ExitCode = $adtSession.Code } }
+        return
+    }
     if ($Action -ne 'Install' -or -not $FilePath) { throw 'Unexpected MSI invocation' }
     if ($case -like '*Skip') {
         if ($PassThru) { return @{ ExitCode = 1638 } }
@@ -848,7 +859,7 @@ foreach ($case in $args) {
     $global:lookupFailed = $global:removed = $global:msiCalled = $global:marked = $global:postRan = $false
     $global:started = $false
     $global:dependencyStarted = $false
-    $action = if ($case -eq 'vendorUninstall') { 'Uninstall' } elseif ($case -in 'Uninstall','Repair') { $case } else { 'Install' }
+    $action = if ($case -eq 'vendorUninstall' -or $case -like 'msiUninstall*') { 'Uninstall' } elseif ($case -in 'Uninstall','Repair') { $case } else { 'Install' }
     & "$PSScriptRoot/deployment.ps1" -DeploymentType $action -DeployMode Silent
 }
 `);
@@ -1105,6 +1116,30 @@ describe.runIf(canRunWindowsPowerShellPackager)('hosted restart reporting', () =
     });
     const { codes, errors } = runRestartCases(generated, ['vendorUninstall']);
     expect(codes, errors).toEqual(['vendorUninstall/1618/True']);
+  }, 30000);
+
+  it.each([
+    ['Write-Verbose "done"', 3010],
+    ['$adtSession.SetExitCode(1618)', 1618],
+    ["try { Start-ADTProcess -FilePath 'hook.exe' -ErrorAction Stop } catch {}", 1603],
+  ] as const)('distinguishes removal warnings from hook failures with %s', (postInstallPowerShell, expected) => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [], {
+      restartRequired: true, removeExistingInstall: true, reviewedInstallCompletionTimeoutMinutes: 15,
+      postInstallPowerShell,
+    }, [dependency]);
+    const { codes, errors } = runRestartCases(generated, ['remove1603Dep']);
+    expect(codes, errors).toEqual([`remove1603Dep/${expected}/True/dep`]);
+  }, 30000);
+
+  it.each(['burn', 'msi'] as const)('requires an MSI reboot for retained %s registration', type => {
+    const generated = generateRegistryUninstallPackage(type, undefined, [], { restartRequired: true });
+    const { codes, errors } = runRestartCases(generated, [
+      'msiUninstall3010', 'msiUninstall1641', 'msiUninstall0', 'msiUninstall1603', 'msiUninstall1618',
+    ]);
+    expect(codes, errors).toEqual([
+      'msiUninstall3010/3010/True', 'msiUninstall1641/3010/True', 'msiUninstall0/60001/True',
+      'msiUninstall1603/1603/True', 'msiUninstall1618/1618/True',
+    ]);
   }, 30000);
 
   it('preserves the dependency reboot after failed removal on a reviewed EXE', () => {

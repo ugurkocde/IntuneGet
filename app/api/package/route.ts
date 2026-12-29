@@ -432,6 +432,10 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ error: 'PowerShell hooks must be strings of at most 8192 characters' }, { status: 400 });
         }
       }
+      const restartRequired = (psadtConfig as { restartRequired?: unknown } | undefined)?.restartRequired;
+      if (restartRequired !== undefined && typeof restartRequired !== 'boolean') {
+        return NextResponse.json({ error: `${item.displayName || item.wingetId}: Invalid restart required setting` }, { status: 400 });
+      }
       const uninstallFlag = (psadtConfig as { uninstallRegistryDetection?: unknown } | undefined)?.uninstallRegistryDetection;
       if (uninstallFlag !== undefined && typeof uninstallFlag !== 'boolean') {
         return NextResponse.json({ error: `${item.displayName || item.wingetId}: Invalid uninstall registry detection setting` }, { status: 400 });

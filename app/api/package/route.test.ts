@@ -802,6 +802,13 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(createMock).not.toHaveBeenCalled();
   });
 
+  it.each(['true', 1, null])('rejects invalid restartRequired %j before creating a job', async restartRequired => {
+    const response = await postSingleItem({ psadtConfig: { restartRequired } });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toMatch(/Test App.*restart required/i);
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
   it('explains why retained apps cannot use uninstall registry detection', async () => {
     const response = await postSingleItem({
       wingetId: 'Microsoft.DotNet.Framework.Redistributable.1_1', psadtConfig: { uninstallRegistryDetection: true },
