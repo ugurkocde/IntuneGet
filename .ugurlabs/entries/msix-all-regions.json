@@ -1,0 +1,5 @@
+{
+  "title": "Machine-wide MSIX provisioning across regions",
+  "summary": "New machine-wide MSIX and AppX packages request all regions on supported Windows clients so new users can get the app even when it is not pinned to Start.",
+  "type": "fixed"
+}
