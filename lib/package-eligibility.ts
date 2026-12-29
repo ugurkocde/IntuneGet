@@ -86,17 +86,19 @@ export async function getCatalogExclusion(
 
 export async function getPackageEligibilityBlocks(
   supabase: SupabaseClient<Database>,
-  wingetIds: readonly string[]
+  wingetIds: readonly string[],
+  signal?: AbortSignal
 ): Promise<PackageEligibilityBlock[]> {
   const ids = Array.from(
     new Set(wingetIds.map((id) => id.trim()).filter(Boolean))
   );
   if (ids.length === 0) return [];
 
-  const { data, error } = await supabase
+  const query = supabase
     .from('package_eligibility_blocks')
     .select('winget_id, block_code')
     .in('winget_id', ids);
+  const { data, error } = await (signal ? query.abortSignal(signal) : query);
   if (error) {
     throw databaseOperationError('Could not verify package availability', error);
   }

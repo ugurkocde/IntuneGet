@@ -37,6 +37,10 @@ export async function GET(request: NextRequest) {
     );
     for (const row of rows) statuses[row.winget_id] = toQaStatus(row);
     for (const candidate of candidates) {
+      const completed = statuses[candidate.winget_id];
+      if (completed?.virusTotalFlagged && completed.testedVersion === candidate.version &&
+          completed.architecture === candidate.architecture &&
+          completed.installerSha256?.toUpperCase() === candidate.installer_sha256.toUpperCase()) continue;
       statuses[candidate.winget_id] = toQaCandidateStatus(candidate);
     }
 

@@ -829,6 +829,29 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
     });
   });
 
+  it('22-23 G skips a blocked policy without writes and starts it on the next run after release', async () => {
+    ensureQaDemandMock.mockResolvedValueOnce({ state: 'failed', candidateId: null,
+      failureSummary: 'This app version is not available for automated deployment.', identity: {} });
+    const trigger = makeTrigger(createSupabaseMock({}));
+    const policy = makePolicy({ displayName: 'Synthetic App', architecture: 'x64' });
+    policy.original_upload_history_id = 'prior-upload';
+    policy.consecutive_failures = 0;
+    vi.spyOn(trigger as never, 'verifyTenantConsent' as never).mockResolvedValue(true as never);
+    vi.spyOn(trigger as never, 'ensurePsadtConfig' as never).mockResolvedValue(true as never);
+    const history = vi.spyOn(trigger as never, 'createHistoryRecord' as never).mockResolvedValue({ id: 'history' } as never);
+    const job = vi.spyOn(trigger as never, 'createPackagingJob' as never).mockResolvedValue({ id: 'job' } as never);
+    vi.spyOn(trigger as never, 'updateHistoryRecord' as never).mockResolvedValue(undefined as never);
+    const tracking = vi.spyOn(trigger as never, 'updatePolicyTracking' as never).mockResolvedValue(undefined as never);
+    const run = () => trigger.triggerAutoUpdate(policy, UPDATE_INFO, { skipRateLimits: true });
+    expect(await run()).toMatchObject({ skipped: true, code: 'VERSION_UNAVAILABLE' });
+    expect(history).not.toHaveBeenCalled();
+    expect(job).not.toHaveBeenCalled();
+    expect(tracking).not.toHaveBeenCalled();
+    expect(policy.consecutive_failures).toBe(0);
+    expect(await run()).toMatchObject({ success: true, packagingJobId: 'job' });
+    expect(job).toHaveBeenCalledOnce();
+  });
+
   it('builds the current version command from normalized WinGet switches', async () => {
     getAppForInstallerMock.mockResolvedValue({
       latest_version: '8.1.4087.62',

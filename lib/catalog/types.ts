@@ -246,8 +246,8 @@ export interface CatalogSource {
   /** Latest active queued/running candidate for each requested app. */
   getQaCandidateStatuses(ids: string[]): Promise<QaCandidateStatusRow[]>;
 
-  /** Exact package-profile QA result, or the latest catalog result when omitted. */
-  getQaResult(wingetId: string, packageProfileSha256?: string): Promise<QaResultRow | null>;
+  /** Exact profile or installer display evidence. The deployment gate needs the original catalog row. */
+  getQaResult(wingetId: string, packageProfileSha256?: string, options?: { catalogOnly?: boolean }): Promise<QaResultRow | null>;
 
   // --- update detection ---
 

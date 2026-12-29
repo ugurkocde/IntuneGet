@@ -31,9 +31,13 @@ export function toQaStatus(row: {
   test_level: QaStatus['testLevel'];
   package_profile_sha256: string | null;
   deployment_blocked?: boolean;
+  installer_sha256?: string | null;
+  virustotal_malicious?: number | null;
 }): QaStatus {
   return {
+    virusTotalFlagged: (row.virustotal_malicious ?? 0) >= 1 || undefined,
     deploymentBlocked: row.deployment_blocked,
+    installerSha256: row.installer_sha256 || undefined,
     outcome: row.outcome,
     testedVersion: row.tested_version,
     architecture: row.architecture,
