@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import { NextRequest } from 'next/server';
 import React, { type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +14,7 @@ const source = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/catalog', () => ({ getCatalogSource: () => source }));
+vi.mock('@/lib/rate-limit', () => ({ applyRateLimit: () => null, getIpKey: () => 'test', QA_DETAILS_RATE_LIMIT: {} }));
 vi.mock('gt-next', () => ({
   T: ({ children }: { children: ReactNode }) => children,
   Var: ({ children }: { children: ReactNode }) => children,
@@ -74,6 +77,62 @@ describe('catalog QA result availability', () => {
     expect(html).not.toContain('PRIVATE_QA_FAILURE_SENTINEL');
     expect(html).not.toContain('Tested by IntuneGet QA');
     expect(source.getQaResult).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['page', 'route'] as const)('reports unavailable QA on the %s when the block read fails', async target => {
+    const id = 'Fixture.Unavailable';
+    let blockReads = 0;
+    const server = createServer((request, response) => {
+      const table = request.url?.split('?')[0].split('/').pop();
+      response.setHeader('Content-Type', 'application/json');
+      if (table === 'qa_package_blocks') {
+        blockReads++;
+        response.writeHead(400).end(JSON.stringify({ message: 'Block read failed' }));
+      } else {
+        response.end(JSON.stringify(table === 'qa_results' ? {
+          winget_id: id, outcome: 'Passed', tested_version: '1.0', architecture: 'x64',
+          installer_sha256: 'A'.repeat(64), virustotal_malicious: target === 'route' ? 1 : 0,
+        } : []));
+      }
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing test port');
+      vi.resetModules();
+      vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'http://127.0.0.1:' + address.port);
+      vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-service-key');
+      const { SupabaseCatalogSource } = await import('@/lib/catalog/supabase-source');
+      const catalog = new SupabaseCatalogSource();
+      source.getQaResult.mockImplementation(catalog.getQaResult.bind(catalog));
+      if (target === 'page') {
+        const html = await renderPage(id);
+        expect(html).toContain('QA results are temporarily unavailable.');
+        expect(html).not.toContain('has not completed an IntuneGet QA run');
+        expect(html).not.toContain('Passed');
+      } else {
+        const { GET } = await import('@/app/api/apps/[id]/qa/route');
+        const response = await GET(new NextRequest('http://localhost/api/apps/' + id + '/qa'), {
+          params: Promise.resolve({ id }),
+        });
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Cache-Control')).toBe('no-store');
+        expect(await response.json()).toEqual({ error: 'QA evidence is temporarily unavailable' });
+      }
+      expect(blockReads).toBe(1);
+    } finally {
+      vi.unstubAllEnvs();
+      server.close();
+    }
+  });
+
+  it('keeps the failed outcome visible for a blocked installer', async () => {
+    source.getQaResult.mockResolvedValue({
+      outcome: 'Failed', deployment_blocked: true, tested_at_utc: '2026-12-01', tested_version: '1.0',
+    });
+    const html = await renderPage('Fixture.Blocked');
+    expect(html).toContain('>Failed<');
+    expect(html).not.toContain('QA Blocked');
   });
 
   it('keeps the existing copy for a successful empty lookup', async () => {

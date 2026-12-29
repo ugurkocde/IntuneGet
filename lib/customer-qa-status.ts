@@ -85,6 +85,22 @@ function storedAvailabilityStatus(job: PackagingJob): CustomerQaStatus | null {
   return { category: 'unavailable', reasonCode: disposition.code, message: disposition.message, nextEventAt: null };
 }
 
+async function blockedPublications(client: ReturnType<typeof createServerClient>, candidates: Candidate[]) {
+  const { data, error, count } = await client.from('qa_repair_requests')
+    .select('winget_id,version,architecture,status,qa_candidates!inner(installer_sha256)', { count: 'exact' })
+    .ilikeAnyOf('qa_candidates.installer_sha256', [...new Set(candidates.map(row => row.installer_sha256))])
+    .in('version', [...new Set(candidates.map(row => row.version))])
+    .order('updated_at', { ascending: false }).limit(COMPATIBILITY_BATCH_LIMIT).abortSignal(AbortSignal.timeout(3000));
+  if (error || !data || count !== data.length) return [];
+
+  // A sibling candidate can own the latest repair for the same installer.
+  return candidates.filter(candidate => data.find(row => {
+    const source = row.qa_candidates as unknown as { installer_sha256: string };
+    return same(row.winget_id, candidate.winget_id) && row.version === candidate.version
+      && same(row.architecture, candidate.architecture) && same(source?.installer_sha256, candidate.installer_sha256);
+  })?.status === 'blocked');
+}
+
 // Called only with jobs already authorized by the package GET route. These
 // SELECTs supply display evidence; none of their results decide a write.
 async function enrichExistingCustomerQaStatus<T extends PackagingJob>(jobs: T[]): Promise<Array<T & { qa_status?: CustomerQaStatus }>> {
@@ -156,7 +172,8 @@ async function enrichExistingCustomerQaStatus<T extends PackagingJob>(jobs: T[])
       same(result.package_profile_sha256, profile ?? null) && same(result.winget_id, job.winget_id)
       && result.tested_version === job.version && same(result.architecture, job.architecture)
       && same(result.installer_sha256, job.installer_sha256);
-    return jobs.map(job => {
+    const publicationErrors = new Map<T, Candidate>();
+    const enriched = jobs.map(job => {
       const candidate = rows.find(row => row.id === job.qa_candidate_id && tupleMatches(job, row));
       const hash = evidenceJobs.includes(job) ? job.installer_sha256!.toLowerCase() : '';
       const hold = holds?.get(hash);
@@ -189,12 +206,23 @@ async function enrichExistingCustomerQaStatus<T extends PackagingJob>(jobs: T[])
         const sourceTimes = [candidate.next_retry_at, retries.get(qaSourceKey(candidate))].map(time).filter((t): t is string => t !== null && Date.parse(t) > Date.now()).sort();
         if (sourceTimes.length) status = { category: 'source_retry', message: 'Installer source checks are deferred. Next event: a scheduled source check.', nextEventAt: sourceTimes.at(-1)! };
         else if (result && (!result.virustotal_status || ['not_found', 'error', 'skipped', 'unknown'].includes(result.virustotal_status))) status = { ...reputationUnknown };
-        else if (candidate.phase === 'publishing') status = { category: 'publication', message: 'Installation validation has finished. Next event: publication of the verified result.', nextEventAt: null };
-        else if (['dispatched', 'running'].includes(candidate.status)) status = { category: 'testing', message: 'Installation validation is in progress. Next event: the completed validation result.', nextEventAt: null };
+        else if (candidate.phase === 'publishing') {
+          if (candidate.status === 'error') publicationErrors.set(job, candidate);
+          status = { category: 'publication', message: 'Installation validation has finished. Next event: publication of the verified result.', nextEventAt: null };
+        } else if (['dispatched', 'running'].includes(candidate.status)) status = { category: 'testing', message: 'Installation validation is in progress. Next event: the completed validation result.', nextEventAt: null };
         else if (candidate.status === 'queued') status = { category: 'queued', message: 'Waiting for installation validation. Next event: an available validation slot.', nextEventAt: null };
         else status = storedWaitingStatus(job);
       }
       return { ...job, qa_status: status };
+    });
+    if (!publicationErrors.size) return enriched;
+    const blocked = await blockedPublications(client, [...publicationErrors.values()]).catch(() => null);
+    if (!blocked?.length) return enriched;
+    return enriched.map((job, index) => {
+      const candidate = publicationErrors.get(jobs[index]);
+      if (!candidate || !blocked.includes(candidate)) return job;
+      return { ...job, qa_status: { category: 'unavailable' as const, reasonCode: 'PUBLICATION_BLOCKED' as const, nextEventAt: null,
+        message: 'This version cannot be deployed automatically. Choose another version in the catalog.' } };
     });
   } catch {
     // Never fail the authorized job list or expose raw database/provider errors.

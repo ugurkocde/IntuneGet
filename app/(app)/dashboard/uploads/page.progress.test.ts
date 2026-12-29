@@ -107,6 +107,16 @@ const confirmCancel = async () => {
  await act(async () => actionButtons('Cancel')[0].click());
  await act(async () => actionButtons('Cancel Upload')[0].click());
 };
+it('keeps waiting uploads cancellable when automated deployment is unavailable', async () => {
+ const message = 'This version cannot be deployed automatically. Choose another version in the catalog.';
+ f.fetch.mockResolvedValue(Response.json({ jobs: [{ ...job(1), status: 'awaiting_qa', progress_percent: 0,
+  qa_status: { category: 'unavailable', reasonCode: 'PUBLICATION_BLOCKED', message, nextEventAt: null } }] }));
+ await render();
+ expect(document.body.textContent).toContain('Version not available');
+ expect(document.body.textContent).toContain(message);
+ expect(actionButtons('Cancel')[0].disabled).toBe(false);
+ expect(actionButtons('Dismiss')).toHaveLength(0);
+});
 it('hides Cancel and Dismiss for teammate jobs in tenant view', async () => {
  f.fetch.mockResolvedValue(Response.json({ jobs: [{ ...job(1), user_id: 'teammate', status: 'queued' }, { ...job(2), user_id: 'teammate' }] }));
  await render(); await act(async () => actionButtons('All in tenant')[0].click());

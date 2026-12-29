@@ -772,6 +772,7 @@ export class SupabaseCatalogSource implements CatalogSource {
   private async withQaAvailability<T extends QaStatusRow>(rows: T[], details = false): Promise<T[]> {
     const evidence = await this.withPackageEvidence(rows, details);
     const marked = await this.withDeploymentBlocks(evidence ?? rows);
+    if (details && rows.length && !marked.length) throw new Error('QA deployment availability is unknown');
     if (evidence) return marked;
     const safe = marked.filter(row => row.outcome !== 'Passed' || row.deployment_blocked ||
       (row.virustotal_malicious ?? 0) >= 1);
@@ -808,7 +809,9 @@ export class SupabaseCatalogSource implements CatalogSource {
         publisher: data.publisher || '',
         test_level: 'psadt-package',
       } as unknown as QaResultRow;
-      return (await this.withDeploymentBlocks([result]))[0] ?? null;
+      const [marked] = await this.withDeploymentBlocks([result]);
+      if (!marked) throw new Error('QA deployment availability is unknown');
+      return marked;
     }
 
     const supabase = serviceOrAnonClient();
