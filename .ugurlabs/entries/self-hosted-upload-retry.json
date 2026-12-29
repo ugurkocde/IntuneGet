@@ -1,0 +1,5 @@
+{
+  "title": "Retry interrupted Intune uploads on self-hosted servers",
+  "summary": "Self-hosted servers using GitHub Actions can now retry uploads when the connection to Azure Storage drops or times out. Update package-intunewin.yml in your private repository with the latest reference workflow to enable these retries.",
+  "type": "fixed"
+}
