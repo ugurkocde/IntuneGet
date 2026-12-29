@@ -9,6 +9,7 @@
 
 import { createServerClient } from '@/lib/supabase';
 import { isValidIntuneDisplayName } from '@/lib/intune-display-name';
+import { getLatestSupabaseUpload } from '@/lib/db/supabase-upload-history';
 import type { DatabaseAdapter } from '@/lib/db/types';
 import { getCatalogSource } from '@/lib/catalog';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
@@ -465,28 +466,19 @@ export async function buildDeploymentConfigForApp(
     wingetId: string;
     latestVersion: string;
     packagingJobId?: string;
+    excludeContentUpdates?: boolean;
   }
 ): Promise<BuildDeploymentConfigResult> {
   const { userId, tenantId, wingetId, latestVersion, packagingJobId } = args;
 
-  // Get the original deployment config from upload_history
-  const history = supabase.from('upload_history');
-  // A completion can load its own variant by job ID. Policy lookup without
-  // a job ID uses the latest standard upload, including older unlinked rows.
-  const uploadQuery = packagingJobId
-    ? history.select('id, packaging_job_id').eq('packaging_job_id', packagingJobId)
-    : history.select('id, packaging_job_id, companion_job:packaging_jobs()')
-      .eq('companion_job.package_config->>updateOnlyCompanion', 'true').is('companion_job', null);
   const readError = { status: 'read_error', message: 'Could not load deployment settings. Try again.' } as const;
-  const { data: uploadHistory, error: historyError } = await uploadQuery
-    .eq('user_id', userId)
-    .eq('intune_tenant_id', tenantId)
-    .eq('winget_id', wingetId)
-    .order('deployed_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  if (historyError) return readError;
+  let uploadHistory;
+  try {
+    uploadHistory = await getLatestSupabaseUpload(supabase, userId, tenantId, wingetId,
+      packagingJobId ? { packagingJobId } : { excludeContentUpdates: args.excludeContentUpdates });
+  } catch {
+    return readError;
+  }
   if (uploadHistory?.packaging_job_id) {
     // Has prior deployment: extract config from packaging job
     const { data: packagingJob, error: jobError } = await supabase

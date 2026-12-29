@@ -1,0 +1,341 @@
+import { createClient } from '@supabase/supabase-js';
+import type { Database } from '@/types/database';
+import { NextRequest } from 'next/server';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { closeSqliteDb, sqliteDb } from '@/lib/db/sqlite';
+import { buildDeploymentConfigForApp } from '@/lib/update-policies/build-deployment-config';
+import { POST as savePolicy } from '@/app/api/update-policies/route';
+import { POST } from './route';
+
+const { installer, hosted } = vi.hoisted(() => ({ installer: vi.fn(), hosted: vi.fn() }));
+vi.mock('@/lib/db', async original => ({ ...await original<object>(), getDatabase: () => sqliteDb }));
+vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => ({ userId: 'owner', tenantId: 'tenant' }) }));
+vi.mock('@/lib/msp/tenant-resolution', () => ({ resolveTargetTenantId: async () => ({}) }));
+vi.mock('@/lib/supabase', () => ({ createServerClient: () => client, isSupabaseServerConfigured: hosted }));
+vi.mock('@/lib/features', () => ({ getFeatureFlags: () => ({ localPackager: true }) }));
+vi.mock('@/lib/auto-update/trigger', async original => ({
+  ...await original<object>(), getLatestInstallerInfo: installer,
+}));
+vi.mock('@/lib/db/supabase-adapter', () => ({ supabaseDb: { jobs: {
+  getApprovalFailures: async () => [], hasX64OnlyDeployment: async () => false,
+} } }));
+vi.mock('@/lib/qa/demand', () => ({ ensureQaDemand: async () => ({ state: 'passed', identity: {} }) }));
+vi.mock('@/lib/catalog', () => ({ getCatalogSource: () => ({
+  getAppForInstaller: async () => null, getAppDescription: async () => null, getAppNamePublisher: async () => null, getVersionInstallerInfo: async () => null,
+}) }));
+
+const args = { userId: 'owner', tenantId: 'tenant', wingetId: 'Vendor.App', latestVersion: '3.0' };
+const key = { user_id: args.userId, tenant_id: args.tenantId, winget_id: args.wingetId };
+const appA = '11111111-1111-4111-8111-111111111111';
+const appB = '22222222-2222-4222-8222-222222222222';
+const assignments = (groupId: string) => [{ type: 'group', intent: 'required', groupId }];
+const date = (day: number) => new Date(Date.UTC(2025, 0, day)).toISOString();
+const url = 'http://localhost:54321';
+const client = createClient<Database>(url, 'fixture');
+type Row = Record<string, any>;
+let tables: Record<string, Row[]>;
+let policy: Row;
+let card: Row;
+let fault: string;
+
+function deploy(id: string, day: number, config: Row = {}, app = appB, completed = day) {
+  const job = { ...key, id, status: 'deployed' as const, display_name: 'App', version: '2.0',
+    installer_type: 'exe', installer_url: 'https://example.test/setup.exe', architecture: 'x64',
+    install_scope: id === 'A' ? 'machine' : 'user', created_at: date(day), completed_at: date(completed),
+    is_auto_update: null, intune_app_id: app, package_config: {
+      assignments: assignments(id), intuneDisplayName: 'Production', allowAvailableUninstall: true, ...config,
+    } };
+  const upload = { id: 'upload-' + id, packaging_job_id: id, user_id: key.user_id, intune_tenant_id: key.tenant_id,
+    winget_id: key.winget_id, display_name: 'App', version: job.version, intune_app_id: app, deployed_at: date(completed) };
+  tables.packaging_jobs.push(job);
+  tables.upload_history.push(upload);
+  return { job, upload };
+}
+
+// Exercise the Supabase client's actual filters and inserts without contacting a server.
+async function localFetch(input: string, init: RequestInit) {
+  const { pathname, searchParams: params } = new URL(input);
+  const table = pathname.split('/').pop()!;
+  const rows = tables[table];
+  const body = init.body && JSON.parse(String(init.body));
+  if (fault === 'read' && table === 'packaging_jobs' && params.has('created_at')) {
+    return Response.json({ message: 'private' }, { status: 400 });
+  }
+  if ((fault === 'origin' && table === 'upload_history' && params.has('id')) ||
+      (fault === 'insert' && table === 'packaging_jobs' && init.method === 'POST')) {
+    return Response.json({ message: 'private' }, { status: 400 });
+  }
+  if (fault === 'race' && body?.original_upload_history_id) {
+    Object.assign(policy, { updated_at: date(10), policy_type: 'ignore' });
+  }
+  let result = rows.slice();
+  if (params.get('select')?.includes('job:packaging_jobs(created_at')) {
+    result = result.map(row => ({ ...row, job: tables.packaging_jobs.find(j => j.id === row.packaging_job_id) ?? null }));
+  }
+  for (const [field, condition] of params) {
+    if (field.includes('.') || ['select', 'order', 'limit', 'offset', 'or'].includes(field)) continue;
+    result = result.filter(row => {
+      if (field.endsWith('_job')) {
+        const job = tables.packaging_jobs.find(j => j.id === row.packaging_job_id);
+        const match = [...params].find(([name]) => name.startsWith(field + '.'))!;
+        const value = job?.package_config?.[match[0].split('->>')[1]];
+        const matches = match[1] === 'not.is.null' ? value != null : match[1] === 'eq.' + value;
+        return matches === (condition === 'not.is.null');
+      }
+      const value = field.startsWith('package_config->>') ? row.package_config?.[field.split('->>')[1]] : row[field];
+      if (condition.startsWith('lt.')) return value < condition.slice(3);
+      if (condition.startsWith('gt.')) return value > condition.slice(3);
+      if (condition === 'is.null') return value == null;
+      if (condition === 'not.is.true') return value !== true;
+      if (condition === 'not.is.null') return value != null;
+      return condition === 'eq.' + value;
+    });
+  }
+  const [sort, direction] = params.get('order')?.split(',')[0].split('.') ?? [];
+  if (sort) result.sort((a, b) => String(a[sort]).localeCompare(String(b[sort])) * (direction === 'desc' ? -1 : 1));
+  const offset = Number(params.get('offset'));
+  result = result.slice(offset, offset + Number(params.get('limit') ?? result.length));
+  if (init.method === 'POST') {
+    result = [{ id: crypto.randomUUID(), updated_at: new Date().toISOString(), ...body }];
+    rows.push(...result);
+  }
+  if (init.method === 'PATCH') result.forEach(row => Object.assign(row, body));
+  return Response.json(new Headers(init.headers).get('accept')?.includes('object') ? result[0] ?? null : result);
+}
+
+beforeEach(async () => {
+  vi.stubGlobal('fetch', localFetch);
+  vi.stubEnv('DATABASE_PATH', ':memory:');
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', url);
+  vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'fixture');
+  hosted.mockReturnValue(true);
+  installer.mockImplementation(async () => ({ ok: true, info: {
+    wingetId: args.wingetId, latestVersion: args.latestVersion, installerType: 'exe',
+    installerUrl: 'https://example.test/setup.exe', installerSha256: 'a'.repeat(64),
+  } }));
+  fault = '';
+  card = { ...key, intune_app_id: appA, current_version: '2.0', latest_version: args.latestVersion };
+  tables = { packaging_jobs: [], upload_history: [], app_update_policies: [], update_check_results: [card],
+    tenant_consent: [{ tenant_id: key.tenant_id, is_active: true }], user_settings: [], user_profiles: [], auto_update_history: [] };
+  deploy('A', 1, {}, appA);
+  const built = await buildDeploymentConfigForApp(client, args);
+  if (built.status !== 'ok') throw new Error(built.status);
+  policy = { ...key, id: 'policy', updated_at: date(2), original_upload_history_id: 'upload-A',
+    policy_type: 'notify', is_enabled: true, deployment_config: JSON.parse(JSON.stringify(built.deploymentConfig)) };
+  tables.app_update_policies.push(policy);
+});
+afterEach(() => {
+  closeSqliteDb();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+const request = () => POST(new NextRequest('http://localhost/api/updates/trigger', {
+  method: 'POST', body: JSON.stringify(card),
+}));
+
+async function check(group: string, source: string, origin = group) {
+  const result = (await (await request()).json()).results[0];
+  expect(result).toMatchObject({ success: true });
+  const job = tables.packaging_jobs.find(j => j.id === result.packaging_job_id);
+  expect(job?.package_config).toMatchObject({ assignments: assignments(group), sourceIntuneAppId: source,
+    intuneDisplayName: 'Production' });
+  const [policy] = tables.app_update_policies;
+  expect(policy.deployment_config).toMatchObject({ assignments: assignments(group), intuneDisplayName: 'Production' });
+  expect(policy.original_upload_history_id).toBe('upload-' + origin);
+}
+
+it.each(['redeploy', 'previous update', 'A finishes last', 'B finishes last', 'content', 'other name', 'preferences'])(
+  'uses the newest matching job and its app after %s', async scenario => {
+    if (scenario === 'previous update') {
+      const { job } = deploy('previous', 2, { assignments: assignments('A'), assignmentMigration: { carryOverAssignments: true } }, appA);
+      Object.assign(job, { is_auto_update: true });
+      policy.original_upload_history_id = 'upload-previous';
+      policy.deployment_config.detectionRules = [{ type: 'registry', detectionValue: '2.0' }];
+    }
+    if (scenario.endsWith('last')) {
+      tables.upload_history[0].deployed_at = date(scenario.startsWith('A') ? 6 : 4);
+      tables.packaging_jobs[0].created_at = date(3);
+      tables.packaging_jobs[0].completed_at = tables.upload_history[0].deployed_at;
+    }
+    deploy('B', 4, {}, appB, 5);
+    if (scenario === 'content') deploy('C', 7, { updateMode: 'sameApp', assignments: [] });
+    if (scenario === 'other name') deploy('C', 7, { intuneDisplayName: 'Test' }, appA);
+    const settings = { x64Only: true, description: 'Custom', notes: 'Keep',
+      assignmentMigration: { carryOverAssignments: true, removeAssignmentsFromPreviousApp: false } };
+    const choices = { policy_type: 'pin_version', pinned_version: '1.0', is_enabled: false, auto_update_scope: 'minor' };
+    if (scenario === 'preferences') {
+      Object.assign(policy, choices);
+      Object.assign(policy.deployment_config, settings);
+    }
+    await check('B', appB);
+    expect(installer).toHaveBeenCalledWith(expect.anything(), args.wingetId, 'x64', 'user');
+    if (scenario === 'preferences') {
+      expect(policy).toMatchObject(choices);
+      expect(policy.deployment_config).toMatchObject(settings);
+    }
+  });
+
+it.each(['A completes last', 'content update of A', 'outer spaces', 'job insert fails'])(
+  'keeps the refreshed source on retry when %s', async scenario => {
+    deploy('B', 4, scenario === 'outer spaces' ? { intuneDisplayName: ' Production ' } : {});
+    if (scenario === 'content update of A') deploy('C', 6, { updateMode: 'sameApp', assignments: [] }, appA);
+    if (scenario === 'A completes last' || scenario === 'job insert fails') {
+      tables.upload_history[0].deployed_at = tables.packaging_jobs[0].completed_at = date(6);
+    }
+    const count = tables.packaging_jobs.length;
+    if (scenario === 'job insert fails') fault = 'insert';
+    else installer.mockResolvedValueOnce({ ok: false, failure: { message: 'Installer unavailable' } });
+    expect((await (await request()).json()).results[0].success).toBe(false);
+    expect(installer).toHaveBeenCalledOnce();
+    expect(tables.packaging_jobs).toHaveLength(count);
+    expect(policy.original_upload_history_id).toBe('upload-B');
+    fault = '';
+    await check('B', appB);
+  });
+
+it('stops without saving or dispatching when reading the saved source fails', async () => {
+  deploy('B', 3);
+  policy.updated_at = date(4);
+  const before = structuredClone(policy);
+  fault = 'origin';
+  expect((await (await request()).json()).results[0].error).toBe('Could not load deployment settings. Try again.');
+  expect(policy).toEqual(before);
+  expect(tables.packaging_jobs).toHaveLength(2);
+});
+
+it('looks beyond a page of other names and normalizes whitespace', async () => {
+  deploy('B', 3, { intuneDisplayName: ' Production ' });
+  for (let i = 0; i < 51; i++) deploy('test' + i, 4 + i, { intuneDisplayName: 'Test' });
+  await check('B', appB);
+});
+
+it('matches deployments with no custom name', async () => {
+  delete policy.deployment_config.intuneDisplayName;
+  deploy('B', 3, { intuneDisplayName: undefined });
+  const result = (await (await request()).json()).results[0];
+  expect(result.success).toBe(true);
+  expect(policy.original_upload_history_id).toBe('upload-B');
+  expect(policy.deployment_config.intuneDisplayName).toBeUndefined();
+});
+
+it.each([1, 4])('keeps existing settings for a companion card from day %i', async day => {
+  deploy('B', 3);
+  deploy('companion', day, { updateOnlyCompanion: true }, appA);
+  await check('A', appB);
+});
+
+it('keeps a saved companion even when a newer standard job exists', async () => {
+  deploy('B', 3);
+  const companion = { currentIntuneAppId: appA, intuneDisplayName: 'Update Only', assignments: [] };
+  policy.deployment_config.updateOnlyCompanion = companion;
+  await request();
+  expect(policy.original_upload_history_id).toBe('upload-A');
+  expect(policy.deployment_config.updateOnlyCompanion).toEqual(companion);
+});
+
+it.each(['read', 'race'])('stops before dispatch on %s failure', async kind => {
+  deploy('B', 3);
+  fault = kind;
+  const result = (await (await request()).json()).results[0];
+  expect(result.error).toBe(kind === 'read' ? 'Could not load deployment settings. Try again.'
+    : 'The update policy changed. Refresh the updates list and try again.');
+  expect(tables.packaging_jobs).toHaveLength(2);
+  expect(policy).toMatchObject({ original_upload_history_id: 'upload-A', policy_type: kind === 'race' ? 'ignore' : 'notify' });
+});
+
+it.each(['content', 'other name', 'later edit', 'auto_update', 'split', 'companion', 'pending', 'no upload', 'automatic'])(
+  'preserves saved settings for %s', async kind => {
+    const { job } = deploy('B', 3);
+    if (kind === 'content') Object.assign(job, { intune_app_id: appA, package_config: { updateMode: 'sameApp', allowAvailableUninstall: true, intuneDisplayName: 'Production' } });
+    if (kind === 'content') tables.upload_history[1].intune_app_id = appA;
+    if (kind === 'other name') job.package_config.intuneDisplayName = 'Test';
+    if (kind === 'later edit') {
+      policy.updated_at = date(4);
+      policy.deployment_config.assignments = assignments('edited');
+      tables.packaging_jobs[0].package_config.assignments = assignments('edited');
+    }
+    if (kind === 'auto_update') policy.policy_type = kind;
+    if (kind === 'automatic') Object.assign(job, { is_auto_update: true });
+    if (kind === 'split') Object.assign(job.package_config, { separateUpdateOnlyApp: true });
+    if (kind === 'companion') Object.assign(job.package_config, { updateOnlyCompanion: true });
+    if (kind === 'pending') policy.deployment_config.pendingStandard = true;
+    if (kind === 'no upload') tables.upload_history.pop();
+    if (kind !== 'content') card.intune_app_id = appB;
+    if (kind === 'pending') {
+      await request();
+      expect(policy.original_upload_history_id).toBe('upload-A');
+      expect(tables.packaging_jobs).toHaveLength(2);
+    } else if (kind === 'later edit') {
+      await check('edited', appB, 'A');
+    } else await check('A', ['content', 'other name', 'companion', 'no upload'].includes(kind) ? appA : appB);
+  });
+
+function contentUpdateOfA() {
+  deploy('B', 3);
+  deploy('C', 4, { updateMode: 'sameApp', assignments: [] }, appA);
+}
+
+it.each([
+  ['no policy', false], ['no policy', true],
+  ['null settings', false], ['null settings', true],
+] as const)('builds settings and selects app B with %s (retry %s)', async (state, retry) => {
+  contentUpdateOfA();
+  if (state === 'no policy') tables.app_update_policies = [];
+  else policy.deployment_config = null;
+  if (retry) {
+    installer.mockResolvedValueOnce({ ok: false, failure: { message: 'Installer unavailable' } });
+    expect((await (await request()).json()).results[0].error).toBe('Installer unavailable');
+    expect(tables.packaging_jobs).toHaveLength(3);
+    expect(tables.app_update_policies[0].original_upload_history_id).toBe('upload-B');
+  }
+  await check('B', appB);
+});
+
+it('uses a content update when it is the only upload with the saved name', async () => {
+  tables.upload_history = [];
+  policy.original_upload_history_id = null;
+  deploy('C', 3, { updateMode: 'sameApp', assignments: [] }, appA);
+  const result = (await (await request()).json()).results[0];
+  expect(result.success).toBe(true);
+  expect(tables.packaging_jobs.at(-1)?.package_config).toMatchObject({
+    assignments: assignments('A'), sourceIntuneAppId: appA,
+  });
+});
+
+it('keeps the latest upload for a manual press on an automatic policy with null settings', async () => {
+  contentUpdateOfA();
+  Object.assign(policy, { policy_type: 'auto_update', deployment_config: null });
+  const result = (await (await request()).json()).results[0];
+  expect(result.success).toBe(true);
+  expect(tables.packaging_jobs.at(-1)?.package_config).toMatchObject({ assignments: [], sourceIntuneAppId: appA });
+  expect(policy.original_upload_history_id).toBe('upload-C');
+});
+
+it.each(['SQLite', 'Supabase'])('%s creates automatic policies from the latest upload including content updates', async store => {
+  contentUpdateOfA();
+  tables.app_update_policies = [];
+  vi.stubEnv('DATABASE_MODE', store.toLowerCase());
+  if (store === 'SQLite') {
+    for (const job of tables.packaging_jobs) await sqliteDb.jobs.create(job);
+    for (const upload of tables.upload_history) await sqliteDb.uploadHistory.create(upload);
+  }
+  const response = await savePolicy(new NextRequest('http://localhost/api/update-policies', {
+    method: 'POST', body: JSON.stringify({ ...key, policy_type: 'auto_update' }),
+  }));
+  expect(await response.json()).toMatchObject({ created: true, policy: {
+    original_upload_history_id: 'upload-C', deployment_config: { assignments: [] },
+  } });
+});
+
+it('returns 503 without changing SQLite policies or jobs', async () => {
+  hosted.mockReturnValue(false);
+  await sqliteDb.jobs.create(tables.packaging_jobs[0]);
+  await sqliteDb.updatePolicies.upsert({ ...key, policy_type: 'notify' });
+  const snapshot = async () => [await sqliteDb.updatePolicies.listAll(), await sqliteDb.jobs.getByStatus('deployed'),
+    await sqliteDb.jobs.getByStatus('queued')];
+  const before = await snapshot();
+  expect((await request()).status).toBe(503);
+  expect(await snapshot()).toEqual(before);
+});

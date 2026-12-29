@@ -23,7 +23,8 @@ import {
 } from '@/lib/github-actions';
 import { getAppConfig } from '@/lib/config';
 import { getFeatureFlags } from '@/lib/features';
-import { buildDeploymentConfigForApp } from '@/lib/update-policies/build-deployment-config';
+import { normalizeIntuneDisplayName } from '@/lib/intune-display-name';
+import { buildDeploymentConfigForApp, isObject } from '@/lib/update-policies/build-deployment-config';
 import type {
   TriggerUpdateRequest,
   TriggerUpdateResponse,
@@ -38,6 +39,129 @@ import { describeQaGateError, isQaGateError } from '@/lib/qa/gate';
 // workflow dispatch each); the platform default duration times out mid-batch
 // and returns a non-JSON error page to the client
 export const maxDuration = 300;
+
+type PolicyRow = Database['public']['Tables']['app_update_policies']['Row'];
+const settingsReadError = 'Could not load deployment settings. Try again.';
+
+type ServerClient = ReturnType<typeof createServerClient>;
+
+async function canRefreshManualSettings(supabase: ServerClient, policy: PolicyRow, cardAppId: string) {
+  const config = policy.deployment_config as unknown as DeploymentConfig;
+  if (policy.policy_type === 'auto_update' || !config.displayName || config.updateOnlyCompanion || config.pendingStandard) return false;
+
+  // A companion card can exist before its configuration has reached the policy.
+  const companion = await supabase.from('packaging_jobs').select('id')
+    .eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
+    .eq('winget_id', policy.winget_id).eq('status', 'deployed').eq('intune_app_id', cardAppId)
+    .eq('package_config->>updateOnlyCompanion', 'true').limit(1).maybeSingle();
+  if (companion.error) throw new Error(settingsReadError);
+  return !companion.data;
+}
+
+async function manualSource(supabase: ServerClient, policy: PolicyRow, standard: boolean) {
+  const { user_id, tenant_id, winget_id, original_upload_history_id: origin } = policy;
+  const config = policy.deployment_config as unknown as DeploymentConfig;
+  try {
+    const latest = await getLatestSupabaseUpload(supabase, user_id, tenant_id, winget_id, {
+      intuneDisplayName: config.intuneDisplayName ?? null, excludeContentUpdates: standard,
+    });
+    if (!standard || !origin || latest?.id === origin) return latest;
+
+    // A stopped attempt may already have saved the newer job's settings, even
+    // when an older job finished last or the stored name has outer spaces.
+    const { data: saved, error } = await supabase.from('upload_history')
+      .select('intune_app_id,version,job:packaging_jobs(created_at,package_config)')
+      .eq('id', origin).eq('user_id', user_id).eq('intune_tenant_id', tenant_id)
+      .eq('winget_id', winget_id).eq('job.user_id', user_id).eq('job.tenant_id', tenant_id)
+      .eq('job.winget_id', winget_id)
+      .maybeSingle<{ intune_app_id: string; version: string; job: { created_at: string; package_config: Json } | null }>();
+    if (error) throw error;
+    if (!saved?.job) return latest;
+    const pkg = isObject(saved.job.package_config) ? saved.job.package_config : {};
+    const name = normalizeIntuneDisplayName(config.intuneDisplayName);
+    const candidate = normalizeIntuneDisplayName(pkg.intuneDisplayName);
+    if (!name.ok || !candidate.ok || candidate.value !== name.value || pkg.updateOnlyCompanion || pkg.updateMode === 'sameApp') return latest;
+    if (!latest) return saved;
+
+    if (!latest.packaging_job_id) return latest;
+    const older = await supabase.from('packaging_jobs').select('id')
+      .eq('id', latest.packaging_job_id).eq('user_id', user_id).eq('tenant_id', tenant_id)
+      .eq('winget_id', winget_id).lt('created_at', saved.job.created_at).maybeSingle();
+    if (older.error) throw older.error;
+    return older.data ? saved : latest;
+  } catch {
+    throw new Error(settingsReadError);
+  }
+}
+
+async function latestManualDeployment(supabase: ServerClient, policy: PolicyRow) {
+  const config = policy.deployment_config as unknown as DeploymentConfig;
+  const name = normalizeIntuneDisplayName(config.intuneDisplayName);
+  if (!name.ok) return;
+
+  const deployed = () => supabase.from('packaging_jobs')
+    .select('id,package_config')
+    .eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
+    .eq('winget_id', policy.winget_id).eq('status', 'deployed');
+
+  // A different named deployment can be newer. Keep looking past it, even across pages.
+  const pageSize = 50;
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await deployed().not('is_auto_update', 'is', true)
+      .gt('created_at', policy.updated_at)
+      .order('created_at', { ascending: false }).order('id', { ascending: false })
+      .range(offset, offset + pageSize - 1);
+    if (error) throw new Error(settingsReadError);
+    for (const job of data) {
+      const pkg = isObject(job.package_config) ? job.package_config : {};
+      if (pkg.updateMode === 'sameApp' || pkg.updateOnlyCompanion || pkg.separateUpdateOnlyApp) continue;
+      const candidate = normalizeIntuneDisplayName(pkg.intuneDisplayName);
+      if (!candidate.ok || candidate.value !== name.value) continue;
+
+      return { id: job.id, intuneDisplayName: name.value };
+    }
+    if (data.length < pageSize) return;
+  }
+}
+
+async function refreshManualSettings(
+  supabase: ReturnType<typeof createServerClient>, policy: PolicyRow, latestVersion: string,
+) {
+  const candidate = await latestManualDeployment(supabase, policy);
+  if (!candidate) return;
+
+  const { user_id: userId, tenant_id: tenantId, winget_id: wingetId } = policy;
+  const built = await buildDeploymentConfigForApp(supabase, {
+    userId, tenantId, wingetId, latestVersion, packagingJobId: candidate.id,
+  });
+  if (built.status === 'unavailable') return;
+  if (built.status === 'read_error') throw new Error(built.message);
+  if (built.status === 'orphaned_job' || !built.originalUploadHistoryId) throw new Error(settingsReadError);
+
+  const { data: source, error } = await supabase.from('upload_history').select('intune_app_id,version')
+    .eq('id', built.originalUploadHistoryId).eq('packaging_job_id', candidate.id)
+    .eq('user_id', userId).eq('intune_tenant_id', tenantId)
+    .eq('winget_id', wingetId).maybeSingle();
+  if (error || !source) throw new Error(settingsReadError);
+
+  const previous = policy.deployment_config as unknown as DeploymentConfig;
+  const config = built.deploymentConfig;
+  config.intuneDisplayName = candidate.intuneDisplayName;
+  config.assignmentMigration ??= previous.assignmentMigration;
+  config.x64Only = previous.x64Only;
+  config.description = previous.description;
+  config.notes = previous.notes;
+
+  const saved = await supabase.from('app_update_policies').update({
+    deployment_config: config as unknown as Json,
+    original_upload_history_id: built.originalUploadHistoryId,
+    updated_at: new Date().toISOString(),
+  }).eq('id', policy.id).eq('user_id', userId).eq('tenant_id', tenantId)
+    .eq('updated_at', policy.updated_at).select().maybeSingle();
+  if (saved.error) throw new Error('Could not save the deployment settings. Try again.');
+  if (!saved.data) throw new Error('The update policy changed. Refresh the updates list and try again.');
+  return { policy: saved.data, source };
+}
 
 /**
  * POST /api/updates/trigger
@@ -208,8 +332,19 @@ export async function POST(request: NextRequest) {
         if (readError) throw new Error('Could not load the update policy. Try again.');
 
         let policy = existing;
-        if (!policy?.deployment_config) {
+        let refreshedSource;
+        let standard = false;
+        if (policy?.deployment_config) {
+          standard = await canRefreshManualSettings(supabase, policy, updateResult.intune_app_id);
+          const refreshed = standard && await refreshManualSettings(supabase, policy, updateResult.latest_version);
+          if (refreshed) {
+            policy = refreshed.policy;
+            refreshedSource = refreshed.source;
+          }
+        } else {
+          standard = policy?.policy_type !== 'auto_update';
           const built = await buildDeploymentConfigForApp(supabase, {
+            excludeContentUpdates: standard,
             userId: user.userId,
             tenantId: req.tenant_id,
             wingetId: req.winget_id,
@@ -311,9 +446,9 @@ export async function POST(request: NextRequest) {
           continue;
         }
 
-        const source = await getLatestSupabaseUpload(supabase, user.userId, req.tenant_id, req.winget_id, {
-          intuneDisplayName: deploymentConfig?.intuneDisplayName ?? null,
-        });
+        let source = refreshedSource ?? await manualSource(supabase, policy, standard);
+        // A content update may be the only remaining upload with the saved name.
+        if (!source && standard) source = await manualSource(supabase, policy, false);
         if (!source && deploymentConfig?.intuneDisplayName) {
           response.failed++;
           response.results.push({
