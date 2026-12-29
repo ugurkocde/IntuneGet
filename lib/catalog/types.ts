@@ -13,7 +13,7 @@ import type { ReleaseHistoryFilters, ReleaseHistoryResult } from './release-hist
  * change.
  */
 
-import type { LocaleVariant } from '@/types/winget';
+import type { LocaleVariant, NormalizedPackage } from '@/types/winget';
 import type { SccmMatchResult } from '@/lib/matching/sccm-matcher';
 import type { CuratedAppMatch } from '@/lib/app-mappings';
 import type { InstallationSnapshot } from '@/lib/winget-api';
@@ -161,6 +161,8 @@ export interface SccmMappingQuery {
  */
 export type SccmMappingResult = SccmMatchResult;
 
+export type DeployedPackage = NormalizedPackage & { created_at: string | null };
+
 export type UpdateCatalog = 'WinGet' | 'curated';
 export type OnCatalogUnavailable = (catalog: UpdateCatalog) => void;
 
@@ -168,6 +170,9 @@ export type OnCatalogUnavailable = (catalog: UpdateCatalog) => void;
  * The catalog read surface. Every method maps 1:1 to a former direct query.
  */
 export interface CatalogSource {
+  /** Personal catalog cards. Incomplete reads throw, including snapshot outages. */
+  getPackagesByWingetIds(ids: string[]): Promise<DeployedPackage[]>;
+
   getReleaseHistory(filters: ReleaseHistoryFilters): Promise<ReleaseHistoryResult>;
   /** Matching record count only, without per-release metadata or scan enrichment. */
   countReleaseHistory(filters: ReleaseHistoryFilters): Promise<number>;

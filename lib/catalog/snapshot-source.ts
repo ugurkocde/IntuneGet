@@ -1,3 +1,4 @@
+import { packageColumns, resolveDeployedPackages, type PackageRow } from './deployed-packages';
 import { enrichRelease, type ReleaseMetadata, type FileReputation } from './release-enrichment';
 import { normalizeStoredInstallers } from './stored-installers';
 import type { CatalogRelease, ReleaseHistoryFilters, ReleaseHistoryResult } from './release-history';
@@ -721,6 +722,21 @@ export class SnapshotCatalogSource implements CatalogSource {
   // ---------------------------------------------------------------------------
   // update detection
   // ---------------------------------------------------------------------------
+
+  async getPackagesByWingetIds(ids: string[]) {
+    const db = await getSnapshotDb();
+    return resolveDeployedPackages(ids, async batch => {
+      const placeholders = batch.map(() => '?').join(',');
+      const rows = db.prepare(`SELECT ${packageColumns} FROM curated_apps WHERE winget_id IN (${placeholders})`)
+        .all(...batch) as (Omit<PackageRow, 'tags' | 'is_verified' | 'is_locale_variant'> & {
+          tags: string | null; is_verified: number; is_locale_variant: number | null;
+        })[];
+      return rows.map(row => ({
+        ...row, tags: parseTags(row.tags), is_verified: row.is_verified === 1,
+        is_locale_variant: row.is_locale_variant === 1,
+      }));
+    });
+  }
 
   async getAppsByWingetIds(ids: string[], onUnavailable?: OnCatalogUnavailable): Promise<WingetIdLatestVersion[]> {
     return withDb(
