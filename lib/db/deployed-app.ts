@@ -79,6 +79,10 @@ export async function readDeployedApp(
         if (!prior || typeof prior !== 'object' || Array.isArray(prior)) break history;
         // Only settings saves put a list on a content job, including [].
         const hasSavedList = Array.isArray(config.assignments);
+        // Only inherit the settings marker from the row supplying the list.
+        if (!hasSavedList && Array.isArray(prior.assignments) && prior.assignmentsSource === 'settings') {
+          config.assignmentsSource = 'settings';
+        }
         for (const field of retainedFields) {
           if (config[field] == null && field in prior) config[field] = prior[field];
         }

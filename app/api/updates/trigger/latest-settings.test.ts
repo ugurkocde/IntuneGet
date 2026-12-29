@@ -2,8 +2,11 @@ import { createClient } from '@supabase/supabase-js';
 import type { Database } from '@/types/database';
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { closeSqliteDb, sqliteDb } from '@/lib/db/sqlite';
-import { buildDeploymentConfigForApp } from '@/lib/update-policies/build-deployment-config';
+import { closeSqliteDb, sqliteDb, sqliteDeployedConfig } from '@/lib/db/sqlite';
+import { buildDeploymentConfigForApp, buildDeploymentConfigFromAdapter } from '@/lib/update-policies/build-deployment-config';
+import { AutoUpdateTrigger } from '@/lib/auto-update/trigger';
+import { readDeployedApp } from '@/lib/db/deployed-app';
+import { saveAssignmentList } from '@/lib/intune/assignment-settings';
 import { POST as savePolicy } from '@/app/api/update-policies/route';
 import { POST } from './route';
 
@@ -28,7 +31,7 @@ const args = { userId: 'owner', tenantId: 'tenant', wingetId: 'Vendor.App', late
 const key = { user_id: args.userId, tenant_id: args.tenantId, winget_id: args.wingetId };
 const appA = '11111111-1111-4111-8111-111111111111';
 const appB = '22222222-2222-4222-8222-222222222222';
-const assignments = (groupId: string) => [{ type: 'group', intent: 'required', groupId }];
+const assignments = (groupId: string) => [{ type: 'group' as const, intent: 'required' as const, groupId }];
 const date = (day: number) => new Date(Date.UTC(2025, 0, day)).toISOString();
 const url = 'http://localhost:54321';
 const client = createClient<Database>(url, 'fixture');
@@ -61,7 +64,9 @@ async function localFetch(input: string, init: RequestInit) {
   if (fault === 'read' && table === 'packaging_jobs' && params.has('created_at')) {
     return Response.json({ message: 'private' }, { status: 400 });
   }
-  if ((fault === 'origin' && table === 'upload_history' && params.has('id')) ||
+  if ((fault === 'fullHistory' && table === 'packaging_jobs' && params.has('offset')) ||
+      (fault === 'fullJob' && table === 'packaging_jobs' && params.has('intune_app_id') && !params.has('offset')) ||
+      (fault === 'origin' && table === 'upload_history' && params.has('id')) ||
       (fault === 'insert' && table === 'packaging_jobs' && init.method === 'POST')) {
     return Response.json({ message: 'private' }, { status: 400 });
   }
@@ -274,7 +279,7 @@ it.each(['content', 'other name', 'later edit', 'auto_update', 'split', 'compani
 
 function contentUpdateOfA() {
   deploy('B', 3);
-  deploy('C', 4, { updateMode: 'sameApp', assignments: [] }, appA);
+  deploy('C', 4, { updateMode: 'sameApp', assignments: undefined }, appA);
 }
 
 it.each([
@@ -309,24 +314,204 @@ it('keeps the latest upload for a manual press on an automatic policy with null 
   Object.assign(policy, { policy_type: 'auto_update', deployment_config: null });
   const result = (await (await request()).json()).results[0];
   expect(result.success).toBe(true);
-  expect(tables.packaging_jobs.at(-1)?.package_config).toMatchObject({ assignments: [], sourceIntuneAppId: appA });
+  expect(tables.packaging_jobs.at(-1)?.package_config).toMatchObject({ assignments: assignments('A'), sourceIntuneAppId: appA });
   expect(policy.original_upload_history_id).toBe('upload-C');
 });
 
-it.each(['SQLite', 'Supabase'])('%s creates automatic policies from the latest upload including content updates', async store => {
-  contentUpdateOfA();
+function addContent() {
+  deploy('C', 7, { updateMode: 'sameApp', assignments: undefined, allowAvailableUninstall: undefined,
+    requirementRules: [{ type: 'script', scriptContent: 'new' }], psadtConfig: { enabled: true } }, appA);
+}
+
+async function storeDeployedJob(job: Row) {
+  await sqliteDb.jobs.create(job);
+  await sqliteDb.jobs.update(job.id, { completed_at: job.completed_at, intune_app_id: job.intune_app_id });
+}
+
+async function prepareStore(store: string) {
   tables.app_update_policies = [];
   vi.stubEnv('DATABASE_MODE', store.toLowerCase());
   if (store === 'SQLite') {
-    for (const job of tables.packaging_jobs) await sqliteDb.jobs.create(job);
+    for (const job of tables.packaging_jobs) await storeDeployedJob(job);
     for (const upload of tables.upload_history) await sqliteDb.uploadHistory.create(upload);
   }
-  const response = await savePolicy(new NextRequest('http://localhost/api/update-policies', {
-    method: 'POST', body: JSON.stringify({ ...key, policy_type: 'auto_update' }),
-  }));
-  expect(await response.json()).toMatchObject({ created: true, policy: {
-    original_upload_history_id: 'upload-C', deployment_config: { assignments: [] },
-  } });
+}
+
+const enableAutomatic = () => savePolicy(new NextRequest('http://localhost/api/update-policies', {
+  method: 'POST', body: JSON.stringify({ ...key, policy_type: 'auto_update' }),
+}));
+
+for (const store of ['SQLite', 'Supabase']) {
+  it.each([2, 4])(`${store} restores only A's latest full settings with B deployed on day %i`, async day => {
+    const settings = { assignments: assignments('new-A'), assignmentsSource: 'settings',
+      categories: [{ id: 'cat', displayName: 'Office' }], allowAvailableUninstall: false,
+      assignmentMigration: { carryOverAssignments: true, removeAssignmentsFromPreviousApp: false },
+      relationships: [{ relationshipType: 'dependency', targetId: 'dependency' }] };
+    deploy('B', day);
+    const { job } = deploy('full', 3, { ...settings, intuneDisplayName: 'Old', requirementRules: [{ type: 'old' }] }, appA);
+    job.install_scope = 'machine';
+    deploy('companion', 5, { updateOnlyCompanion: true });
+    deploy('previous', 6, { updateMode: 'sameApp', assignments: undefined, allowAvailableUninstall: undefined }, appA);
+    addContent();
+    await prepareStore(store);
+    expect((await enableAutomatic()).status).toBe(200);
+    const saved = store === 'SQLite' ? await sqliteDb.updatePolicies.getByKey(args.userId, args.tenantId, args.wingetId)
+      : tables.app_update_policies[0];
+    expect(saved).toMatchObject({ original_upload_history_id: 'upload-C', deployment_config: {
+      ...settings, installScope: 'user', intuneDisplayName: 'Production',
+      requirementRules: [{ type: 'script', scriptContent: 'new' }], psadtConfig: { enabled: true },
+    } });
+  });
+
+  it.each(['full', 'explicit job'])(`${store} preserves %s behaviour`, async scenario => {
+    if (scenario === 'explicit job') addContent();
+    await prepareStore(store);
+    if (scenario === 'explicit job') {
+      const explicit = { ...args, packagingJobId: 'C' };
+      const built = store === 'SQLite' ? await buildDeploymentConfigFromAdapter(sqliteDb, explicit)
+        : await buildDeploymentConfigForApp(client, explicit);
+      expect(built).toMatchObject({ status: 'ok', originalUploadHistoryId: 'upload-C', deploymentConfig: { assignments: [] } });
+      return;
+    }
+    expect(await (await enableAutomatic()).json()).toMatchObject({ created: true, policy: {
+      original_upload_history_id: 'upload-A',
+      deployment_config: { assignments: assignments('A') },
+    } });
+  });
+
+  it.each(['edited', 'cleared', 'categories only', 'second update', 'clear then update', 'missing full', 'clear without full'])(
+    `${store} keeps settings saved on a content job (%s)`, async scenario => {
+      const clear = scenario.includes('clear');
+      const categories = clear ? [] : [{ id: 'new', displayName: 'New' }];
+      const groups = clear ? [] : assignments('edited');
+      const onlyCategories = scenario === 'categories only';
+      const second = scenario.endsWith('update');
+      const full = tables.packaging_jobs[0].package_config;
+      Object.assign(full, { allowAvailableUninstallSource: 'inherited_graph', categoryIds: ['old'],
+        assignedGroups: [{ groupId: 'old' }], assignmentMigration: { carryOverAssignments: true } });
+      if (clear) delete full.assignments;
+      if (scenario.endsWith('full')) {
+        tables.packaging_jobs = [];
+        tables.upload_history[0].packaging_job_id = null;
+      }
+      addContent();
+      const content = tables.packaging_jobs.at(-1)!;
+      await prepareStore(store);
+      const patch = onlyCategories ? { categories } : { categories, assignments: groups, allowAvailableUninstall: false };
+      if (store === 'SQLite') {
+        expect(sqliteDeployedConfig.mergeFields('C', { ...args, intuneAppId: appA }, patch)).toBeTruthy();
+      } else {
+        content.package_config.categories = categories;
+        if (!onlyCategories) {
+          saveAssignmentList(content.package_config, groups);
+          Object.assign(content.package_config, { allowAvailableUninstall: false, allowAvailableUninstallSource: 'explicit_settings_patch' });
+        }
+      }
+      if (second) {
+        const { job, upload } = deploy('D', 8, { updateMode: 'sameApp', assignments: undefined, allowAvailableUninstall: undefined }, appA);
+        if (store === 'SQLite') {
+          await storeDeployedJob(job);
+          await sqliteDb.uploadHistory.create(upload);
+        }
+      }
+      const response = await enableAutomatic();
+      expect(response.status).toBe(200);
+      const { policy } = await response.json();
+      expect(policy.original_upload_history_id).toBe(second ? 'upload-D' : 'upload-C');
+      expect(policy.deployment_config).toMatchObject({ categories, assignments: onlyCategories ? assignments('A') : groups });
+      if (onlyCategories) expect(policy.deployment_config).not.toHaveProperty('allowAvailableUninstall');
+      else expect(policy.deployment_config).toMatchObject({ assignmentsSource: 'settings', allowAvailableUninstall: false });
+    });
+
+  it.each(['content only', 'other app only', 'orphaned full'])(`${store} refuses unknown groups (%s)`, async scenario => {
+    tables.packaging_jobs = [];
+    if (scenario === 'orphaned full') tables.upload_history[0].packaging_job_id = null;
+    else tables.upload_history = [];
+    if (scenario === 'other app only') deploy('B', 3);
+    addContent();
+    await prepareStore(store);
+    const response = await enableAutomatic();
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toBe('Could not retrieve the saved deployment settings for this app. Deploy the app again, then turn on automatic updates.');
+    expect(store === 'SQLite' ? await sqliteDb.updatePolicies.listAll() : tables.app_update_policies).toEqual([]);
+  });
+
+  it.each(['full', 'intermediate'])(`${store} prevents copying groups after a clear on the %s job`, async source => {
+    const full = tables.packaging_jobs[0].package_config;
+    full.assignmentMigration = { carryOverAssignments: true };
+    if (source === 'full') saveAssignmentList(full, []);
+    else {
+      delete full.assignments;
+      full.assignedGroups = [{ groupId: 'old' }];
+      saveAssignmentList(deploy('edited', 4, { updateMode: 'sameApp' }, appA).job.package_config, []);
+    }
+    addContent();
+    await prepareStore(store);
+    const saved = (await (await enableAutomatic()).json()).policy;
+    // Feed the policy from either store to the real trigger with local dispatch storage.
+    const result = await new AutoUpdateTrigger(url, 'fixture').triggerAutoUpdate(saved, {
+      wingetId: args.wingetId, currentVersion: '2.0', latestVersion: '3.0', currentIntuneAppId: appA,
+      displayName: 'App', installerType: 'exe', installerUrl: 'https://example.test/setup.exe', installerSha256: 'a'.repeat(64),
+    }, { skipRateLimits: true });
+    expect(result).toMatchObject({ success: true });
+    expect(tables.packaging_jobs.at(-1)?.package_config).toMatchObject({
+      assignments: [], assignmentsSource: 'settings', assignmentMigration: { carryOverAssignments: false },
+    });
+    expect(saved.deployment_config).toMatchObject({ assignments: [], assignmentsSource: 'settings' });
+  });
+
+  it(`${store} never attaches an older marker to an unmarked list`, async () => {
+    saveAssignmentList(tables.packaging_jobs[0].package_config, []);
+    addContent();
+    tables.packaging_jobs.at(-1)!.package_config.assignments = assignments('own');
+    await prepareStore(store);
+    const config = (await (await enableAutomatic()).json()).policy.deployment_config;
+    expect(config.assignments).toEqual(assignments('own'));
+    expect(config).not.toHaveProperty('assignmentsSource');
+  });
+
+  it(`${store} keeps a copy request distinct from a saved clear`, async () => {
+    Object.assign(tables.packaging_jobs[0].package_config, { assignments: [], assignmentsSource: 'carryOver',
+      assignmentMigration: { carryOverAssignments: true } });
+    addContent();
+    await prepareStore(store);
+    const config = (await (await enableAutomatic()).json()).policy.deployment_config;
+    const deployed = await readDeployedApp(store === 'SQLite' ? null : client, args.userId, args.tenantId, args.wingetId, appA);
+    expect(deployed?.package_config).toMatchObject({ assignmentsSource: 'carryOver' });
+    expect(config).toMatchObject({ assignments: [], assignmentMigration: { carryOverAssignments: true } });
+    expect(config).not.toHaveProperty('assignmentsSource');
+  });
+
+  it(`${store} uses completion order for settings and upload order for the installer`, async () => {
+    deploy('later', 3, { intuneDisplayName: 'Older name' }, appA, 9).upload.deployed_at = date(3);
+    deploy('B', 5, {}, appB, 10).upload.deployed_at = date(5);
+    addContent();
+    await prepareStore(store);
+    expect((await (await enableAutomatic()).json()).policy).toMatchObject({ original_upload_history_id: 'upload-C',
+      deployment_config: { assignments: assignments('later'), intuneDisplayName: 'Production' } });
+  });
+}
+
+it('refuses to save a SQLite policy when deployment history cannot be read', async () => {
+  addContent();
+  await prepareStore('SQLite');
+  const history = vi.spyOn(sqliteDeployedConfig, 'history').mockImplementationOnce(() => { throw new Error('private'); });
+  try {
+    const response = await enableAutomatic();
+    expect(response.status).toBe(503);
+    expect(await response.text()).not.toContain('private');
+    expect(await sqliteDb.updatePolicies.listAll()).toEqual([]);
+  } finally {
+    history.mockRestore();
+  }
+});
+
+it.each(['fullHistory', 'fullJob'])('does not save a policy on a %s read error', async failure => {
+  addContent();
+  await prepareStore('Supabase');
+  fault = failure;
+  expect((await enableAutomatic()).status).toBe(503);
+  expect(tables.app_update_policies).toEqual([]);
 });
 
 it('returns 503 without changing SQLite policies or jobs', async () => {
