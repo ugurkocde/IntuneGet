@@ -138,13 +138,24 @@ function query(table: string) {
       eqPairs.push(`${column}=${String(value)}`);
       if (column === 'package_config->>updateOnlyCompanion') {
         filters.push(row => String((row.package_config as Row)?.updateOnlyCompanion) === value);
-      } else if (column !== 'companion_job.package_config->>updateOnlyCompanion') {
+      } else if (column !== 'companion_job.package_config->>updateOnlyCompanion' &&
+          column !== 'content_job.package_config->>updateMode') {
         filters.push((row) => row[column] === value);
       }
       return builder;
     },
     is: (column: string, value: null) => {
       if (table === 'packaging_jobs' || table === 'app_update_policies') { filters.push(row => row[column] == null); return builder; }
+      if (column === 'content_job') {
+        expect(value).toBeNull();
+        expect(projection).toContain('content_job:packaging_jobs()');
+        expect(eqPairs).toContain('content_job.package_config->>updateMode=sameApp');
+        filters.push(row => {
+          const job = state.tables.packaging_jobs?.find(job => job.id === row.packaging_job_id);
+          return (job?.package_config as Row)?.updateMode !== 'sameApp';
+        });
+        return builder;
+      }
       expect(column).toBe('companion_job');
       expect(value).toBeNull();
       expect(projection).toContain('companion_job:packaging_jobs()');
@@ -828,7 +839,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
         });
       });
 
-      it.each(['upload_history:id, packaging_job_id, companion_job:packaging_jobs()', 'packaging_jobs:*'])(
+      it.each(['upload_history:*,companion_job:packaging_jobs()', 'packaging_jobs:*'])(
         'stops manual and policy saves when reading %s fails', async failed => {
           const policy = state.tables.app_update_policies[0];
           policy.deployment_config = null;
