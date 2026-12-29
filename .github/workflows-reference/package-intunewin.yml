@@ -328,6 +328,7 @@ jobs:
 
       - name: Checkout private repository
         id: private_checkout
+        timeout-minutes: 10
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
@@ -356,84 +357,38 @@ jobs:
             if (@($items | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count) {
               throw 'Retained public checkout contains a filesystem link'
             }
-            $gitPath = Join-Path $publicPath '.git'
-            $reuse = Test-Path -LiteralPath $gitPath -PathType Container
-            if ($reuse) {
-              foreach ($relative in @('info/attributes', 'info/grafts', 'objects/info/alternates', 'refs/replace', 'commondir')) {
-                if (Test-Path -LiteralPath (Join-Path $gitPath $relative)) { $reuse = $false }
-              }
-              # Checkout disables sparse mode but leaves these inert worktree settings.
-              $worktreeConfigPath = Join-Path $gitPath 'config.worktree'
-              if (Test-Path -LiteralPath $worktreeConfigPath) {
-                $worktreeConfig = @(git config --no-includes --file $worktreeConfigPath --list)
-                if ($LASTEXITCODE -ne 0 -or $worktreeConfig.Count -ne 3 -or
-                    @($worktreeConfig | Sort-Object -Unique).Count -ne 3 -or
-                    @($worktreeConfig | Where-Object { $_ -cnotmatch '^(core\.sparsecheckout|core\.sparsecheckoutcone|index\.sparse)=false$' }).Count) {
-                  $reuse = $false
-                }
-              }
-              $hooks = Join-Path $gitPath 'hooks'
-              if ((Test-Path -LiteralPath $hooks) -and @(Get-ChildItem -LiteralPath $hooks -Force | Where-Object { $_.PSIsContainer -or $_.Name -notlike '*.sample' }).Count) { $reuse = $false }
-              $packedRefs = Join-Path $gitPath 'packed-refs'
-              if ((Test-Path -LiteralPath $packedRefs) -and (Select-String -LiteralPath $packedRefs -Pattern ' refs/replace/')) { $reuse = $false }
-              # Checkout can leave Windows credential includes after its temporary file is removed.
-              # Remove only the two exact host keys with an absent, canonical temporary target.
-              $configPath = Join-Path $gitPath 'config'
-              if ($env:RUNNER_TEMP -cmatch '\A[A-Za-z]:\\') {
-                $tempRoot = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\', '/')
-                $credentialPattern = '\A' + [regex]::Escape($tempRoot + '\') + 'git-credentials-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.config\z'
-                $hostGitDir = $gitPath.Replace('\', '/')
-                foreach ($key in @("includeIf.gitdir:$hostGitDir.path", "includeIf.gitdir:$hostGitDir/worktrees/*.path")) {
-                  if (-not $reuse) { break }
-                  $values = @(git config --no-includes --file $configPath --get-all $key)
-                  $includeExit = $LASTEXITCODE
-                  if ($includeExit -eq 1) { continue }
-                  if ($includeExit -ne 0 -or $values.Count -ne 1 -or $values[0] -cnotmatch $credentialPattern) {
-                    $reuse = $false
-                    break
-                  }
-                  try {
-                    # Enumerate the exact name so dangling links also prevent reuse.
-                    if (@([IO.Directory]::EnumerateFileSystemEntries($tempRoot, [IO.Path]::GetFileName($values[0]))).Count) {
-                      $reuse = $false
-                      break
-                    }
-                  } catch { $reuse = $false; break }
-                  git config --no-includes --file $configPath --fixed-value --unset $key $values[0]
-                  if ($LASTEXITCODE -ne 0) { $reuse = $false }
-                }
-              }
-              $config = @(git config --no-includes --file (Join-Path $gitPath 'config') --list)
-              if ($LASTEXITCODE -ne 0 -or @($config | Where-Object { $_ -notmatch '^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|symlinks|ignorecase)|remote\.origin\.(url|fetch)|gc\.auto|safe\.directory)=' }).Count) { $reuse = $false }
-              if (@($config | Where-Object { $_ -ceq 'remote.origin.url=https://github.com/ugurkocde/IntuneGet' }).Count -ne 1) { $reuse = $false }
-              if ($reuse) {
-                $publicIndex = @(git -C $publicPath ls-files -v)
-                if ($LASTEXITCODE -ne 0 -or @($publicIndex | Where-Object { $_ -cmatch '^[a-zS] ' }).Count) { $reuse = $false }
-              }
-            }
-            if (-not $reuse) {
-              # This fixed child of GITHUB_WORKSPACE has been checked for links above.
-              Remove-Item -LiteralPath $publicPath -Recurse -Force
-              Write-Host 'Discarded public checkout with unsupported Git metadata'
-            } else {
-              Write-Host 'Retaining public Git objects for the pinned full checkout'
-            }
+            # Start sparse checkout from an empty directory, including after a full checkout.
+            # Never run Git in a previous job's repository or reuse its settings.
+            Remove-Item -LiteralPath $publicPath -Recurse -Force
           }
           $privateStatus = @(git status --porcelain --ignored --untracked-files=all)
-          if ($LASTEXITCODE -ne 0 -or @($privateStatus | Where-Object { $_ -cne '?? intuneget/' }).Count) {
+          if ($LASTEXITCODE -ne 0 -or $privateStatus.Count) {
             throw 'Unexpected private workspace content after cleanup'
           }
 
       - name: Checkout public repository for scripts
+        id: public_checkout
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1024"
+          GIT_HTTP_LOW_SPEED_TIME: "45"
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           repository: ugurkocde/IntuneGet
           # Update only after reviewing the referenced scripts in this commit.
           ref: 4b775c4f6e508f9c3323b1a7efd4777b126c95d4
           path: intuneget
+          filter: blob:none
+          sparse-checkout: /.github/scripts/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Capture IntuneGet ref
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1024"
+          GIT_HTTP_LOW_SPEED_TIME: "45"
+          GIT_TERMINAL_PROMPT: "0"
+          GCM_INTERACTIVE: never
         run: |
           $resolvedRef = (git -C "$env:GITHUB_WORKSPACE\intuneget" rev-parse HEAD).Trim()
           if ([string]::IsNullOrWhiteSpace($resolvedRef)) {
@@ -443,9 +398,32 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $publicStatus.Count) {
             throw 'Pinned public checkout is not clean'
           }
-          # Advertise this local commit during the next shallow fetch's negotiation.
-          git -C "$env:GITHUB_WORKSPACE\intuneget" update-ref refs/tags/intuneget-reuse-pin $resolvedRef
-          if ($LASTEXITCODE -ne 0) { throw 'Could not retain the public checkout negotiation ref' }
+          # Dispatch data must never supply sparse patterns or command options.
+          # Fetch optional icons anonymously after checkout has removed its credentials.
+          if ($env:WINGET_ID -cmatch '\A[\p{L}\p{Nd}_][\p{L}\p{Nd}_.+&,!@-]{0,254}\z') {
+            $git = [Diagnostics.ProcessStartInfo]::new('git')
+            $git.WorkingDirectory = Join-Path $env:GITHUB_WORKSPACE 'intuneget'
+            $git.UseShellExecute = $false
+            foreach ($arg in @('sparse-checkout', 'set', '--no-cone', '--', '/.github/scripts/', "/public/icons/$env:WINGET_ID/")) {
+              $git.ArgumentList.Add($arg)
+            }
+            $fetch = $null
+            try {
+              $fetch = [Diagnostics.Process]::Start($git)
+              if (-not $fetch.WaitForExit(90000)) {
+                $fetch.Kill($true)
+                Write-Warning 'Icon download timed out. Deploying without an icon.'
+              } elseif ($fetch.ExitCode -eq 0) {
+                "PACKAGE_ICON_DIR=intuneget/public/icons/$env:WINGET_ID" >> $env:GITHUB_ENV
+              } else {
+                Write-Warning 'Icon download failed. Deploying without an icon.'
+              }
+            } catch {
+              Write-Warning 'Icon download unavailable. Deploying without an icon.'
+            } finally {
+              if ($fetch) { $fetch.Dispose() }
+            }
+          }
           Write-Host "Resolved IntuneGet ref: $resolvedRef"
           echo "INTUNEGET_RESOLVED_REF=$resolvedRef" >> $env:GITHUB_ENV
 
@@ -2370,25 +2348,27 @@ jobs:
           # Load app icon if available - prefer the largest available size
           # so the Company Portal renders crisply on high-DPI displays.
           $largeIcon = $null
-          $iconDir = "intuneget/public/icons/$env:WINGET_ID"
-          $iconPath = $null
-          foreach ($size in @(256, 128)) {
-            $candidate = Join-Path $iconDir "icon-$size.png"
-            if (Test-Path $candidate) {
-              $iconPath = $candidate
-              break
+          if ($env:PACKAGE_ICON_DIR) {
+            foreach ($size in @(256, 128)) {
+              $candidate = Join-Path $env:PACKAGE_ICON_DIR "icon-$size.png"
+              if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                try {
+                  $iconBytes = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $candidate).Path)
+                  $largeIcon = @{
+                    type = "image/png"
+                    value = [System.Convert]::ToBase64String($iconBytes)
+                  }
+                  Write-Host "Loaded app icon from $candidate"
+                  break
+                } catch {
+                  Write-Warning 'Could not read the app icon.'
+                }
+              }
             }
           }
-          if ($iconPath) {
-            $iconBytes = [System.IO.File]::ReadAllBytes($iconPath)
-            $iconBase64 = [System.Convert]::ToBase64String($iconBytes)
-            $largeIcon = @{
-              type = "image/png"
-              value = $iconBase64
-            }
-            Write-Host "Loaded app icon from $iconPath"
-          } else {
-            Write-Host "No icon found in $iconDir, deploying without icon"
+
+          if (-not $largeIcon) {
+            Write-Host "No app icon found. Continuing without an icon."
           }
 
           $sourceMarker = "Source: IntuneGet.com"
@@ -3739,6 +3719,7 @@ jobs:
       - name: Send failure callback (fallback)
         if: failure()
         env:
+          PUBLIC_CHECKOUT_OUTCOME: ${{ steps.public_checkout.outcome }}
           PRIVATE_CHECKOUT_OUTCOME: ${{ steps.private_checkout.outcome }}
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
         run: |
@@ -3751,6 +3732,10 @@ jobs:
               $failureCode = "UNEXPECTED_ERROR"
               if ($env:PRIVATE_CHECKOUT_OUTCOME -eq "failure") {
                 $failureMessage = "Package preparation failed while checking out workflow files"
+                $failureStage = "package"
+                $failureCode = "CHECKOUT_FAILED"
+              } elseif ($env:PUBLIC_CHECKOUT_OUTCOME -eq "failure") {
+                $failureMessage = "The packaging scripts could not be downloaded. Nothing was changed in Intune. Please deploy again."
                 $failureStage = "package"
                 $failureCode = "CHECKOUT_FAILED"
               }

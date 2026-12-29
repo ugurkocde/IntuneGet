@@ -22,3 +22,25 @@ it('keeps the retry contract aligned with the upload fence in the reference work
   expect(executable).not.toMatch(/-Method\s+['"]?(?:POST|PATCH|PUT|DELETE)/i);
   expect(executable).not.toMatch(/New-ContentFileWithReconciliation|(?:New|Update|Remove|Set)-Mg/i);
 });
+
+it('bounds the pinned scripts checkout and only reads scripts and the selected icon', () => {
+  const source = readFileSync('.github/workflows-reference/package-intunewin.yml', 'utf8');
+  const steps = parse(source).jobs['package-and-deploy'].steps;
+  const checkout = steps[packagingSteps.indexOf('Checkout public repository for scripts')];
+  expect(steps[packagingSteps.indexOf('Checkout private repository')]['timeout-minutes']).toBe(10);
+  expect(checkout).toMatchObject({
+    id: 'public_checkout', 'timeout-minutes': 10,
+    env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '45' },
+    with: {
+      repository: 'ugurkocde/IntuneGet', path: 'intuneget', 'persist-credentials': false,
+      ref: '4b775c4f6e508f9c3323b1a7efd4777b126c95d4', filter: 'blob:none',
+      'sparse-checkout': '/.github/scripts/', 'sparse-checkout-cone-mode': false,
+    },
+  });
+  const paths = [...source.matchAll(/\bintuneget[\\/]([^\s"']+)/g)].map(match => match[1].replaceAll('\\', '/'));
+  expect(paths.sort()).toEqual([
+    '.github/scripts/Check-DuplicateApp.ps1', '.github/scripts/Create-PSADTPackage.ps1', 'public/icons/$env:WINGET_ID',
+  ]);
+  expect(steps[packagingSteps.indexOf('Capture IntuneGet ref')].env.GCM_INTERACTIVE).toBe('never');
+  expect(steps[packagingSteps.indexOf('Capture IntuneGet ref')].run).toContain('"/public/icons/$env:WINGET_ID/"');
+});
