@@ -5,6 +5,7 @@
 
 import { createHash } from 'node:crypto';
 import { databaseErrorCode, databaseErrorText, databaseOperationError } from '@/lib/db/error-log';
+import { getLatestSupabaseUpload } from '@/lib/db/supabase-upload-history';
 import { compareVersions } from '@/lib/version-compare';
 import { unityHubUpdateSkip } from '@/lib/unity-hub-msix';
 import { repairSavedSettings, savedSettingsUnverified } from './repair-saved-settings';
@@ -330,10 +331,16 @@ export class AutoUpdateTrigger {
 
       // Safety check 3: Verify prior deployment exists (if required)
       if (this.safetyConfig.requirePriorDeployment && !options?.skipPriorDeploymentCheck && !policy.original_upload_history_id) {
-        return {
-          success: false,
-          error: 'Auto-update requires a prior manual deployment',
-        };
+        try {
+          if (!await this.restoreDeploymentLink(policy, updateInfo)) {
+            return { success: false, error: 'Auto-update requires a prior manual deployment' };
+          }
+        } catch (error) {
+          if (error instanceof PolicyChangedError) throw error;
+          const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+          console.warn('Could not verify previous deployment:', databaseErrorCode(code));
+          return { success: false, skipped: true, skipReason: 'Could not verify the previous deployment. Try again shortly.' };
+        }
       }
 
       // Safety check 4: Check rate limits (skipped for manual bulk triggers)
@@ -977,6 +984,34 @@ export class AutoUpdateTrigger {
     const writeError = await this.savePolicyConfig(policy, next);
     if (writeError) throw writeError;
     policy.deployment_config = next;
+  }
+
+  private async restoreDeploymentLink(policy: AppUpdatePolicy, info: UpdateInfo): Promise<boolean> {
+    if (!info.currentIntuneAppId || info.wingetId !== policy.winget_id) return false;
+    // Select the cron source first. Filtering by policy before limiting could
+    // silently reach past a newer manual deployment.
+    const upload = await getLatestSupabaseUpload(this.supabase, policy.user_id, policy.tenant_id, policy.winget_id, {
+      intuneDisplayName: policy.deployment_config?.intuneDisplayName ?? null,
+    });
+    if (!upload?.packaging_job_id || upload.intune_app_id !== info.currentIntuneAppId) return false;
+
+    const { data: job, error } = await this.supabase.from('packaging_jobs').select('id')
+      .eq('id', upload.packaging_job_id).eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
+      .eq('winget_id', policy.winget_id).eq('is_auto_update', true).eq('auto_update_policy_id', policy.id)
+      .maybeSingle();
+    if (error) throw error;
+    if (!job) return false;
+
+    const updated_at = new Date(Math.max(Date.now(), Date.parse(policy.updated_at) + 1)).toISOString();
+    const { data, error: writeError } = await this.supabase.from('app_update_policies')
+      .update({ original_upload_history_id: upload.id, updated_at })
+      .eq('id', policy.id).eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
+      .eq('updated_at', policy.updated_at).is('original_upload_history_id', null).select('updated_at').maybeSingle();
+    if (writeError) throw writeError;
+    if (!data) throw new PolicyChangedError();
+    policy.original_upload_history_id = upload.id;
+    policy.updated_at = data.updated_at;
+    return true;
   }
 
   private async savePolicyConfig(policy: AppUpdatePolicy, config: DeploymentConfig) {
