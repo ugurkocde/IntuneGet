@@ -543,6 +543,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const [showStartOver, setShowStartOver] = useState(false);
   const startOverButton = useRef<HTMLButtonElement>(null);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
+  const discardReturnFocus = useRef<HTMLElement | null>(null);
   const configSnapshot = JSON.stringify({
     storeInstallExperience, selectedVersion, selectedArch, selectedScope,
     selectedLocale, config, description, assignments: comparableAssignments, separateUpdateOnlyApp, allowAvailableUninstall, x64Only, categories,
@@ -562,6 +563,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     // prevents default but the event still bubbles to the document listener).
     if (showDiscardConfirm || showStartOver) return;
     if (isDirty) {
+      discardReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setShowDiscardConfirm(true);
     } else {
       onClose();
@@ -573,7 +575,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   // Escape key handler
   useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') requestCloseRef.current();
+      // A dialog can dismiss in capture and finish rendering before this listener runs.
+      if (e.key === 'Escape' && !e.defaultPrevented) requestCloseRef.current();
     };
     document.addEventListener('keydown', handleEscape);
     return () => document.removeEventListener('keydown', handleEscape);
@@ -2663,7 +2666,13 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
 
       {/* Discard unsaved changes confirmation */}
       <AlertDialog open={showDiscardConfirm} onOpenChange={setShowDiscardConfirm}>
-        <AlertDialogContent>
+        <AlertDialogContent onCloseAutoFocus={event => {
+          const target = discardReturnFocus.current;
+          if (target && modalRef.current?.contains(target)) {
+            event.preventDefault();
+            target.focus();
+          }
+        }}>
           <AlertDialogHeader>
             <AlertDialogTitle>Discard configuration changes?</AlertDialogTitle>
             <AlertDialogDescription>

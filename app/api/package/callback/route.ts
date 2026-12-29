@@ -267,7 +267,10 @@ export async function POST(request: NextRequest) {
       // Materialize an update policy chosen in the cart, now that the
       // upload_history row exists to anchor original_upload_history_id.
       const chosenPolicy = sameApp ? null : parseCartUpdatePolicy(currentJob.package_config);
-      const variant = currentJob.package_config as { separateUpdateOnlyApp?: true; updateOnlyCompanion?: true; startOver?: true; updateOnlyCompanionOf?: string } | null;
+      const variant = currentJob.package_config as {
+        separateUpdateOnlyApp?: true; updateOnlyCompanion?: true; startOver?: true;
+        updateOnlyCompanionOf?: string; splitStandardJobId?: string;
+      } | null;
       if (!sameApp && currentJob.tenant_id && (!currentJob.is_auto_update || chosenPolicy ||
           variant?.separateUpdateOnlyApp === true || variant?.updateOnlyCompanion === true)) {
         const policyResult = await ensureUpdatePolicy({
@@ -280,6 +283,7 @@ export async function POST(request: NextRequest) {
           ...(currentJob.is_auto_update ? { isAutoUpdate: true } : {}),
           ...(!currentJob.is_auto_update && variant?.startOver === true ? {
             startOver: true,
+            ...(typeof variant.splitStandardJobId === 'string' ? { splitStandardJobId: variant.splitStandardJobId } : {}),
             ...(variant.updateOnlyCompanion === true && typeof variant.updateOnlyCompanionOf === 'string'
               ? { updateOnlyCompanionOf: variant.updateOnlyCompanionOf } : {}),
           } : {}),

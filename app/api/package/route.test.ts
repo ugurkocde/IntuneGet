@@ -1197,6 +1197,41 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(createMock.mock.calls[0][0].package_config.separateUpdateOnlyApp).toBe(retry ? true : undefined);
   });
 
+  it.each([true, false])('owns the split retry binding across repeated retries (start over %s)', async startOver => {
+    const item = makeWin32Item({ separateUpdateOnlyApp: true, assignments: [{ type: 'allDevices', intent: 'required' }] });
+    const database = getDatabaseMock();
+    let stored = { ...item, ...(startOver ? { startOver: true } : {}) };
+    getDatabaseMock.mockReturnValue({ ...database, jobs: { ...database.jobs, getById: async (id: string) => ({
+      id, user_id: 'user-1', tenant_id: 'tenant-1', status: 'failed',
+      winget_id: item.wingetId, version: item.version, package_config: stored,
+    }) } });
+    let retrySplitStandardJobId = 'original';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const response = await POST(new NextRequest('http://localhost/api/package', {
+        method: 'POST', headers: { Authorization: 'Bearer test-token' },
+        body: JSON.stringify({ retrySplitStandardJobId, items: [{ ...item, splitStandardJobId: 'forged',
+          ...(!startOver ? { startOver: true } : {}) }] }),
+      }));
+      expect(response.status).toBe(200);
+      const job = createMock.mock.calls[attempt][0];
+      stored = job.package_config;
+      expect(stored.startOver).toBe(startOver ? true : undefined);
+      expect(job.package_config.splitStandardJobId).toBe(startOver ? 'original' : undefined);
+      retrySplitStandardJobId = job.id;
+    }
+  });
+
+  it.each([false, true])('strips a forged split retry binding from all new jobs (split %s)', async split => {
+    const item = makeWin32Item({ startOver: true, splitStandardJobId: 'forged', separateUpdateOnlyApp: split,
+      assignments: [{ type: 'allDevices', intent: 'required' }, { type: 'allUsers', intent: 'updateOnly' }] });
+    const response = await POST(new NextRequest('http://localhost/api/package', {
+      method: 'POST', headers: { Authorization: 'Bearer test-token' }, body: JSON.stringify({ items: [item] }),
+    }));
+    expect(response.status).toBe(200);
+    expect(createMock).toHaveBeenCalledTimes(split ? 2 : 1);
+    for (const [job] of createMock.mock.calls) expect(job.package_config).not.toHaveProperty('splitStandardJobId');
+  });
+
   it.each(['msix', 'exe', 'active', 'unresolved'])('checks for automatic jobs before an owned companion retry (%s)', async mode => {
     const msix = mode === 'msix';
     isSupabaseServerConfiguredMock.mockReturnValue(false);

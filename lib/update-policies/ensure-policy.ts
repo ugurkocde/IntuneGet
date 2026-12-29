@@ -39,6 +39,7 @@ export async function ensureUpdatePolicy(args: {
   expectedPolicy?: string;
   isAutoUpdate?: boolean;
   startOver?: boolean;
+  splitStandardJobId?: string;
   updateOnlyCompanionOf?: string;
   separateUpdateOnlyApp?: boolean;
   updateOnlyCompanion?: boolean;
@@ -129,9 +130,10 @@ export async function ensureUpdatePolicy(args: {
 
       // A settings save can race dispatch or this write. On every retry merge
       // the completed deployment metadata with the latest saved choices.
-      // On a fresh split only a companion that finished for this standard job belongs here.
+      // A retry gets a new upload but still belongs to the original pair.
+      const standardJobId = args.splitStandardJobId ?? packagingJobId;
       const keepCompanion = args.separateUpdateOnlyApp &&
-        (!startOver || (packagingJobId && storedCompanion?.standardJobId === packagingJobId));
+        (!startOver || (standardJobId && storedCompanion?.standardJobId === standardJobId));
       let savedCompanion = companion ?? (keepCompanion ? storedCompanion : undefined);
       if (companion && storedCompanion && !args.separateUpdateOnlyApp) {
         savedCompanion = {

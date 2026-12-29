@@ -235,13 +235,16 @@ export async function POST(request: NextRequest) {
     const { items: submittedItems, forceCreate, retryCompanionJobId, retrySplitStandardJobId } =
       (rawBody && typeof rawBody === 'object' ? rawBody : {}) as PackageRequestBody;
     let items = submittedItems;
+    let splitStandardJobId: string | undefined;
     let companionRetry: { updateOnlyCompanion: true; updateOnlyCompanionOf: string; separateUpdateOnlyApp?: true } | undefined;
 
     if (retrySplitStandardJobId !== undefined) {
       const job = typeof retrySplitStandardJobId === 'string'
         ? await getDatabase().jobs.getById(retrySplitStandardJobId)
         : null;
-      const stored = job?.package_config as (Partial<Win32CartItem> & { updateOnlyCompanion?: boolean }) | null;
+      const stored = job?.package_config as (Partial<Win32CartItem> & {
+        updateOnlyCompanion?: boolean; splitStandardJobId?: string;
+      }) | null;
       const item = Array.isArray(items) && items.length === 1 ? items[0] : undefined;
       if (!job || job.user_id !== userId || job.tenant_id !== tenantId ||
           !['failed', 'duplicate_skipped'].includes(job.status) || retryCompanionJobId !== undefined ||
@@ -250,6 +253,13 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'The standard deployment could not be found for retry.' }, { status: 404 });
       }
       item.separateUpdateOnlyApp = true;
+      // The retry form may omit or change these fields. Only trust the failed job.
+      if (stored.startOver === true) {
+        item.startOver = true;
+        splitStandardJobId = stored.splitStandardJobId ?? job.id;
+      } else {
+        delete item.startOver;
+      }
     }
 
     if (retryCompanionJobId !== undefined) {
@@ -358,6 +368,7 @@ export async function POST(request: NextRequest) {
       delete binding.updateOnlyRequirement;
       delete binding.updateOnlyCompanion;
       delete binding.updateOnlyCompanionOf;
+      delete binding.splitStandardJobId;
       const sameApp = binding.updateMode === 'sameApp';
       if (binding.startOver !== true || !isWin32CartItem(item) || sameApp ||
           item.sourceType === 'custom' || item.sourceType === 'curated' ||
@@ -1226,7 +1237,11 @@ export async function POST(request: NextRequest) {
                   item.displayName, item.installerType, item.version, true, item.requirementRules, productCode, item,
                 ),
               } },
-            ] : [{ id: jobId, item: companionRetry ? { ...item, ...companionRetry } : item }];
+            ] : [{ id: jobId, item: {
+              ...item,
+              ...companionRetry,
+              ...(retryingSplitStandard && item.startOver && splitStandardJobId ? { splitStandardJobId } : {}),
+            } }];
 
             for (const { id: jobId, item } of variants) {
               const jobRecord = await db.jobs.create({

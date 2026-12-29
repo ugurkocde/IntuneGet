@@ -70,6 +70,30 @@ it.each([{ archived_at: '2020-01-01' }, { cancelled_at: '2020-01-01' }, { status
 const deploy = (id: string) => client.updateJob(id, { status: 'deployed', intuneAppId: 'app' });
 const policy = () => db.updatePolicies.getByKey('user', 'tenant', 'Fixture.App');
 
+it.each(['first retry', 'second retry', 'companion retry first', 'standard retry first'])(
+  'keeps the split retry binding through SQLite completion (%s)', async order => {
+    const config = { startOver: true, separateUpdateOnlyApp: true, updatePolicy: 'auto_update' };
+    const original = await db.jobs.create({ ...app, package_config: config });
+    const failed = async (id: string) => db.jobs.update(id, { status: 'failed' });
+    await failed(original.id);
+    const retry = { ...config, splitStandardJobId: original.id };
+    if (order === 'second retry') await failed((await db.jobs.create({ ...app, package_config: retry })).id);
+    const standard = await db.jobs.create({ ...app, package_config: retry });
+    const child = { ...config, updateOnlyCompanion: true, updateOnlyCompanionOf: original.id,
+      intuneDisplayName: 'Fixture (Update Only)' };
+    if (order.endsWith('first')) await failed((await db.jobs.create({ ...app, package_config: child })).id);
+    const companion = await db.jobs.create({ ...app, package_config: child });
+    const sequence = order === 'standard retry first' ? [standard, companion] : [companion, standard];
+    for (const job of sequence) {
+      await db.jobs.claim(job.id, 'worker');
+      expect((await client.updateJob(job.id, { status: 'deployed',
+        intuneAppId: job === companion ? 'child' : 'main' })).updated).toBe(true);
+    }
+    expect(await policy()).toMatchObject({ policy_type: 'auto_update', original_upload_history_id: standard.id,
+      deployment_config: { updateOnlyCompanion: { standardJobId: original.id, currentIntuneAppId: 'child',
+        uploadHistoryId: companion.id } } });
+  });
+
 it('applies start over with Notify through the packager API and SQLite', async () => {
   const prior = await db.jobs.create({ ...app, package_config: { updatePolicy: 'auto_update', intuneDisplayName: 'Old name',
     assignments: [{ type: 'allUsers', intent: 'required' }] } });

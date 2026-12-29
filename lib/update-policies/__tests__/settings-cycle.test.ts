@@ -151,6 +151,20 @@ describe.each(['hosted', 'SQLite'])('%s policy completion', mode => {
   });
 });
 
+it.each(['original', 'unrelated'])('matches the hosted split retry binding to the %s standard job', async standardJobId => {
+  const { readPolicy, saveJob } = await setup('hosted');
+  const split = { ...args, separateUpdateOnlyApp: true, startOver: true, policyType: null };
+  await saveJob({ intuneDisplayName: 'Companion' });
+  expect(await ensureUpdatePolicy({ ...split, updateOnlyCompanion: true, intuneAppId: 'child',
+    updateOnlyCompanionOf: standardJobId })).toEqual({ status: 'saved' });
+  await saveJob({ intuneDisplayName: 'Fresh standard' });
+  expect(await ensureUpdatePolicy({ ...split, splitStandardJobId: 'original' })).toEqual({ status: 'saved' });
+  const policy = await readPolicy();
+  expect(policy).toMatchObject({ policy_type: 'notify', deployment_config: { intuneDisplayName: 'Fresh standard' } });
+  expect(policy.deployment_config?.updateOnlyCompanion?.currentIntuneAppId)
+    .toBe(standardJobId === 'original' ? 'child' : undefined);
+});
+
 describe('start over with Notify', () => {
   const standard = { ...args, policyType: null, startOver: true };
   it.each(['auto_update', 'pin_version'] as const)('replaces an unsplit %s policy in SQLite', async policy_type => {

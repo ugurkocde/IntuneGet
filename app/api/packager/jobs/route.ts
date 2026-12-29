@@ -392,6 +392,7 @@ export async function PATCH(request: NextRequest) {
           ...(job.is_auto_update ? { isAutoUpdate: true } : {}),
           ...(!job.is_auto_update && variant?.startOver === true ? {
             startOver: true,
+            ...(typeof variant.splitStandardJobId === 'string' ? { splitStandardJobId: variant.splitStandardJobId } : {}),
             ...(variant.updateOnlyCompanion === true && typeof variant.updateOnlyCompanionOf === 'string'
               ? { updateOnlyCompanionOf: variant.updateOnlyCompanionOf } : {}),
           } : {}),
