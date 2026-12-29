@@ -86,7 +86,7 @@ function jobsQuery() {
 
 function fixtureQuery(data: object) {
   const builder = {
-    select: () => builder, eq: () => builder, in: () => builder, order: () => builder, limit: () => builder,
+    select: () => builder, is: () => builder, eq: () => builder, in: () => builder, order: () => builder, limit: () => builder,
     maybeSingle: async () => ({ data, error: null }),
     then: (resolve: (value: object) => unknown) => Promise.resolve({ data, error: null }).then(resolve),
   };
@@ -124,20 +124,21 @@ describe('qa-resume PostgreSQL dispatch catch', () => {
     await pg.query(`insert into packaging_jobs(id,user_id,tenant_id,winget_id,version,display_name,status,installer_type,installer_url,installer_sha256,architecture,qa_candidate_id,execution_profile_sha256,package_config,qa_resume_due_at,updated_at) values($1,'synthetic-user','synthetic-tenant','Example.App','1.0','Example App','awaiting_qa','exe','https://example.test/installer.exe',$2,'x64',$3,$4,$5::jsonb,'2026-01-01','2026-01-01')`, [jobId, 'A'.repeat(64), candidateId, 'B'.repeat(64), JSON.stringify({ installerSha256: 'A'.repeat(64), architecture: 'x64' })]);
     mocks.client.mockReturnValue({ from: (table: string) => {
       if (table === 'packaging_jobs') return jobsQuery();
+      if (table === 'qa_installer_security_holds') return fixtureQuery([]);
       if (table === 'qa_candidates') return fixtureQuery({ id: candidateId, status: 'passed', package_profile_sha256: 'B'.repeat(64) });
       if (table === 'qa_package_results') return fixtureQuery({ outcome: 'Passed' });
       throw new Error(`Unexpected test table: ${table}`);
     } });
   });
 
-  it('relinks after release and only dispatches the passed replacement on the next tick', async () => {
+  it.each(['passed', 'failed'] as const)('handles a %s demand after release without dispatching on the same tick', async state => {
     const replacement = '00000000-0000-4000-8000-000000000578';
     await pg.query('insert into qa_candidates(id) values($1)', [replacement]);
     await pg.query("update packaging_jobs set package_config=jsonb_set(package_config,'{installCommand}',to_jsonb('/S'::text)) where id=$1", [jobId]);
     const demand = vi.mocked(ensureQaDemand);
     demand.mockImplementationOnce(async (_, input) => ({
       identity: buildQaPackageIdentityFromWorkflowInput({ ...input, packageDependencies: [] }),
-      candidateId: replacement, state: 'passed',
+      candidateId: state === 'passed' ? replacement : null, state, failureSummary: 'Installation failed',
     }));
     const stopped = { id: candidateId, status: 'error', failure_summary: 'VirusTotal security hold',
       winget_id: 'Example.App', version: '1.0', architecture: 'x64', installer_sha256: 'A'.repeat(64),
@@ -145,13 +146,21 @@ describe('qa-resume PostgreSQL dispatch catch', () => {
     const client = (candidate: object) => ({ from: (table: string) => {
       if (table === 'packaging_jobs') return jobsQuery();
       if (table === 'qa_candidates') return fixtureQuery(candidate);
-      if (table === 'qa_installer_security_holds') return fixtureQuery({ sha256: 'a'.repeat(64), released_at: '2026-01-02T00:00:00Z' });
+      if (table === 'qa_installer_security_holds') return fixtureQuery(candidate === stopped ? { sha256: 'a'.repeat(64), released_at: '2026-01-02T00:00:00Z' } : []);
       if (table === 'qa_package_results') return fixtureQuery({ outcome: 'Passed' });
       throw new Error('Unexpected test table ' + table);
     } });
     mocks.client.mockReturnValue(client(stopped));
-    expect(await (await run()).json()).toMatchObject({ resumed: 0, failed: 0 });
+    expect(await (await run()).json()).toMatchObject({ resumed: 0, failed: state === 'failed' ? 1 : 0 });
     const linked = await stored();
+    if (state === 'failed') {
+      expect(linked).toMatchObject({ status: 'qa_failed', qa_candidate_id: null, error_message: 'Installation failed',
+        qa_completed_at: expect.any(String), completed_at: expect.any(String) });
+      expect(mocks.complete).toHaveBeenCalledWith(jobId, 'failed', 'Installation failed');
+      expect(mocks.trigger).not.toHaveBeenCalled();
+      expect(mocks.gate).not.toHaveBeenCalled();
+      return;
+    }
     expect(linked).toMatchObject({ qa_candidate_id: replacement, status: 'awaiting_qa', completed_at: null });
     expect(linked.qa_requested_at).not.toBeNull();
     expect(mocks.trigger).not.toHaveBeenCalled();
