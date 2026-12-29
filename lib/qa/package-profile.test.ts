@@ -127,6 +127,20 @@ describe('PSADT QA package identity', () => {
     expect(splitQaPsadtConfig(raw)).toStrictEqual(splitQaPsadtConfig(input.psadtConfig));
   });
 
+  it('includes restartRequired in execution and dispatch only when true', () => {
+    expect(DEFAULT_PSADT_CONFIG).not.toHaveProperty('restartRequired');
+    expect(buildTitleProfile({ restartRequired: false })).toEqual(buildTitleProfile({}));
+    const enabled = buildTitleProfile({ restartRequired: true });
+    expect(enabled.psadtConfig.restartRequired).toBe(true);
+    expect(enabled.identity.packageProfileSha256).not.toBe(buildTitleProfile({}).identity.packageProfileSha256);
+    for (const wingetId of ['Microsoft.Office', 'Domino.MaxTo', '7zip.7zip']) {
+      const app = { ...input, wingetId, psadtConfig: applyApplicationPackagingAdapter(wingetId, input.psadtConfig) };
+      expect(buildQaPackageIdentity({
+        ...app, psadtConfig: { ...app.psadtConfig, restartRequired: false },
+      })).toEqual(buildQaPackageIdentity(app));
+    }
+  });
+
   it('keeps current-version skipping out of profiles and dispatch unless explicitly enabled', () => {
     const build = (flag?: boolean) => {
       const psadtConfig = flag === undefined ? {} : { skipInstallIfCurrentVersionPresent: flag };

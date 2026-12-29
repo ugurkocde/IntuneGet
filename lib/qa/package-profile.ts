@@ -802,6 +802,7 @@ export function splitQaPsadtConfig(input: PSADTConfig): {
   };
 
   if (execution.skipInstallIfCurrentVersionPresent !== true) delete execution.skipInstallIfCurrentVersionPresent;
+  if (execution.restartRequired !== true) delete execution.restartRequired;
   return { execution, presentation };
 }
 
@@ -1320,6 +1321,7 @@ export function normalizeQaPsadtConfig(
   const { postInstallPowerShell, postUninstallPowerShell, brandingCompanyNameFromTenant: _tenantMarker, ...config } = value || {};
   if (config.uninstallRegistryDetection !== true) delete config.uninstallRegistryDetection;
   if (config.skipInstallIfCurrentVersionPresent !== true) delete config.skipInstallIfCurrentVersionPresent;
+  if (config.restartRequired !== true) delete config.restartRequired;
   normalizeInstallTitleSettings(config);
   return {
     ...DEFAULT_PSADT_CONFIG,

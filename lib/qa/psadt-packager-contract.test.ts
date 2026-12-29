@@ -552,7 +552,7 @@ describe('managed uninstall bounded diagnostics', () => {
 });
 
 function generateRegistryUninstallPackage(
-  installerType: 'exe' | 'inno' | 'burn' | 'nullsoft' | 'msi' | 'wix' | 'zip' | 'msix',
+  installerType: 'exe' | 'inno' | 'burn' | 'nullsoft' | 'msi' | 'wix' | 'zip' | 'msix' | 'portable',
   displayName = 'Contract Test App',
   installerSuccessCodes: number[] = [],
   psadtConfig: unknown = {},
@@ -679,6 +679,489 @@ function generateRegistryUninstallPackage(
     rmSync(fixtureRoot, { recursive: true, force: true });
   }
 }
+
+// Run the complete generated deployment, including strict mode and the final close.
+// NoWait returns a handle without changing the session, just like PSADT 4.1.8.
+function runRestartCases(generated: string, cases: string[], expectedMsiProperties?: string) {
+  const root = mkdtempSync(join(tmpdir(), 'intuneget-restart-'));
+  try {
+    writeFileSync(join(root, 'deployment.ps1'), generated);
+    writeFileSync(join(root, 'run.ps1'), String.raw`
+$ErrorActionPreference = 'Stop'
+function Import-Module {}
+function Get-Module { $true }
+function Get-ADTBoundParametersAndDefaultValues { @{} }
+function Remove-ADTHashtableNullOrEmptyValues { param($Hashtable) $Hashtable }
+function Open-ADTSession {
+    param([int[]]$AppSuccessExitCodes, [int[]]$AppRebootExitCodes)
+    $session = [pscustomobject]@{
+        DeploymentType = $DeploymentType; DirFiles = $PSScriptRoot; LogPath = $PSScriptRoot
+        AppVersion = '1.0.0'; Code = 0
+        AppSuccessExitCodes = $AppSuccessExitCodes; AppRebootExitCodes = $AppRebootExitCodes
+    }
+    $session | Add-Member ScriptMethod GetExitCode { $this.Code }
+    $session | Add-Member ScriptMethod SetExitCode { param($code) $this.Code = $code }
+    $session
+}
+function Test-Path { param($LiteralPath) $LiteralPath -notlike '*.psd1' }
+function New-Item {}
+function Copy-Item { if ($case -like '*Portable*') { $global:started = $true } }
+function Get-Item { Microsoft.PowerShell.Management\Get-Item -LiteralPath $PSScriptRoot }
+function Get-ItemProperty { @{ UninstallRegistryKey = 'fixture' } }
+function Remove-Item {}
+function Expand-Archive {}
+function Start-Sleep {}
+function Close-ADTInstallationProgress {}
+function Show-ADTInstallationPrompt { throw 'prompt failed' }
+# Model MSI removal. Only that path stores the removal code in PSADT 4.1.8.
+function Uninstall-ADTApplication {
+    $global:removed = $true
+    if ($case -match '^remove(1603|1605)') {
+        $adtSession.Code = [int]$Matches[1]
+        throw 'removal failed'
+    }
+    $adtSession.Code = if ($case -like 'removeSoft*') { 3010 } else { 1641 }
+}
+function Invoke-ADTAllUsersRegistryAction { param($ScriptBlock) [pscustomobject]@{ SID='fixture' } | ForEach-Object $ScriptBlock }
+function Set-ADTRegistryKey {
+    param($Name)
+    if ($Name -eq 'UninstallRegistryKey' -or (($case -like '*Portable*' -or $case -like 'remove*Skip') -and $Name -eq 'Version')) {
+        $global:marked = $true
+    }
+}
+# Provide a minimal administrative image so the generated COM identity check runs.
+function Get-ChildItem {
+    $path = Join-Path $PSScriptRoot 'payload.msi'
+    if (-not [IO.File]::Exists($path)) {
+        $installer = New-Object -ComObject WindowsInstaller.Installer
+        $db = $installer.OpenDatabase($path, 3)
+        [void]$db.OpenView('CREATE TABLE Property (Property CHAR(72) NOT NULL, Value CHAR(0) NOT NULL PRIMARY KEY Property)').Execute()
+        [void]$db.OpenView("INSERT INTO Property (Property, Value) VALUES ('ProductCode', '$productCode')").Execute()
+        [void]$db.Commit()
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
+        [GC]::Collect()
+        [GC]::WaitForPendingFinalizers()
+    }
+    Microsoft.PowerShell.Management\Get-Item -LiteralPath $path
+}
+function Remove-ADTRegistryKey {}
+function Write-ADTLogEntry { param($Message,$Severity) if ($Severity -eq 'Error') { [Console]::Error.WriteLine($Message) } }
+function Resolve-ADTErrorRecord { param($ErrorRecord) $ErrorRecord.ToString() }
+function Get-AppxProvisionedPackage { [pscustomobject]@{ DisplayName='Contoso.App'; Version='1.0.0' } }
+function Start-Job { throw 'Unexpected provisioning' }
+function Add-AppxPackage { $global:started = $true }
+function Get-AppxPackage {
+    if ($case -ne 'depHardAppx' -or $global:started) {
+        [pscustomobject]@{ Name='Contoso.App'; Version='1.0.0' }
+    }
+}
+function Get-ADTApplication {
+    # Fail only the removal lookup, not the independent registration snapshot.
+    if ($case -eq 'lookupFail' -and (Get-Variable matchesPreInstallIdentity -ErrorAction Ignore)) {
+        $global:lookupFailed = $true
+        throw 'lookup failed'
+    }
+    if ($case -eq 'vendorUninstall') {
+        if (-not $global:started) {
+            [pscustomobject]@{ PSChildName='fixture'; DisplayName='Contract Test App'; Publisher='IntuneGet'
+                QuietUninstallStringFilePath='C:\fixture\remove.exe'; QuietUninstallStringArgumentList=@('/quiet') }
+        }
+        return
+    }
+    if ($case -like 'remove*' -and -not $global:started -and -not $global:removed) {
+        return [pscustomobject]@{ PSChildName='fixture'; PSPath='HKEY_LOCAL_MACHINE\old'
+            DisplayVersion='0.9.0'; DisplayName='Contract Test App'; Publisher='IntuneGet' }
+    }
+    if ($case -like '*Skip' -or ($global:started -and $case -ne 'verify')) {
+        [pscustomobject]@{ PSChildName=$productCode; PSPath='HKEY_LOCAL_MACHINE\fixture'
+            DisplayVersion='1.0.0'; DisplayName='Contract Test App'; Publisher='IntuneGet' }
+    }
+}
+function Start-ADTMsiProcess {
+    param($Action, $FilePath, $AdditionalArgumentList, [switch]$PassThru)
+    if ($env:EXPECTED_MSI_PROPERTIES -and $AdditionalArgumentList -cne $env:EXPECTED_MSI_PROPERTIES) {
+        throw "Unexpected MSI properties: <$AdditionalArgumentList>"
+    }
+    $global:msiCalled = $true
+    if ($Action -ne 'Install' -or -not $FilePath) { throw 'Unexpected MSI invocation' }
+    if ($case -like '*Skip') {
+        if ($PassThru) { return @{ ExitCode = 1638 } }
+        return
+    }
+    $global:started = $true
+    if ($case -eq '1638') { throw 'msiexec failed with 1638' }
+    $adtSession.Code = [int]$case
+    if ($PassThru) { return @{ ExitCode = $adtSession.Code } }
+}
+function Start-ADTProcess {
+    param($FilePath, $ArgumentList, [switch]$NoWait)
+    if ($ArgumentList -like '/a"*') { return }
+    if ($FilePath -like '*dependency.exe') {
+        $global:dependencyStarted = $true
+        if ($case -eq 'depFail') { throw 'dependency failed' }
+        $adtSession.Code = if ($case -like 'depHard*') { 1641 }
+            elseif ($case -in 'dependency', '1641', 'postHard', 'remove1603Dep', 'remove1603PortableDep', 'removeDepSkip') { 3010 } else { 0 }
+        return @{ ExitCode = $adtSession.Code }
+    }
+    if ($FilePath -eq 'hook.exe') {
+        $adtSession.SetExitCode(1603)
+        throw 'hook process failed'
+    }
+    if ($FilePath -like '*cmd.exe') {
+        $global:postRan = $true
+        if ($case -eq 'post') { throw 'post failed' }
+        $adtSession.Code = if ($case -in 'postHard', 'vendorUninstall') { 1641 } else { 0 }
+        return
+    }
+    if ($case -eq 'install') { throw 'install failed' }
+    $global:started = $true
+    $code = if ($case -eq 'uiFail' -or $case -like '*Vendor1641') { 1641 }
+        elseif ($case -eq 'remove1605Success') { 42 }
+        elseif ($case -in 'depHardSoft', 'vendorUninstall', 'uiFailSoft') { 3010 } elseif ($case -match '^\d+$') { [int]$case } else { 0 }
+    if ($NoWait) {
+        return @{ Task = [System.Threading.Tasks.Task]::FromResult(@{ ExitCode = $code }) }
+    }
+    $adtSession.Code = $code
+}
+function Close-ADTSession {
+    param([int]$ExitCode)
+    if ($env:EXPECTED_MSI_PROPERTIES -and (-not $global:msiCalled -or -not $global:marked)) {
+        throw 'Missing MSI invocation or marker'
+    }
+    if ($case -eq 'msiSkip' -and (-not $global:marked -or -not $global:postRan)) { throw 'Missing MSI marker or post-install command' }
+    # PSADT 4.1.8 only ignores an explicit 60001 when a nonzero code is stored.
+    if ($PSBoundParameters.ContainsKey('ExitCode') -and (!$adtSession.Code -or $ExitCode -ne 60001)) {
+        $adtSession.SetExitCode($ExitCode)
+    }
+    $ExitCode = $adtSession.GetExitCode()
+    if ($ExitCode -notin $adtSession.AppRebootExitCodes -and $ExitCode -in $adtSession.AppSuccessExitCodes) {
+        $ExitCode = 0
+    }
+    if ($case -like 'remove*' -and -not $global:removed) { throw 'Missing removal' }
+    if ($case -eq 'lookupFail' -and -not $global:lookupFailed) { throw 'Missing lookup failure' }
+    if (($case -like 'remove*' -or $case -eq 'lookupFail') -and -not $global:marked) { throw 'Missing install marker' }
+    "$case/$ExitCode/$global:started$(if ($global:dependencyStarted) { '/dep' })"
+}
+$productCode = '{6FB7DAEC-5DAD-491E-9951-4684423F291C}'
+foreach ($case in $args) {
+    $global:lookupFailed = $global:removed = $global:msiCalled = $global:marked = $global:postRan = $false
+    $global:started = $false
+    $global:dependencyStarted = $false
+    $action = if ($case -eq 'vendorUninstall') { 'Uninstall' } elseif ($case -in 'Uninstall','Repair') { $case } else { 'Install' }
+    & "$PSScriptRoot/deployment.ps1" -DeploymentType $action -DeployMode Silent
+}
+`);
+    const result = spawnSync('pwsh', ['-NoProfile', '-File', join(root, 'run.ps1'), ...cases], {
+      env: { ...process.env, EXPECTED_MSI_PROPERTIES: expectedMsiProperties, MSI_FIXTURE: 'expanded' },
+      encoding: 'utf8',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return { codes: result.stdout.trim().split(/\r?\n/), errors: result.stderr };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+describe.runIf(canRunWindowsPowerShellPackager)('hosted restart reporting', () => {
+  const dependency = {
+    packageIdentifier: 'Microsoft.VCRedist.2015+.x64', version: '14.51.36210.0', fileName: 'dependency.exe',
+    installerSha256: createHash('sha256').update('dependency-fixture').digest('hex').toUpperCase(),
+    installerType: 'exe', silentArgs: '/quiet', successCodes: [0], rebootCodes: [1641, 3010], order: 1,
+  };
+
+  it.each([
+    ['msi', 'machine'], ['zip', 'machine'], ['exe', 'user'], ['exe', 'machine'],
+  ] as const)('keeps main reviewed %s %s behavior without the option', (type, scope) => {
+    const generated = generateRegistryUninstallPackage(
+      type, undefined, [], { reviewedInstallCompletionTimeoutMinutes: 15 },
+      [], undefined, undefined, undefined, undefined, '/quiet', scope,
+      type === 'zip' ? 'exe' : '', type === 'zip' ? 'nested.exe' : ''
+    );
+    const { codes, errors } = runRestartCases(generated, ['0', '3010', '1641']);
+    expect(codes, errors).toEqual(['0/0/True', '3010/0/True', '1641/0/True']);
+  }, 30000);
+
+  describe.each([false, true])('restartRequired enabled = %s', (enabled) => {
+    const config = enabled ? { restartRequired: true } : {};
+
+    it('keeps dependency 1641 soft for both installed and skipped MSIX', () => {
+      const generated = generateRegistryUninstallPackage(
+        'msix', 'Contoso App', [], config, [dependency], 'Contoso.App', 'Contoso App',
+        '1.0.0', 'MSIX_UNINSTALL:Contoso.App', '', 'user'
+      );
+      const { codes, errors } = runRestartCases(generated, ['depHardAppx', 'depHardSkip']);
+      expect(codes, errors).toEqual(['depHardAppx/3010/True/dep', 'depHardSkip/3010/False/dep']);
+    }, 30000);
+
+    it('keeps dependency 1641 soft for reviewed installs and aborts on dependency failure', () => {
+      const generated = generateRegistryUninstallPackage('exe', undefined, [], {
+        ...config, reviewedInstallCompletionTimeoutMinutes: 15,
+      }, [dependency]);
+      const { codes, errors } = runRestartCases(generated, ['depHardZero', 'depHardSoft', 'depFail']);
+      expect(errors).toContain('dependency failed');
+      expect(codes, errors).toEqual([
+        'depHardZero/3010/True/dep', 'depHardSoft/3010/True/dep', 'depFail/60001/False/dep',
+      ]);
+    }, 30000);
+
+    it('keeps dependency 1641 soft for a portable install', () => {
+      const generated = generateRegistryUninstallPackage(
+        'portable', undefined, [], config, [dependency], undefined, undefined, undefined,
+        undefined, '', 'user'
+      );
+      const { codes, errors } = runRestartCases(generated, ['depHardPortable']);
+      expect(codes, errors).toEqual(['depHardPortable/3010/True/dep']);
+    }, 30000);
+
+    it('prioritizes installer 1641 over dependency 3010 only when enabled', () => {
+      const generated = generateRegistryUninstallPackage('exe', undefined, [], config, [dependency]);
+      const { codes, errors } = runRestartCases(generated, ['1641']);
+      expect(codes, errors).toEqual([`1641/${enabled ? 1641 : 3010}/True/dep`]);
+    }, 30000);
+
+    it('keeps a post-install 1641 soft with a dependency reboot', () => {
+      const generated = generateRegistryUninstallPackage('exe', undefined, [], {
+        ...config, postInstallCommands: ['echo done'],
+      }, [dependency]);
+      const { codes, errors } = runRestartCases(generated, ['postHard']);
+      expect(codes, errors).toEqual(['postHard/3010/True/dep']);
+    }, 30000);
+
+    it('keeps a vendor uninstall reboot soft after post-uninstall 1641', () => {
+      const generated = generateRegistryUninstallPackage('burn', undefined, [], {
+        ...config, postUninstallCommands: ['echo done'],
+      });
+      const { codes, errors } = runRestartCases(generated, ['vendorUninstall']);
+      expect(codes, errors).toEqual(['vendorUninstall/3010/True']);
+    }, 30000);
+  });
+
+  describe.each(['msi', 'zip'] as const)('multi-line MSI properties via %s', (type) => {
+    it.each([
+      ['LF', 'A=1\nB=2'],
+      ['CRLF and trailing newline', 'A=1\r\nB=2\r\n'],
+      ['CR', 'A=1\rB=2'],
+      ['environment variable', 'A=%MSI_FIXTURE%\nB=2'],
+      ['literal expression', 'A=$([Console]::Out.WriteLine("INJECTED"))\nB=2'],
+    ])('preserves %s on install and skip', (_, properties) => {
+      const generated = generateRegistryUninstallPackage(
+        type, undefined, [], { restartRequired: true, postInstallCommands: ['echo done'] },
+        [], undefined, undefined, undefined,
+        'REGISTRY_UNINSTALL_PRODUCT:{6FB7DAEC-5DAD-491E-9951-4684423F291C}:Contract Test App',
+        `/quiet ${properties}`, 'machine', type === 'zip' ? 'msi' : '', type === 'zip' ? 'payload.msi' : ''
+      );
+      // Only top-level MSI packages expand environment variables.
+      const expected = type === 'msi' ? properties.replace('%MSI_FIXTURE%', 'expanded') : properties;
+      const { codes, errors } = runRestartCases(generated, ['0', 'msiSkip'], expected.trim());
+      expect(codes, errors).toEqual(['0/3010/True', 'msiSkip/0/False']);
+    }, 30000);
+  });
+
+  it.each(['msi', 'zip', 'exe'] as const)('handles installed and skipped MSI via %s', (type) => {
+    const generated = generateRegistryUninstallPackage(
+      type, undefined, [], {
+        restartRequired: true, postInstallCommands: ['echo done'],
+        ...(type === 'exe' && { reviewedInstallShieldAdministrativeImage: { expectedMsiFileName: 'payload.msi' } }),
+      }, [dependency], undefined, undefined, undefined,
+      'REGISTRY_UNINSTALL_PRODUCT:{6FB7DAEC-5DAD-491E-9951-4684423F291C}:Contract Test App',
+      '/quiet', 'machine', type === 'zip' ? 'msi' : '', type === 'zip' ? 'payload.msi' : ''
+    );
+    const { codes, errors } = runRestartCases(generated, ['msiSkip', 'depHardSkip', '0', '1641', '1638']);
+    expect(errors).toContain('msiexec failed with 1638');
+    expect(codes, errors).toEqual([
+      'msiSkip/0/False/dep', 'depHardSkip/3010/False/dep', '0/3010/True/dep',
+      '1641/1641/True/dep', '1638/60001/True/dep',
+    ]);
+  }, 30000);
+
+  describe.each([false, true])('with post-install command = %s', (withPost) => {
+    it.each([
+      ['msi', 'machine'], ['zip', 'machine'], ['exe', 'user'], ['exe', 'machine'],
+    ] as const)('pins reviewed reboot precedence for %s %s', (type, scope) => {
+      const generated = generateRegistryUninstallPackage(
+        type, undefined, [], {
+          restartRequired: true, reviewedInstallCompletionTimeoutMinutes: 15,
+          ...(withPost && { postInstallCommands: ['echo done'] }),
+        },
+        [], undefined, undefined, undefined, undefined, '/quiet', scope,
+        type === 'zip' ? 'exe' : '', type === 'zip' ? 'nested.exe' : ''
+      );
+      const { codes, errors } = runRestartCases(generated, ['0', '3010', '1641', '1638']);
+      expect(codes, errors).toEqual(['0/3010/True', '3010/3010/True', '1641/1641/True', '1638/60001/True']);
+    }, 30000);
+  });
+
+  it.each([{}, { restartRequired: false }])('preserves the main close block for %j', (config) => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [], config);
+    expect(generated).toContain([
+      '    & "$($adtSession.DeploymentType)-ADTDeployment"',
+      '    if ($script:UninstallRebootExitCode -or $script:DependencyRebootExitCode) {',
+      '        Close-ADTSession -ExitCode 3010',
+      '    } else {',
+      '        Close-ADTSession',
+      '    }',
+    ].join('\r\n'));
+    expect(generated).not.toMatch(/InstallRebootExitCode|installerInitiatedRestart|shouldInstallPackage|\$adtSession\.SetExitCode/);
+  }, 30000);
+
+  it('reports a post-install UI error after a vendor 1641 and successful command', () => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [], {
+      restartRequired: true, postInstallCommands: ['echo done'],
+      customPrompts: [{ enabled: true, timing: 'post-install', title: 'Done', message: 'Installed' }],
+    });
+    const { codes, errors } = runRestartCases(generated, ['uiFail']);
+    expect(errors).toContain('prompt failed');
+    expect(codes, errors).toEqual(['uiFail/60001/True']);
+  }, 30000);
+
+  it('reports a post-install UI error after a vendor 3010', () => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [], {
+      restartRequired: true,
+      customPrompts: [{ enabled: true, timing: 'post-install', title: 'Done', message: 'Installed' }],
+    });
+    const { codes, errors } = runRestartCases(generated, ['uiFailSoft']);
+    expect(errors).toContain('prompt failed');
+    expect(codes, errors).toEqual(['uiFailSoft/60001/True']);
+  }, 30000);
+
+  it.each([false, true])('continues after pre-install failures with reviewed = %s', (reviewed) => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [42], {
+      restartRequired: true, removeExistingInstall: true,
+      ...(reviewed && { reviewedInstallCompletionTimeoutMinutes: 15 }),
+    });
+    expect(generated).toContain('AppSuccessExitCodes = @(0, 42)');
+    const expected: Record<string, number> = {
+      removeHard: 3010,
+      remove1605: reviewed ? 1605 : 3010,
+      remove1603: reviewed ? 1603 : 3010,
+      lookupFail: 3010,
+      remove1605Vendor1641: reviewed ? 1605 : 1641,
+      remove1603Vendor1641: reviewed ? 1603 : 1641,
+    };
+    if (!reviewed) expected.remove1605Success = 3010;
+    const { codes, errors } = runRestartCases(generated, Object.keys(expected));
+    expect(codes, errors).toEqual(Object.entries(expected).map(([name, code]) => `${name}/${code}/True`));
+  }, 30000);
+
+  it.each([false, true])('preserves hook failures with reviewed = %s', (reviewed) => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [], {
+      restartRequired: true,
+      ...(reviewed && { reviewedInstallCompletionTimeoutMinutes: 15 }),
+      postInstallPowerShell: [
+        "if ($case -like 'caught*') {",
+        "    try { Start-ADTProcess -FilePath 'hook.exe' -ErrorAction Stop } catch {}",
+        '} else { $adtSession.SetExitCode(1618) }',
+      ].join('\n'),
+    });
+    const { codes, errors } = runRestartCases(generated, ['caught', 'caughtVendor1641', 'explicit', 'explicitVendor1641']);
+    expect(codes, errors).toEqual([
+      'caught/1603/True', 'caughtVendor1641/1603/True', 'explicit/1618/True', 'explicitVendor1641/1618/True',
+    ]);
+  }, 30000);
+
+  it.each([
+    ['msix', 'user'], ['msix', 'machine'], ['zip', 'user'], ['zip', 'machine'], ['msi', 'machine'],
+  ] as const)('preserves hook failures after removal and skipped %s %s', (type, scope) => {
+    const generated = generateRegistryUninstallPackage(
+      type, undefined, [], {
+        restartRequired: true, removeExistingInstall: true,
+        postInstallPowerShell: [
+          "if ($case -like '*Caught*') {",
+          "    try { Start-ADTProcess -FilePath 'hook.exe' -ErrorAction Stop } catch {}",
+          "} elseif ($case -ne 'removeOkSkip') { $adtSession.SetExitCode(1618) }",
+        ].join('\n'),
+      }, [dependency], 'Contoso.App', undefined, '1.0.0',
+      type === 'msi' ? 'REGISTRY_UNINSTALL_PRODUCT:{6FB7DAEC-5DAD-491E-9951-4684423F291C}:Contract Test App'
+        : 'MSIX_UNINSTALL:Contoso.App',
+      '', scope, type === 'zip' ? 'msix' : '', type === 'zip' ? 'setup.msix' : ''
+    );
+    const { codes, errors } = runRestartCases(generated, [
+      'removeExplicitSkip', 'removeCaughtSkip', 'removeSoftCaughtSkip', 'removeDepSkip', 'removeOkSkip',
+    ]);
+    expect(codes, errors).toEqual([
+      'removeExplicitSkip/1618/False/dep', 'removeCaughtSkip/1603/False/dep',
+      'removeSoftCaughtSkip/1603/False/dep', 'removeDepSkip/1618/False/dep', 'removeOkSkip/3010/False/dep',
+    ]);
+  }, 30000);
+
+  it('reports a thrown hook error even after a stored success or reboot', () => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [42], {
+      restartRequired: true,
+      postInstallPowerShell: [
+        "if ($case -eq '0') { Start-ADTProcess -FilePath 'hook.exe' -ErrorAction Stop }",
+        "throw 'hook failed'",
+      ].join('\n'),
+    });
+    const { codes, errors } = runRestartCases(generated, ['1641', '3010', '42', '0']);
+    expect(errors).toContain('hook failed');
+    expect(errors).toContain('hook process failed');
+    expect(codes, errors).toEqual(['1641/60001/True', '3010/60001/True', '42/60001/True', '0/1603/True']);
+  }, 30000);
+
+  it('preserves hook failures after a vendor uninstall reboot', () => {
+    const generated = generateRegistryUninstallPackage('burn', undefined, [], {
+      restartRequired: true, postUninstallPowerShell: '$adtSession.SetExitCode(1618)',
+    });
+    const { codes, errors } = runRestartCases(generated, ['vendorUninstall']);
+    expect(codes, errors).toEqual(['vendorUninstall/1618/True']);
+  }, 30000);
+
+  it('preserves the dependency reboot after failed removal on a reviewed EXE', () => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [], {
+      restartRequired: true, removeExistingInstall: true, reviewedInstallCompletionTimeoutMinutes: 15,
+    }, [dependency]);
+    const { codes, errors } = runRestartCases(generated, ['remove1603Dep']);
+    expect(codes, errors).toEqual(['remove1603Dep/3010/True/dep']);
+  }, 30000);
+
+  it('preserves failed removal outcomes on user portable installs with and without a dependency reboot', () => {
+    const generated = generateRegistryUninstallPackage(
+      'portable', undefined, [], { restartRequired: true, removeExistingInstall: true },
+      [dependency], undefined, undefined, undefined, undefined, '', 'user'
+    );
+    const { codes, errors } = runRestartCases(generated, ['remove1603Portable', 'remove1603PortableDep']);
+    expect(codes, errors).toEqual(['remove1603Portable/1603/True/dep', 'remove1603PortableDep/3010/True/dep']);
+  }, 30000);
+
+  it('reports only completed installs without enabling a prompt', () => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [], {
+      restartRequired: true, skipInstallIfCurrentVersionPresent: true, uninstallCommand: 'echo uninstall',
+    });
+    expect(generated).not.toContain('Show-ADTInstallationRestartPrompt');
+    const { codes, errors } = runRestartCases(generated, [
+      '0', '3010', '1641', 'skip', 'install', 'verify', 'Uninstall', 'Repair',
+    ]);
+    expect(errors).toContain('install failed');
+    expect(errors).toContain('Could not select one vendor uninstall entry');
+    expect(codes, errors).toEqual([
+      '0/3010/True', '3010/3010/True', '1641/1641/True', 'skip/0/False',
+      'install/60001/False', 'verify/60001/True', 'Uninstall/0/False', 'Repair/0/False',
+    ]);
+  }, 30000);
+
+  it('waits for post-install success and preserves a hard reboot across commands', () => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [], {
+      restartRequired: true, postInstallCommands: ['echo done'],
+    }, [dependency]);
+    const { codes, errors } = runRestartCases(generated, ['0', '1641', 'post']);
+    expect(errors).toContain('post failed');
+    expect(codes, errors).toEqual(['0/3010/True/dep', '1641/1641/True/dep', 'post/60001/True/dep']);
+  }, 30000);
+
+  it('does not request a reboot when the Appx package is already current', () => {
+    const generated = generateRegistryUninstallPackage(
+      'msix', 'Contoso App', [], { restartRequired: true }, [dependency], 'Contoso.App', 'Contoso App', '1.0.0', 'MSIX_UNINSTALL:Contoso.App', '', 'user'
+    );
+    const { codes, errors } = runRestartCases(generated, ['skip', 'dependency']);
+    expect(codes, errors).toEqual(['skip/0/False/dep', 'dependency/3010/False/dep']);
+  }, 30000);
+
+  it.each(['true', 1, null])('rejects non-boolean %j', (restartRequired) => {
+    expect(() => generateRegistryUninstallPackage('exe', undefined, [], { restartRequired }))
+      .toThrow(/restartRequired must be a boolean/);
+  }, 30000);
+});
 
 function executeReviewedMsiInstallBlock(generated: string): void {
   const startMarker = '    # IntuneGet reviewed asynchronous MSI start';
