@@ -707,7 +707,6 @@ try
     if (${sessionFailed}) {
         Close-ADTSession
     } elseif ($script:InstallRebootExitCode) {
-        if ($sessionExitCode -eq 1641) { $script:InstallRebootExitCode = 1641 }
         $adtSession.SetExitCode(0)
         Close-ADTSession -ExitCode $script:InstallRebootExitCode
     } elseif ($script:UninstallRebootExitCode) {
@@ -1346,7 +1345,12 @@ ${steps}
         $existingApps = Get-ADTApplication -Name '${escapedAppName}' -NameMatch 'Contains' -ErrorAction SilentlyContinue
         if ($existingApps) {
             Write-ADTLogEntry -Message "Found $($existingApps.Count) existing installation(s), removing before install" -Source 'Install-ADTDeployment'
-            Uninstall-ADTApplication -InstalledApplication $existingApps -ErrorAction SilentlyContinue
+            Uninstall-ADTApplication -InstalledApplication $existingApps -ErrorAction SilentlyContinue${psadtConfig.restartRequired ? `
+            # Keep the removal request separate from the new installer's exit code.
+            if ($adtSession.GetExitCode() -in @(1641, 3010)) {
+                $script:InstallRebootExitCode = 3010
+                $adtSession.SetExitCode(0)
+            }` : ''}
         }
     }
     catch {

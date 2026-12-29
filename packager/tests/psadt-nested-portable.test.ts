@@ -108,7 +108,7 @@ describe('self-hosted current-version check', () => {
         ...overrides,
       }), 'setup.exe');
     expect(createHash('sha256').update(generate()).digest('hex'))
-      .toBe('ab3b58353a8d4dfb33f7f54b3ab47bbf942809e19339aabbc88cba0ef679c4f4');
+      .toBe('f6663eeb3c77d69261793c7bce8673f75a2624e9a6c1e2469e361fcc67560e9e');
     expect(generate(false)).toBe(generate());
     expect(generate('true')).toBe(generate());
     expect(generate(1)).toBe(generate());
@@ -1400,7 +1400,7 @@ describe('self-hosted restart reporting', () => {
     return generator.generateDeployScript(packagingJob({
       installer_type: type, version: '2.0', install_command: 'setup.exe /S',
       uninstall_command: type === 'msix' ? 'MSIX_UNINSTALL:Example.App' : 'remove.exe',
-      install_scope: type === 'msix' ? 'user' : 'machine',
+      install_scope: type === 'msix' || type === 'portable' ? 'user' : 'machine',
       package_config: {
         ...(type === 'zip' ? { nestedInstallerType: 'exe', nestedInstallerPath: 'setup.exe' } : {}),
         psadtConfig: config,
@@ -1413,7 +1413,28 @@ describe('self-hosted restart reporting', () => {
     expect(() => generate('exe', { restartRequired: 'true' })).toThrow(/restartRequired/);
   });
 
+  const removal = { removeExistingInstall: true, restartRequired: true };
+  const reviewed = { ...removal, reviewedInstallCompletionTimeoutMinutes: 15 };
+  const post = { postInstallCommands: ['echo test'] };
+
   it.runIf(process.platform === 'win32').each([
+    // Optional trailing values are the old MSI removal and post-command codes.
+    ['portable after removal', 'portable', 0, removal, 3010, 1641],
+    ['MSIX after removal', 'msix', 0, removal, 3010, 1641],
+    ['reviewed after removal', 'zip', 0, reviewed, 3010, 1641],
+    ['soft removal', 'portable', 0, removal, 3010, 3010],
+    ['installer after removal', 'zip', 1641, reviewed, 1641, 3010],
+    ['failed installer after removal', 'zip', 1603, reviewed, 60001, 1641],
+    ['failed check after removal', 'exe', 0, { ...removal, verifyInstall: true }, 60001, 1641],
+    ['stored failure after removal', 'exe', 1603, removal, 1603, 1641],
+    ['post restart', 'exe', 0, { ...post, restartRequired: true }, 3010, 0, 1641],
+    ['off post restart', 'exe', 0, post, 1641, 0, 1641],
+    ['off MSIX removal', 'msix', 0, { removeExistingInstall: true }, 1641, 1641],
+    ['off reviewed removal', 'zip', 0, { ...reviewed, restartRequired: false }, 1641, 1641],
+    ['off soft removal', 'portable', 0, { removeExistingInstall: true }, 3010, 3010],
+    ['off removal', 'portable', 0, { removeExistingInstall: true }, 1641, 1641],
+    ['off reviewed reboot after removal', 'zip', 3010, { ...reviewed, restartRequired: false }, 3010, 1641],
+    ['off reviewed reboot before post', 'zip', 3010, { ...post, reviewedInstallCompletionTimeoutMinutes: 15 }, 3010, 0, 1641],
     ['plain', 'exe', 0, {}, 0],
     ['required', 'exe', 0, { restartRequired: true }, 3010],
     ['post command', 'exe', 0, { restartRequired: true, postInstallCommands: ['echo test'] }, 3010],
@@ -1428,7 +1449,7 @@ describe('self-hosted restart reporting', () => {
     ['failed after reboot request', 'exe', 3010, { restartRequired: true, verifyInstall: true }, 60001],
     ['failed session', 'exe', 1603, { restartRequired: true }, 1603],
     ['uninstall', 'exe', 0, { restartRequired: true }, 0],
-  ] as const)('%s returns the expected code under strict mode', (scenario, type, code, config, expected) => {
+  ] as const)('%s returns the expected code under strict mode', (scenario, type, code, config, expected, removalCode = 0, postCode = 0) => {
     const script = generate(type, config);
     expect(script).not.toContain('Show-ADTInstallationRestartPrompt');
     const stubs = `
@@ -1444,17 +1465,37 @@ function Open-ADTSession {
     Add-Member -InputObject $adtSession -MemberType ScriptMethod -Name SetExitCode -Value { param($code) $this.Code = $code }
     $adtSession
 }
-function Close-ADTSession { param($ExitCode = $adtSession.Code) if ($adtSession.Code) { $ExitCode = $adtSession.Code }; Write-Output "closed=$ExitCode" }
+function Close-ADTSession {
+    param($ExitCode)
+    if ($PSBoundParameters.ContainsKey('ExitCode') -and (!$adtSession.Code -or $ExitCode -ne 60001)) {
+        $adtSession.Code = $ExitCode
+    }
+    Write-Output "closed=$($adtSession.Code)"
+}
 function Write-ADTLogEntry {}
 function Resolve-ADTErrorRecord { param($ErrorRecord) [Console]::Error.WriteLine($ErrorRecord) }
 function Set-ADTRegistryKey {}
 function Remove-ADTRegistryKey {}
-function Test-Path { param($LiteralPath) $LiteralPath -like '*setup.exe' }
+function Test-Path { param($LiteralPath) $LiteralPath -like '*setup.exe' -or $LiteralPath -like '*setup.portable' }
 function Expand-Archive {}
 function New-Item {}
 function Remove-Item {}
-function Get-AppxPackage { [pscustomobject]@{Version='2.0'} }
+function Get-Item { Microsoft.PowerShell.Management\\Get-Item -LiteralPath $env:TEMP }
+function Get-ChildItem {}
+function Copy-Item { Write-Output "copy=$($adtSession.Code)" }
+function Add-AppxPackage { Write-Output "add=$($adtSession.Code)" }
+function Get-AppxPackage { if ('${scenario}' -eq 'MSIX current') { [pscustomobject]@{Version='2.0'} } }
+function Uninstall-ADTApplication {
+    param($InstalledApplication)
+    $script:oldMsiPresent = $false
+    $adtSession.Code = ${removalCode}
+    Write-Output "removed=$($InstalledApplication.DisplayVersion)"
+}
+$script:oldMsiPresent = ${removalCode} -ne 0
 function Get-ADTApplication {
+    if ($script:oldMsiPresent) {
+        return [pscustomobject]@{DisplayVersion='1.0';WindowsInstaller=$true}
+    }
     if ('${scenario}' -eq 'current' -or $adtSession.MsiRan) {
         [pscustomobject]@{PSChildName='fixture';DisplayName='PIICrawler CLI';PSPath='HKEY_LOCAL_MACHINE\\Software';Publisher='EligianLabs';Is64BitApplication=$true;DisplayVersion='2.0'}
     }
@@ -1462,15 +1503,25 @@ function Get-ADTApplication {
 function Start-ADTMsiProcess { param([switch]$PassThru) $adtSession.MsiRan = $true; if ($PassThru) { [pscustomobject]@{ExitCode=${code}} } }
 function Start-ADTProcess {
     param($FilePath, [switch]$NoWait)
-    if ($NoWait) { return @{Task=[Threading.Tasks.Task]::FromResult([pscustomobject]@{ExitCode=${code}})} }
-    $adtSession.Code = if ($FilePath -like '*cmd.exe') { 0 } else { ${code} }
+    if ($NoWait) {
+        if (${removalCode}) { Write-Host "nested=$($adtSession.Code)" }
+        return @{Task=[Threading.Tasks.Task]::FromResult([pscustomobject]@{ExitCode=${code}})}
+    }
+    $adtSession.Code = if ($FilePath -like '*cmd.exe') { ${postCode} } else { ${code} }
 }
 `;
-    const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command',
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
       '& ([scriptblock]::Create([Console]::In.ReadToEnd()))'], {
       input: script.replace('## MARK: Variables', () => stubs), encoding: 'utf8', timeout: 20000,
     });
+    expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout.trim(), result.stderr).toBe('closed=' + expected);
+    const trace = removalCode ? ['removed=1.0'] : [];
+    const steps: Record<string, string> = { portable: 'copy', msix: 'add', zip: 'nested' };
+    const step = steps[type];
+    if (removalCode && step) {
+      trace.push(step + '=' + ('restartRequired' in config && config.restartRequired ? 0 : removalCode));
+    }
+    expect(result.stdout.trim().split(/\r?\n/), result.stderr).toEqual([...trace, 'closed=' + expected]);
   }, 30000);
 });
