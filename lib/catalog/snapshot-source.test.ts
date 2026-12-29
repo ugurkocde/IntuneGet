@@ -290,6 +290,14 @@ describe('SnapshotCatalogSource', () => {
     expect(result?.total).toBe(3);
   });
 
+  it('can skip the count without changing category matching or popularity order', async () => {
+    const result = await source.getPopularApps({
+      limit: 7, offset: 0, sort: 'popular', category: 'bRoWsErS', skipCount: true,
+    });
+    expect(result?.data.map(row => row.winget_id)).toEqual(['Google.Chrome', 'Mozilla.Firefox']);
+    expect(result?.total).toBe(0);
+  });
+
   it('getPopularPackages returns popularity-ordered rows', async () => {
     const { data, error } = await source.getPopularPackages(10);
     expect(error).toBeNull();

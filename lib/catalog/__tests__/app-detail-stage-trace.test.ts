@@ -40,6 +40,7 @@ function foreground(hold?: string) {
   const end = page.indexOf('  const qa = qaRead.qa;', start);
   const body = page.slice(0, page.indexOf('// Maps the catalog')) + page.slice(start, end) + 'return {qaRead,changelog,installer,relatedResult};}';
   const entry = load(body, { react: { cache: (f: unknown) => f }, '@/lib/catalog': { getCatalogSource: () => source },
+    '@/lib/catalog/related-apps': { getRelatedApps: source.getPopularApps },
     '@/lib/catalog/stage-trace': tracer, 'next/navigation': { notFound: () => { throw Error('missing'); } } });
   const result = entry.default({ params: Promise.resolve({ wingetId: 'Fixture.Private' }) } as never) as Promise<Record<string, unknown>>;
   const values: Record<string, unknown> = { resolveApp: { app, versions: [] }, qa: null, changelog: null, installer: null, related: { data: [] } };
