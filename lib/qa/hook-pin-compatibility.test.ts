@@ -19,7 +19,7 @@ const seventhFollowupPin = 'a92931fe1316f00b3e5a4bacfb09e64310fd2b3f';
 const eighthFollowupPin = '804a9d58c3b7baad6282c01a524a837d979a6250';
 const ninthFollowupPin = 'c527fd9f8831bf6d6e5e101912b39f4358342e3e';
 const previousPin = '4b775c4f6e508f9c3323b1a7efd4777b126c95d4';
-const currentPin = 'dddddddddddddddddddddddddddddddddddddddd';
+const currentPin = '921077e6621e18106790698220833c360299c631';
 function check(config = {}, sourceType = 'exe', nestedType = '', priorPin = oldPin, nestedInstallerFiles: string[] = []) {
   const current = buildQaPackageIdentity({
     profileKind: 'deployment-config', wingetId: 'Synthetic.Hook', displayName: 'Fixture',

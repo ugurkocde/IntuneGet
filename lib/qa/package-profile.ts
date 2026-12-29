@@ -18,7 +18,7 @@ import type { PackagedWingetDependency } from '@/lib/winget-dependencies';
 
 export const QA_PSADT_TOOLCHAIN = {
   packagerRepository: 'ugurkocde/IntuneGet',
-  packagerCommit: 'dddddddddddddddddddddddddddddddddddddddd',
+  packagerCommit: '921077e6621e18106790698220833c360299c631',
   packagerScriptPath: '.github/scripts/Create-PSADTPackage.ps1',
   psadtVersion: '4.1.8',
   templateUrl:
@@ -883,7 +883,7 @@ function passingProfileCompatibilityReason(
     : [];
 
   for (const release of QA_PACKAGER_RELEASE_HISTORY.slice(priorIndex + 1, currentIndex + 1)) {
-    if (release === 'dddddddddddddddddddddddddddddddddddddddd') {
+    if (release === '921077e6621e18106790698220833c360299c631') {
       if (psadtConfig.restartRequired === true) return 'compatible-required-restart-changed';
       if (textValue(psadtConfig.postInstallPowerShell) || textValue(psadtConfig.postUninstallPowerShell)) {
         return 'compatible-hook-exit-code-changed';
