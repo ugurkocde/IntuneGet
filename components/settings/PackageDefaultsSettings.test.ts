@@ -172,3 +172,14 @@ it('starts registry detection off and saves both choices', async () => {
     expect(toggle().checked).toBe(enabled);
   }
 });
+
+it('saves restart reporting and restores Suppress without storing false', async () => {
+  mock.defaults = { restartBehavior: 'Suppress' };
+  await render();
+  await act(async () => input('Restart required after installation').click());
+  expect(mock.defaults).toMatchObject({ restartRequired: true, restartBehavior: 'Prompt' });
+  expect(document.querySelector('option[value="Prompt"]')?.textContent).toBe('Let Intune act on the return code');
+  await act(async () => input('Restart required after installation').click());
+  expect(mock.defaults).not.toHaveProperty('restartRequired');
+  expect(mock.defaults?.restartBehavior).toBe('Suppress');
+});

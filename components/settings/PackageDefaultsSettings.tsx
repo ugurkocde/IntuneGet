@@ -1,7 +1,8 @@
 'use client';
 
 import { InstallTitleFields } from '@/components/InstallOptions';
-import { useState } from 'react';
+import { RestartOptions, restartPromptHelp } from '@/components/RestartOptions';
+import { useRef, useState } from 'react';
 import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
 import { useUserSettings } from '@/components/providers/UserSettingsProvider';
 import { pickPackageDefaults } from '@/lib/package-defaults';
@@ -28,7 +29,6 @@ const NUMBER_FIELDS = [
 ] as const;
 const SELECT_FIELDS = [
   ['deployMode', 'Deploy mode', ['Silent', 'NonInteractive', 'Auto']],
-  ['restartBehavior', 'Restart behavior', ['Suppress', 'Force', 'Prompt']],
   ['windowLocation', 'Dialog position', ['Default', 'Center', 'Top', 'Bottom', 'TopLeft', 'TopRight', 'BottomLeft', 'BottomRight']],
 ] as const;
 const INPUT_CLASS = 'rounded-md border border-overlay/15 bg-bg-elevated px-3 py-2 text-text-primary';
@@ -42,6 +42,7 @@ export function PackageDefaultsSettings() {
 
 function DefaultsCard({ signedIn }: { signedIn: boolean }) {
   const { packageDefaults, packageDefaultsStatus, savePackageDefaults, isLoading } = useUserSettings();
+  const restoreSuppress = useRef(false);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{ error: boolean; text: string } | null>(null);
   const { assignmentGroupPatterns, ...savedDefaults } = packageDefaults ?? {};
@@ -95,6 +96,9 @@ function DefaultsCard({ signedIn }: { signedIn: boolean }) {
               </select>
             </label>
           ))}
+          <div className="sm:col-span-2">
+            <RestartOptions config={values} restoreSuppress={restoreSuppress} onChange={next => void save(next)} />
+          </div>
           {BOOLEAN_FIELDS.map(([key, label]) => (
             <label key={key} className="flex items-center gap-2 text-sm text-text-secondary">
               <input type="checkbox" checked={Boolean(values[key])} onChange={(event) => void save({ ...values, [key]: event.target.checked })} />
@@ -121,7 +125,7 @@ function DefaultsCard({ signedIn }: { signedIn: boolean }) {
           ))}
           <label className="flex items-center gap-2 text-sm text-text-secondary">
             <input type="checkbox" checked={Boolean(values.restartPrompt?.enabled)} onChange={(event) => void save({ ...values, restartPrompt: { ...DEFAULT_PSADT_CONFIG.restartPrompt, ...values.restartPrompt, enabled: event.target.checked } })} />
-            Show restart prompt
+            <span>Show restart prompt<span className="block text-xs text-text-muted">{restartPromptHelp}</span></span>
           </label>
           {([
             ['countdownSeconds', 'Restart countdown in seconds', 60, 3600],

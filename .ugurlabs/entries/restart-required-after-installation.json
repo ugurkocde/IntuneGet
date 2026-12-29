@@ -1,0 +1,5 @@
+{
+  "title": "Report a required restart after installation",
+  "summary": "Win32 packages can now tell Intune that a restart is needed even when the installer does not. You can save this option for new packages. It also applies to automatic updates.",
+  "type": "new"
+}

@@ -14,6 +14,7 @@ export interface PackageDefaults {
   omitVendorWhenNamePrefixed?: boolean;
   deployMode?: DeployMode;
   restartBehavior?: RestartBehavior;
+  restartRequired?: boolean;
   windowLocation?: DialogPosition;
   showClosePrompt?: boolean;
   blockExecution?: boolean;
