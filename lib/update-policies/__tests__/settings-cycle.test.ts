@@ -150,3 +150,51 @@ describe.each(['hosted', 'SQLite'])('%s policy completion', mode => {
     expect(await read()).not.toHaveProperty('assignmentsSource');
   });
 });
+
+describe('start over with Notify', () => {
+  const standard = { ...args, policyType: null, startOver: true };
+  it.each(['auto_update', 'pin_version'] as const)('replaces an unsplit %s policy in SQLite', async policy_type => {
+    const { readPolicy, saveJob } = await setup('SQLite');
+    const old = await readPolicy();
+    const config = { ...old.deployment_config!, intuneDisplayName: 'Old name', assignments: required };
+    delete config.updateOnlyCompanion;
+    await sqliteDb.updatePolicies.update(old.id, args.userId, {
+      policy_type, pinned_version: policy_type === 'pin_version' ? '1' : null, is_enabled: false, deployment_config: config,
+    });
+    await saveJob({ startOver: true, intuneDisplayName: 'Fresh name', ...cleared });
+    expect(await ensureUpdatePolicy(standard)).toEqual({ status: 'saved' });
+    expect(await readPolicy()).toMatchObject({ policy_type: 'notify', pinned_version: null, is_enabled: true,
+      original_upload_history_id: 'upload', deployment_config: { intuneDisplayName: 'Fresh name', assignments: [] } });
+  });
+
+  it.each(['unsplit', 'standard first', 'companion first'])('handles a previous split with %s', async order => {
+    const { readPolicy, saveJob } = await setup('SQLite');
+    const separateUpdateOnlyApp = order !== 'unsplit';
+    if (order === 'companion first') {
+      await sqliteDb.jobs.create({ id: 'child', user_id: args.userId, tenant_id: args.tenantId, winget_id: args.wingetId,
+        version: '2', display_name: 'App', installer_type: 'exe', installer_url: 'https://example.test/app.exe',
+        package_config: { intuneDisplayName: 'New companion', startOver: true, updateOnlyCompanionOf: 'job' } });
+      await sqliteDb.jobs.update('child', { status: 'deployed', intune_app_id: 'new-child' });
+      await sqliteDb.uploadHistory.create({ id: 'child-upload', packaging_job_id: 'child', user_id: args.userId,
+        intune_tenant_id: args.tenantId, winget_id: args.wingetId, intune_app_id: 'new-child', display_name: 'App', version: '2' });
+      expect(await ensureUpdatePolicy({ ...standard, packagingJobId: 'child', separateUpdateOnlyApp, updateOnlyCompanion: true,
+        updateOnlyCompanionOf: 'job', intuneAppId: 'new-child' })).toEqual({ status: 'saved' });
+    }
+    await saveJob({ startOver: true, intuneDisplayName: 'Fresh name' });
+    expect(await ensureUpdatePolicy({ ...standard, separateUpdateOnlyApp })).toEqual({ status: 'saved' });
+    const saved = await readPolicy();
+    if (order === 'companion first') {
+      expect(saved.deployment_config?.updateOnlyCompanion).toMatchObject({
+        currentIntuneAppId: 'new-child', standardJobId: 'job', uploadHistoryId: 'child-upload',
+      });
+    } else expect(saved.deployment_config?.updateOnlyCompanion).toBeUndefined();
+    expect(saved.policy_type).toBe('notify');
+  });
+
+  it('creates no policy for an unsplit app without one', async () => {
+    state.sqlite = true;
+    vi.stubEnv('DATABASE_PATH', ':memory:');
+    expect(await ensureUpdatePolicy(standard)).toEqual({ status: 'skipped', reason: 'no_policy_change' });
+    expect(await sqliteDb.updatePolicies.getByKey(args.userId, args.tenantId, args.wingetId)).toBeNull();
+  });
+});

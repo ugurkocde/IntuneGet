@@ -569,3 +569,32 @@ it.each(['categories', 'uninstall'])('can undo a partial %s save after a setting
     categories: category ? deployedConfig.categories : undefined, allowAvailableUninstall: category ? undefined : true,
   }));
 });
+
+it.each(['confirm', 'save'])('start over protects unsaved edits and pending close on %s', async action => {
+  const onStartOver = vi.fn();
+  const onClose = vi.fn();
+  await render({ isDeployed: true, intuneAppId: '11111111-1111-4111-8111-111111111111',
+    deployedConfig: { ...deployedWin32, allowAvailableUninstall: true }, onStartOver, onClose });
+  await act(async () => button('Assignment Configuration')!.click());
+  const toggle = switchByLabel('Allow available uninstall')!;
+  await act(async () => toggle.click());
+  const trigger = button('Start over with my defaults');
+  expect(trigger).toBeDefined();
+  if (action === 'save') {
+    await act(async () => button('Update Settings')!.click());
+    expect(trigger!.disabled).toBe(true);
+    return;
+  }
+  for (const choice of ['cancel', 'escape', 'confirm']) {
+    await act(async () => trigger!.click());
+    const dialog = document.querySelector('[role="dialog"][data-state="open"]')!;
+    expect(dialog.textContent).toContain('Start over with this app?');
+    await act(async () => {
+      if (choice === 'escape') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      else [...dialog.querySelectorAll('button')].find(b => b.textContent === (choice === 'cancel' ? 'Keep editing' : 'Start over'))!.click();
+    });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onStartOver).toHaveBeenCalledTimes(choice === 'confirm' ? 1 : 0);
+  }
+});

@@ -109,6 +109,14 @@ describe('retired customer run callback fences', () => {
     }
   });
 
+  it('passes the stored start over companion binding', async () => {
+    Object.assign(state.job, { user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Vendor.App', version: '1.0',
+      is_auto_update: false, package_config: { startOver: true, separateUpdateOnlyApp: true,
+        updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard' } });
+    expect((await send('43', undefined, 'deployed', { intuneAppId: 'child' })).status).toBe(200);
+    expect(state.policy).toHaveBeenCalledWith(expect.objectContaining({ startOver: true, updateOnlyCompanionOf: 'standard' }));
+  });
+
   it.each([false, true])('checks an unsplit notify deployment for a policy change when automatic is %s', async isAutoUpdate => {
     Object.assign(state.job, {
       user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Vendor.App', version: '1.0',

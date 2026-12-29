@@ -390,6 +390,11 @@ export async function PATCH(request: NextRequest) {
           deployedVersion: job.version,
           packagingJobId: job.id,
           ...(job.is_auto_update ? { isAutoUpdate: true } : {}),
+          ...(!job.is_auto_update && variant?.startOver === true ? {
+            startOver: true,
+            ...(variant.updateOnlyCompanion === true && typeof variant.updateOnlyCompanionOf === 'string'
+              ? { updateOnlyCompanionOf: variant.updateOnlyCompanionOf } : {}),
+          } : {}),
           ...(variant?.separateUpdateOnlyApp === true ? { separateUpdateOnlyApp: true } : {}),
           ...(variant?.updateOnlyCompanion === true ? { updateOnlyCompanion: true, intuneAppId: appId } : {}),
         });

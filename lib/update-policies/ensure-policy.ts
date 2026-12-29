@@ -38,6 +38,8 @@ export async function ensureUpdatePolicy(args: {
   /** A delayed local result may only apply to the policy seen at deployment. */
   expectedPolicy?: string;
   isAutoUpdate?: boolean;
+  startOver?: boolean;
+  updateOnlyCompanionOf?: string;
   separateUpdateOnlyApp?: boolean;
   updateOnlyCompanion?: boolean;
   intuneAppId?: string;
@@ -54,6 +56,7 @@ export async function ensureUpdatePolicy(args: {
     let companion: UpdateOnlyCompanionConfig | undefined;
 
     const policies = database.updatePolicies;
+    const startOver = args.startOver === true && !args.isAutoUpdate;
     const isUnsplitNotify = !policyType && !args.separateUpdateOnlyApp && !args.updateOnlyCompanion;
     for (let attempt = 0; attempt < 3; attempt++) {
       const existing = await policies.getByKey(userId, tenantId, wingetId);
@@ -85,7 +88,10 @@ export async function ensureUpdatePolicy(args: {
       }
 
       const storedCompanion = existing?.deployment_config?.updateOnlyCompanion;
-      if (!storedCompanion && (isUnsplitNotify || (args.updateOnlyCompanion && !args.separateUpdateOnlyApp))) {
+      // Ordinary Notify preserves the current policy. Starting over explicitly resets it.
+      const preservePolicy = isUnsplitNotify && (!startOver || !existing);
+      if (!storedCompanion && (preservePolicy ||
+          (args.updateOnlyCompanion && !args.separateUpdateOnlyApp))) {
         return { status: 'skipped', reason: 'no_policy_change' };
       }
 
@@ -110,6 +116,7 @@ export async function ensureUpdatePolicy(args: {
             categories,
             allowAvailableUninstall,
             requirementRules,
+            ...(startOver && args.updateOnlyCompanionOf ? { standardJobId: args.updateOnlyCompanionOf } : {}),
             currentIntuneAppId: args.intuneAppId,
             uploadHistoryId: built.originalUploadHistoryId,
             deployedVersion,
@@ -122,7 +129,10 @@ export async function ensureUpdatePolicy(args: {
 
       // A settings save can race dispatch or this write. On every retry merge
       // the completed deployment metadata with the latest saved choices.
-      let savedCompanion = companion ?? (args.separateUpdateOnlyApp ? storedCompanion : undefined);
+      // On a fresh split only a companion that finished for this standard job belongs here.
+      const keepCompanion = args.separateUpdateOnlyApp &&
+        (!startOver || (packagingJobId && storedCompanion?.standardJobId === packagingJobId));
+      let savedCompanion = companion ?? (keepCompanion ? storedCompanion : undefined);
       if (companion && storedCompanion && !args.separateUpdateOnlyApp) {
         savedCompanion = {
           ...storedCompanion,
@@ -140,9 +150,10 @@ export async function ensureUpdatePolicy(args: {
       const config = (savedCompanion ? { ...base, updateOnlyCompanion: savedCompanion } : base) as DeploymentConfig | null;
 
       if (existing) {
+        const choice = policyType ?? (startOver ? 'notify' as const : null);
         const standardFields = {
           original_upload_history_id: originalUploadHistoryId,
-          ...(policyType ? { policy_type: policyType, pinned_version: null, is_enabled: true } : {}),
+          ...(choice ? { policy_type: choice, pinned_version: null, is_enabled: true } : {}),
         };
         const written = await policies.update(existing.id, userId, {
           ...(companion ? {} : standardFields),

@@ -119,6 +119,8 @@ interface PackageConfigProps {
   replaceCartItemId?: string;
   onAddedToCart?: () => void;
   isDeployed?: boolean;
+  onStartOver?: () => void;
+  startedOver?: boolean;
   pair?: DeploymentPair;
   pairDifferences?: PairDifferences;
   deployedConfig?: CartItem | null;
@@ -153,7 +155,7 @@ export function PackageConfig(props: PackageConfigProps) {
   return <AccountPackageConfig key={packageDefaultsAccountScope ?? 0} {...props} />;
 }
 
-function AccountPackageConfig({ package: pkg, installers, versions = [], onClose, replaceCartItemId, onAddedToCart, isDeployed = false, deployedConfig, pair, pairDifferences, intuneAppId, exactDeployment, contentReplacementUnavailable, storeManifest, configurationRefreshNotice, onRetryPair, pendingX64Only }: PackageConfigProps) {
+function AccountPackageConfig({ package: pkg, installers, versions = [], onClose, replaceCartItemId, onAddedToCart, isDeployed = false, onStartOver, startedOver, deployedConfig, pair, pairDifferences, intuneAppId, exactDeployment, contentReplacementUnavailable, storeManifest, configurationRefreshNotice, onRetryPair, pendingX64Only }: PackageConfigProps) {
   const isStoreApp = pkg.appSource === 'store';
   const canUpdateSettings = isDeployed && !!intuneAppId;
   const role = canUpdateSettings ? splitAppRole(deployedConfig) : null;
@@ -538,6 +540,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   // Unsaved-changes guard. The baseline snapshot is captured lazily on the
   // user's first interaction inside the modal, so programmatic settling on
   // mount (scope auto-sync, locale variant resolution) never counts as dirty.
+  const [showStartOver, setShowStartOver] = useState(false);
+  const startOverButton = useRef<HTMLButtonElement>(null);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const configSnapshot = JSON.stringify({
     storeInstallExperience, selectedVersion, selectedArch, selectedScope,
@@ -556,7 +560,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const requestClose = () => {
     // While the discard dialog is open, Escape belongs to the dialog (Radix
     // prevents default but the event still bubbles to the document listener).
-    if (showDiscardConfirm) return;
+    if (showDiscardConfirm || showStartOver) return;
     if (isDirty) {
       setShowDiscardConfirm(true);
     } else {
@@ -696,7 +700,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
           categories: categories.length > 0 ? categories : undefined,
           espProfiles: espProfiles.length > 0 ? espProfiles : undefined,
           relationships: relationships.length > 0 ? relationships : undefined,
-          ...(isDeployed ? { forceCreate: true } : {}),
+          ...(isDeployed || startedOver ? { forceCreate: true } : {}),
         });
       } else {
         // Win32 app: full cart item with installer details
@@ -753,7 +757,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
             updatePolicy,
             separateUpdateOnlyApp: separateUpdateOnlyApp ? true : undefined,
             assignmentMigration: updatePolicy === 'auto_update' ? { carryOverAssignments, removeAssignmentsFromPreviousApp: false } : undefined,
-            ...(isDeployed ? { forceCreate: true } : {}),
+            ...(isDeployed || startedOver ? { forceCreate: true } : {}),
+            ...(startedOver ? { startOver: true as const } : {}),
           } : { updateMode: 'sameApp' as const, targetIntuneAppId: contentTarget!, forceCreate: undefined, assignments: undefined, categories: undefined, espProfiles: undefined, relationships: undefined, allowAvailableUninstall: undefined, assignmentMigration: undefined }),
           x64Only: showX64OnlyToggle && (x64OnlyLocked || x64Only) ? true : undefined,
           x64OnlyTargetLocked: showX64OnlyToggle && x64OnlyLocked ? true : undefined,
@@ -923,12 +928,29 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
         {/* Content */}
         <div className="flex-1 overflow-y-auto">
           <div className="p-6 space-y-6">
+            {startedOver && (
+              <div className="rounded-lg border border-accent-cyan/20 bg-accent-cyan/10 p-3 text-sm">
+                <p className="font-medium text-accent-cyan"><T>Starting over</T></p>
+                <p><T>Deploying creates a new app in Intune. Close without adding it to keep using your saved settings.</T></p>
+              </div>
+            )}
             {/* Edit mode banner for deployed apps */}
             {isDeployed && (
               <div className="flex items-start gap-3 p-3 bg-accent-cyan/10 border border-accent-cyan/20 rounded-lg">
                 <RefreshCw className="w-5 h-5 text-accent-cyan flex-shrink-0 mt-0.5" />
                 <div className="text-sm">
                   <p className="text-accent-cyan font-medium">Editing deployed configuration</p>
+                  {onStartOver && (
+                    <button
+                      ref={startOverButton}
+                      type="button"
+                      disabled={isUpdating || isAddingToCart || settingsSuccess || addedToCartSuccess}
+                      onClick={() => setShowStartOver(true)}
+                      className="my-2 rounded text-accent-cyan underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-accent-cyan disabled:opacity-50"
+                    >
+                      {isStoreApp ? <T>Start over</T> : <T>Start over with my defaults</T>}
+                    </button>
+                  )}
                   {pair && !sameApp && <p><T>Update Only assignments go to the Update Only app. Other included targets go to the standard app. Excluded groups apply to both apps unless an app includes that group or has no targets. Category and uninstall setting changes apply to both. Relationships apply only to the app you opened.</T></p>}
                   {pair && !sameApp && pairDifferences?.exclusions && (
                     <p><T>These apps have different excluded groups. Remove any exclusion you no longer want first. Select Update Settings to apply the listed exclusions to both apps where possible.</T></p>
@@ -2613,6 +2635,32 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       </div>
 
       {/* Discard unsaved changes confirmation */}
+      <AlertDialog open={showStartOver} onOpenChange={setShowStartOver}>
+        <AlertDialogContent
+          className="max-h-[90dvh] overflow-y-auto"
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            startOverButton.current?.focus();
+          }}
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle><T>Start over with this app?</T></AlertDialogTitle>
+            <AlertDialogDescription>
+              <T>Your saved settings will not be loaded, and unsaved changes here are discarded. The app in Intune stays as it is, including its assignments. Deploying creates a new app in Intune.</T>
+              {!isStoreApp && <> <T>After that, IntuneGet uses the new app and the update choice you make here for future updates.</T></>}
+              {(pair || role) && <> <T>The standard app and the Update Only app both stay in Intune, but IntuneGet will no longer update them.</T></>}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel type="button"><T>Keep editing</T></AlertDialogCancel>
+            <AlertDialogAction type="button" onClick={() => {
+              setShowStartOver(false);
+              onStartOver?.();
+            }}><T>Start over</T></AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <AlertDialog open={showDiscardConfirm} onOpenChange={setShowDiscardConfirm}>
         <AlertDialogContent>
           <AlertDialogHeader>

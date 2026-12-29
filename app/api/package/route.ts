@@ -359,6 +359,13 @@ export async function POST(request: NextRequest) {
       delete binding.updateOnlyCompanion;
       delete binding.updateOnlyCompanionOf;
       const sameApp = binding.updateMode === 'sameApp';
+      if (binding.startOver !== true || !isWin32CartItem(item) || sameApp ||
+          item.sourceType === 'custom' || item.sourceType === 'curated' ||
+          /^(custom|intuneget\.curated)\./i.test(item.wingetId)) {
+        delete binding.startOver;
+      } else {
+        binding.forceCreate = true;
+      }
       if ((binding.updateMode !== undefined && binding.updateMode !== 'create' && !sameApp) ||
           (!sameApp && binding.targetIntuneAppId !== undefined) ||
           (sameApp && (typeof binding.targetIntuneAppId !== 'string' ||

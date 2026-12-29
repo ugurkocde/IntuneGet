@@ -287,3 +287,10 @@ it('logs the job and history failure code without the response details', async (
     log.mockRestore();
   }
 });
+
+it('passes the stored start over companion binding', async () => {
+  Object.assign(row, stale, { tenant_id: 'tenant', package_config: { startOver: true,
+    separateUpdateOnlyApp: true, updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard' } });
+  expect((await request('PATCH', 'A', { status: 'deployed', intuneAppId: 'child' })).status).toBe(200);
+  expect(ensureUpdatePolicy).toHaveBeenCalledWith(expect.objectContaining({ startOver: true, updateOnlyCompanionOf: 'standard' }));
+});
