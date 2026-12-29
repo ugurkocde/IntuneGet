@@ -3058,7 +3058,7 @@ function Get-MsiInstallLines([string]$Command) {
 
     # PSADT 4.1.8 returns 1638 without launching msiexec for an installed product.
     # Keep verification, hooks and marker writes even when no install ran.
-    $indent = $Command -replace '\S.*$', ''
+    $indent = [regex]::Match($Command, '^\s*').Value
     "${indent}`$msiResult = $($Command.TrimStart()) -PassThru"
     "${indent}`$shouldInstallPackage = `$null -ne `$msiResult -and `$msiResult.ExitCode -ne 1638"
 }

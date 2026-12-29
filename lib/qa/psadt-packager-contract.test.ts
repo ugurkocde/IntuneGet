@@ -682,7 +682,7 @@ function generateRegistryUninstallPackage(
 
 // Run the complete generated deployment, including strict mode and the final close.
 // NoWait returns a handle without changing the session, just like PSADT 4.1.8.
-function runRestartCases(generated: string, cases: string[]) {
+function runRestartCases(generated: string, cases: string[], expectedMsiProperties?: string) {
   const root = mkdtempSync(join(tmpdir(), 'intuneget-restart-'));
   try {
     writeFileSync(join(root, 'deployment.ps1'), generated);
@@ -750,7 +750,11 @@ function Get-ADTApplication {
     }
 }
 function Start-ADTMsiProcess {
-    param($Action, $FilePath, [switch]$PassThru)
+    param($Action, $FilePath, $AdditionalArgumentList, [switch]$PassThru)
+    if ($env:EXPECTED_MSI_PROPERTIES -and $AdditionalArgumentList -cne $env:EXPECTED_MSI_PROPERTIES) {
+        throw "Unexpected MSI properties: <$AdditionalArgumentList>"
+    }
+    $global:msiCalled = $true
     if ($Action -ne 'Install' -or -not $FilePath) { throw 'Unexpected MSI invocation' }
     if ($case -like '*Skip') {
         if ($PassThru) { return @{ ExitCode = 1638 } }
@@ -787,12 +791,15 @@ function Start-ADTProcess {
 }
 function Close-ADTSession {
     param($ExitCode = $adtSession.Code)
+    if ($env:EXPECTED_MSI_PROPERTIES -and (-not $global:msiCalled -or -not $global:marked)) {
+        throw 'Missing MSI invocation or marker'
+    }
     if ($case -eq 'msiSkip' -and (-not $global:marked -or -not $global:postRan)) { throw 'Missing MSI marker or post-install command' }
     "$case/$ExitCode/$global:started$(if ($global:dependencyStarted) { '/dep' })"
 }
 $productCode = '{6FB7DAEC-5DAD-491E-9951-4684423F291C}'
 foreach ($case in $args) {
-    $global:marked = $global:postRan = $false
+    $global:msiCalled = $global:marked = $global:postRan = $false
     $global:started = $false
     $global:dependencyStarted = $false
     $action = if ($case -eq 'vendorUninstall') { 'Uninstall' } elseif ($case -in 'Uninstall','Repair') { $case } else { 'Install' }
@@ -800,6 +807,7 @@ foreach ($case in $args) {
 }
 `);
     const result = spawnSync('pwsh', ['-NoProfile', '-File', join(root, 'run.ps1'), ...cases], {
+      env: { ...process.env, EXPECTED_MSI_PROPERTIES: expectedMsiProperties, MSI_FIXTURE: 'expanded' },
       encoding: 'utf8',
     });
     expect(result.status, result.stderr).toBe(0);
@@ -880,6 +888,27 @@ describe.runIf(canRunWindowsPowerShellPackager)('hosted restart reporting', () =
       });
       const { codes, errors } = runRestartCases(generated, ['vendorUninstall']);
       expect(codes, errors).toEqual(['vendorUninstall/3010/True']);
+    }, 30000);
+  });
+
+  describe.each(['msi', 'zip'] as const)('multi-line MSI properties via %s', (type) => {
+    it.each([
+      ['LF', 'A=1\nB=2'],
+      ['CRLF and trailing newline', 'A=1\r\nB=2\r\n'],
+      ['CR', 'A=1\rB=2'],
+      ['environment variable', 'A=%MSI_FIXTURE%\nB=2'],
+      ['literal expression', 'A=$([Console]::Out.WriteLine("INJECTED"))\nB=2'],
+    ])('preserves %s on install and skip', (_, properties) => {
+      const generated = generateRegistryUninstallPackage(
+        type, undefined, [], { restartRequired: true, postInstallCommands: ['echo done'] },
+        [], undefined, undefined, undefined,
+        'REGISTRY_UNINSTALL_PRODUCT:{6FB7DAEC-5DAD-491E-9951-4684423F291C}:Contract Test App',
+        `/quiet ${properties}`, 'machine', type === 'zip' ? 'msi' : '', type === 'zip' ? 'payload.msi' : ''
+      );
+      // Only top-level MSI packages expand environment variables.
+      const expected = type === 'msi' ? properties.replace('%MSI_FIXTURE%', 'expanded') : properties;
+      const { codes, errors } = runRestartCases(generated, ['0', 'msiSkip'], expected.trim());
+      expect(codes, errors).toEqual(['0/3010/True', 'msiSkip/0/False']);
     }, 30000);
   });
 
