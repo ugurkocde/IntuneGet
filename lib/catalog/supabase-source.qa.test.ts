@@ -47,7 +47,7 @@ describe('Supabase QA deployment presentation', () => {
       !new URL(String(input)).pathname.endsWith('/qa_package_blocks'))).toBe(true);
   });
   it.each([undefined, row.package_profile_sha256])(
-    'returns null if availability is lost while reading a single QA result (%s)', async profile => {
+    'rejects if availability is lost while reading a single QA result (%s)', async profile => {
       setup([]);
       vi.stubGlobal('fetch', vi.fn(async () => {
         vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '');
@@ -55,7 +55,7 @@ describe('Supabase QA deployment presentation', () => {
           install_command: 'install', uninstall_command: 'uninstall' });
       }));
       const { SupabaseCatalogSource } = await import('./supabase-source');
-      expect(await new SupabaseCatalogSource().getQaResult(row.winget_id, profile)).toBeNull();
+      await expect(new SupabaseCatalogSource().getQaResult(row.winget_id, profile)).rejects.toThrow('QA deployment availability');
     }
   );
   it.each([
@@ -71,9 +71,10 @@ describe('Supabase QA deployment presentation', () => {
         install_command: 'install', uninstall_command: 'uninstall' });
     }));
     const { SupabaseCatalogSource } = await import('./supabase-source');
-    const result = await new SupabaseCatalogSource().getQaResult(row.winget_id, profile);
-    if (outcome === 'Passed') expect(result).toBeNull();
+    const lookup = new SupabaseCatalogSource().getQaResult(row.winget_id, profile);
+    if (outcome === 'Passed') await expect(lookup).rejects.toThrow('QA deployment availability');
     else {
+      const result = await lookup;
       expect(result).toMatchObject({ outcome: 'Failed' });
       expect(result).not.toHaveProperty('deployment_blocked');
     }

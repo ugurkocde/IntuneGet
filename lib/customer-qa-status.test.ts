@@ -3,7 +3,7 @@ import { enrichCustomerQaStatus } from './customer-qa-status';
 import type { PackagingJob } from '@/lib/db/types';
 import { describeQaGateError, QaGateNotPassedError, QaSecurityGateError } from '@/lib/qa/gate';
 const { state, from, holds, retries } = vi.hoisted(() => ({
-  state: { configured: true, candidates: [] as Record<string, unknown>[], results: [] as Record<string, unknown>[], reputation: [] as Record<string, unknown>[], blocks: [] as Record<string, unknown>[], blocksError: false, blocksThrow: false, error: false },
+  state: { repairs: [] as Record<string, unknown>[], repairError: false, repairCount: null as number | null, configured: true, candidates: [] as Record<string, unknown>[], results: [] as Record<string, unknown>[], reputation: [] as Record<string, unknown>[], blocks: [] as Record<string, unknown>[], blocksError: false, blocksThrow: false, error: false },
   from: vi.fn(), holds: vi.fn(), retries: vi.fn(),
 }));
 vi.mock('@/lib/supabase', () => ({ isSupabaseServerConfigured: () => state.configured, createServerClient: () => ({ from }) }));
@@ -25,11 +25,15 @@ const candidate = (patch = {}) => ({ id, winget_id: 'Example.App', version: '1.0
 const job = (patch = {}) => ({ id: 'job1', status: 'awaiting_qa', qa_candidate_id: id, winget_id: 'Example.App', version: '1.0', architecture: 'x64', installer_sha256: hash, ...patch }) as PackagingJob;
 beforeEach(() => {
   vi.clearAllMocks(); state.configured = true; state.error = false; state.candidates = [candidate()]; state.results = []; state.reputation = [];
+  state.repairs = []; state.repairError = false; state.repairCount = null;
   state.blocks = []; state.blocksError = false; state.blocksThrow = false;
   holds.mockResolvedValue(new Map()); retries.mockResolvedValue(new Map());
   from.mockImplementation((table: string) => {
     if (table === 'qa_package_blocks' && state.blocksThrow) throw Error('private block lookup error');
-    const q = { select: vi.fn(() => q), in: vi.fn(() => q), limit: vi.fn(() => q), then: (resolve: (v: unknown) => unknown) => Promise.resolve({ data: table === 'qa_candidates' ? state.candidates : table === 'catalog_file_reputation' ? state.reputation : state.results, error: state.error ? { message: 'private engine RawEngine https://private.test?token=secret' } : null }).then(resolve) };
+    const q = { ilikeAnyOf: vi.fn(() => q), abortSignal: vi.fn(() => q), order: vi.fn(() => q), select: vi.fn(() => q), in: vi.fn(() => q), limit: vi.fn(() => q), then: (resolve: (v: unknown) => unknown) => Promise.resolve({ data: table === 'qa_candidates' ? state.candidates : table === 'catalog_file_reputation' ? state.reputation : state.results, error: state.error ? { message: 'private engine RawEngine https://private.test?token=secret' } : null }).then(resolve) };
+    if (table === 'qa_repair_requests') q.then = resolve => Promise.resolve({
+      data: state.repairs, count: state.repairCount ?? state.repairs.length, error: state.repairError ? { message: 'private' } : null,
+    }).then(resolve);
     if (table === 'qa_package_blocks') q.then = resolve => Promise.resolve({ data: state.blocks, error: state.blocksError ? { message: 'private block error' } : null }).then(resolve);
     return q;
   });
@@ -104,6 +108,60 @@ it.each(['pending', 'not_found', 'error'])('ignores retired cache status %s when
 it.each([{ winget_id: 'Other.App' }, { version: '2.0' }, { architecture: 'arm64' }, { installer_sha256: 'f'.repeat(64) }])('rejects stale or mismatched candidate evidence %j', async patch => {
   state.candidates = [candidate(patch)]; expect((await enrichCustomerQaStatus([job()]))[0].qa_status?.category).toBe('unavailable');
 });
+describe('publication errors', () => {
+  const blocked = { candidate_id: id, winget_id: 'Example.App', version: '1.0', architecture: 'x64',
+    status: 'blocked', qa_candidates: { installer_sha256: hash.toUpperCase() }, resolution: 'private' };
+  const publishing = { status: 'error', phase: 'publishing' };
+  beforeEach(() => {
+    state.candidates = [candidate(publishing)];
+    state.repairs = [blocked];
+  });
+  it.each([id, other])('keeps the job waiting without promising publication for repair candidate %s', async candidate_id => {
+    state.repairs = [{ ...blocked, candidate_id, winget_id: 'example.app' }];
+    const [actual] = await enrichCustomerQaStatus([job()]);
+    expect(actual).toEqual({ ...job(), qa_status: { category: 'unavailable', reasonCode: 'PUBLICATION_BLOCKED', nextEventAt: null,
+      message: 'This version cannot be deployed automatically. Choose another version in the catalog.' } });
+  });
+  it.each(['pending', 'in_progress', 'requeued', 'resolved'])('respects a newer %s request', async status => {
+    state.repairs.unshift({ ...blocked, status });
+    expect((await enrichCustomerQaStatus([job()]))[0].qa_status?.category).toBe('publication');
+  });
+  it.each([[], [{ ...blocked, architecture: 'arm64' }], [{ ...blocked, qa_candidates: { installer_sha256: profile } }],
+    [{ ...blocked, version: '2' }], [{ ...blocked, winget_id: 'Other.App' }]].map(repairs => ({ repairs })))('ignores unrelated repairs $repairs', async ({ repairs }) => {
+    state.repairs = repairs;
+    expect((await enrichCustomerQaStatus([job()]))[0].qa_status?.category).toBe('publication');
+  });
+  it.each(['error', 'partial'])('preserves publication and security holds on a %s read', async failure => {
+    state.repairError = failure === 'error';
+    state.repairCount = failure === 'partial' ? 2 : 1;
+    state.candidates.push(candidate({ ...publishing, id: other, installer_sha256: profile }));
+    holds.mockResolvedValue(new Map([[profile, { reason: 'Installer flagged' }]]));
+    const rows = await enrichCustomerQaStatus([job(), job({ id: 'job2', qa_candidate_id: other, installer_sha256: profile })]);
+    expect(rows.map(row => row.qa_status?.category)).toEqual(['publication', 'installer_security_hold']);
+  });
+  it('batches publication errors and orders requests newest first', async () => {
+    state.candidates.push(candidate({ ...publishing, id: other, version: '2' }));
+    const rows = await enrichCustomerQaStatus([job(), job({ id: 'job2', qa_candidate_id: other, version: '2' })]);
+    expect(rows.map(row => row.qa_status?.category)).toEqual(['unavailable', 'publication']);
+    const reads = from.mock.calls.flatMap(([table], i) => table === 'qa_repair_requests' ? [from.mock.results[i].value] : []);
+    expect(reads).toHaveLength(1);
+    expect(reads[0].order).toHaveBeenCalledWith('updated_at', { ascending: false });
+    expect(reads[0].ilikeAnyOf).toHaveBeenCalledWith('qa_candidates.installer_sha256', [hash]);
+    expect(reads[0].abortSignal).toHaveBeenCalledWith(expect.any(AbortSignal));
+    expect(reads[0].limit).toHaveBeenCalled();
+  });
+  it.each(['passed', 'running'])('skips repair reads for %s publication', async status => {
+    state.candidates = [candidate({ ...publishing, status })];
+    expect((await enrichCustomerQaStatus([job()]))[0].qa_status?.category).toBe('publication');
+    expect(from).not.toHaveBeenCalledWith('qa_repair_requests');
+  });
+  it('keeps security holds ahead of a blocked repair', async () => {
+    holds.mockResolvedValue(new Map([[hash, { reason: 'Installer flagged' }]]));
+    expect((await enrichCustomerQaStatus([job()]))[0].qa_status?.category).toBe('installer_security_hold');
+    expect(from).not.toHaveBeenCalledWith('qa_repair_requests');
+  });
+});
+
 it('distinguishes active testing and pending publication', async () => {
   state.candidates = [candidate({ status: 'running' })]; expect((await enrichCustomerQaStatus([job()]))[0].qa_status?.category).toBe('testing');
   state.candidates = [candidate({ status: 'error', phase: 'publishing' })]; expect((await enrichCustomerQaStatus([job()]))[0].qa_status?.category).toBe('publication');
