@@ -54,12 +54,12 @@ const consentOk = { verified: true, tenantId: 'test-tenant' };
 const settle = async () => { for (let i = 0; i < 4; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); }); };
 const buttonByText = (text: string) => [...document.querySelectorAll('button')].find(value => value.textContent?.trim() === text);
 
-async function mount(response: Response | (() => Response), entries: (Win32CartItem | StoreCartItem)[] = [item], consent: Record<string, unknown> = consentOk) {
+async function mount(response: Response | (() => Response), entries: (Win32CartItem | StoreCartItem)[] = [item], consent: Record<string, unknown> = consentOk, statuses = {}) {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url === '/api/package') return typeof response === 'function' ? response() : response;
     if (url.startsWith('/api/auth/verify-consent')) return Response.json(consent);
-    return Response.json({ statuses: {}, tenantDeployments: [] });
+    return Response.json({ statuses, tenantDeployments: [] });
   }));
   useCartStore.setState({ scope: 'fixture|test-tenant', activeScope: 'fixture|test-tenant', isOpen: true, items: entries });
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -308,4 +308,15 @@ describe('deployment result presentation', () => {
     expect(useCartStore.getState().items).toHaveLength(1);
   });
 
+});
+
+it.each([
+  ['Failed', true, 'A', false], ['Passed', true, 'A', false], ['Failed', false, 'A', true], ['Failed', true, 'B', false],
+] as const)('21 B %s blocked=%s hash=%s override=%s', async (outcome, deploymentBlocked, hash, override) => {
+  await mount(Response.json({}), [item], consentOk, { [item.wingetId]: {
+    testedVersion: item.version, architecture: 'x64', outcome, deploymentBlocked, installerSha256: hash.repeat(64),
+  } });
+  expect(Boolean(buttonByText('Deploy anyway'))).toBe(override);
+  expect(Boolean(buttonByText('View test details'))).toBe(hash === 'A');
+  expect(document.body.textContent?.includes('on hold and cannot be deployed')).toBe(deploymentBlocked && hash === 'A');
 });

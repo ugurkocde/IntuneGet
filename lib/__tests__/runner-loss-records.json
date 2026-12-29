@@ -1,0 +1,109 @@
+{
+  "note": "Real records of 2026-12-29, reduced to the fields the classifier needs. No ids, tenants or runner names.",
+  "checkoutLoss": {
+    "jobs": [
+      {
+        "status": "completed",
+        "conclusion": "failure",
+        "started_at": "2026-12-29T11:01:04Z",
+        "completed_at": "2026-12-29T11:12:06Z",
+        "steps": [
+          {"number":1,"name":"Set up job","status":"completed","conclusion":"success","started_at":"2026-12-29T11:01:07Z","completed_at":"2026-12-29T11:01:11Z"},
+          {"number":2,"name":"Set up runner","status":"completed","conclusion":"success","started_at":"2026-12-29T11:01:11Z","completed_at":"2026-12-29T11:01:12Z"},
+          {"number":3,"name":"Prepare callback helper","status":"completed","conclusion":"success","started_at":"2026-12-29T11:01:12Z","completed_at":"2026-12-29T11:01:13Z"},
+          {"number":4,"name":"Reset workspace missing git metadata before checkout","status":"completed","conclusion":"success","started_at":"2026-12-29T11:01:13Z","completed_at":"2026-12-29T11:01:15Z"},
+          {"number":5,"name":"Checkout private repository","status":"in_progress","conclusion":null,"started_at":"2026-12-29T11:01:15Z","completed_at":null},
+          {"number":6,"name":"Clean workspace while retaining the public Git objects","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":7,"name":"Checkout public repository for scripts","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":8,"name":"Capture IntuneGet ref","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":9,"name":"Setup callback helper function","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":10,"name":"Check disk space","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":11,"name":"Validate installer filename resolver","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":12,"name":"Validate dispatch payload and callback boundary","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":13,"name":"Send initial status callback","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":14,"name":"Cache packaging tools","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":15,"name":"Download tools","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":16,"name":"Download and verify installer","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":17,"name":"Create PSADT package","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":18,"name":"Create IntuneWin package","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":19,"name":"Extract encryption info and encrypted content file","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":20,"name":"Clean up temp files","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":21,"name":"Authenticate to Microsoft Graph","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":22,"name":"Check for duplicate app","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":23,"name":"Verify source app still exists","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":24,"name":"Upload to Intune","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":25,"name":"Apply assignments","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":26,"name":"Apply categories","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":27,"name":"Apply ESP profiles","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":28,"name":"Apply app relationships","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":29,"name":"Send success callback","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":30,"name":"Remove sensitive temporary data","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":31,"name":"Send failure callback (fallback)","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":62,"name":"Post Checkout private repository","status":"pending","conclusion":null,"started_at":null,"completed_at":null}
+        ]
+      }
+    ],
+    "annotations": [
+      {
+        "annotation_level": "failure",
+        "title": "",
+        "path": ".github",
+        "message": "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error."
+      }
+    ]
+  },
+  "toolCacheLoss": {
+    "jobs": [
+      {
+        "status": "completed",
+        "conclusion": "failure",
+        "started_at": "2026-12-29T10:58:02Z",
+        "completed_at": "2026-12-29T11:12:21Z",
+        "steps": [
+          {"number":1,"name":"Set up job","status":"completed","conclusion":"success","started_at":"2026-12-29T10:58:22Z","completed_at":"2026-12-29T10:58:25Z"},
+          {"number":2,"name":"Set up runner","status":"completed","conclusion":"success","started_at":"2026-12-29T10:58:25Z","completed_at":"2026-12-29T10:58:26Z"},
+          {"number":3,"name":"Prepare callback helper","status":"completed","conclusion":"success","started_at":"2026-12-29T10:58:26Z","completed_at":"2026-12-29T10:58:27Z"},
+          {"number":4,"name":"Reset workspace missing git metadata before checkout","status":"completed","conclusion":"success","started_at":"2026-12-29T10:58:27Z","completed_at":"2026-12-29T10:58:29Z"},
+          {"number":5,"name":"Checkout private repository","status":"completed","conclusion":"success","started_at":"2026-12-29T10:58:29Z","completed_at":"2026-12-29T11:00:25Z"},
+          {"number":6,"name":"Clean workspace while retaining the public Git objects","status":"completed","conclusion":"success","started_at":"2026-12-29T11:00:25Z","completed_at":"2026-12-29T11:00:44Z"},
+          {"number":7,"name":"Checkout public repository for scripts","status":"completed","conclusion":"success","started_at":"2026-12-29T11:00:44Z","completed_at":"2026-12-29T11:02:43Z"},
+          {"number":8,"name":"Capture IntuneGet ref","status":"completed","conclusion":"success","started_at":"2026-12-29T11:02:43Z","completed_at":"2026-12-29T11:02:45Z"},
+          {"number":9,"name":"Setup callback helper function","status":"completed","conclusion":"success","started_at":"2026-12-29T11:02:45Z","completed_at":"2026-12-29T11:02:46Z"},
+          {"number":10,"name":"Check disk space","status":"completed","conclusion":"success","started_at":"2026-12-29T11:02:46Z","completed_at":"2026-12-29T11:02:49Z"},
+          {"number":11,"name":"Validate installer filename resolver","status":"completed","conclusion":"success","started_at":"2026-12-29T11:02:49Z","completed_at":"2026-12-29T11:02:49Z"},
+          {"number":12,"name":"Validate dispatch payload and callback boundary","status":"completed","conclusion":"success","started_at":"2026-12-29T11:02:49Z","completed_at":"2026-12-29T11:02:50Z"},
+          {"number":13,"name":"Send initial status callback","status":"completed","conclusion":"success","started_at":"2026-12-29T11:02:50Z","completed_at":"2026-12-29T11:02:52Z"},
+          {"number":14,"name":"Cache packaging tools","status":"in_progress","conclusion":null,"started_at":"2026-12-29T11:02:52Z","completed_at":null},
+          {"number":15,"name":"Download tools","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":16,"name":"Download and verify installer","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":17,"name":"Create PSADT package","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":18,"name":"Create IntuneWin package","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":19,"name":"Extract encryption info and encrypted content file","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":20,"name":"Clean up temp files","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":21,"name":"Authenticate to Microsoft Graph","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":22,"name":"Check for duplicate app","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":23,"name":"Verify source app still exists","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":24,"name":"Upload to Intune","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":25,"name":"Apply assignments","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":26,"name":"Apply categories","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":27,"name":"Apply ESP profiles","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":28,"name":"Apply app relationships","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":29,"name":"Send success callback","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":30,"name":"Remove sensitive temporary data","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":31,"name":"Send failure callback (fallback)","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":60,"name":"Post Cache packaging tools","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":61,"name":"Post Checkout public repository for scripts","status":"pending","conclusion":null,"started_at":null,"completed_at":null},
+          {"number":62,"name":"Post Checkout private repository","status":"pending","conclusion":null,"started_at":null,"completed_at":null}
+        ]
+      }
+    ],
+    "annotations": [
+      {
+        "annotation_level": "failure",
+        "title": "",
+        "path": ".github",
+        "message": "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error."
+      }
+    ]
+  }
+}

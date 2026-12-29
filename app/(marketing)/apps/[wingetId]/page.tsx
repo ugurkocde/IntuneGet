@@ -339,7 +339,7 @@ export default async function AppDetailPage({ params }: PageProps) {
                 <p className="text-sm text-text-muted"><T>IntuneGet verifies the installer SHA-256 before packaging and does not store the installer. The full evidence, including the recorded hash, is in the QA report.</T></p>
               </div>
             )}
-            <QaReportButton wingetId={app.winget_id} catalogVersion={app.latest_version ?? ''} packageProfileSha256={packageProfileSha256 ?? undefined} />
+            <QaReportButton wingetId={app.winget_id} catalogVersion={app.latest_version ?? ''} packageProfileSha256={virusTotal?.status === 'flagged' ? undefined : packageProfileSha256 ?? undefined} />
           </section>
         )}
 

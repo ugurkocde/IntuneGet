@@ -70,6 +70,10 @@ const sortLabels: Record<SortOption, string> = {
   detected: 'Oldest first',
 };
 
+function isHold(code?: string) {
+  return code === 'VERSION_UNAVAILABLE' || code === 'PACKAGE_UNAVAILABLE';
+}
+
 export default function UpdatesPage() {
   const router = useRouter();
   const locale = useLocale();
@@ -87,12 +91,13 @@ export default function UpdatesPage() {
   const [pendingNewAppUpdate, setPendingNewAppUpdate] = useState<AvailableUpdate | null>(null);
   const [bulkProgress, setBulkProgress] = useState<{
     phase: 'confirm' | 'updating' | 'done';
+    held: string[];
     alreadyRunning: string[];
     completed: number;
     failed: number;
     total: number;
     errors: { name: string; error: string }[];
-  }>({ phase: 'confirm', completed: 0, failed: 0, alreadyRunning: [], total: 0, errors: [] });
+  }>({ phase: 'confirm', completed: 0, failed: 0, held: [], alreadyRunning: [], total: 0, errors: [] });
   const shouldReduceMotion = useReducedMotion();
   const { settings: userSettings } = useUserSettings();
   const { isMspUser, selectedTenantId, managedTenants } = useMspOptional();
@@ -213,12 +218,15 @@ export default function UpdatesPage() {
   // Eligible updates for bulk action (exclude ignore and pinned).
   // "Update All" never includes unmanaged (fuzzy-matched) apps -- even when the
   // user has opted to view them -- to avoid mass-updating mismatched/customized apps.
-  const eligibleForBulkUpdate = filteredUpdates.filter(
+  const bulkCandidates = filteredUpdates.filter(
     (u) =>
       u.is_managed &&
       u.policy?.policy_type !== 'ignore' &&
       u.policy?.policy_type !== 'pin_version'
   );
+
+  const eligibleForBulkUpdate = bulkCandidates.filter(update => !update.hold);
+  const heldNames = bulkCandidates.filter(update => update.hold).map(update => update.display_name);
 
   // Update type counts for filter
   const updateTypeCounts = useMemo(() => {
@@ -258,6 +266,9 @@ export default function UpdatesPage() {
         r.tenant_id === update.tenant_id && r.intune_app_id === update.intune_app_id);
       if (result?.success) {
         router.push('/dashboard/uploads');
+      } else if (isHold(result?.code)) {
+        toast.info('This version is on hold. Your deployed version stays in place.');
+        void refetchUpdates();
       } else if (result?.code === 'UPDATE_IN_PROGRESS') {
         toast.info(result.error);
       } else {
@@ -273,7 +284,7 @@ export default function UpdatesPage() {
         return next;
       });
     }
-  }, [triggerUpdate, router]);
+  }, [triggerUpdate, router, refetchUpdates]);
 
   const handleTriggerUpdate = useCallback(async (update: AvailableUpdate) => {
     // Confirm before updating an app that is new to IntuneGet OR not managed by
@@ -326,9 +337,10 @@ export default function UpdatesPage() {
 
   const handleBulkUpdate = useCallback(async () => {
     const total = eligibleForBulkUpdate.length;
-    setBulkProgress({ phase: 'updating', completed: 0, failed: 0, alreadyRunning: [], total, errors: [] });
+    setBulkProgress({ phase: 'updating', completed: 0, failed: 0, held: [], alreadyRunning: [], total, errors: [] });
     setUpdatingIds(new Set(eligibleForBulkUpdate.map((u) => u.id)));
 
+    const held: string[] = [];
     const alreadyRunning: string[] = [];
     let completed = 0;
     let failed = 0;
@@ -350,14 +362,19 @@ export default function UpdatesPage() {
           completed += response.triggered;
           failed += response.failed;
           for (const result of response.results) {
-            if (!result.success && result.error) {
+            if (!result.success) {
               const app = batch.find((u) => u.winget_id === result.winget_id &&
                 u.tenant_id === result.tenant_id && u.intune_app_id === result.intune_app_id);
+              if (isHold(result.code)) {
+                held.push(app?.display_name || result.winget_id);
+                failed--;
+                continue;
+              }
               if (result.code === 'UPDATE_IN_PROGRESS') {
                 alreadyRunning.push(app?.display_name || result.winget_id);
                 continue;
               }
-              errors.push({ name: app?.display_name || result.winget_id, error: result.error });
+              errors.push({ name: app?.display_name || result.winget_id, error: result.error || 'The update could not be triggered.' });
             }
           }
         } catch (err) {
@@ -368,13 +385,14 @@ export default function UpdatesPage() {
             error: err instanceof Error ? err.message : 'Request failed',
           });
         }
-        setBulkProgress({ phase: 'updating', completed, failed, total, errors, alreadyRunning });
+        setBulkProgress({ phase: 'updating', completed, failed, total, errors, alreadyRunning, held });
       }
     } finally {
       setUpdatingIds(new Set());
-      setBulkProgress({ phase: 'done', completed, failed, total, errors, alreadyRunning });
+      setBulkProgress({ phase: 'done', completed, failed, total, errors, alreadyRunning, held });
     }
-  }, [eligibleForBulkUpdate, triggerUpdate]);
+    if (held.length) void refetchUpdates();
+  }, [eligibleForBulkUpdate, triggerUpdate, refetchUpdates]);
 
   const hasTriggeredAutoRefresh = useRef(new Set<string>());
   const handleRefresh = useCallback(async () => {
@@ -457,11 +475,11 @@ export default function UpdatesPage() {
               />
               <T>Refresh</T>
             </Button>
-            {eligibleForBulkUpdate.length > 0 && (
+            {(eligibleForBulkUpdate.length > 0 || bulkDialogOpen) && (
               <>
                 <Button
                   onClick={() => {
-                    setBulkProgress({ phase: 'confirm', completed: 0, failed: 0, alreadyRunning: [], total: eligibleForBulkUpdate.length, errors: [] });
+                    setBulkProgress({ phase: 'confirm', completed: 0, failed: 0, held: [], alreadyRunning: [], total: eligibleForBulkUpdate.length, errors: [] });
                     setBulkDialogOpen(true);
                   }}
                   className="bg-accent-cyan hover:bg-accent-cyan-bright text-bg-deepest font-medium"
@@ -493,6 +511,12 @@ export default function UpdatesPage() {
                               <span className="block mb-2">
                                 <T>This will trigger updates for the following apps:</T>
                               </span>
+                              {heldNames.length > 0 && (
+                                <span className="block mb-2 max-h-24 overflow-y-auto break-words text-text-secondary">
+                                  {heldNames.length === 1 ? <T>1 app is on hold and not included: <Var>{heldNames[0]}</Var>.</T>
+                                    : <T><Var>{heldNames.length}</Var> apps are on hold and not included: <Var>{heldNames.join(', ')}</Var>.</T>}
+                                </span>
+                              )}
                               {eligibleForBulkUpdate.some(u => classifyUpdateType(u.current_version, u.latest_version) === 'major') && (
                                 <span className="flex items-center gap-2 px-3 py-2 mb-2 bg-status-warning/10 border border-status-warning/20 rounded-lg text-sm text-status-warning">
                                   <AlertTriangle className="w-4 h-4 flex-shrink-0" />
@@ -560,14 +584,14 @@ export default function UpdatesPage() {
                             <T>Updating apps...</T>
                           </DialogTitle>
                           <DialogDescription>
-                            <T>Processing <Var>{bulkProgress.completed + bulkProgress.failed + bulkProgress.alreadyRunning.length}</Var> of <Var>{bulkProgress.total}</Var> apps</T>
+                            <T>Processing <Var>{bulkProgress.completed + bulkProgress.failed + bulkProgress.held.length + bulkProgress.alreadyRunning.length}</Var> of <Var>{bulkProgress.total}</Var> apps</T>
                           </DialogDescription>
                         </DialogHeader>
                         <div className="px-6 pb-6 space-y-4">
                           <div className="w-full h-2 bg-overlay/10 rounded-full overflow-hidden">
                             <div
                               className="h-full bg-accent-cyan rounded-full transition-all duration-300"
-                              style={{ width: `${bulkProgress.total > 0 ? ((bulkProgress.completed + bulkProgress.failed + bulkProgress.alreadyRunning.length) / bulkProgress.total) * 100 : 0}%` }}
+                              style={{ width: `${bulkProgress.total > 0 ? ((bulkProgress.completed + bulkProgress.failed + bulkProgress.held.length + bulkProgress.alreadyRunning.length) / bulkProgress.total) * 100 : 0}%` }}
                             />
                           </div>
                           <div className="flex items-center justify-center gap-2 text-sm text-text-secondary">
@@ -588,6 +612,7 @@ export default function UpdatesPage() {
                         <DialogHeader>
                           <DialogTitle>
                             {bulkProgress.failed > 0 ? <T>Updates completed with errors</T>
+                              : bulkProgress.held.length ? <T>Some updates are on hold</T>
                               : bulkProgress.alreadyRunning.length ? <T>Some updates were already in progress</T>
                               : <T>All updates triggered</T>}
                           </DialogTitle>
@@ -610,6 +635,9 @@ export default function UpdatesPage() {
                               </span>
                             )}
                           </div>
+                          {bulkProgress.held.length > 0 && (
+                            <p className="text-sm max-h-32 overflow-y-auto break-words"><T>On hold: <Var>{bulkProgress.held.join(', ')}</Var></T></p>
+                          )}
                           {bulkProgress.alreadyRunning.length > 0 && (
                             <p className="text-sm"><T>Already in progress</T>: {bulkProgress.alreadyRunning.join(', ')}</p>
                           )}

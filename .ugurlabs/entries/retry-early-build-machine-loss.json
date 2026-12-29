@@ -1,0 +1,5 @@
+{
+  "title": "Deployments retry after an early build machine disconnect",
+  "summary": "If the build machine loses its connection during setup and the app has not reached Intune, eligible deployments now retry once automatically.",
+  "type": "improved"
+}
