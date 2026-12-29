@@ -184,12 +184,13 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
     if (!item || item.version !== job.version || item.wingetId !== job.winget_id) { await defer(); continue; }
     const fallbackDue = Date.parse(String(previous.upstreamRetryAt || '')) <= now;
     const replaced = job.error_code === 'UPSTREAM_INSTALLER_REPLACED';
-    if (replaced) {
+    if (replaced || job.error_code === 'UPSTREAM_VERSION_REMOVED') {
       const newer = await findNewerPassedVersion(client, job.winget_id, job.architecture || 'x64', job.version, job.created_at, deadline);
       if (Date.now() >= deadline) break;
       if (newer === undefined) { await defer(); continue; }
       if (newer) {
-        const message = `The publisher replaced the installer for this version. Version ${newer} has since passed validation. Deploy ${newer} instead.`;
+        const change = replaced ? 'replaced the installer' : 'removed the download';
+        const message = `The publisher ${change} for this version. Version ${newer} has since passed validation. Deploy ${newer} instead.`;
         await fail('QA_SUPERSEDED_BY_NEWER_VERSION', message, 'installer');
         continue;
       }
