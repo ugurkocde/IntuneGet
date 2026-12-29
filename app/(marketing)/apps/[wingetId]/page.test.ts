@@ -3,7 +3,7 @@ import { NextRequest } from 'next/server';
 import React, { type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import AppDetailPage from './page';
+import AppDetailPage, { revalidate } from './page';
 
 const source = vi.hoisted(() => ({
   getAppByWingetId: vi.fn(),
@@ -13,6 +13,17 @@ const source = vi.hoisted(() => ({
   getPopularApps: vi.fn(),
 }));
 
+const cacheOptions = vi.hoisted(() => ({ revalidate: 0 }));
+const results = vi.hoisted(() => new Map<string, unknown>());
+vi.mock('next/cache', () => ({
+  unstable_cache: (read: (category: string) => Promise<unknown>, _keys: string[], options: { revalidate: number }) => {
+    cacheOptions.revalidate = options.revalidate;
+    return async (category: string) => {
+      if (!results.has(category)) results.set(category, await read(category));
+      return results.get(category);
+    };
+  },
+}));
 vi.mock('@/lib/catalog', () => ({ getCatalogSource: () => source }));
 vi.mock('@/lib/rate-limit', () => ({ applyRateLimit: () => null, getIpKey: () => 'test', QA_DETAILS_RATE_LIMIT: {} }));
 vi.mock('gt-next', () => ({
@@ -30,11 +41,12 @@ vi.mock('next/link', () => ({
 vi.mock('@/components/landing/Header', () => ({ Header: () => null }));
 vi.mock('@/components/landing/sections/Footer', () => ({ Footer: () => null }));
 vi.mock('@/components/AppIcon', () => ({ AppIcon: () => null }));
-vi.mock('@/components/catalog/CatalogAppCard', () => ({ CatalogAppCard: () => null }));
+vi.mock('@/components/catalog/CatalogAppCard', () => ({ CatalogAppCard: ({ app }: { app: { winget_id: string } }) => app.winget_id }));
 vi.mock('@/components/catalog/CatalogCta', () => ({ CatalogCta: () => null }));
 vi.mock('@/components/qa/QaReportButton', () => ({ QaReportButton: () => null }));
 
 beforeEach(() => {
+  results.clear();
   vi.resetAllMocks();
   source.getInstallationChangelog.mockResolvedValue(null);
   source.getPopularApps.mockResolvedValue({ data: [], total: 0 });
@@ -52,6 +64,44 @@ async function renderPage(wingetId: string) {
   });
   return renderToStaticMarkup(await AppDetailPage({ params: Promise.resolve({ wingetId }) }));
 }
+
+describe('related apps', () => {
+  const data = Array.from({ length: 7 }, (_, i) => ({ winget_id: 'Related.' + i }));
+
+  beforeEach(() => {
+    source.getQaResult.mockResolvedValue(null);
+    source.getPopularApps.mockResolvedValue({ data });
+  });
+
+  it('does not shorten the app page revalidation interval', () => {
+    expect(cacheOptions.revalidate).toBeGreaterThanOrEqual(revalidate);
+  });
+
+  it('shares seven ranked rows without requesting a total and excludes each current app', async () => {
+    const first = await renderPage('Related.0');
+    const second = await renderPage('Related.1');
+    expect(source.getPopularApps).toHaveBeenCalledTimes(1);
+    expect(source.getPopularApps).toHaveBeenCalledWith({
+      category: 'utilities', sort: 'popular', limit: 7, offset: 0, skipCount: true,
+    });
+    expect(first).toContain('Related.1Related.2Related.3Related.4Related.5Related.6');
+    expect(second).toContain('Related.0Related.2Related.3Related.4Related.5Related.6');
+  });
+
+  it('coalesces concurrent misses', async () => {
+    await Promise.all([renderPage('A'), renderPage('B')]);
+    expect(source.getPopularApps).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['null', 'throw'])('retries a failed read (%s) on the next page', async failure => {
+    if (failure === 'null') source.getPopularApps.mockResolvedValueOnce(null);
+    else source.getPopularApps.mockRejectedValueOnce(new Error('unavailable'));
+    expect(await renderPage('A')).not.toContain('Related.0');
+    expect(results.size).toBe(0);
+    expect(await renderPage('B')).toContain('Related.0');
+    expect(results.size).toBe(1);
+  });
+});
 
 describe('catalog QA result availability', () => {
   it('shows a reviewed run scope without inventing a publisher label', async () => {

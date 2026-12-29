@@ -369,6 +369,7 @@ export class SupabaseCatalogSource implements CatalogSource {
     category?: string | null;
     sort: SearchSort;
     verifiedOnly?: boolean;
+    skipCount?: boolean;
   }): Promise<PopularPackagesResult | null> {
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const supabaseKey =
@@ -425,7 +426,7 @@ export class SupabaseCatalogSource implements CatalogSource {
     }
 
     const [{ count: totalCount, error: countError }, { data, error }] = await Promise.all([
-      countQuery,
+      opts.skipCount ? { count: null, error: null } : countQuery,
       dataQuery.range(offset, offset + limit - 1),
     ]);
     if (countError) {
@@ -438,6 +439,7 @@ export class SupabaseCatalogSource implements CatalogSource {
       return null;
     }
 
+    if (opts.skipCount && !data) return null;
     return {
       data: (data || []) as PopularPackagesResult['data'],
       total: totalCount || 0,

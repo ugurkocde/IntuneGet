@@ -11,6 +11,7 @@ import { AppIcon } from '@/components/AppIcon';
 import { CatalogAppCard } from '@/components/catalog/CatalogAppCard';
 import { CatalogCta } from '@/components/catalog/CatalogCta';
 import { QaReportButton } from '@/components/qa/QaReportButton';
+import { getRelatedApps } from '@/lib/catalog/related-apps';
 import { getCatalogSource } from '@/lib/catalog';
 import { hasReviewedInstallerScope, resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { createCatalogStageTrace } from '@/lib/catalog/stage-trace';
@@ -120,7 +121,7 @@ export default async function AppDetailPage({ params }: PageProps) {
         ? source.getVersionInstallerInfo(app.winget_id, app.latest_version).catch(() => null)
         : Promise.resolve(null)),
       trace.track('related', app.category
-        ? source.getPopularApps({ limit: 7, offset: 0, category: app.category, sort: 'popular' }).catch(() => null)
+        ? getRelatedApps(app.category).catch(() => null)
         : Promise.resolve(null)),
     ]);
     return { details, qaRead, changelog, installer, relatedResult };

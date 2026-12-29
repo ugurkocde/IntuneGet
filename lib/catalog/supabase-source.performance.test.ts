@@ -9,6 +9,18 @@ function setup() {
 }
 
 describe('catalog request performance', () => {
+  it('requests only ranked rows for related apps and preserves a null read', async () => {
+    setup();
+    const fetch = vi.fn(async () => Response.json(null));
+    vi.stubGlobal('fetch', fetch);
+    const result = await new SupabaseCatalogSource().getPopularApps({
+      limit: 7, offset: 0, sort: 'popular', category: 'Tool_%', skipCount: true,
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('category=ilike.Tool_%25'), expect.objectContaining({ method: 'GET' }));
+    expect(result).toBeNull();
+  });
+
   it('starts the page query before waiting for its independent count', async () => {
     setup();
     let completeCount: ((response: Response) => void) | undefined;

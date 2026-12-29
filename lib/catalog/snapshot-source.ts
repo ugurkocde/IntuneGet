@@ -345,6 +345,7 @@ export class SnapshotCatalogSource implements CatalogSource {
     category?: string | null;
     sort: SearchSort;
     verifiedOnly?: boolean;
+    skipCount?: boolean;
   }): Promise<PopularPackagesResult | null> {
     return withDb(
       (db) => {
@@ -353,7 +354,7 @@ export class SnapshotCatalogSource implements CatalogSource {
         const verifiedClause = verifiedOnly ? 'AND is_verified = 1' : '';
         const baseParams: Record<string, unknown> = category ? { category } : {};
 
-        const countRow = db
+        const countRow = opts.skipCount ? null : db
           .prepare(
             `SELECT COUNT(*) AS c FROM curated_apps
              WHERE latest_version IS NOT NULL AND is_locale_variant = 0 ${verifiedClause} ${categoryClause}`
@@ -386,7 +387,7 @@ export class SnapshotCatalogSource implements CatalogSource {
 
         return {
           data: rows.map(toPopularRow),
-          total: countRow.c || 0,
+          total: countRow?.c || 0,
         };
       },
       () => null
