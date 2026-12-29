@@ -1,0 +1,5 @@
+{
+  "title": "Automatic updates keep groups and categories after a content update",
+  "summary": "When you enable automatic updates after updating an app's content, IntuneGet uses the latest saved groups, categories and other settings for that same Intune app.",
+  "type": "fixed"
+}
