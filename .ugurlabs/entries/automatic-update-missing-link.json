@@ -1,0 +1,5 @@
+{
+  "title": "The Updates page explains how to link an app for automatic updates",
+  "summary": "When automatic updates have no linked deployment, the app card explains how to use the latest deployment settings or create a new Intune app from the catalog.",
+  "type": "improved"
+}

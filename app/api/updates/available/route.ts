@@ -6,10 +6,37 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getDatabase, isSqliteMode } from '@/lib/db';
+import { canRelinkFromDeployment } from '@/lib/update-policies/build-deployment-config';
+import { findDeploymentLink } from '@/lib/auto-update/deployment-link';
 import { isUpdateOnlyCompanion } from '@/lib/auto-update/update-only-companion';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { compareVersions } from '@/lib/version-compare';
 import { isAutoUpdatePaused, type AvailableUpdate } from '@/types/update-policies';
+
+type PolicySummary = NonNullable<AvailableUpdate['policy']>;
+
+async function addLinkActions<P extends PolicySummary & { original_upload_history_id: string | null }>(
+  updates: AvailableUpdate[], policies: P[],
+  lookup: (policy: P) => Promise<PolicySummary['link_action']>,
+) {
+  // Multiple cards can share a policy. Check each visible policy only once.
+  const visible = new Map(updates.map(update => [update.policy?.id, update.policy]));
+  const candidates = policies.filter(policy => visible.has(policy.id) && policy.policy_type === 'auto_update' &&
+    policy.is_enabled && !isAutoUpdatePaused(policy) && !policy.original_upload_history_id);
+  const batchSize = 4;
+  for (let start = 0; start < candidates.length; start += batchSize) {
+    await Promise.all(candidates.slice(start, start + batchSize).map(async policy => {
+      const summary = visible.get(policy.id);
+      if (!summary) return;
+      try {
+        const action = await lookup(policy);
+        if (action) summary.link_action = action;
+      } catch {
+        // A failed lookup cannot establish which action the customer needs.
+      }
+    }));
+  }
+}
 
 /**
  * GET /api/updates/available
@@ -86,6 +113,12 @@ export async function GET(request: NextRequest) {
         .filter((update) => update.policy?.last_auto_update_version !== update.latest_version)
         .filter((update) => includeUnmanaged || update.is_managed);
 
+      await addLinkActions(updatesWithPolicies, policies, async policy => {
+        const config = policy.deployment_config;
+        if (config?.updateOnlyCompanion && config.displayName && !config.pendingStandard) return 'redeploy';
+        return await canRelinkFromDeployment(db, user.userId, policy.tenant_id, policy.winget_id) ? 'reselect' : 'redeploy';
+      });
+
       return NextResponse.json({
         updates: updatesWithPolicies,
         count: updatesWithPolicies.length,
@@ -146,7 +179,12 @@ export async function GET(request: NextRequest) {
     const wingetIds = [...new Set(updates.map((u) => u.winget_id))];
     let policiesQuery = supabase
       .from('app_update_policies')
-      .select('id, winget_id, tenant_id, policy_type, auto_update_scope, is_enabled, pinned_version, last_auto_update_at, last_auto_update_version, consecutive_failures')
+      .select(`
+        id, winget_id, tenant_id, policy_type, auto_update_scope, is_enabled, pinned_version,
+        last_auto_update_at, last_auto_update_version, consecutive_failures, original_upload_history_id,
+        intune_display_name:deployment_config->>intuneDisplayName, companion:deployment_config->updateOnlyCompanion,
+        display_name:deployment_config->>displayName, pending_standard:deployment_config->pendingStandard
+      `)
       .eq('user_id', user.userId)
       .in('winget_id', wingetIds);
 
@@ -237,6 +275,14 @@ export async function GET(request: NextRequest) {
       .filter((u) => compareVersions(u.current_version, u.latest_version) < 0)
       .filter((u) => u.policy?.last_auto_update_version !== u.latest_version)
       .filter((u) => includeUnmanaged || u.is_managed);
+
+    await addLinkActions(updatesWithPolicies, policies ?? [], async policy => {
+      const upload = await findDeploymentLink(supabase, { ...policy, user_id: user.userId }, policy.intune_display_name ?? null);
+      if (upload) return undefined;
+      // The policy route retains split settings and their existing null link.
+      if (policy.companion && policy.display_name && !policy.pending_standard) return 'redeploy';
+      return await canRelinkFromDeployment(supabase, user.userId, policy.tenant_id, policy.winget_id) ? 'reselect' : 'redeploy';
+    });
 
     // Count critical updates
     const criticalCount = updatesWithPolicies.filter((u) => u.is_critical).length;

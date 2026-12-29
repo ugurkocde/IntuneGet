@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import type { AppUpdatePolicy } from '@/types/update-policies';
 import type { Database } from '@/types/database';
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -9,6 +10,8 @@ import { readDeployedApp } from '@/lib/db/deployed-app';
 import { saveAssignmentList } from '@/lib/intune/assignment-settings';
 import { POST as savePolicy } from '@/app/api/update-policies/route';
 import { POST } from './route';
+import { GET as available } from '../available/route';
+import { ensureUpdatePolicy, parseCartUpdatePolicy } from '@/lib/update-policies/ensure-policy';
 
 const { installer, hosted } = vi.hoisted(() => ({ installer: vi.fn(), hosted: vi.fn() }));
 vi.mock('@/lib/db', async original => ({ ...await original<object>(), getDatabase: () => sqliteDb }));
@@ -19,9 +22,10 @@ vi.mock('@/lib/features', () => ({ getFeatureFlags: () => ({ localPackager: true
 vi.mock('@/lib/auto-update/trigger', async original => ({
   ...await original<object>(), getLatestInstallerInfo: installer,
 }));
-vi.mock('@/lib/db/supabase-adapter', () => ({ supabaseDb: { jobs: {
-  getApprovalFailures: async () => [], hasX64OnlyDeployment: async () => false,
-} } }));
+vi.mock('@/lib/db/supabase-adapter', async original => ({ supabaseDb: {
+  ...(await original<typeof import('@/lib/db/supabase-adapter')>()).supabaseDb,
+  jobs: { getApprovalFailures: async () => [], hasX64OnlyDeployment: async () => false },
+} }));
 vi.mock('@/lib/qa/demand', () => ({ ensureQaDemand: async () => ({ state: 'passed', identity: {} }) }));
 vi.mock('@/lib/catalog', () => ({ getCatalogSource: () => ({
   getAppForInstaller: async () => null, getAppDescription: async () => null, getAppNamePublisher: async () => null, getVersionInstallerInfo: async () => null,
@@ -73,7 +77,16 @@ async function localFetch(input: string, init: RequestInit) {
   if (fault === 'race' && body?.original_upload_history_id) {
     Object.assign(policy, { updated_at: date(10), policy_type: 'ignore' });
   }
+  if (fault === table && (params.has('limit') || params.has('auto_update_policy_id'))) return Response.json({}, { status: 403 });
+  if (fault === 'policySource' && table === 'upload_history' && params.has('limit') && !params.has('named_job')) {
+    return Response.json({}, { status: 403 });
+  }
   let result = rows.slice();
+  if (table === 'app_update_policies' && params.get('select')?.includes('intune_display_name:deployment_config->>intuneDisplayName')) {
+    result = result.map(row => ({ ...row, intune_display_name: row.deployment_config?.intuneDisplayName,
+      companion: row.deployment_config?.updateOnlyCompanion, display_name: row.deployment_config?.displayName,
+      pending_standard: row.deployment_config?.pendingStandard }));
+  }
   if (params.get('select')?.includes('job:packaging_jobs(created_at')) {
     result = result.map(row => ({ ...row, job: tables.packaging_jobs.find(j => j.id === row.packaging_job_id) ?? null }));
   }
@@ -88,6 +101,7 @@ async function localFetch(input: string, init: RequestInit) {
         return matches === (condition === 'not.is.null');
       }
       const value = field.startsWith('package_config->>') ? row.package_config?.[field.split('->>')[1]] : row[field];
+      if (condition.startsWith('in.(')) return condition.slice(4, -1).split(',').includes(value);
       if (condition.startsWith('lt.')) return value < condition.slice(3);
       if (condition.startsWith('gt.')) return value > condition.slice(3);
       if (condition === 'is.null') return value == null;
@@ -523,4 +537,177 @@ it('returns 503 without changing SQLite policies or jobs', async () => {
   const before = await snapshot();
   expect((await request()).status).toBe(503);
   expect(await snapshot()).toEqual(before);
+});
+
+async function availablePolicy() {
+  const response = await available(new NextRequest('http://localhost/api/updates/available'));
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  expect(body.count).toBe(1);
+  expect(body.updates[0].policy.id).toBe(policy.id);
+  return body.updates[0].policy;
+}
+
+function unlink() {
+  Object.assign(policy, { original_upload_history_id: null, policy_type: 'auto_update', consecutive_failures: 0 });
+}
+
+it.each([
+  ['manual job', true], ['missing job', true], ['missing upload', true],
+  ['manual job', false], ['missing job', false], ['missing upload', false],
+] as const)('recovers after %s (named: %s)', async (scenario, named) => {
+  if (!named) {
+    delete policy.deployment_config.intuneDisplayName;
+    delete tables.packaging_jobs[0].package_config.intuneDisplayName;
+  }
+  unlink();
+  if (scenario !== 'manual job') tables.packaging_jobs = [];
+  if (scenario === 'missing upload') tables.upload_history = [];
+  expect((await availablePolicy()).link_action).toBe(scenario === 'manual job' ? 'reselect' : 'redeploy');
+
+  const initial = structuredClone(tables);
+  const result = (await (await request()).json()).results[0];
+  if (scenario === 'manual job' || !named) {
+    expect(result.success).toBe(true);
+    const job = tables.packaging_jobs.find(row => row.id === result.packaging_job_id)!;
+    expect(job).toMatchObject({ is_auto_update: true, auto_update_policy_id: policy.id });
+    expect(parseCartUpdatePolicy(job.package_config)).toBeNull();
+    // Ordinary automatic callbacks record the upload without updating the policy.
+    Object.assign(job, { status: 'deployed', intune_app_id: appB, completed_at: date(4) });
+    tables.upload_history.push({ user_id: key.user_id, intune_tenant_id: key.tenant_id, winget_id: key.winget_id,
+      id: 'updated', packaging_job_id: job.id,
+      intune_app_id: appB, deployed_at: date(4), version: '3.0' });
+    expect(policy.original_upload_history_id).toBeNull();
+    card.latest_version = '4.0';
+    expect((await availablePolicy()).link_action).toBeUndefined();
+    await new AutoUpdateTrigger(url, 'fixture').triggerAutoUpdate(structuredClone(policy) as AppUpdatePolicy, {
+      wingetId: key.winget_id, currentIntuneAppId: appB, currentVersion: '3.0', latestVersion: '4.0',
+      displayName: 'App', installerType: 'exe', installerUrl: 'https://example.test/setup.exe', installerSha256: 'a'.repeat(64),
+    }, { skipRateLimits: true });
+    expect(policy.original_upload_history_id).toBe('updated');
+  } else {
+    expect(result).toMatchObject({ success: false, error: 'Could not find the named Intune deployment for this update' });
+    expect(tables.packaging_jobs).toHaveLength(0);
+  }
+
+  // Start again from the original failure and apply the catalog callback's policy choice.
+  tables = initial;
+  policy = tables.app_update_policies[0];
+  const { job } = deploy('catalog', 5, { updatePolicy: 'auto_update' });
+  expect(await ensureUpdatePolicy({ ...args, deployedVersion: job.version, packagingJobId: job.id,
+    policyType: parseCartUpdatePolicy(job.package_config) })).toEqual({ status: 'saved' });
+  expect(policy).toMatchObject({ original_upload_history_id: 'upload-catalog', is_enabled: true, policy_type: 'auto_update' });
+  expect((await availablePolicy()).link_action).toBeUndefined();
+});
+
+it.each(['user_id', 'intune_tenant_id'])('ignores a reconnectable upload with another %s', async field => {
+  unlink();
+  Object.assign(tables.packaging_jobs[0], { is_auto_update: true, auto_update_policy_id: policy.id });
+  tables.upload_history[0][field] = 'other';
+  expect((await availablePolicy()).link_action).toBe('redeploy');
+});
+
+it.each(['linked', 'paused', 'disabled', 'notify', 'upload_history', 'packaging_jobs', 'recoverable'])(
+  'keeps the card without a warning for %s', async scenario => {
+    unlink();
+    if (scenario === 'linked') policy.original_upload_history_id = 'upload-A';
+    if (scenario === 'paused') policy.consecutive_failures = 3;
+    if (scenario === 'disabled') policy.is_enabled = false;
+    if (scenario === 'notify') policy.policy_type = 'notify';
+    if (scenario === 'recoverable') Object.assign(tables.packaging_jobs[0], { is_auto_update: true, auto_update_policy_id: policy.id });
+    fault = scenario;
+    const fetches = vi.fn(localFetch);
+    vi.stubGlobal('fetch', fetches);
+    const summary = await availablePolicy();
+    expect(summary.link_action).toBeUndefined();
+    expect(summary).not.toHaveProperty('deployment_config');
+    const reads = fetches.mock.calls.filter(([url]) => url.includes('/upload_history?'));
+    expect(reads).toHaveLength(['recoverable', 'upload_history', 'packaging_jobs'].includes(scenario) ? 2 : 1);
+    expect(policy.original_upload_history_id).toBe(scenario === 'linked' ? 'upload-A' : null);
+  });
+
+it('bounds recovery reads and checks a shared policy once across cards', async () => {
+  unlink();
+  for (let i = 1; i < 9; i++) {
+    const winget_id = 'Fixture.' + i;
+    tables.app_update_policies.push({ ...policy, id: 'policy-' + i, winget_id });
+    tables.update_check_results.push({ ...card, winget_id });
+  }
+  tables.update_check_results.push({ ...card, intune_app_id: appB });
+  let active = 0;
+  let peak = 0;
+  let reads = 0;
+  vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+    const url = new URL(input);
+    if (!url.pathname.endsWith('/upload_history') || !url.searchParams.has('limit')) return localFetch(input, init);
+    reads++;
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setImmediate(resolve));
+    active--;
+    return localFetch(input, init);
+  });
+  const body = await (await available(new NextRequest('http://localhost/api/updates/available'))).json();
+  expect(body.count).toBe(10);
+  expect(body.updates.every((update: Row) => update.policy.link_action)).toBe(true);
+  expect(reads).toBe(18);
+  expect(peak).toBeLessThanOrEqual(4);
+});
+
+it.each(['SQLite', 'Supabase'])('%s relinks with Notify only then Auto-update without deploying', async store => {
+  unlink();
+  policy.auto_update_scope = 'major';
+  policy.deployment_config.categories = [{ id: 'old', displayName: 'Old' }];
+  const categories = [{ id: 'new', displayName: 'New' }];
+  deploy('B', 3, { categories, intuneDisplayName: 'Other name' });
+  await prepareStore(store);
+  if (store === 'SQLite') {
+    policy = await sqliteDb.updatePolicies.upsert(policy as AppUpdatePolicy);
+    await sqliteDb.updateCheckResults.upsert({ ...key, intune_app_id: appA, current_version: '2.0', latest_version: '3.0', display_name: 'App', is_critical: false });
+  } else tables.app_update_policies.push(policy);
+  const jobs = async () => (store === 'SQLite' ? await sqliteDb.jobs.getByUserId(key.user_id) : tables.packaging_jobs)
+    .map(job => job.id).sort();
+  const select = async (policy_type: string) => {
+    const response = await savePolicy(new NextRequest('http://localhost/api/update-policies', {
+      method: 'POST', body: JSON.stringify({ winget_id: key.winget_id, tenant_id: key.tenant_id, policy_type }),
+    }));
+    expect(response.status).toBe(200);
+    return (await response.json()).policy;
+  };
+  const summary = await availablePolicy();
+  expect(summary.link_action).toBe('reselect');
+  for (const field of ['deployment_config', 'original_upload_history_id', 'intune_display_name', 'companion', 'display_name', 'pending_standard']) {
+    expect(summary).not.toHaveProperty(field);
+  }
+  expect(await select('notify')).toMatchObject({ policy_type: 'notify', original_upload_history_id: null,
+    auto_update_scope: 'major', deployment_config: { assignments: assignments('A'), categories: [{ id: 'old' }] } });
+  expect(await jobs()).toEqual(['A', 'B']);
+  expect(await select('auto_update')).toMatchObject({ policy_type: 'auto_update', original_upload_history_id: 'upload-B',
+    auto_update_scope: 'major', deployment_config: { assignments: assignments('B'), categories, intuneDisplayName: 'Other name' } });
+  expect(await jobs()).toEqual(['A', 'B']);
+  const saved = store === 'SQLite' ? await sqliteDb.updatePolicies.getByKey(args.userId, args.tenantId, args.wingetId)
+    : tables.app_update_policies[0];
+  expect(saved).toMatchObject({ original_upload_history_id: 'upload-B', auto_update_scope: 'major',
+    deployment_config: { assignments: assignments('B'), categories } });
+  expect((await availablePolicy()).link_action).toBeUndefined();
+});
+
+it.each(['user_id', 'tenant_id', 'winget_id', 'orphaned content', 'split', 'read error'])(
+  'does not recommend reselecting for %s', async scenario => {
+    unlink();
+    const job = tables.packaging_jobs[0];
+    if (scenario === 'orphaned content') {
+      job.package_config.updateMode = 'sameApp';
+      delete job.package_config.assignments;
+    } else if (scenario === 'split') policy.deployment_config.updateOnlyCompanion = { currentIntuneAppId: appB };
+    else if (scenario === 'read error') fault = 'policySource';
+    else job[scenario] = 'other';
+    expect((await availablePolicy()).link_action).toBe(scenario === 'read error' ? undefined : 'redeploy');
+  });
+
+it('allows reselecting when a pending split can rebuild from a standard upload', async () => {
+  unlink();
+  policy.deployment_config.updateOnlyCompanion = { currentIntuneAppId: appB };
+  policy.deployment_config.pendingStandard = true;
+  expect((await availablePolicy()).link_action).toBe('reselect');
+  expect((await (await enableAutomatic()).json()).policy.original_upload_history_id).toBe('upload-A');
 });

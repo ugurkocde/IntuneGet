@@ -210,6 +210,7 @@ export interface AvailableUpdate {
     last_auto_update_version: string | null;
     consecutive_failures: number;
     last_error?: string | null;
+    link_action?: 'reselect' | 'redeploy';
   } | null;
 }
 
