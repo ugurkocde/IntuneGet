@@ -476,3 +476,24 @@ describe('custom MSIX', () => {
       .toContain('Get-AppxProvisionedPackage');
   });
 });
+
+it('saves restart reporting with an explicit Suppress choice and no countdown', async () => {
+  await render({ ...item(), updateMode: 'sameApp', targetIntuneAppId: 'app' });
+  await act(async () => button('Advanced').click());
+  if (!document.querySelector('select option[value="Suppress"]')) {
+    await act(async () => button('Installation Behavior').click());
+  }
+  expect(document.body.textContent).toContain('Check it in Intune under Program, Device restart behavior.');
+  await act(async () => document.querySelector<HTMLInputElement>('input[aria-label="Restart required after installation"]')!.click());
+  const behavior = document.querySelector<HTMLSelectElement>('select[aria-label="Restart behavior"]')!;
+  expect(behavior.value).toBe('Prompt');
+  await act(async () => {
+    behavior.value = 'Suppress';
+    behavior.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(document.body.textContent).toContain('users may not be told about the restart');
+  await save();
+  expect(useCartStore.getState().items[0]).toMatchObject({
+    psadtConfig: { restartRequired: true, restartBehavior: 'Suppress', restartPrompt: { enabled: false } },
+  });
+});

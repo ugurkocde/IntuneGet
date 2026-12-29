@@ -16,6 +16,7 @@ const DIALOG_POSITIONS: readonly DialogPosition[] = [
 ];
 
 const BOOLEAN_KEYS = [
+  'restartRequired',
   'showClosePrompt',
   'blockExecution',
   'promptToSave',
@@ -159,6 +160,7 @@ export function sanitizePackageDefaults(value: unknown): PackageDefaults | null 
     result.windowLocation = value.windowLocation as DialogPosition;
   }
   for (const key of BOOLEAN_KEYS) {
+    if (key === 'restartRequired' && value[key] !== true) continue;
     if (typeof value[key] === 'boolean') result[key] = value[key] as boolean;
   }
   for (const key of Object.keys(INTEGER_LIMITS) as (keyof typeof INTEGER_LIMITS)[]) {
@@ -188,6 +190,7 @@ export function pickPackageDefaults(config: PSADTConfig): PackageDefaults | null
   const clean = sanitizePackageDefaults(config);
   const keys = ['deployMode', 'restartBehavior', 'windowLocation', ...BOOLEAN_KEYS, ...Object.keys(INTEGER_LIMITS), 'restartPrompt', 'progressDialog', 'brandingCompanyName'] as const;
   for (const key of keys) {
+    if (key === 'restartRequired' && config.restartRequired === false) continue;
     if ((key === 'deferTimes' || key === 'deferDays') && config.allowDefer !== true) continue;
     if (config[key as keyof PSADTConfig] !== undefined && (!clean || !(key in clean))) {
       throw new Error(`Package defaults contain an invalid value for ${key}. Check its countdown or deferral limits before saving.`);

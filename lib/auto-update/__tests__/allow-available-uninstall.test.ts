@@ -363,6 +363,27 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
     expect((insertedJobs[0].package_config as Record<string, unknown>).allowAvailableUninstallSource).toBe('inherited_graph');
   });
 
+  it('carries restart reporting to both automatic update jobs', async () => {
+    const insertedJobs: Array<Record<string, unknown>> = [];
+    vi.mocked(createClient).mockReturnValue(buildSupabaseMock({
+      priorJobPackageConfig: { allowAvailableUninstall: false }, insertedJobs, historyUpdates: [], policyUpdates: [],
+    }) as never);
+    const policy = makePolicy({
+      psadtConfig: { ...DEFAULT_PSADT_CONFIG, restartRequired: true },
+      assignments: [{ type: 'allUsers', intent: 'updateOnly' }],
+      updateOnlyCompanion: {
+        currentIntuneAppId: 'second', uploadHistoryId: 'second-upload', deployedVersion: '1.0.0',
+        intuneDisplayName: 'App (Update Only)', assignments: [{ type: 'allUsers', intent: 'updateOnly' }],
+      },
+    });
+    const trigger = new AutoUpdateTrigger('https://sb.test', 'key');
+    await trigger.triggerAutoUpdate(policy, makeUpdateInfo(), { skipRateLimits: true });
+    expect(insertedJobs).toHaveLength(2);
+    for (const job of insertedJobs) {
+      expect(job.package_config).toMatchObject({ psadtConfig: { restartRequired: true } });
+    }
+  });
+
   it.each(['2.0.0', '2.0'])('retries only the failed standard job after the companion deployed %s', async deployedVersion => {
     delete process.env.HOSTED_ALLOW_AVAILABLE_UNINSTALL_ENABLED;
     delete process.env.NEXT_PUBLIC_HOSTED_ALLOW_AVAILABLE_UNINSTALL;

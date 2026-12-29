@@ -273,3 +273,17 @@ it('stores a trimmed install title and clears a blank title', async () => {
   expect((await patch({ packageDefaults: { installTitlePattern: ' ' } })).status).toBe(200);
   expect(h.state.lastUpsert).toMatchObject({ packageDefaults: null });
 });
+
+it('saves, reloads and applies restart reporting only when enabled', async () => {
+  const { pickPackageDefaults, applyPackageDefaults } = await import('@/lib/package-defaults');
+  const { DEFAULT_PSADT_CONFIG } = await import('@/types/psadt');
+  for (const restartRequired of [true, false]) {
+    const packageDefaults = pickPackageDefaults({ ...DEFAULT_PSADT_CONFIG, restartRequired });
+    expect((await patch({ packageDefaults })).status).toBe(200);
+    const saved = (await (await get()).json()).settings.packageDefaults;
+    for (const config of [packageDefaults, saved, applyPackageDefaults(DEFAULT_PSADT_CONFIG, saved)]) {
+      if (restartRequired) expect(config).toHaveProperty('restartRequired', true);
+      else expect(config).not.toHaveProperty('restartRequired');
+    }
+  }
+});

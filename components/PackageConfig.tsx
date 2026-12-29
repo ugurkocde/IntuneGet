@@ -3,6 +3,7 @@
 import { StopTracking } from './StopTracking';
 import { T } from 'gt-next';
 import { hasDeploymentEditLink, mixesUpdateOnly, splitAppRole, type DeploymentPair, type PairDifferences } from '@/lib/split-app';
+import { ExistingAppRestartNote, RestartOptions, restartPromptHelp } from '@/components/RestartOptions';
 import { InstallTitleFields, installOptionsForSave, SkipCurrentInstall, supportsSkipCurrentInstall } from '@/components/InstallOptions';
 import { useState, useEffect, useRef, useMemo, useId } from 'react';
 import {
@@ -57,7 +58,6 @@ import type {
   PSADTConfig,
   ProcessToClose,
   DetectionRule,
-  RestartBehavior,
   DeployMode,
   DialogPosition,
   DialogIcon,
@@ -263,6 +263,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const seededDefaultsRef = useRef<PackageDefaults | null>(seedDefaults);
 
   // PSADT config state - pre-fill from deployed config when available
+  const restoreSuppress = useRef(false);
   const [config, setConfig] = useState<PSADTConfig>(() => {
     const win32Config = deployedConfig && 'psadtConfig' in deployedConfig ? deployedConfig : null;
     if (win32Config?.psadtConfig) {
@@ -1536,21 +1537,12 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                     </select>
                   </div>
 
-                  {/* Restart Behavior */}
-                  <div>
-                    <label className="block text-sm font-medium text-text-secondary mb-2">
-                      Restart behavior
-                    </label>
-                    <select
-                      value={config.restartBehavior}
-                      onChange={(e) => updateConfig({ restartBehavior: e.target.value as RestartBehavior })}
-                      className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
-                    >
-                      <option value="Suppress">Suppress restart (recommended)</option>
-                      <option value="Prompt">Prompt user to restart</option>
-                      <option value="Force">Force restart</option>
-                    </select>
-                  </div>
+                  {(!settingsOnly || sameApp) && (
+                    <RestartOptions config={config} restoreSuppress={restoreSuppress} onChange={next => {
+                      configEditedRef.current = true;
+                      setConfig(next);
+                    }} />
+                  )}
                 </div>
               </ConfigSection>}
 
@@ -2014,7 +2006,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                 <div className="space-y-4">
                   <ToggleOption
                     label="Show restart prompt after installation"
-                    description="Display a countdown dialog prompting users to restart"
+                    description={restartPromptHelp}
                     checked={config.restartPrompt?.enabled || false}
                     onChange={(checked) => updateConfig({
                       restartPrompt: { ...config.restartPrompt, enabled: checked, countdownSeconds: config.restartPrompt?.countdownSeconds || 600, countdownNoHideSeconds: config.restartPrompt?.countdownNoHideSeconds || 60 }
@@ -2528,6 +2520,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
           {!role && <label className="block text-sm"><input disabled={retainedSameApp} type="radio" name="content-update-mode" value="create" checked={!sameApp && !settingsOnly} onChange={() => setUpdateMode('create')} /> Create a new app</label>}
           <label className="block text-sm"><input type="radio" name="content-update-mode" value="sameApp" checked={sameApp} onChange={() => setUpdateMode('sameApp')} /> Update this app's content</label>
           {sameApp && <div className="text-xs text-text-secondary space-y-2">
+            <ExistingAppRestartNote />
             <p>IntuneGet replaces the installer content of this app and keeps its app ID, assignments, categories, dependencies and supersedence. Change these with Update Settings.</p>
             <p>The app name, version, publisher, description, notes, icon, file name, setup path, install and uninstall commands, architecture, install behavior, return codes, detection and requirement rules, MSI information and minimum Windows version are rewritten from this package. Changes made to those fields directly in Intune will be overwritten.</p>
           </div>}

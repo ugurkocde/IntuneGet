@@ -751,3 +751,44 @@ describe('start over', () => {
     expect(button('Start over')).toBeUndefined();
   });
 });
+
+const restartCheckbox = () => document.querySelector<HTMLInputElement>('input[aria-label="Restart required after installation"]');
+
+it.each(['Suppress', 'Prompt', 'Force'])('toggles restart reporting from %s across section changes', async restartBehavior => {
+  settingsState.packageDefaults = { restartBehavior };
+  await render();
+  await act(async () => button('Advanced').click());
+  await act(async () => button('Installation Behavior').click());
+  const behavior = () => document.querySelector<HTMLSelectElement>('select[aria-label="Restart behavior"]')!;
+  expect(restartCheckbox()).toBeTruthy();
+  await act(async () => restartCheckbox()!.click());
+  expect(behavior().value).toBe(restartBehavior === 'Suppress' ? 'Prompt' : restartBehavior);
+  await act(async () => button('Installation Behavior').click());
+  await act(async () => button('Installation Behavior').click());
+  await act(async () => restartCheckbox()!.click());
+  expect(behavior().value).toBe(restartBehavior);
+  await act(async () => button('Add to Selection').click());
+  expect((useCartStore.getState().items[0] as Win32CartItem).psadtConfig).not.toHaveProperty('restartRequired');
+});
+
+it('explains retained behavior for content replacement and hides reporting for settings edits', async () => {
+  await render({ isDeployed: true, exactDeployment: true, intuneAppId: '44444444-4444-4444-8444-444444444444', deployedConfig: oldItem });
+  await act(async () => button('Advanced').click());
+  expect(document.body.textContent).toContain('The restart behavior of the existing Intune app is not changed.');
+  await act(async () => button('Installation Behavior').click());
+  expect(restartCheckbox()).toBeTruthy();
+  await act(async () => document.querySelector<HTMLInputElement>('input[value="settings"]')!.click());
+  expect(restartCheckbox()).toBeNull();
+  expect(document.body.textContent).not.toContain('Check it in Intune under Program');
+});
+
+it('keeps restart defaults out of Store and existing cart items', async () => {
+  settingsState.packageDefaults = { restartRequired: true, restartBehavior: 'Prompt' };
+  await render({ package: { ...pkg, appSource: 'store' } });
+  expect(button('Installation Behavior')).toBeUndefined();
+  expect(restartCheckbox()).toBeNull();
+  await render({ key: 'cart', deployedConfig: oldItem, replaceCartItemId: oldItem.id });
+  await act(async () => button('Advanced').click());
+  await act(async () => button('Installation Behavior').click());
+  expect(restartCheckbox()?.checked ?? false).toBe(false);
+});

@@ -1,5 +1,6 @@
 'use client';
 
+import { ExistingAppRestartNote, RestartOptions, restartPromptHelp } from '@/components/RestartOptions';
 import { InstallTitleFields, installOptionsForSave, SkipCurrentInstall, supportsSkipCurrentInstall } from '@/components/InstallOptions';
 import { useEffect, useId, useRef, useState } from 'react';
 import {
@@ -58,7 +59,6 @@ import {
 import type {
   PSADTConfig,
   ProcessToClose,
-  RestartBehavior,
   DeployMode,
   DialogPosition,
   DialogIcon,
@@ -125,6 +125,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
   const [selectedScope, setSelectedScope] = useState<WingetScope>(
     isWin32 ? item.installScope : 'machine'
   );
+  const restoreSuppress = useRef(false);
   const [config, setConfig] = useState<PSADTConfig>(() =>
     isWin32 ? { ...item.psadtConfig } : ({} as PSADTConfig)
   );
@@ -581,6 +582,8 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
               </div>
             )}
 
+            {sameApp && <ExistingAppRestartNote />}
+
             {/* Win32 app: Install Scope */}
             {isCurated && <fieldset className="space-y-3 rounded-xl border border-accent-cyan/20 bg-accent-cyan/5 p-4">
               <legend className="px-1 text-sm font-medium text-text-primary">Curated deployment settings</legend>
@@ -895,21 +898,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                     </select>
                   </div>
 
-                  {/* Restart Behavior */}
-                  <div>
-                    <label className="block text-sm font-medium text-text-secondary mb-2">
-                      Restart behavior
-                    </label>
-                    <select
-                      value={config.restartBehavior}
-                      onChange={(e) => updateConfig({ restartBehavior: e.target.value as RestartBehavior })}
-                      className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
-                    >
-                      <option value="Suppress">Suppress restart (recommended)</option>
-                      <option value="Prompt">Prompt user to restart</option>
-                      <option value="Force">Force restart</option>
-                    </select>
-                  </div>
+                  <RestartOptions config={config} restoreSuppress={restoreSuppress} onChange={setConfig} />
                 </div>
               </ConfigSection>}
 
@@ -1361,7 +1350,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                 <div className="space-y-4">
                   <ToggleOption
                     label="Show restart prompt after installation"
-                    description="Display a countdown dialog prompting users to restart"
+                    description={restartPromptHelp}
                     checked={config.restartPrompt?.enabled || false}
                     onChange={(checked) => updateConfig({
                       restartPrompt: { ...config.restartPrompt, enabled: checked, countdownSeconds: config.restartPrompt?.countdownSeconds || 600, countdownNoHideSeconds: config.restartPrompt?.countdownNoHideSeconds || 60 }
