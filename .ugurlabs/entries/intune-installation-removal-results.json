@@ -1,0 +1,5 @@
+{
+  "title": "More accurate installation and removal results in Intune",
+  "summary": "New hosted packages now report verification failures even when an installer requests a restart. MSI removals and installers with a reviewed completion check also pass restart requests to Intune. With “Let Intune act on the return code” or a configuration set to “Defer”, Intune can restart the device immediately on a hard reboot request (1641). Restart handling for the default “Suppress restart (recommended)” setting and for “Force restart” is unchanged. This fix does not affect the self-hosted packager.",
+  "type": "fixed"
+}

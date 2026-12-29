@@ -33,7 +33,7 @@ it('bounds the pinned scripts checkout and only reads scripts and the selected i
     env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '45' },
     with: {
       repository: 'ugurkocde/IntuneGet', path: 'intuneget', 'persist-credentials': false,
-      ref: '4b775c4f6e508f9c3323b1a7efd4777b126c95d4', filter: 'blob:none',
+      ref: '921077e6621e18106790698220833c360299c631', filter: 'blob:none',
       'sparse-checkout': '/.github/scripts/', 'sparse-checkout-cone-mode': false,
     },
   });
