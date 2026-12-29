@@ -1,0 +1,5 @@
+{
+  "title": "Manual updates use the latest deployment settings",
+  "summary": "When you redeploy an app under the same Intune name and select Update, IntuneGet uses the newer deployment's groups and settings unless you changed the policy afterward. Manual updates prefer full deployments over content updates when selecting the app to replace.",
+  "type": "fixed"
+}

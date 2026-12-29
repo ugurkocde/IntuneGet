@@ -23,13 +23,17 @@ export async function getLatestSupabaseUpload(
   userId: string,
   tenantId: string,
   wingetId: string,
-  filter?: UploadHistoryFilter,
+  filter?: UploadHistoryFilter & { excludeContentUpdates?: boolean },
 ): Promise<UploadHistoryRecord | null> {
   const name = filter?.intuneDisplayName;
   const standardOnly = filter?.packagingJobId === undefined;
   const projection = '*' + (name === undefined ? '' : ',named_job:packaging_jobs()') +
-    (standardOnly ? ',companion_job:packaging_jobs()' : '');
+    (standardOnly ? ',companion_job:packaging_jobs()' : '') +
+    (standardOnly && filter?.excludeContentUpdates ? ',content_job:packaging_jobs()' : '');
   const query = supabase.from('upload_history').select(projection) as unknown as UploadHistoryQuery;
+  if (standardOnly && filter?.excludeContentUpdates) {
+    query.eq('content_job.package_config->>updateMode', 'sameApp').is('content_job', null);
+  }
   if (standardOnly) {
     query.eq('companion_job.package_config->>updateOnlyCompanion', 'true').is('companion_job', null);
   }
