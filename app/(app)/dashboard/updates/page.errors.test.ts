@@ -2,17 +2,18 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const state = vi.hoisted(() => ({ hasUpdates: false, refresh: vi.fn(), refetch: vi.fn(), error: null as Error | null, userId: 'fixture-user' }));
+const state = vi.hoisted(() => ({ rows: [] as object[], trigger: vi.fn(), info: vi.fn(), hasUpdates: false, refresh: vi.fn(), refetch: vi.fn(), error: null as Error | null, userId: 'fixture-user' }));
+vi.mock('sonner', () => ({ toast: { info: state.info, error: vi.fn() } }));
 vi.mock('gt-next', () => ({ T: ({ children }: { children: ReactNode }) => children, Var: ({ children }: { children: ReactNode }) => children, useLocale: () => 'en-US' }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ user: { id: state.userId, tenantId: 'fixture-tenant' } }) }));
 vi.mock('@/hooks/useMspOptional', () => ({ useMspOptional: () => ({ isMspUser: false, selectedTenantId: null, managedTenants: [] }) }));
 vi.mock('@/components/providers/UserSettingsProvider', () => ({ useUserSettings: () => ({ settings: {} }) }));
 vi.mock('@/hooks/use-updates', () => ({
-  useAvailableUpdates: () => ({ data: { updates: state.hasUpdates ? [{ id: 'app', display_name: 'Stored app', current_version: '1.0', latest_version: '2.0' }] : [], count: state.hasUpdates ? 1 : 0, criticalCount: 0 }, isLoading: false, isFetching: false, error: state.error, refetch: state.refetch }),
+  useAvailableUpdates: () => ({ data: { updates: state.rows.length ? state.rows : state.hasUpdates ? [{ id: 'app', display_name: 'Stored app', current_version: '1.0', latest_version: '2.0' }] : [], count: state.hasUpdates ? 1 : 0, criticalCount: 0 }, isLoading: false, isFetching: false, error: state.error, refetch: state.refetch }),
   useAutoUpdateHistory: () => ({ data: { history: [] }, isLoading: false, fetchMore: vi.fn(), hasMore: false, refetch: vi.fn() }),
   useRefreshAvailableUpdates: () => ({ refreshUpdates: state.refresh, isRefreshing: false }),
-  useTriggerUpdate: () => ({ triggerUpdate: vi.fn() }),
+  useTriggerUpdate: () => ({ triggerUpdate: state.trigger }),
   useUpdatePolicy: () => ({ updatePolicy: vi.fn() }),
   useUpdatePolicies: () => ({ data: { policies: [] }, isLoading: false }),
 }));
@@ -22,7 +23,7 @@ vi.mock('@/components/dashboard', () => ({
   StatCardGrid: ({ children }: { children: ReactNode }) => children,
   AnimatedEmptyState: ({ title, description, action }: { title: ReactNode; description: ReactNode; action?: { label: ReactNode; onClick: () => void } }) => createElement('section', null, title, description, action && createElement('button', { onClick: action.onClick }, action.label)),
 }));
-vi.mock('@/components/updates', () => ({ UpdateCard: ({ update }: { update: { display_name: string } }) => createElement('article', null, update.display_name), UpdateCardSkeleton: () => createElement('div', null, 'Checking updates'), AutoUpdateHistory: () => null }));
+vi.mock('@/components/updates', () => ({ UpdateCard: ({ update, onTriggerUpdate }: { update: { display_name: string }; onTriggerUpdate: (row: object) => void }) => createElement('article', { onClick: () => onTriggerUpdate(update) }, update.display_name), UpdateCardSkeleton: () => createElement('div', null, 'Checking updates'), AutoUpdateHistory: () => null }));
 vi.mock('@/components/updates/AutoUpdateAppsModal', () => ({ AutoUpdateAppsModal: () => null }));
 vi.mock('framer-motion', () => ({ useReducedMotion: () => true, motion: { div: ({ children }: { children: ReactNode }) => createElement('div', null, children) } }));
 import Page from './page';
@@ -35,6 +36,7 @@ const click = async (name: string) => {
   expect(button).toBeDefined(); await act(async () => button!.click());
 };
 beforeEach(() => {
+  state.rows = []; state.trigger.mockReset(); state.info.mockReset();
   state.hasUpdates = false; state.error = null; state.userId = 'fixture-user'; state.refresh.mockReset().mockResolvedValue({ success: true });
   state.refetch.mockReset().mockResolvedValue({ error: null });
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
@@ -151,4 +153,32 @@ it.each(['scan', 'refetch'])('restarts an abandoned first %s when its account be
   await render();
   expect(state.refresh).toHaveBeenCalledTimes(2);
   expect(host.textContent).toContain('All apps are up to date');
+});
+
+const ready = { id: 'ready', display_name: 'Available', winget_id: 'Ready.App', current_version: '1.0', latest_version: '2.0',
+  tenant_id: 'tenant', intune_app_id: 'intune', is_managed: true, has_prior_deployment: true };
+const held = { ...ready, id: 'held', display_name: 'Held app', winget_id: 'Held.App', hold: { scope: 'app' } };
+it('18 B excludes and names held apps in Update All', async () => {
+  state.rows = [ready, held];
+  await render();
+  await click('Update All (1)');
+  expect(document.body.textContent).toContain('1 app is on hold and not included: Held app.');
+});
+it.each(['VERSION_UNAVAILABLE', 'PACKAGE_UNAVAILABLE'])('19 B treats late %s as a hold in single and bulk updates', async code => {
+  state.rows = [ready];
+  state.trigger.mockResolvedValue({ triggered: 0, failed: 1, results: [{ ...ready, success: false, code, error: 'refusal' }] });
+  await render();
+  await act(async () => host.querySelector('article')!.click());
+  expect(state.info).toHaveBeenCalledWith('This version is on hold. Your deployed version stays in place.');
+  expect(state.refetch).toHaveBeenCalled();
+  await click('Update All (1)');
+  await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent === 'Update All')!.click());
+  expect(document.body.textContent).toContain('On hold: Available');
+  expect(document.body.textContent).not.toContain('1 failed');
+});
+
+it('omits Update All when every app is held', async () => {
+  state.rows = [held];
+  await render();
+  expect(host.textContent).not.toContain('Update All');
 });

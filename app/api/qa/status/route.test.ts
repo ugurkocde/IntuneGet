@@ -83,6 +83,14 @@ describe('GET /api/qa/status', () => {
     });
   });
 
+  it('keeps a flagged verdict visible during another test of the same installer', async () => {
+    const tuple = { winget_id: 'Example.App', architecture: 'x64', installer_sha256: 'A'.repeat(64) };
+    getQaStatusesMock.mockResolvedValue([{ ...tuple, outcome: 'Failed', tested_version: '1', virustotal_malicious: 1 }]);
+    getQaCandidateStatusesMock.mockResolvedValue([{ ...tuple, version: '1', status: 'running', installer_sha256: 'a'.repeat(64) }]);
+    const response = await GET(new NextRequest('http://localhost/api/qa/status?ids=Example.App'));
+    expect((await response.json()).statuses['Example.App']).toMatchObject({ outcome: 'Failed', virusTotalFlagged: true });
+  });
+
   it('rejects oversized ID sets before querying the catalog', async () => {
     const tooMany = Array.from({ length: 101 }, (_, index) => `Vendor.App${index}`).join(',');
     const oversized = await GET(new NextRequest(`http://localhost/api/qa/status?ids=${tooMany}`));

@@ -181,7 +181,17 @@ export interface UpdatePolicyStats {
  * Available update with policy information
  * Combines update_check_results with policy data
  */
+export interface UpdateHold {
+  scope: 'version' | 'app';
+  reason: 'failed_test' | 'dependency' | 'security' | 'unsupported';
+  dependency?: string;
+  latest_test_at: string | null;
+  latest_test_passed?: boolean;
+  retest: 'open' | 'closed' | 'unknown';
+}
+
 export interface AvailableUpdate {
+  hold?: UpdateHold | null;
   id: string;
   user_id: string;
   tenant_id: string;
