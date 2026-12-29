@@ -710,6 +710,12 @@ function Remove-Item {}
 function Expand-Archive {}
 function Start-Sleep {}
 function Close-ADTInstallationProgress {}
+function Show-ADTInstallationPrompt { throw 'prompt failed' }
+function Uninstall-ADTApplication {
+    if ($case -eq 'removeFail') { throw 'removal failed' }
+    $global:removed = $true
+    $adtSession.Code = 1641
+}
 function Set-ADTRegistryKey { param($Name) if ($Name -eq 'UninstallRegistryKey') { $global:marked = $true } }
 # Provide a minimal administrative image so the generated COM identity check runs.
 function Get-ChildItem {
@@ -743,6 +749,10 @@ function Get-ADTApplication {
                 QuietUninstallStringFilePath='C:\fixture\remove.exe'; QuietUninstallStringArgumentList=@('/quiet') }
         }
         return
+    }
+    if ($case -like 'remove*' -and -not $global:started) {
+        return [pscustomobject]@{ PSChildName='fixture'; PSPath='HKEY_LOCAL_MACHINE\old'
+            DisplayVersion='0.9.0'; DisplayName='Contract Test App'; Publisher='IntuneGet' }
     }
     if ($case -like '*Skip' -or ($global:started -and $case -ne 'verify')) {
         [pscustomobject]@{ PSChildName=$productCode; PSPath='HKEY_LOCAL_MACHINE\fixture'
@@ -778,12 +788,12 @@ function Start-ADTProcess {
     if ($FilePath -like '*cmd.exe') {
         $global:postRan = $true
         if ($case -eq 'post') { throw 'post failed' }
-        $adtSession.Code = if ($case -in 'postHard', 'vendorUninstall', 'reviewed3010', 'reviewed1641') { 1641 } else { 0 }
+        $adtSession.Code = if ($case -in 'postHard', 'vendorUninstall') { 1641 } else { 0 }
         return
     }
     if ($case -eq 'install') { throw 'install failed' }
     $global:started = $true
-    $code = if ($case -like 'reviewed*') { [int]$case.Substring(8) } elseif ($case -in 'depHardSoft', 'vendorUninstall') { 3010 } elseif ($case -match '^\d+$') { [int]$case } else { 0 }
+    $code = if ($case -eq 'uiFail') { 1641 } elseif ($case -in 'depHardSoft', 'vendorUninstall') { 3010 } elseif ($case -match '^\d+$') { [int]$case } else { 0 }
     if ($NoWait) {
         return @{ Task = [System.Threading.Tasks.Task]::FromResult(@{ ExitCode = $code }) }
     }
@@ -795,11 +805,14 @@ function Close-ADTSession {
         throw 'Missing MSI invocation or marker'
     }
     if ($case -eq 'msiSkip' -and (-not $global:marked -or -not $global:postRan)) { throw 'Missing MSI marker or post-install command' }
+    # PSADT preserves a stored nonzero exit code when closing on a UI error.
+    if ($case -eq 'uiFail' -and $adtSession.Code) { $ExitCode = $adtSession.Code }
+    if ($case -eq 'removeHard' -and -not $global:removed) { throw 'Missing removal' }
     "$case/$ExitCode/$global:started$(if ($global:dependencyStarted) { '/dep' })"
 }
 $productCode = '{6FB7DAEC-5DAD-491E-9951-4684423F291C}'
 foreach ($case in $args) {
-    $global:msiCalled = $global:marked = $global:postRan = $false
+    $global:removed = $global:msiCalled = $global:marked = $global:postRan = $false
     $global:started = $false
     $global:dependencyStarted = $false
     $action = if ($case -eq 'vendorUninstall') { 'Uninstall' } elseif ($case -in 'Uninstall','Repair') { $case } else { 'Install' }
@@ -826,14 +839,14 @@ describe.runIf(canRunWindowsPowerShellPackager)('hosted restart reporting', () =
 
   it.each([
     ['msi', 'machine'], ['zip', 'machine'], ['exe', 'user'], ['exe', 'machine'],
-  ] as const)('propagates reviewed %s %s reboot requests', (type, scope) => {
+  ] as const)('keeps main reviewed %s %s behavior without the option', (type, scope) => {
     const generated = generateRegistryUninstallPackage(
       type, undefined, [], { reviewedInstallCompletionTimeoutMinutes: 15 },
       [], undefined, undefined, undefined, undefined, '/quiet', scope,
       type === 'zip' ? 'exe' : '', type === 'zip' ? 'nested.exe' : ''
     );
     const { codes, errors } = runRestartCases(generated, ['0', '3010', '1641']);
-    expect(codes, errors).toEqual(['0/0/True', '3010/3010/True', '1641/3010/True']);
+    expect(codes, errors).toEqual(['0/0/True', '3010/0/True', '1641/0/True']);
   }, 30000);
 
   describe.each([false, true])('restartRequired enabled = %s', (enabled) => {
@@ -929,20 +942,53 @@ describe.runIf(canRunWindowsPowerShellPackager)('hosted restart reporting', () =
     ]);
   }, 30000);
 
-  it.each([false, true])('pins reviewed reboot precedence after post-install 1641 with restartRequired = %s', (restartRequired) => {
-    const generated = generateRegistryUninstallPackage('msi', undefined, [], {
-      restartRequired, reviewedInstallCompletionTimeoutMinutes: 15, postInstallCommands: ['echo done'],
-    });
-    const { codes, errors } = runRestartCases(generated, ['reviewed3010', 'reviewed1641', '1638']);
-    const expected = restartRequired ? 1641 : 3010;
-    expect(codes, errors).toEqual([`reviewed3010/${expected}/True`, `reviewed1641/${expected}/True`, '1638/60001/True']);
+  describe.each([false, true])('with post-install command = %s', (withPost) => {
+    it.each([
+      ['msi', 'machine'], ['zip', 'machine'], ['exe', 'user'], ['exe', 'machine'],
+    ] as const)('pins reviewed reboot precedence for %s %s', (type, scope) => {
+      const generated = generateRegistryUninstallPackage(
+        type, undefined, [], {
+          restartRequired: true, reviewedInstallCompletionTimeoutMinutes: 15,
+          ...(withPost && { postInstallCommands: ['echo done'] }),
+        },
+        [], undefined, undefined, undefined, undefined, '/quiet', scope,
+        type === 'zip' ? 'exe' : '', type === 'zip' ? 'nested.exe' : ''
+      );
+      const { codes, errors } = runRestartCases(generated, ['0', '3010', '1641', '1638']);
+      expect(codes, errors).toEqual(['0/3010/True', '3010/3010/True', '1641/1641/True', '1638/60001/True']);
+    }, 30000);
+  });
+
+  it.each([{}, { restartRequired: false }])('preserves the main close block for %j', (config) => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [], config);
+    expect(generated).toContain([
+      '    & "$($adtSession.DeploymentType)-ADTDeployment"',
+      '    if ($script:UninstallRebootExitCode -or $script:DependencyRebootExitCode) {',
+      '        Close-ADTSession -ExitCode 3010',
+      '    } else {',
+      '        Close-ADTSession',
+      '    }',
+    ].join('\r\n'));
+    expect(generated).not.toMatch(/InstallRebootExitCode|installerInitiatedRestart|shouldInstallPackage|\$adtSession\.SetExitCode/);
   }, 30000);
 
-  it('initializes the unused code under strict mode and leaves false identical to absent', () => {
-    const plain = generateRegistryUninstallPackage('exe');
-    expect(generateRegistryUninstallPackage('exe', undefined, [], { restartRequired: false })).toBe(plain);
-    expect(runRestartCases(plain, ['0']).codes).toEqual(['0/0/True']);
-    expect(plain).toContain('$script:InstallRebootExitCode = $null');
+  it('reports a post-install UI error after a vendor 1641 and successful command', () => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [], {
+      restartRequired: true, postInstallCommands: ['echo done'],
+      customPrompts: [{ enabled: true, timing: 'post-install', title: 'Done', message: 'Installed' }],
+    });
+    const { codes, errors } = runRestartCases(generated, ['uiFail']);
+    expect(errors).toContain('prompt failed');
+    expect(codes, errors).toEqual(['uiFail/60001/True']);
+  }, 30000);
+
+  it('keeps removal of the old version soft and stops on removal failure', () => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [], {
+      restartRequired: true, removeExistingInstall: true, reviewedInstallCompletionTimeoutMinutes: 15,
+    });
+    const { codes, errors } = runRestartCases(generated, ['removeHard', 'removeFail']);
+    expect(codes, errors).toEqual(['removeHard/3010/True', 'removeFail/60001/False']);
+    expect(errors).toContain('removal failed');
   }, 30000);
 
   it('reports only completed installs without enabling a prompt', () => {
@@ -3667,7 +3713,7 @@ describe('PSADT offline dependency contract', () => {
       );
       expect(generated).toContain('$script:DependencyRebootExitCode = 3010');
       expect(generated).toContain(
-        'if ($script:InstallRebootExitCode -or $script:UninstallRebootExitCode -or $script:DependencyRebootExitCode)'
+        'if ($script:UninstallRebootExitCode -or $script:DependencyRebootExitCode)'
       );
     },
     30_000
@@ -5984,7 +6030,7 @@ if (@($selectedApplications).Count -le 1) { throw 'Ambiguity accepted' }
       '$script:UninstallRebootExitCode = 3010'
     );
     expect(packager).toContain(
-      'if ($script:InstallRebootExitCode -or $script:UninstallRebootExitCode -or $script:DependencyRebootExitCode)'
+      'if ($script:UninstallRebootExitCode -or $script:DependencyRebootExitCode)'
     );
     expect(packager).toContain('Close-ADTSession -ExitCode 3010');
   });

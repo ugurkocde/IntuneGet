@@ -2862,6 +2862,7 @@ if ($restartRequired) {
     }
     # Direct and nested Appx installs can skip the main package after dependencies.
     $lines += '    $shouldInstallPackage = $true'
+    $lines += '    $installerInitiatedRestart = $false'
 }
 
 if ($reviewedAppxInstallEvidenceConfigured) {
@@ -3038,6 +3039,12 @@ if ($removeExistingInstall) {
         '                $matchedApplication = $installedApps[0]'
         '                Write-ADTLogEntry -Message "Pre-install removal matched [$($matchedApplication.DisplayName)] version [$($matchedApplication.DisplayVersion)] by $matcherTier." -Source ''Install-ADTDeployment'''
         '                Uninstall-ADTApplication -InstalledApplication $matchedApplication -ErrorAction Stop'
+        if ($restartRequired) {
+            '                if ($adtSession.GetExitCode() -in @(1641, 3010)) {'
+            '                    $script:InstallRebootExitCode = 3010'
+            '                    $adtSession.SetExitCode(0)'
+            '                }'
+        }
         '            } else {'
         '                Write-ADTLogEntry -Message "Found $($installedApps.Count) matching installed applications; pre-install removal was skipped." -Severity ''Warning'' -Source ''Install-ADTDeployment'''
         '            }'
@@ -3045,6 +3052,7 @@ if ($removeExistingInstall) {
         '    }'
         '    catch {'
         '        Write-ADTLogEntry -Message "Pre-install removal failed: $($_.Exception.Message)" -Severity ''Warning'' -Source ''Install-ADTDeployment'''
+        if ($restartRequired) { '        throw' }
         '    }'
         ''
     )
@@ -3200,6 +3208,7 @@ if ($reviewedInstallShieldAdministrativeImageConfigured) {
                     '    }'
                     '    $installProcessExitCode = $installHandle.Task.GetAwaiter().GetResult().ExitCode'
                     '    if ($installProcessExitCode -in @(1641, 3010)) {'
+                    if ($restartRequired) { '        $installerInitiatedRestart = $installProcessExitCode -eq 1641' }
                     '        $script:InstallRebootExitCode = 3010'
                     '        Write-ADTLogEntry -Message "The reviewed MSI installer requested a reboot with exit code [$installProcessExitCode]." -Severity ''Warning'' -Source ''Install-ADTDeployment'''
                     '    } elseif ($installProcessExitCode -ne 0) {'
@@ -3503,6 +3512,7 @@ if ($reviewedInstallShieldAdministrativeImageConfigured) {
                                     '        }'
                                     '        $installProcessExitCode = $installHandle.Task.GetAwaiter().GetResult().ExitCode'
                                     '        if ($installProcessExitCode -in @(1641, 3010)) {'
+                                    if ($restartRequired) { '            $installerInitiatedRestart = $installProcessExitCode -eq 1641' }
                                     '            $script:InstallRebootExitCode = 3010'
                                     '            Write-ADTLogEntry -Message "The reviewed nested vendor installer requested a reboot with exit code [$installProcessExitCode]." -Severity ''Warning'' -Source ''Install-ADTDeployment'''
                                     '        } elseif ($installProcessExitCode -ne 0) {'
@@ -3628,6 +3638,7 @@ if ($reviewedInstallShieldAdministrativeImageConfigured) {
                         '        }'
                         '        $installProcessExitCode = $installHandle.Task.GetAwaiter().GetResult().ExitCode'
                         '        if ($installProcessExitCode -in @(1641, 3010)) {'
+                        if ($restartRequired) { '            $installerInitiatedRestart = $installProcessExitCode -eq 1641' }
                         '            $script:InstallRebootExitCode = 3010'
                         '            Write-ADTLogEntry -Message "The reviewed per-user vendor installer requested a reboot with exit code [$installProcessExitCode]." -Severity ''Warning'' -Source ''Install-ADTDeployment'''
                         '        } elseif ($installProcessExitCode -ne 0) {'
@@ -3668,6 +3679,7 @@ if ($reviewedInstallShieldAdministrativeImageConfigured) {
                         '    }'
                         '    $installProcessExitCode = $installHandle.Task.GetAwaiter().GetResult().ExitCode'
                         '    if ($installProcessExitCode -in @(1641, 3010)) {'
+                        if ($restartRequired) { '        $installerInitiatedRestart = $installProcessExitCode -eq 1641' }
                         '        $script:InstallRebootExitCode = 3010'
                         '        Write-ADTLogEntry -Message "The reviewed vendor installer requested a reboot with exit code [$installProcessExitCode]." -Severity ''Warning'' -Source ''Install-ADTDeployment'''
                         '    } elseif ($installProcessExitCode -ne 0) {'
@@ -4164,7 +4176,7 @@ if ($verifyInstall -and -not ($usesAppxBootstrapper -or $installerTypeLower -eq 
 
 if ($restartRequired) {
     # A successful post-install process can overwrite the installer's session code.
-    $lines += '    $installerInitiatedRestart = $adtSession.GetExitCode() -eq 1641'
+    $lines += '    $installerInitiatedRestart = $installerInitiatedRestart -or $adtSession.GetExitCode() -eq 1641'
 }
 
 # Additional post-install commands (issue #118) - run after the app installs and is
@@ -4273,7 +4285,8 @@ if ($restartRequired) {
         '        if ($installerInitiatedRestart -or $adtSession.GetExitCode() -eq 1641) {'
         '            $script:InstallRebootExitCode = $null'
         '            $script:DependencyRebootExitCode = $null'
-        '            $adtSession.SetExitCode(1641)'
+        '            $installerInitiatedRestart = $true'
+        '            $adtSession.SetExitCode(0)'
         '        } else {'
         '            $script:InstallRebootExitCode = 3010'
         '        }'
@@ -4290,6 +4303,10 @@ if ($endBalloonCalls) {
 }
 if ($restartPromptCall) {
     $lines += $restartPromptCall
+}
+if ($restartRequired) {
+    # A stored nonzero code would mask a post-install UI failure at close.
+    $lines += '    if ($shouldInstallPackage -and $installerInitiatedRestart) { $adtSession.SetExitCode(1641) }'
 }
 
 $lines += @(
@@ -5301,7 +5318,7 @@ $lines += @(
     ''
     '$ErrorActionPreference = [System.Management.Automation.ActionPreference]::Stop'
     '$ProgressPreference = [System.Management.Automation.ActionPreference]::SilentlyContinue'
-    '$script:InstallRebootExitCode = $null'
+    if ($restartRequired) { '$script:InstallRebootExitCode = $null' }
     '$script:UninstallRebootExitCode = $null'
     '$script:DependencyRebootExitCode = $null'
     'Set-StrictMode -Version 1'
@@ -5348,7 +5365,11 @@ $lines += @(
     'try'
     '{'
     '    & "$($adtSession.DeploymentType)-ADTDeployment"'
-    '    if ($script:InstallRebootExitCode -or $script:UninstallRebootExitCode -or $script:DependencyRebootExitCode) {'
+    if ($restartRequired) {
+        '    if ($script:InstallRebootExitCode -or $script:UninstallRebootExitCode -or $script:DependencyRebootExitCode) {'
+    } else {
+        '    if ($script:UninstallRebootExitCode -or $script:DependencyRebootExitCode) {'
+    }
     '        Close-ADTSession -ExitCode 3010'
     '    } else {'
     '        Close-ADTSession'
