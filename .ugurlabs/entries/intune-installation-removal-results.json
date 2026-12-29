@@ -1,0 +1,5 @@
+{
+  "title": "More accurate installation and removal results in Intune",
+  "summary": "Newly generated packages report failed verification checks as failures even when the installer requested a restart. Reviewed installers also pass their restart requests through to Intune without requiring a restart setting.",
+  "type": "fixed"
+}

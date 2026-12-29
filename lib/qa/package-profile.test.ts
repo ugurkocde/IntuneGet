@@ -3600,6 +3600,22 @@ describe('current catalog QA package validation', () => {
         .toEqual({ valid: false, reason: 'compatible-reviewed-install-exit-code-changed' });
     });
 
+    it('retains passes without detection rules', () => {
+      expect(check({}, [])).toMatchObject({ valid: true });
+    });
+
+    it.each([
+      ['user scope', 'user', input.version],
+      ['opaque version', 'machine', 'nightly'],
+    ] as const)('retains marker passes with %s', (_, installScope, version) => {
+      const detectionRules = generateRegistryMarkerDetectionRules(input.wingetId, version, installScope);
+      const identity = buildQaPackageIdentity({
+        ...input, installScope, version, detectionRules, psadtConfig: { ...input.psadtConfig, detectionRules },
+      });
+      const prior = candidateFromIdentity(identityWithPackagerCommit(identity, previousPin));
+      expect(validateCompatiblePassedCatalogQaProfile(prior)).toMatchObject({ valid: true });
+    });
+
     it('retains managed marker passes including a configured marker root', () => {
       expect(check()).toMatchObject({ valid: true });
       const registryMarkerPath = 'SOFTWARE\\Example\\Apps';
