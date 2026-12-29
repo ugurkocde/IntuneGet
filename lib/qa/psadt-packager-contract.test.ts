@@ -680,6 +680,150 @@ function generateRegistryUninstallPackage(
   }
 }
 
+// Run the complete generated deployment, including strict mode and the final close.
+// NoWait returns a handle without changing the session, just like PSADT 4.1.8.
+function runRestartCases(generated: string, cases: string[]) {
+  const root = mkdtempSync(join(tmpdir(), 'intuneget-restart-'));
+  try {
+    writeFileSync(join(root, 'deployment.ps1'), generated);
+    writeFileSync(join(root, 'run.ps1'), String.raw`
+$ErrorActionPreference = 'Stop'
+function Import-Module {}
+function Get-Module { $true }
+function Get-ADTBoundParametersAndDefaultValues { @{} }
+function Remove-ADTHashtableNullOrEmptyValues { param($Hashtable) $Hashtable }
+function Open-ADTSession {
+    $session = [pscustomobject]@{
+        DeploymentType = $DeploymentType; DirFiles = $PSScriptRoot; LogPath = $PSScriptRoot
+        AppVersion = '1.0.0'; Code = 0
+    }
+    $session | Add-Member ScriptMethod GetExitCode { $this.Code }
+    $session | Add-Member ScriptMethod SetExitCode { param($code) $this.Code = $code }
+    $session
+}
+function Test-Path { param($LiteralPath) $LiteralPath -notlike '*.psd1' }
+function New-Item {}
+function Copy-Item {}
+function Remove-Item {}
+function Expand-Archive {}
+function Start-Sleep {}
+function Close-ADTInstallationProgress {}
+function Set-ADTRegistryKey {}
+function Remove-ADTRegistryKey {}
+function Write-ADTLogEntry { param($Message,$Severity) if ($Severity -eq 'Error') { [Console]::Error.WriteLine($Message) } }
+function Resolve-ADTErrorRecord { param($ErrorRecord) $ErrorRecord.ToString() }
+function Get-AppxPackage { [pscustomobject]@{ Name='Contoso.App'; Version='1.0.0' } }
+function Get-ADTApplication {
+    if ($case -eq 'skip' -or ($global:started -and $case -ne 'verify')) {
+        [pscustomobject]@{ PSChildName='fixture'; PSPath='HKEY_LOCAL_MACHINE\fixture'
+            DisplayVersion='1.0.0'; DisplayName='Contract Test App'; Publisher='IntuneGet' }
+    }
+}
+function Start-ADTProcess {
+    param($FilePath, [switch]$NoWait)
+    if ($FilePath -like '*dependency.exe') {
+        $global:dependencyStarted = $true
+        return @{ ExitCode = if ($case -in 'dependency', '1641') { 3010 } else { 0 } }
+    }
+    if ($FilePath -like '*cmd.exe') {
+        if ($case -eq 'post') { throw 'post failed' }
+        $adtSession.Code = 0
+        return
+    }
+    if ($case -eq 'install') { throw 'install failed' }
+    $global:started = $true
+    $code = if ($case -match '^\d+$') { [int]$case } else { 0 }
+    if ($NoWait) {
+        return @{ Task = [System.Threading.Tasks.Task]::FromResult(@{ ExitCode = $code }) }
+    }
+    $adtSession.Code = $code
+}
+function Close-ADTSession {
+    param($ExitCode = $adtSession.Code)
+    "$case/$ExitCode/$global:started$(if ($global:dependencyStarted) { '/dep' })"
+}
+foreach ($case in $args) {
+    $global:started = $false
+    $global:dependencyStarted = $false
+    $action = if ($case -in 'Uninstall','Repair') { $case } else { 'Install' }
+    & "$PSScriptRoot/deployment.ps1" -DeploymentType $action -DeployMode Silent
+}
+`);
+    const result = spawnSync('pwsh', ['-NoProfile', '-File', join(root, 'run.ps1'), ...cases], {
+      encoding: 'utf8',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return { codes: result.stdout.trim().split(/\r?\n/), errors: result.stderr };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+describe.runIf(canRunWindowsPowerShellPackager)('hosted restart reporting', () => {
+  const dependency = {
+    packageIdentifier: 'Microsoft.VCRedist.2015+.x64', version: '14.51.36210.0', fileName: 'dependency.exe',
+    installerSha256: createHash('sha256').update('dependency-fixture').digest('hex').toUpperCase(),
+    installerType: 'exe', silentArgs: '/quiet', successCodes: [0], rebootCodes: [1641, 3010], order: 1,
+  };
+
+  it.each([
+    ['msi', 'machine'], ['zip', 'machine'], ['exe', 'user'], ['exe', 'machine'],
+  ] as const)('propagates reviewed %s %s reboot requests', (type, scope) => {
+    const generated = generateRegistryUninstallPackage(
+      type, undefined, [], { reviewedInstallCompletionTimeoutMinutes: 15 },
+      [], undefined, undefined, undefined, undefined, '/quiet', scope,
+      type === 'zip' ? 'exe' : '', type === 'zip' ? 'nested.exe' : ''
+    );
+    const { codes, errors } = runRestartCases(generated, ['0', '3010', '1641']);
+    expect(codes, errors).toEqual(['0/0/True', '3010/3010/True', '1641/3010/True']);
+  }, 30000);
+
+  it('initializes the unused code under strict mode and leaves false identical to absent', () => {
+    const plain = generateRegistryUninstallPackage('exe');
+    expect(generateRegistryUninstallPackage('exe', undefined, [], { restartRequired: false })).toBe(plain);
+    expect(runRestartCases(plain, ['0']).codes).toEqual(['0/0/True']);
+    expect(plain).toContain('$script:InstallRebootExitCode = $null');
+  }, 30000);
+
+  it('reports only completed installs without enabling a prompt', () => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [], {
+      restartRequired: true, skipInstallIfCurrentVersionPresent: true, uninstallCommand: 'echo uninstall',
+    });
+    expect(generated).not.toContain('Show-ADTInstallationRestartPrompt');
+    const { codes, errors } = runRestartCases(generated, [
+      '0', '3010', '1641', 'skip', 'install', 'verify', 'Uninstall', 'Repair',
+    ]);
+    expect(errors).toContain('install failed');
+    expect(errors).toContain('Could not select one vendor uninstall entry');
+    expect(codes, errors).toEqual([
+      '0/3010/True', '3010/3010/True', '1641/1641/True', 'skip/0/False',
+      'install/60001/False', 'verify/60001/True', 'Uninstall/0/False', 'Repair/0/False',
+    ]);
+  }, 30000);
+
+  it('waits for post-install success and preserves a hard reboot across commands', () => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [], {
+      restartRequired: true, postInstallCommands: ['echo done'],
+    }, [dependency]);
+    const { codes, errors } = runRestartCases(generated, ['0', '1641', 'post']);
+    expect(errors).toContain('post failed');
+    expect(codes, errors).toEqual(['0/3010/True/dep', '1641/1641/True/dep', 'post/60001/True/dep']);
+  }, 30000);
+
+  it('does not request a reboot when the Appx package is already current', () => {
+    const generated = generateRegistryUninstallPackage(
+      'msix', 'Contoso App', [], { restartRequired: true }, [dependency], 'Contoso.App', 'Contoso App', '1.0.0', 'MSIX_UNINSTALL:Contoso.App', '', 'user'
+    );
+    const { codes, errors } = runRestartCases(generated, ['skip', 'dependency']);
+    expect(codes, errors).toEqual(['skip/0/False/dep', 'dependency/3010/False/dep']);
+  }, 30000);
+
+  it.each(['true', 1, null])('rejects non-boolean %j', (restartRequired) => {
+    expect(() => generateRegistryUninstallPackage('exe', undefined, [], { restartRequired }))
+      .toThrow(/restartRequired must be a boolean/);
+  }, 30000);
+});
+
 function executeReviewedMsiInstallBlock(generated: string): void {
   const startMarker = '    # IntuneGet reviewed asynchronous MSI start';
   const endMarker = '    # IntuneGet reviewed asynchronous MSI end';
@@ -3363,7 +3507,7 @@ describe('PSADT offline dependency contract', () => {
       );
       expect(generated).toContain('$script:DependencyRebootExitCode = 3010');
       expect(generated).toContain(
-        'if ($script:UninstallRebootExitCode -or $script:DependencyRebootExitCode)'
+        'if (($script:InstallRebootExitCode -or $script:UninstallRebootExitCode -or $script:DependencyRebootExitCode) -and $adtSession.GetExitCode() -ne 1641)'
       );
     },
     30_000
@@ -5680,7 +5824,7 @@ if (@($selectedApplications).Count -le 1) { throw 'Ambiguity accepted' }
       '$script:UninstallRebootExitCode = 3010'
     );
     expect(packager).toContain(
-      'if ($script:UninstallRebootExitCode -or $script:DependencyRebootExitCode)'
+      'if (($script:InstallRebootExitCode -or $script:UninstallRebootExitCode -or $script:DependencyRebootExitCode) -and $adtSession.GetExitCode() -ne 1641)'
     );
     expect(packager).toContain('Close-ADTSession -ExitCode 3010');
   });

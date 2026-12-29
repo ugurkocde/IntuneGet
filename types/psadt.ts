@@ -163,6 +163,8 @@ export interface PSADTConfig {
 
   // Restart handling
   restartBehavior: RestartBehavior;
+  /** Report a soft reboot after installation without starting a restart prompt. */
+  restartRequired?: boolean;
 
   // Deploy mode - controls PSADT v4 UI visibility
   deployMode?: DeployMode;

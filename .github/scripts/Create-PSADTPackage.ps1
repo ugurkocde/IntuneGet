@@ -428,6 +428,14 @@ if ($psadtConfig.Contains('reviewedInstallArgumentsOverride') -and
     }
 }
 
+$restartRequired = $false
+if ($psadtConfig.Contains('restartRequired')) {
+    if ($psadtConfig['restartRequired'] -isnot [bool]) {
+        throw 'PSADT restartRequired must be a boolean.'
+    }
+    $restartRequired = $psadtConfig['restartRequired']
+}
+
 $reviewedArgumentlessInstall = $false
 if ($psadtConfig.Contains('reviewedArgumentlessInstall') -and
     $null -ne $psadtConfig['reviewedArgumentlessInstall']) {
@@ -2846,6 +2854,10 @@ $lines += @(
     ''
 )
 $lines += $dependencyInstallLines
+if ($restartRequired) {
+    # Direct and nested Appx installs can skip the main package after dependencies.
+    $lines += '    $shouldInstallPackage = $true'
+}
 
 if ($reviewedAppxInstallEvidenceConfigured) {
     $lines += @(
@@ -4134,6 +4146,11 @@ if ($verifyInstall -and -not ($usesAppxBootstrapper -or $installerTypeLower -eq 
     }
 }
 
+if ($restartRequired) {
+    # A successful post-install process can overwrite the installer's session code.
+    $lines += '    $installerInitiatedRestart = $adtSession.GetExitCode() -eq 1641'
+}
+
 # Additional post-install commands (issue #118) - run after the app installs and is
 # verified, before the detection marker is written. A failure throws and routes to the
 # error exit so the marker is skipped and the deployment is retried.
@@ -4233,6 +4250,18 @@ if ($IsUserScope) {
 }
 
 if ($checkCurrentVersion) { $lines += '    if ($skipInstall) { return }' }
+
+if ($restartRequired) {
+    $lines += @(
+        '    if ($shouldInstallPackage -and $adtSession.GetExitCode() -ne 1641) {'
+        '        if ($installerInitiatedRestart) {'
+        '            $adtSession.SetExitCode(1641)'
+        '        } else {'
+        '            $script:InstallRebootExitCode = 3010'
+        '        }'
+        '    }'
+    )
+}
 
 # Add post-install UI calls
 if ($postInstallPromptCalls) {
@@ -5254,6 +5283,7 @@ $lines += @(
     ''
     '$ErrorActionPreference = [System.Management.Automation.ActionPreference]::Stop'
     '$ProgressPreference = [System.Management.Automation.ActionPreference]::SilentlyContinue'
+    '$script:InstallRebootExitCode = $null'
     '$script:UninstallRebootExitCode = $null'
     '$script:DependencyRebootExitCode = $null'
     'Set-StrictMode -Version 1'
@@ -5300,7 +5330,7 @@ $lines += @(
     'try'
     '{'
     '    & "$($adtSession.DeploymentType)-ADTDeployment"'
-    '    if ($script:UninstallRebootExitCode -or $script:DependencyRebootExitCode) {'
+    '    if (($script:InstallRebootExitCode -or $script:UninstallRebootExitCode -or $script:DependencyRebootExitCode) -and $adtSession.GetExitCode() -ne 1641) {'
     '        Close-ADTSession -ExitCode 3010'
     '    } else {'
     '        Close-ADTSession'
