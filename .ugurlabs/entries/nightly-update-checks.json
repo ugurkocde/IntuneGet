@@ -1,0 +1,5 @@
+{
+  "title": "Nightly checks scan app versions in parallel",
+  "summary": "IntuneGet checks several groups of deployments at once so more automatic updates can start during the nightly run.",
+  "type": "improved"
+}
