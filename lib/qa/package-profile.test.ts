@@ -881,7 +881,7 @@ describe('PSADT QA package identity', () => {
     expect(normalized.uninstallCommand).toBe(exact);
     const profile = normalized.identity.profile as { installer: { uninstallCommand: string }; toolchain: { packagerCommit: string } };
     expect(profile.installer.uninstallCommand).toBe(exact);
-    expect(profile.toolchain.packagerCommit).toBe('c527fd9f8831bf6d6e5e101912b39f4358342e3e');
+    expect(profile.toolchain.packagerCommit).toBe('4b775c4f6e508f9c3323b1a7efd4777b126c95d4');
     const oldProfile = structuredClone(normalized.identity.profile) as typeof profile;
     oldProfile.installer.uninstallCommand = workflow.uninstallCommand;
     expect(qaSha256(canonicalQaJson(oldProfile))).not.toBe(normalized.identity.packageProfileSha256);
@@ -3560,6 +3560,57 @@ describe('current catalog QA package validation', () => {
       prior, currentCanonicalJson: current.canonicalJson,
       currentPackageProfileSha256: current.packageProfileSha256,
     })).toEqual({ valid: false, reason: 'compatible-execution-profile-changed' });
+  });
+
+  describe('machine provisioning and WebView2 compatibility', () => {
+    const previousPin = 'c527fd9f8831bf6d6e5e101912b39f4358342e3e';
+    function check(overrides: Partial<Parameters<typeof buildQaPackageIdentity>[0]>, pin = previousPin) {
+      const identity = identityWithPackagerCommit(buildQaPackageIdentity({ ...input, ...overrides }), pin);
+      return validateCompatiblePassedCatalogQaProfile(candidateFromIdentity(identity));
+    }
+
+    it.each(['msix', 'appx', 'msixbundle', 'appxbundle'])('checks direct and archived %s provisioning', type => {
+      const direct = { sourceInstallerType: type };
+      const archived = {
+        sourceInstallerType: 'zip', nestedInstallerType: type.replace('bundle', ''),
+        nestedInstallerFiles: ['payload/Setup.' + type.toUpperCase()],
+      };
+      for (const profile of [direct, archived]) {
+        for (const installScope of ['machine', '', 'unknown']) {
+          expect(check({ ...profile, installScope }))
+            .toEqual({ valid: false, reason: 'compatible-msix-provisioning-changed' });
+        }
+        expect(check({ ...profile, installScope: 'User' })).toMatchObject({ valid: true });
+        expect(check(profile, QA_PSADT_TOOLCHAIN.packagerCommit)).toMatchObject({ valid: true });
+      }
+    });
+
+    it('uses the nested type only for ZIPs and does not infer it from the path', () => {
+      expect(check({ sourceInstallerType: 'exe', nestedInstallerType: 'appx' })).toMatchObject({ valid: true });
+      expect(check({ sourceInstallerType: 'zip', nestedInstallerType: 'exe', nestedInstallerFiles: ['setup.appx'] }))
+        .toMatchObject({ valid: true });
+      expect(check({ sourceInstallerType: 'zip', nestedInstallerType: 'msix' }))
+        .toEqual({ valid: false, reason: 'compatible-msix-provisioning-changed' });
+    });
+
+    it('requires new coverage only for bundled non-user WebView2 installs', () => {
+      const dependency = {
+        packageIdentifier: 'Microsoft.VCRedist.2015+.x64', version: '1.0', architecture: 'x64',
+        installerUrl: 'https://example.com/runtime.exe', installerSha256: 'b'.repeat(64),
+        installerType: 'exe', silentArgs: '/quiet', successCodes: [0], rebootCodes: [], fileName: 'runtime.exe',
+        order: 1, depth: 1,
+      } satisfies import('@/lib/winget-dependencies').PackagedWingetDependency;
+      const profile = { packageDependencies: [dependency, {
+        ...dependency, packageIdentifier: 'microsoft.EdgeWebView2Runtime', order: 2, fileName: 'webview.exe',
+      }] };
+      for (const installScope of ['machine', '', 'unknown']) {
+        expect(check({ ...profile, installScope }))
+          .toEqual({ valid: false, reason: 'compatible-webview2-dependency-changed' });
+      }
+      expect(check({ ...profile, installScope: 'USER' })).toMatchObject({ valid: true });
+      expect(check({ packageDependencies: [dependency] })).toMatchObject({ valid: true });
+      expect(check(profile, QA_PSADT_TOOLCHAIN.packagerCommit)).toMatchObject({ valid: true });
+    });
   });
 
   it('requires fresh coverage when HP gains VCLibs.14 but retains unchanged dependencies', () => {

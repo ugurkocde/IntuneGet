@@ -1,0 +1,5 @@
+{
+  "title": "Find apps you deployed in the catalog",
+  "summary": "Turn on Deployed by you to search and sort apps you deployed with IntuneGet in the selected tenant, even after clearing deployment history.",
+  "type": "new"
+}

@@ -47,6 +47,7 @@ import {
   useCatalogPackage,
   ManifestFetchError,
 } from '@/hooks/use-packages';
+import { filterDeployedPackages, useDeployedCatalog } from '@/hooks/use-deployed-catalog';
 import { useDeployedPackages } from '@/hooks/use-deployed-packages';
 import { useTenantDeployments } from '@/hooks/use-tenant-deployments';
 import { useDeployedConfig } from '@/hooks/use-deployed-config';
@@ -109,6 +110,7 @@ export default function AppCatalogPage() {
   const [targetAppId, setTargetAppId] = useState<string | null>(null);
 
   // Initialize state from URL params
+  const [deployedOnly, setDeployedOnly] = useState(searchParams.get('deployed') === '1');
   const [searchQuery, setSearchQuery] = useState(searchParams.get('q') || searchParams.get('search') || '');
   const [selectedPackage, setSelectedPackage] = useState<NormalizedPackage | null>(null);
   const [startOverScope, setStartOverScope] = useState<string | null>(null);
@@ -149,6 +151,7 @@ export default function AppCatalogPage() {
     sortBy: 'popular' as 'popular' | 'name' | 'newest',
     selectedCategory: null as string | null,
     hasSearched: false,
+    deployedOnly: false,
   });
 
   const setViewMode = useCallback((mode: 'grid' | 'list') => {
@@ -164,13 +167,14 @@ export default function AppCatalogPage() {
   useEffect(() => {
     if (!mounted) return;
     const params = new URLSearchParams();
+    if (deployedOnly) params.set('deployed', '1');
     if (searchQuery) params.set('q', searchQuery);
     if (selectedCategory) params.set('category', selectedCategory);
     if (sortBy !== 'popular') params.set('sort', sortBy);
     const paramString = params.toString();
     const newUrl = paramString ? `?${paramString}` : window.location.pathname;
     window.history.replaceState(null, '', newUrl);
-  }, [mounted, searchQuery, selectedCategory, sortBy]);
+  }, [mounted, deployedOnly, searchQuery, selectedCategory, sortBy]);
 
   // Mobile filter: focus trap + escape handler
   useEffect(() => {
@@ -244,7 +248,7 @@ export default function AppCatalogPage() {
   }, []);
 
   const hasSearched = searchQuery.length >= 2;
-  const isBrowseMode = !hasSearched && selectedCategory === null;
+  const isBrowseMode = !deployedOnly && !hasSearched && selectedCategory === null;
   const { ref: discoveryRef, near: discoveryNear } = useNearViewport<HTMLElement>();
   const [visibleQaIds, setVisibleQaIds] = useState<string[]>([]);
   const handleVisiblePackages = useCallback((packages: NormalizedPackage[]) => {
@@ -253,7 +257,7 @@ export default function AppCatalogPage() {
   }, []);
   const { data: categoriesData } = useCategories();
   const { data: featuredData, isLoading: isLoadingFeatured } = usePopularPackages(5, null, isBrowseMode && discoveryNear);
-  const { data: searchData, isLoading: isSearching, isFetching, isError: isSearchError, refetch: refetchSearch } = useSearchPackages(searchQuery, 50, selectedCategory, sortBy);
+  const { data: searchData, isLoading: isSearching, isFetching, isError: isSearchError, refetch: refetchSearch } = useSearchPackages(deployedOnly ? '' : searchQuery, 50, selectedCategory, sortBy);
 
   const {
     data: infiniteData,
@@ -265,9 +269,25 @@ export default function AppCatalogPage() {
     hasNextPage,
     fetchNextPage,
     refetch: refetchBrowse,
-  } = useInfinitePackages(20, selectedCategory, sortBy, !hasSearched);
-  const { deployedSet } = useDeployedPackages();
-  const { tenantDeployments } = useTenantDeployments();
+  } = useInfinitePackages(20, selectedCategory, sortBy, !hasSearched && !deployedOnly);
+  const { deployedSet: badges } = useDeployedPackages(!deployedOnly);
+  const { tenantDeployments } = useTenantDeployments(!deployedOnly);
+  const { query: personal, scopeKey: personalScope } = useDeployedCatalog(deployedOnly);
+  // A selection or open editor from another account must not carry into this list.
+  const [previousScope, setPreviousScope] = useState(personalScope);
+  if (previousScope !== personalScope) {
+    setPreviousScope(personalScope);
+    if (deployedOnly) {
+      setSelectedPackageIds(new Set());
+      setSelectedPackage(null);
+      setOpenedConfig(null);
+      setTargetAppId(null);
+      setStartOverScope(null);
+    }
+  }
+  const deployedSet = useMemo(() => deployedOnly ? new Set(personal.data?.deployedWingetIds) : badges,
+    [deployedOnly, personal.data, badges]);
+  const missingCount = personal.data?.notInCatalog ?? 0;
   const {
     data: deploymentIntentData,
     isLoading: isLoadingDeploymentIntent,
@@ -345,8 +365,8 @@ export default function AppCatalogPage() {
   }, [isSelectedDeployed, isDeployedConfigBlocked, manifestReady, snapshot, configScopeKey, deployedConfig,
     intuneAppId, pair, pairDifferences, contentReplacementUnavailable, pairUnavailable]);
 
-  const showSearchResults = hasSearched;
-  const { data: qaStatusesData } = useQaStatuses(visibleQaIds);
+  const showSearchResults = !deployedOnly && hasSearched;
+  const { data: qaStatusesData } = useQaStatuses(visibleQaIds, !deployedOnly);
   const curatedReleases = useCuratedReleases();
   const curatedAppIds = new Map(
     !curatedReleases.isError && curatedReleases.data?.expiresAt && Date.parse(curatedReleases.data.expiresAt) > Date.now()
@@ -356,11 +376,11 @@ export default function AppCatalogPage() {
           : [])
       : []
   );
-  const showCategoryResults = !hasSearched && selectedCategory !== null;
+  const showCategoryResults = !deployedOnly && !hasSearched && selectedCategory !== null;
   const activeSortLabel = SORT_OPTIONS.find((option) => option.key === sortBy)?.label || 'Popular';
 
-  const showInitialLoading = hasSearched && isSearching && searchPackages.length === 0;
-  const showEmptyState = hasSearched && !isSearchError && !isSearching && !isFetching && searchPackages.length === 0;
+  const showInitialLoading = showSearchResults && isSearching && searchPackages.length === 0;
+  const showEmptyState = showSearchResults && !isSearchError && !isSearching && !isFetching && searchPackages.length === 0;
 
   useEffect(() => {
     if (
@@ -394,7 +414,15 @@ export default function AppCatalogPage() {
     isLoadingDeploymentIntent,
   ]);
 
-  const loadedCount = showSearchResults ? searchPackages.length : allPackages.length;
+  const personalPackages = useMemo(() => {
+    if (!deployedOnly || !personal.data || personal.isError) return [];
+    return filterDeployedPackages(personal.data.packages, searchQuery, selectedCategory, sortBy);
+  }, [deployedOnly, personal.data, personal.isError, searchQuery, selectedCategory, sortBy]);
+  const visiblePackages = deployedOnly ? personalPackages : showSearchResults ? searchPackages : allPackages;
+  const loadedCount = visiblePackages.length;
+  const selectedCount = deployedOnly
+    ? visiblePackages.filter(pkg => selectedPackageIds.has(pkg.id)).length
+    : selectedPackageIds.size;
   const activeCategoryLabel = selectedCategory ? getCategoryLabel(selectedCategory) : null;
   const collectionCategories = useMemo(() => {
     const available = categoriesData?.categories || [];
@@ -444,16 +472,14 @@ export default function AppCatalogPage() {
 
   // Bulk selection callbacks (depend on derived data above)
   const handleSelectAllVisible = useCallback(() => {
-    const visiblePackages = showSearchResults ? searchPackages : allPackages;
     setSelectedPackageIds(new Set(visiblePackages.map((p) => p.id)));
-  }, [showSearchResults, searchPackages, allPackages]);
+  }, [visiblePackages]);
 
   const handleClearBulkSelection = useCallback(() => {
     setSelectedPackageIds(new Set());
   }, []);
 
   const handleBulkQuickAdd = useCallback(async () => {
-    const visiblePackages = showSearchResults ? searchPackages : allPackages;
     const cartItems = useCartStore.getState().items;
     const cartIds = new Set(cartItems.map((item) => `${item.wingetId}@${item.version}`));
     const selected = visiblePackages
@@ -485,14 +511,14 @@ export default function AppCatalogPage() {
 
     setIsBulkSelectMode(false);
     setSelectedPackageIds(new Set());
-  }, [showSearchResults, searchPackages, allPackages, selectedPackageIds, bulkAdd]);
+  }, [visiblePackages, selectedPackageIds, bulkAdd]);
 
   const handleObserver = useCallback((entries: IntersectionObserverEntry[]) => {
     const [target] = entries;
-    if (target.isIntersecting && !hasSearched && !isBrowseError && hasNextPage && !isFetchingBrowse) {
+    if (target.isIntersecting && !deployedOnly && !hasSearched && !isBrowseError && hasNextPage && !isFetchingBrowse) {
       fetchNextPage();
     }
-  }, [fetchNextPage, hasNextPage, hasSearched, isBrowseError, isFetchingBrowse]);
+  }, [deployedOnly, fetchNextPage, hasNextPage, hasSearched, isBrowseError, isFetchingBrowse]);
 
   useEffect(() => {
     const element = loadMoreRef.current;
@@ -514,11 +540,12 @@ export default function AppCatalogPage() {
   useEffect(() => {
     const previousState = previousBrowseControlsRef.current;
     const controlsChanged =
+      previousState.deployedOnly !== deployedOnly ||
       previousState.sortBy !== sortBy ||
       previousState.selectedCategory !== selectedCategory ||
       previousState.hasSearched !== hasSearched;
 
-    previousBrowseControlsRef.current = { sortBy, selectedCategory, hasSearched };
+    previousBrowseControlsRef.current = { sortBy, selectedCategory, hasSearched, deployedOnly };
 
     if (!mounted || !controlsChanged || selectedPackage) {
       return;
@@ -532,7 +559,7 @@ export default function AppCatalogPage() {
     const stickyOffset = 176;
     const targetTop = target.getBoundingClientRect().top + window.scrollY - stickyOffset;
     window.scrollTo({ top: Math.max(targetTop, 0), behavior: 'smooth' });
-  }, [hasSearched, mounted, selectedCategory, selectedPackage, sortBy]);
+  }, [deployedOnly, hasSearched, mounted, selectedCategory, selectedPackage, sortBy]);
 
   const handleSelectPackage = (pkg: NormalizedPackage) => {
     setStartOverScope(null);
@@ -562,7 +589,17 @@ export default function AppCatalogPage() {
     setIsMobileFiltersOpen(false);
   };
 
+  const changeDeployedOnly = (enabled: boolean) => {
+    setDeployedOnly(enabled);
+    setSelectedPackageIds(new Set());
+    if (isMobileFiltersOpen) {
+      setIsMobileFiltersOpen(false);
+      mobileFilterTriggerRef.current?.focus();
+    }
+  };
+
   const resetFilters = () => {
+    if (deployedOnly) changeDeployedOnly(false);
     setSelectedCategory(null);
     setSortBy('popular');
   };
@@ -584,14 +621,14 @@ export default function AppCatalogPage() {
     </div>
   );
 
-  const renderFilterPanel = () => (
+  const renderFilterPanel = (helpId: string) => (
     <div className="rounded-2xl border border-overlay/10 bg-bg-elevated p-4 shadow-soft space-y-4">
       <div className="flex items-center justify-between">
         <div className="inline-flex items-center gap-2">
           <SlidersHorizontal className="w-4 h-4 text-accent-cyan" />
           <h3 className="text-sm font-semibold tracking-wide text-text-primary uppercase"><T>Filters</T></h3>
         </div>
-        {(selectedCategory !== null || sortBy !== 'popular') && (
+        {(deployedOnly || selectedCategory !== null || sortBy !== 'popular') && (
           <button
             onClick={resetFilters}
             className="text-xs font-medium text-text-secondary hover:text-text-primary transition-colors"
@@ -599,6 +636,25 @@ export default function AppCatalogPage() {
             <T>Reset</T>
           </button>
         )}
+      </div>
+
+      <div className="border-t border-overlay/10 pt-3 space-y-2">
+        <button
+          type="button"
+          aria-pressed={deployedOnly}
+          aria-describedby={helpId}
+          onClick={() => changeDeployedOnly(!deployedOnly)}
+          className={`w-full flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:ring-accent-cyan ${
+            deployedOnly ? 'border-accent-cyan/25 bg-accent-cyan/10 text-accent-cyan'
+              : 'border-overlay/10 text-text-primary hover:bg-bg-surface'
+          }`}
+        >
+          <T>Deployed by you</T>
+          {deployedOnly && <span className="text-[11px] font-semibold uppercase tracking-wide"><T>Active</T></span>}
+        </button>
+        <p id={helpId} className="text-xs leading-relaxed text-text-secondary">
+          <T>Shows catalog apps you deployed with IntuneGet in the selected tenant.</T>
+        </p>
       </div>
 
       <div className="border-t border-overlay/10 pt-3 space-y-2">
@@ -651,7 +707,7 @@ export default function AppCatalogPage() {
               }`}
             >
               <span><T>All</T></span>
-              <span className="text-xs">{categoriesData?.totalApps ?? 0}</span>
+              {!deployedOnly && <span className="text-xs">{categoriesData?.totalApps ?? 0}</span>}
             </button>
 
             {(categoriesData?.categories || []).map((cat) => (
@@ -665,7 +721,7 @@ export default function AppCatalogPage() {
                 }`}
               >
                 <span>{getCategoryLabel(cat.category)}</span>
-                <span className="text-xs">{cat.count}</span>
+                {!deployedOnly && <span className="text-xs">{cat.count}</span>}
               </button>
             ))}
           </div>
@@ -676,18 +732,18 @@ export default function AppCatalogPage() {
 
   const renderPackages = (packages: NormalizedPackage[], keyPrefix: string) => (
     <VirtualAppList
-      key={`${keyPrefix}-${viewMode}-${selectedCategory}-${searchQuery}-${sortBy}`}
+      key={`${keyPrefix}-${deployedOnly}-${viewMode}-${selectedCategory}-${searchQuery}-${sortBy}`}
       items={packages}
       grid={viewMode === 'grid'}
       itemKey={pkg => pkg.id}
-      onVisibleItemsChange={handleVisiblePackages}
+      onVisibleItemsChange={deployedOnly ? undefined : handleVisiblePackages}
       renderItem={pkg => {
         const Item = viewMode === 'grid' ? AppCard : AppListItem;
         return <Item package={pkg} onSelect={handleSelectPackage}
           isDeployed={deployedSet.has(pkg.id)}
-          tenantDeployedBy={tenantDeployments.get(pkg.id)} isBulkSelectMode={isBulkSelectMode}
+          tenantDeployedBy={deployedOnly ? undefined : tenantDeployments.get(pkg.id)} isBulkSelectMode={isBulkSelectMode}
           isBulkSelected={selectedPackageIds.has(pkg.id)} onBulkToggle={handleBulkToggle}
-          qaStatus={qaStatusesData?.statuses[pkg.id] ?? null}
+          qaStatus={deployedOnly ? null : qaStatusesData?.statuses[pkg.id] ?? null}
           curatedAppId={curatedAppIds.get(pkg.id.toLowerCase())} />;
       }}
     />
@@ -710,11 +766,13 @@ export default function AppCatalogPage() {
               <Link href="/dashboard/apps/curated" className="inline-flex items-center gap-2 rounded-full border border-accent-cyan/30 bg-accent-cyan/10 px-3 py-1.5 text-sm font-medium text-accent-cyan hover:bg-accent-cyan/20">
                 <Sparkles className="h-4 w-4" /><T>Curated Catalog</T>
               </Link>
-              <span className="inline-flex items-center gap-2 rounded-full border border-overlay/10 bg-bg-surface px-3 py-1.5 text-sm text-text-secondary">
-                <Package className="w-4 h-4 text-accent-cyan" />
-                <span className="font-medium text-text-primary">{categoriesData?.totalApps?.toLocaleString() || '...'}</span>
-                <T>packages</T>
-              </span>
+              {!deployedOnly && (
+                <span className="inline-flex items-center gap-2 rounded-full border border-overlay/10 bg-bg-surface px-3 py-1.5 text-sm text-text-secondary">
+                  <Package className="w-4 h-4 text-accent-cyan" />
+                  <span className="font-medium text-text-primary">{categoriesData?.totalApps?.toLocaleString() || '...'}</span>
+                  <T>packages</T>
+                </span>
+              )}
               {activeCategoryLabel && !hasSearched && (
                 <span className="inline-flex items-center gap-2 rounded-full border border-overlay/10 bg-bg-surface px-3 py-1.5 text-sm text-text-secondary">
                   <Tags className="w-4 h-4 text-accent-violet" />
@@ -731,7 +789,7 @@ export default function AppCatalogPage() {
           <div className="rounded-2xl border border-overlay/10 bg-bg-elevated/95 backdrop-blur-md shadow-soft-lg p-3 md:p-4 space-y-3">
             <div className="flex flex-col lg:flex-row lg:items-center gap-3">
               <div className="flex-1 min-w-0">
-                <AppSearch value={searchQuery} onChange={setSearchQuery} isLoading={isFetching} />
+                <AppSearch value={searchQuery} onChange={setSearchQuery} isLoading={!deployedOnly && isFetching} />
               </div>
 
               <div className="flex items-center gap-2 self-end lg:self-auto">
@@ -798,48 +856,50 @@ export default function AppCatalogPage() {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-2 rounded-lg border border-overlay/10 bg-bg-surface px-3 py-1.5 text-sm text-text-secondary">
-                {showSearchResults ? (
-                  <Search className="w-4 h-4 text-accent-cyan" />
-                ) : showCategoryResults ? (
-                  <Tags className="w-4 h-4 text-accent-violet" />
-                ) : (
-                  <LayoutGrid className="w-4 h-4 text-accent-cyan" />
-                )}
-                {showSearchResults ? (
-                  <>
-                    <span className="font-medium text-text-primary">{searchPackages.length}</span>
-                    <T>result{searchPackages.length !== 1 ? 's' : ''} for</T> &ldquo;{searchQuery}&rdquo;
-                  </>
-                ) : showCategoryResults ? (
-                  <>
-                    <T>Category:</T>
-                    <span className="font-medium text-text-primary">{activeCategoryLabel}</span>
-                  </>
-                ) : (
-                  <>
-                    <T>Sorting</T> <span className="font-medium text-text-primary">{activeSortLabel}</span>
-                    <T>across all packages</T>
-                  </>
-                )}
-              </span>
-
-              {!showSearchResults && (
-                <span className="hidden lg:inline-flex items-center gap-2 rounded-lg border border-overlay/10 bg-bg-surface px-3 py-1.5 text-sm text-text-secondary">
-                  <ArrowUpDown className="w-4 h-4 text-accent-cyan" />
-                  <T>Sort</T> <span className="font-medium text-text-primary">{activeSortLabel}</span>
-                </span>
-              )}
-
-              {!showSearchResults && (
+            {!deployedOnly && (
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-2 rounded-lg border border-overlay/10 bg-bg-surface px-3 py-1.5 text-sm text-text-secondary">
-                  <Package className="w-4 h-4 text-accent-cyan" />
-                  <T>Showing</T> <span className="font-medium text-text-primary">{loadedCount}</span> <T>of</T>{' '}
-                  <span className="font-medium text-text-primary">{totalAvailableCount}</span>
+                  {showSearchResults ? (
+                    <Search className="w-4 h-4 text-accent-cyan" />
+                  ) : showCategoryResults ? (
+                    <Tags className="w-4 h-4 text-accent-violet" />
+                  ) : (
+                    <LayoutGrid className="w-4 h-4 text-accent-cyan" />
+                  )}
+                  {showSearchResults ? (
+                    <>
+                      <span className="font-medium text-text-primary">{searchPackages.length}</span>
+                      <T>result{searchPackages.length !== 1 ? 's' : ''} for</T> &ldquo;{searchQuery}&rdquo;
+                    </>
+                  ) : showCategoryResults ? (
+                    <>
+                      <T>Category:</T>
+                      <span className="font-medium text-text-primary">{activeCategoryLabel}</span>
+                    </>
+                  ) : (
+                    <>
+                      <T>Sorting</T> <span className="font-medium text-text-primary">{activeSortLabel}</span>
+                      <T>across all packages</T>
+                    </>
+                  )}
                 </span>
-              )}
-            </div>
+
+                {!showSearchResults && (
+                  <span className="hidden lg:inline-flex items-center gap-2 rounded-lg border border-overlay/10 bg-bg-surface px-3 py-1.5 text-sm text-text-secondary">
+                    <ArrowUpDown className="w-4 h-4 text-accent-cyan" />
+                    <T>Sort</T> <span className="font-medium text-text-primary">{activeSortLabel}</span>
+                  </span>
+                )}
+
+                {!showSearchResults && (
+                  <span className="inline-flex items-center gap-2 rounded-lg border border-overlay/10 bg-bg-surface px-3 py-1.5 text-sm text-text-secondary">
+                    <Package className="w-4 h-4 text-accent-cyan" />
+                    <T>Showing</T> <span className="font-medium text-text-primary">{loadedCount}</span> <T>of</T>{' '}
+                    <span className="font-medium text-text-primary">{totalAvailableCount}</span>
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </section>
       </div>
@@ -874,7 +934,7 @@ export default function AppCatalogPage() {
         </div>
       )}
 
-      {(hasSearched ? isSearchError : isBrowseError) && (
+      {!deployedOnly && (hasSearched ? isSearchError : isBrowseError) && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-status-error/30 bg-status-error/5 p-4">
           <p className="text-sm text-text-primary">
             {loadedCount > 0 ? <T>Could not refresh catalog results.</T> : <T>Could not load catalog results.</T>}
@@ -933,7 +993,7 @@ export default function AppCatalogPage() {
         <>
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-[280px_minmax(0,1fr)]">
             <aside className="hidden lg:block lg:sticky lg:top-[5.25rem] self-start">
-              {renderFilterPanel()}
+              {renderFilterPanel('deployed-help')}
             </aside>
 
             <div className="min-w-0 space-y-10">
@@ -963,7 +1023,9 @@ export default function AppCatalogPage() {
                     )}
 
                     <h2 className="text-xl font-bold tracking-tight text-text-primary">
-                      {showSearchResults
+                      {deployedOnly
+                        ? <T>Deployed by you</T>
+                        : showSearchResults
                         ? <T>Search Results</T>
                         : showCategoryResults
                         ? activeCategoryLabel
@@ -977,9 +1039,43 @@ export default function AppCatalogPage() {
                   )}
                 </div>
 
-                {showSearchResults ? (
+                {deployedOnly ? (
+                  <div ref={resultsContentRef} className="scroll-mt-44 space-y-4 text-sm text-text-secondary">
+                    {personal.isError ? (
+                      <div role="alert" className="flex items-center gap-3">
+                        <T>Could not load your deployed apps.</T>
+                        <button type="button" disabled={personal.isFetching} onClick={() => void personal.refetch()}
+                          className="rounded-lg border border-overlay/10 px-3 py-2 font-medium text-text-primary disabled:opacity-50">
+                          <T>Retry</T>
+                        </button>
+                      </div>
+                    ) : (
+                      <div role="status">
+                        {personal.isPending ? <T>Loading your deployed apps...</T>
+                          : loadedCount === 1 ? <T>Showing 1 deployed app</T>
+                          : loadedCount > 1 ? <T>Showing <Var>{loadedCount}</Var> deployed apps</T>
+                          : hasSearched || selectedCategory ? <T>None of your deployed apps match these filters.</T>
+                          : <T>You have not deployed any catalog apps with IntuneGet in this tenant yet.</T>}
+                      </div>
+                    )}
+                    {personal.isSuccess && !loadedCount && (hasSearched || selectedCategory) && (
+                      <button type="button" className="font-medium text-accent-cyan underline"
+                        onClick={() => { setSearchQuery(''); resetFilters(); }}>
+                        <T>Reset filters</T>
+                      </button>
+                    )}
+                    {personal.isSuccess && missingCount > 0 && (
+                      <p>
+                        {missingCount === 1
+                          ? <T>1 deployed app is not shown because it is not in this catalog. See <Link className="underline" href="/dashboard/uploads">Deployments</Link>.</T>
+                          : <T><Var>{missingCount}</Var> deployed apps are not shown because they are not in this catalog. See <Link className="underline" href="/dashboard/uploads">Deployments</Link>.</T>}
+                      </p>
+                    )}
+                    {loadedCount > 0 && renderPackages(visiblePackages, 'deployed')}
+                  </div>
+                ) : showSearchResults ? (
                   <div ref={resultsContentRef} className="scroll-mt-44">
-                    {renderPackages(searchPackages, 'search')}
+                    {renderPackages(visiblePackages, 'search')}
                   </div>
                 ) : isLoadingInfinite && allPackages.length === 0 ? (
                   <div ref={resultsContentRef} className="scroll-mt-44">
@@ -988,7 +1084,7 @@ export default function AppCatalogPage() {
                 ) : (
                   <>
                     <div ref={resultsContentRef} className="scroll-mt-44">
-                      {renderPackages(allPackages, showCategoryResults ? 'category' : 'browse')}
+                      {renderPackages(visiblePackages, showCategoryResults ? 'category' : 'browse')}
                     </div>
                     <div ref={loadMoreRef} className="h-20 flex items-center justify-center mt-4" role="status" aria-live="polite">
                       {isFetchingNextPage && (
@@ -1067,7 +1163,7 @@ export default function AppCatalogPage() {
                   </button>
                 </div>
                 <div className="p-4 overflow-y-auto">
-                  {renderFilterPanel()}
+                  {renderFilterPanel('mobile-deployed-help')}
                 </div>
               </div>
             </div>
@@ -1185,10 +1281,10 @@ export default function AppCatalogPage() {
       )}
 
       {/* Floating bulk action bar */}
-      {isBulkSelectMode && selectedPackageIds.size > 0 && (
+      {isBulkSelectMode && selectedCount > 0 && (
         <div className="fixed bottom-20 inset-x-3 z-40 mx-auto flex w-fit max-w-[calc(100vw-1.5rem)] flex-wrap items-center justify-center gap-x-3 gap-y-2 px-4 py-3 sm:px-5 rounded-2xl bg-bg-elevated/95 backdrop-blur-md border border-overlay/10 shadow-2xl">
           <span className="text-sm font-medium text-text-primary whitespace-nowrap">
-            {selectedPackageIds.size} <T>selected</T>
+            {selectedCount} <T>selected</T>
           </span>
           <div className="hidden sm:block w-px h-5 bg-overlay/10" />
           <button

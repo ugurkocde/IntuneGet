@@ -17,7 +17,7 @@ import type { PackagedWingetDependency } from '@/lib/winget-dependencies';
 
 export const QA_PSADT_TOOLCHAIN = {
   packagerRepository: 'ugurkocde/IntuneGet',
-  packagerCommit: 'c527fd9f8831bf6d6e5e101912b39f4358342e3e',
+  packagerCommit: '4b775c4f6e508f9c3323b1a7efd4777b126c95d4',
   packagerScriptPath: '.github/scripts/Create-PSADTPackage.ps1',
   psadtVersion: '4.1.8',
   templateUrl:
@@ -661,6 +661,7 @@ export const QA_PACKAGER_RELEASE_HISTORY = [
   '2cbdcd839ab99ae5c6cf91d5c57e9455bdb912ca',
   'a92931fe1316f00b3e5a4bacfb09e64310fd2b3f',
   '804a9d58c3b7baad6282c01a524a837d979a6250',
+  'c527fd9f8831bf6d6e5e101912b39f4358342e3e',
   QA_PSADT_TOOLCHAIN.packagerCommit,
 ] as const;
 
@@ -880,6 +881,28 @@ function passingProfileCompatibilityReason(
     : [];
 
   for (const release of QA_PACKAGER_RELEASE_HISTORY.slice(priorIndex + 1, currentIndex + 1)) {
+    if (
+      release === '4b775c4f6e508f9c3323b1a7efd4777b126c95d4' &&
+      String(installer.installScope).toLowerCase() !== 'user'
+    ) {
+      // Direct bundle extensions map to MSIX/AppX. ZIP dispatch uses only the nested type.
+      const sourceType = lowerTextValue(installer.sourceType);
+      if (
+        ['msix', 'appx', 'msixbundle', 'appxbundle'].includes(sourceType) ||
+        (sourceType === 'zip' && ['msix', 'appx'].includes(lowerTextValue(installer.nestedInstallerType)))
+      ) {
+        return 'compatible-msix-provisioning-changed';
+      }
+      // Machine installs now skip a satisfied WebView2 runtime and use a different timeout.
+      if (
+        Array.isArray(installer.packageDependencies) &&
+        installer.packageDependencies.some(dependency =>
+          lowerTextValue(record(dependency)?.packageIdentifier) === 'microsoft.edgewebview2runtime'
+        )
+      ) {
+        return 'compatible-webview2-dependency-changed';
+      }
+    }
     // Earlier generators ignored this option even when the profile enabled it.
     if (
       release === '2cbdcd839ab99ae5c6cf91d5c57e9455bdb912ca' &&

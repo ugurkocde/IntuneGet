@@ -15,16 +15,27 @@ describe('QA toolchain targeted retries', () => {
     expect(shouldRetryTerminalToolchainCandidate('25849ac512c211e616c135149ef1e059db367ebc', { wingetId: 'Wacom.WacomTabletDriver', status: 'failed' })).toBe(true);
     expect(shouldRetryTerminalToolchainCandidate('25849ac512c211e616c135149ef1e059db367ebc', { wingetId: 'Wacom.OtherDriver', status: 'failed' })).toBe(false);
   });
+  it('adds only Nitro Pro to the previous retry targets', () => {
+    const priorPin = 'c527fd9f8831bf6d6e5e101912b39f4358342e3e';
+    const candidate = { wingetId: 'NitroSoftware.NitroPro.NLS', status: 'failed' as const };
+    const current = terminalToolchainRetryTargets(QA_PSADT_TOOLCHAIN.packagerCommit);
+    expect(current).toEqual([candidate.wingetId, ...new Set(terminalToolchainRetryTargets(priorPin))]);
+    expect(new Set(current.map(id => id.toLowerCase())).size).toBe(current.length);
+    expect(shouldRetryTerminalToolchainCandidate(priorPin, candidate)).toBe(false);
+    expect(shouldRetryTerminalToolchainCandidate(QA_PSADT_TOOLCHAIN.packagerCommit, candidate)).toBe(true);
+  });
+
   it('retries only the four new targets plus the outstanding 804a9d58 list', () => {
     const priorPin = '804a9d58c3b7baad6282c01a524a837d979a6250';
+    const epsonPin = 'c527fd9f8831bf6d6e5e101912b39f4358342e3e';
     const additions = ['EPSON.EpsonScan2', 'EPSON.EpsonNetPrint', 'Microsoft.Azure.DataStudio', 'HP.SupportAssistant'];
-    const current = terminalToolchainRetryTargets(QA_PSADT_TOOLCHAIN.packagerCommit);
+    const current = terminalToolchainRetryTargets(epsonPin);
     expect(current).toEqual([...additions, ...new Set(terminalToolchainRetryTargets(priorPin))]);
     expect(new Set(current.map(id => id.toLowerCase())).size).toBe(current.length);
     for (const wingetId of additions) {
       const candidate = { wingetId, status: 'failed' as const };
       expect(shouldRetryTerminalToolchainCandidate(priorPin, candidate)).toBe(false);
-      expect(shouldRetryTerminalToolchainCandidate(QA_PSADT_TOOLCHAIN.packagerCommit, candidate)).toBe(true);
+      expect(shouldRetryTerminalToolchainCandidate(epsonPin, candidate)).toBe(true);
     }
   });
   it('adds only Okta Verify and Windows App Runtime 2 to the unconsumed retry targets', () => {

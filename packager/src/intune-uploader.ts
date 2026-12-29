@@ -497,6 +497,20 @@ export class IntuneUploader {
     };
   }
 
+  private getDeviceRestartBehavior(job: PackagingJob): 'force' | 'basedOnReturnCode' | 'suppress' {
+    const packageConfig = this.asRecord(job.package_config);
+    const psadtConfig = this.asRecord(packageConfig?.psadtConfig);
+    switch (psadtConfig?.restartBehavior) {
+      case 'Force':
+        return 'force';
+      case 'Prompt':
+      case 'Defer': // Legacy value
+        return 'basedOnReturnCode';
+      default:
+        return 'suppress';
+    }
+  }
+
   /**
    * Create Win32 LOB App in Intune
    */
@@ -533,7 +547,7 @@ export class IntuneUploader {
       fileName: packageFileName,
       installExperience: {
         runAsAccount: job.install_scope === 'user' ? 'user' : 'system',
-        deviceRestartBehavior: 'suppress',
+        deviceRestartBehavior: this.getDeviceRestartBehavior(job),
       },
       returnCodes: [
         { returnCode: 0, type: 'success' },

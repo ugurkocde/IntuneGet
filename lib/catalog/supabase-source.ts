@@ -1,3 +1,4 @@
+import { packageColumns, resolveDeployedPackages, type PackageRow } from './deployed-packages';
 import { databaseErrorCode, errorForLog } from '@/lib/db/error-log';
 import { after } from 'next/server';
 import { isolatedHistoryFetch, type HistoryTransportPhase } from './history-transport';
@@ -811,6 +812,16 @@ export class SupabaseCatalogSource implements CatalogSource {
   // ---------------------------------------------------------------------------
   // update detection
   // ---------------------------------------------------------------------------
+
+  async getPackagesByWingetIds(ids: string[]) {
+    const client = createServerClient();
+    return resolveDeployedPackages(ids, async batch => {
+      const { data, error, count } = await client.from('curated_apps')
+        .select(packageColumns, { count: 'exact' }).in('winget_id', batch);
+      if (error || !Array.isArray(data) || data.length !== count) throw new Error('Incomplete catalog read');
+      return data as unknown as PackageRow[];
+    });
+  }
 
   async getAppsByWingetIds(ids: string[], onUnavailable?: OnCatalogUnavailable): Promise<WingetIdLatestVersion[]> {
     const supabase = createServerClient();

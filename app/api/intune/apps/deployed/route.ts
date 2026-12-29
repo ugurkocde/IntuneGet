@@ -1,11 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerClientOrNull } from '@/lib/supabase';
-import { getDatabase } from '@/lib/db';
+import { getDatabase, isSqliteMode } from '@/lib/db';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
+import { getCatalogSource } from '@/lib/catalog';
 
-interface UploadHistoryRow {
-  winget_id: string;
+async function personalResponse(deployedWingetIds: string[], includePackages: boolean) {
+  const count = deployedWingetIds.length;
+  if (!includePackages) return NextResponse.json({ deployedWingetIds, count });
+
+  const packages = await getCatalogSource().getPackagesByWingetIds(deployedWingetIds);
+  return NextResponse.json({ deployedWingetIds, count, packages, notInCatalog: count - packages.length });
 }
 
 interface TenantJobRow {
@@ -26,8 +31,9 @@ export async function GET(request: NextRequest) {
     const supabase = getServerClientOrNull();
     const mspTenantId = request.headers.get('X-MSP-Tenant-Id');
 
+    const scope = request.nextUrl.searchParams.get('scope');
+    const includePackages = request.nextUrl.searchParams.get('include') === 'packages';
     if (!supabase) {
-      const scope = new URL(request.url).searchParams.get('scope');
       if (scope === 'tenant') {
         const jobs = await getDatabase().jobs.getByTenantId(user.tenantId);
         const tenantDeployments = jobs
@@ -41,9 +47,9 @@ export async function GET(request: NextRequest) {
         });
       }
 
-      const history = await getDatabase().uploadHistory.getByUserId(user.userId);
-      const deployedWingetIds = Array.from(new Set(history.map((row) => row.winget_id)));
-      return NextResponse.json({ deployedWingetIds, count: deployedWingetIds.length });
+      if (!isSqliteMode()) throw new Error('Deployment database unavailable');
+      const { sqliteDeployedConfig } = await import('@/lib/db/sqlite');
+      return await personalResponse(sqliteDeployedConfig.deployedWingetIds(user.userId, user.tenantId), includePackages);
     }
 
     const tenantResolution = await resolveTargetTenantId({
@@ -60,7 +66,6 @@ export async function GET(request: NextRequest) {
     // scope=tenant returns every user's IntuneGet deployments in the tenant
     // (with attribution) so the cart can warn about apps a teammate already
     // deployed. packaging_jobs carries user_email; upload_history does not.
-    const scope = new URL(request.url).searchParams.get('scope');
     if (scope === 'tenant') {
       const { data, error } = await supabase
         .from('packaging_jobs')
@@ -95,31 +100,29 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const { data, error } = await supabase
-      .from('upload_history')
-      .select('winget_id')
-      .eq('user_id', user.userId)
-      .eq('intune_tenant_id', tenantResolution.tenantId);
-
-    if (error) {
-      return NextResponse.json(
-        { error: 'Failed to fetch deployed packages' },
-        { status: 500 }
-      );
+    const ids = new Set<string>();
+    let cursor: string | undefined;
+    // A hosted row cap can be lower than our limit. Only an empty page ends the read.
+    while (true) {
+      let query = supabase.from('upload_history')
+        .select('id, winget_id')
+        .eq('user_id', user.userId)
+        .eq('intune_tenant_id', tenantResolution.tenantId)
+        .order('id', { ascending: true })
+        .limit(1000);
+      if (cursor) query = query.gt('id', cursor);
+      const { data, error } = await query;
+      if (error || !Array.isArray(data)) {
+        return NextResponse.json({ error: 'Failed to fetch deployed packages' }, { status: 500 });
+      }
+      if (!data.length) break;
+      for (const row of data) {
+        if (!row.id || (cursor && row.id <= cursor)) throw new Error('Invalid history page');
+        cursor = row.id;
+        if (row.winget_id) ids.add(row.winget_id);
+      }
     }
-
-    const deployedWingetIds = Array.from(
-      new Set(
-        ((data || []) as UploadHistoryRow[])
-          .map((row) => row.winget_id)
-          .filter(Boolean)
-      )
-    );
-
-    return NextResponse.json({
-      deployedWingetIds,
-      count: deployedWingetIds.length,
-    });
+    return await personalResponse([...ids], includePackages);
   } catch {
     return NextResponse.json(
       { error: 'Internal server error' },
