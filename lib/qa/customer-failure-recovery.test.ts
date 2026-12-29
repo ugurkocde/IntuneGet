@@ -215,17 +215,21 @@ describe('reopenSupersededQaFailures', () => {
 
   it.each([
     { title: 'compatible prior release', expectedReason: null, reopened: 1 },
+    { title: 'reviewed Office installer', expectedReason: 'compatible-reviewed-install-exit-code-changed', reopened: 0 },
     { title: 'different PSADT configuration', expectedReason: 'compatible-execution-profile-changed', reopened: 0 },
     { title: 'unknown prior release', expectedReason: 'compatible-packager-history-unknown', reopened: 0 },
     { title: 'null packager commit', expectedReason: null, reopened: 0 },
   ])('handles a later pass with $title', async ({ title, expectedReason, reopened }) => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     const real = await vi.importActual<typeof import('@/lib/qa/package-profile')>('@/lib/qa/package-profile');
+    const office = title === 'reviewed Office installer';
+    const wingetId = office ? 'Microsoft.Office' : 'Example.App';
+    const displayName = office ? 'Microsoft Office' : 'Example';
     const identity = real.buildQaPackageIdentityFromWorkflowInput({
-      wingetId: 'Microsoft.Office', displayName: 'Microsoft Office', publisher: 'Microsoft',
+      wingetId, displayName, publisher: office ? 'Microsoft' : 'Example Corp',
       version: '16.0.20527.20150', architecture: 'x86', installerSha256: installerHash,
-      installerType: 'exe', silentSwitches: '/configure configuration.xml', installScope: 'machine',
-      uninstallCommand: 'REGISTRY_UNINSTALL:Microsoft Office',
+      installerType: 'exe', silentSwitches: office ? '/configure configuration.xml' : '/S', installScope: 'machine',
+      uninstallCommand: `REGISTRY_UNINSTALL:${displayName}`,
       psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies: [],
     });
     const priorPackagerCommit = title === 'unknown prior release'
@@ -243,7 +247,7 @@ describe('reopenSupersededQaFailures', () => {
       .toBe(expectedReason);
     if (title === 'null packager commit') prior.toolchain.packagerCommit = null;
     const { client, candidate, result, update } = fixture(priorProfile, 'Passed', {
-      winget_id: 'Microsoft.Office', version: '16.0.20527.20150', architecture: 'x86',
+      winget_id: wingetId, version: '16.0.20527.20150', architecture: 'x86',
       package_config: { sourceType: 'winget', architecture: 'x86', installerType: 'exe', installerSha256: installerHash },
     }, { test_config: { packageProfileCanonicalJson: canonicalQaJson(prior) } });
     mocks.buildIdentity.mockReturnValue(identity);
