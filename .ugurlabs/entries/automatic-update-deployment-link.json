@@ -1,0 +1,5 @@
+{
+  "title": "Automatic updates can resume after older deployment records are removed",
+  "summary": "If the original deployment record is gone, IntuneGet can reconnect an automatic update policy to its latest deployment of the same Intune app. Your saved settings stay in place.",
+  "type": "fixed"
+}
