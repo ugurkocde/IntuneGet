@@ -2005,6 +2005,63 @@ describe('GET /api/cron/qa-resume', () => {
     return { job, inputs };
   }
 
+  it.each(['released', 'active', 'missing', 'error', 'wrong hash', 'older', 'equal', 'missing finish',
+    'wrong candidate', 'refused', 'partial date', 'same waiting test', 'same stopped test', 'concurrent change'])('resumes a security stop only after a verified release: %s', async kind => {
+    getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+    dependencyResolverMock.mockResolvedValue([]);
+    const { job, inputs } = publicationJob();
+    const identity = buildQaPackageIdentityFromWorkflowInput({
+      ...inputs, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies: [],
+    });
+    job.execution_profile_sha256 = identity.executionProfileSha256;
+    const store = jobStore(job, true);
+    const finished = '2026-11-20T00:00:00Z';
+    const stopped = {
+      id: job.qa_candidate_id, status: 'error', winget_id: job.winget_id, version: job.version,
+      architecture: job.architecture, installer_sha256: kind === 'wrong candidate' ? 'C'.repeat(64) : job.installer_sha256,
+      failure_summary: kind === 'refused' ? 'VirusTotal refused execution for this installer hash.' : 'VirusTotal security hold',
+      finished_at: kind === 'missing finish' ? null : finished, package_profile_sha256: identity.executionProfileSha256,
+    };
+    const active = { ...stopped, id: 'exact-run', status: 'queued', test_level: 'psadt-package', priority: 2100,
+      failure_summary: null, finished_at: null, enqueued_at: '2026-11-22T00:00:00Z' };
+    const release = {
+      sha256: kind === 'wrong hash' ? 'c'.repeat(64) : job.installer_sha256.toLowerCase(),
+      released_at: kind === 'active' ? null : kind === 'older' ? '2026-11-19T00:00:00Z'
+        : kind === 'equal' ? finished : kind === 'partial date' ? '2026-11-21' : '2026-11-21T00:00:00Z',
+    };
+    let reads = 0;
+    createServerClientMock.mockReturnValue({ from: (table: string) => {
+      if (table === 'packaging_jobs') return ++reads === 1 ? chain({ data: [structuredClone(store.row)], error: null }) : store.updateQuery();
+      if (table === 'qa_candidates') return candidateQuery([stopped, active]);
+      if (table === 'qa_installer_security_holds') return chain({
+        data: kind === 'missing' ? null : release, error: kind === 'error' ? { message: 'Incomplete read' } : null,
+      });
+      if (table === 'package_eligibility_blocks') return chain({ data: [], error: null });
+      if (table === 'qa_package_results') return candidateQuery([{ ...active, tested_version: job.version,
+        package_profile_sha256: 'D'.repeat(64), outcome: 'Passed' }]);
+      throw new Error('Unexpected table ' + table);
+    } });
+    const { ensureQaDemand } = await vi.importActual<typeof import('@/lib/qa/demand')>('@/lib/qa/demand');
+    ensureQaDemandMock.mockImplementation(async (client, input) => {
+      if (kind === 'same waiting test') return { identity, candidateId: stopped.id, state: 'waiting' };
+      if (kind === 'same stopped test') return { identity, candidateId: stopped.id, state: 'failed', failureSummary: stopped.failure_summary };
+      if (kind === 'concurrent change') store.row.qa_candidate_id = 'replacement';
+      return ensureQaDemand(client, input);
+    });
+    for (let tick = 0; tick < (['released', 'same waiting test', 'same stopped test'].includes(kind) ? 2 : 1); tick++) {
+      reads = 0;
+      const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
+      expect(await response.json()).toMatchObject({ resumed: 0, failed: kind === 'refused' ? 1 : 0 });
+      expect(store.row.status).toBe(kind === 'refused' ? 'failed' : 'awaiting_qa');
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    }
+    const requested = ['released', 'same waiting test', 'same stopped test', 'concurrent change'].includes(kind);
+    expect(ensureQaDemandMock).toHaveBeenCalledTimes(requested ? 1 : 0);
+    if (requested) expect(ensureQaDemandMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ requireExactProfile: true }));
+    expect(store.row.qa_candidate_id).toBe(kind === 'released' ? active.id : kind === 'concurrent change' ? 'replacement' : stopped.id);
+    if (!requested && kind !== 'refused') expect(store.row.status_message).toContain('security review');
+  });
+
   it.each([
     ['held only in qa_package_results', false], ['held current result', true], ['released', false], ['other app', false],
     ['missing hash', false], ['changed dependency', false], ['changed detection rule', false],

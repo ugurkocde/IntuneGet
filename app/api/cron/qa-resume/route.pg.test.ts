@@ -18,6 +18,10 @@ vi.mock('@/lib/curated-catalog/licence', async original => ({ ...(await original
 vi.mock('@/lib/package-eligibility', async original => ({ ...(await original<object>()), getPackageCompatibilityBlock: vi.fn(async () => null) }));
 vi.mock('@/lib/qa/gate', async original => ({ ...(await original<object>()), enforceQaGate: mocks.gate }));
 
+vi.mock('@/lib/winget-dependencies', async original => ({ ...(await original<object>()), resolveWingetPackageDependencies: vi.fn(async () => []) }));
+
+import { ensureQaDemand } from '@/lib/qa/demand';
+import { buildQaPackageIdentityFromWorkflowInput } from '@/lib/qa/package-profile';
 import { GET } from './route';
 import { InstallerPreflightError } from '@/lib/installer-preflight';
 
@@ -37,7 +41,7 @@ function statement(source: string, pattern: RegExp) {
 // The shim translates only this route's query subset. PostgREST transport and
 // multi-connection locking are outside this local PostgreSQL contract test.
 function jobsQuery() {
-  const columns = new Set(['id', 'status', 'status_message', 'qa_candidate_id', 'installer_sha256', 'architecture', 'qa_completed_at', 'packaging_started_at', 'qa_resume_due_at', 'github_run_id', 'github_run_url', 'error_code', 'error_stage', 'error_category', 'error_message', 'completed_at', 'callback_run_id', 'cancelled_at', 'archived_at']);
+  const columns = new Set(['updated_at', 'winget_id', 'version', 'intune_app_id', 'execution_profile_sha256', 'presentation_profile_sha256', 'qa_requested_at', 'id', 'status', 'status_message', 'qa_candidate_id', 'installer_sha256', 'architecture', 'qa_completed_at', 'packaging_started_at', 'qa_resume_due_at', 'github_run_id', 'github_run_url', 'error_code', 'error_stage', 'error_category', 'error_message', 'completed_at', 'callback_run_id', 'cancelled_at', 'archived_at']);
   const ident = (column: string) => {
     if (column === 'package_config->>installerSha256') return "package_config->>'installerSha256'";
     if (column === 'package_config->>architecture') return "package_config->>'architecture'";
@@ -124,6 +128,42 @@ describe('qa-resume PostgreSQL dispatch catch', () => {
       if (table === 'qa_package_results') return fixtureQuery({ outcome: 'Passed' });
       throw new Error(`Unexpected test table: ${table}`);
     } });
+  });
+
+  it('relinks after release and only dispatches the passed replacement on the next tick', async () => {
+    const replacement = '00000000-0000-4000-8000-000000000578';
+    await pg.query('insert into qa_candidates(id) values($1)', [replacement]);
+    await pg.query("update packaging_jobs set package_config=jsonb_set(package_config,'{installCommand}',to_jsonb('/S'::text)) where id=$1", [jobId]);
+    const demand = vi.mocked(ensureQaDemand);
+    demand.mockImplementationOnce(async (_, input) => ({
+      identity: buildQaPackageIdentityFromWorkflowInput({ ...input, packageDependencies: [] }),
+      candidateId: replacement, state: 'passed',
+    }));
+    const stopped = { id: candidateId, status: 'error', failure_summary: 'VirusTotal security hold',
+      winget_id: 'Example.App', version: '1.0', architecture: 'x64', installer_sha256: 'A'.repeat(64),
+      finished_at: '2026-01-01T00:00:00Z' };
+    const client = (candidate: object) => ({ from: (table: string) => {
+      if (table === 'packaging_jobs') return jobsQuery();
+      if (table === 'qa_candidates') return fixtureQuery(candidate);
+      if (table === 'qa_installer_security_holds') return fixtureQuery({ sha256: 'a'.repeat(64), released_at: '2026-01-02T00:00:00Z' });
+      if (table === 'qa_package_results') return fixtureQuery({ outcome: 'Passed' });
+      throw new Error('Unexpected test table ' + table);
+    } });
+    mocks.client.mockReturnValue(client(stopped));
+    expect(await (await run()).json()).toMatchObject({ resumed: 0, failed: 0 });
+    const linked = await stored();
+    expect(linked).toMatchObject({ qa_candidate_id: replacement, status: 'awaiting_qa', completed_at: null });
+    expect(linked.qa_requested_at).not.toBeNull();
+    expect(mocks.trigger).not.toHaveBeenCalled();
+    await pg.query("update packaging_jobs set qa_resume_due_at='2026-01-01' where id=$1", [jobId]);
+    mocks.client.mockReturnValue(client({ ...stopped, id: replacement, status: 'passed', failure_summary: null,
+      package_profile_sha256: linked.execution_profile_sha256 }));
+    mocks.trigger.mockResolvedValueOnce({ runId: 4242 });
+    expect(await (await run()).json()).toMatchObject({ resumed: 1, failed: 0 });
+    expect(await stored()).toMatchObject({ status: 'packaging', github_run_id: '4242' });
+    expect(demand).toHaveBeenCalledOnce();
+    expect(mocks.gate).toHaveBeenCalledOnce();
+    expect(mocks.trigger).toHaveBeenCalledOnce();
   });
 
   it.each([null, '2026-10-01T00:00:00Z'])('holds a retryable failure then resumes after the due time: %s', async prior => {

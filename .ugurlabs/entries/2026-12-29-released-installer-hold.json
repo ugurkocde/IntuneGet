@@ -1,0 +1,5 @@
+{
+  "title": "Deployments resume validation after installer security review",
+  "summary": "Waiting deployments can now request validation again when the security hold on their exact installer is released.",
+  "type": "fixed"
+}
