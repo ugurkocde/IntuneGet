@@ -1,3 +1,4 @@
+import { checkoutLoss, toolCacheLoss } from './__tests__/runner-loss-records.json';
 import { describe, expect, it } from 'vitest';
 import { classifyRunnerLoss, type RunnerLossJob, type PackagingWorkflowRun, type WorkflowAttemptJobs } from './runner-loss';
 
@@ -40,4 +41,77 @@ describe('customer runner loss safety proof', () => {
     { cancelled_at: started }, { archived_at: started },
   ])('never retries an ineligible customer job %j', patch => expect(classify({ ...job, ...patch })).toBe('terminal_no_steps'));
   it('refuses a shared run ID', () => expect(classify(job, run, attempt, annotations, 2)).toBe('terminal_no_steps'));
+});
+
+describe('lost machine before Intune', () => {
+  const owned = { ...job, callback_run_id: '42', progress_percent: 5 };
+  const steps = toolCacheLoss.jobs[0].steps;
+  const evidence = (list: unknown[] = steps) => ({
+    total_count: 1, jobs: [{ ...attempt.jobs[0], ...toolCacheLoss.jobs[0], steps: list }],
+  });
+  const result = (list: unknown[]) => classify(owned, run, evidence(list), toolCacheLoss.annotations);
+
+  it('retries the recorded checkout loss before the first callback', () => {
+    expect(classify({ ...job, callback_run_id: null, progress_percent: 0 }, run,
+      { total_count: 1, jobs: [{ ...attempt.jobs[0], ...checkoutLoss.jobs[0] }] }, checkoutLoss.annotations)).toBe('retry_eligible');
+  });
+  it.each([{}, { forceCreate: true }, { forceCreate: true, updateOnlyCompanionOf: 'standard' },
+    { updateMode: 'sameApp' }])('retries the recorded cache loss with %j', package_config => {
+    expect(classify({ ...owned, package_config }, run, evidence(), toolCacheLoss.annotations)).toBe('retry_eligible');
+  });
+  it('accepts hosted setup without the optional runner step and queued untouched steps', () => {
+    expect(result(steps.filter(s => s.name !== 'Set up runner').map(s =>
+      s.status === 'pending' ? { ...s, status: 'queued' } : s))).toBe('retry_eligible');
+  });
+  it('requires every workflow step in order and a single successful optional runner setup', () => {
+    for (const [i, step] of steps.entries()) {
+      if (step.name.startsWith('Post ')) continue;
+      const before = steps.slice(0, i);
+      const after = steps.slice(i + 1);
+      if (i !== 1) expect(result([...before, ...after])).toBe('terminal_steps_ran');
+      expect(result([...before, { ...step, name: 'unknown' }, ...after])).toBe('terminal_steps_ran');
+      expect(result([...before, step, step, ...after])).toBe('terminal_steps_ran');
+      expect(result([...before, after[0], step, ...after.slice(1)])).toBe('terminal_steps_ran');
+    }
+    expect(result([...steps, steps[1]])).toBe('terminal_steps_ran');
+  });
+  it('requires exactly one interrupted step and no evidence of later work', () => {
+    const cache = steps.findIndex(s => s.status === 'in_progress');
+    for (const [i, step] of steps.entries()) {
+      const changes = i < cache ? [{ conclusion: 'skipped' }, { completed_at: null }, { started_at: null }]
+        : i === cache ? [{ status: 'completed' }, { conclusion: 'failure' }, { started_at: null }, { completed_at: started }]
+          : [{ started_at: started }, { completed_at: started }, { conclusion: 'success' }, { status: 'unknown' }, { conclusion: undefined }];
+      for (const patch of changes) {
+        expect(result(steps.map(s => s === step ? { ...s, ...patch } : s))).toBe('terminal_steps_ran');
+      }
+      if (i > cache) expect(result(steps.map((s, j) => j < i ? { ...steps[0], name: s.name }
+        : j === i ? { ...steps[cache], name: s.name } : s))).toBe('terminal_steps_ran');
+    }
+  });
+  it.each([{ progress_percent: 1 }, { progress_percent: 10 }, { progress_percent: 70 }, { progress_percent: null },
+    { progress_percent: 0 }, { callback_run_id: null }, { callback_run_id: '43' }, { status: 'uploading' }])(
+    'rejects inconsistent progress %j', patch => {
+      expect(classify({ ...owned, ...patch }, run, evidence(), toolCacheLoss.annotations)).toBe('terminal_steps_ran');
+    });
+  it('rejects uncertain run evidence', () => {
+    const note = toolCacheLoss.annotations[0];
+    for (const notes of [[note, note], [{ ...note, annotation_level: 'warning' }], [{ message: note.message }],
+      [{ ...note, message: 'Another failure' }]]) {
+      expect(classify(owned, run, evidence(), notes)).toBe('terminal_steps_ran');
+    }
+    expect(classify(owned, run, evidence(), [])).toBe('terminal_steps_ran');
+    for (const patch of [{ conclusion: 'cancelled' }, { conclusion: 'timed_out' }, { run_attempt: 2 }]) {
+      expect(classify(owned, { ...run, ...patch }, evidence(), toolCacheLoss.annotations)).not.toBe('retry_eligible');
+    }
+    const first = evidence().jobs[0];
+    expect(classify(owned, run, { total_count: 2, jobs: [first, { ...first, id: 102 }] },
+      toolCacheLoss.annotations)).not.toBe('retry_eligible');
+  });
+  it('retains the job eligibility and exclusive run checks', () => {
+    for (const patch of [{ infrastructure_retry_count: 1 }, { qa_candidate_id: null }, { execution_profile_sha256: null },
+      { intune_app_id: 'app' }, { cancelled_at: started }, { archived_at: started }]) {
+      expect(classify({ ...owned, ...patch }, run, evidence(), toolCacheLoss.annotations)).not.toBe('retry_eligible');
+    }
+    expect(classify(owned, run, evidence(), toolCacheLoss.annotations, 2)).not.toBe('retry_eligible');
+  });
 });

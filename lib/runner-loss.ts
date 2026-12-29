@@ -64,13 +64,80 @@ export function isExactPackagingRun(job: RunnerLossJob, run: PackagingWorkflowRu
     && created >= started - 60_000 && created <= started + 10 * 60_000;
 }
 
-export type RunnerLossDisposition = 'pending' | 'ambiguous' | 'retry_eligible' | 'terminal_no_steps' | 'terminal_steps_ran';
+export const packagingSteps = [
+  'Prepare callback helper',
+  'Reset workspace missing git metadata before checkout',
+  'Checkout private repository',
+  'Clean workspace while retaining the public Git objects',
+  'Checkout public repository for scripts',
+  'Capture IntuneGet ref',
+  'Setup callback helper function',
+  'Check disk space',
+  'Validate installer filename resolver',
+  'Validate dispatch payload and callback boundary',
+  'Send initial status callback',
+  'Cache packaging tools',
+  'Download tools',
+  'Download and verify installer',
+  'Create PSADT package',
+  'Create IntuneWin package',
+  'Extract encryption info and encrypted content file',
+  'Clean up temp files',
+  'Authenticate to Microsoft Graph',
+  'Check for duplicate app',
+  'Verify source app still exists',
+  'Upload to Intune',
+  'Apply assignments',
+  'Apply categories',
+  'Apply ESP profiles',
+  'Apply app relationships',
+  'Send success callback',
+  'Remove sensitive temporary data',
+  'Send failure callback (fallback)',
+] as const;
+
+function hasTime(value: unknown): value is string {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value));
+}
+
+/** Only a complete, known workflow with a single interrupted early step is safe. */
+export function stoppedBeforeIntune(attempt: WorkflowAttemptJobs): boolean {
+  if (attempt.total_count !== 1 || !Array.isArray(attempt.jobs) || attempt.jobs.length !== 1) return false;
+  const job = attempt.jobs[0];
+  if (job?.status !== 'completed' || job.conclusion !== 'failure' || !Array.isArray(job.steps)) return false;
+  const steps = job.steps as Record<string, unknown>[];
+  const names = ['Set up job', ...packagingSteps];
+  if (steps[1]?.name === 'Set up runner') {
+    if (steps[1].status !== 'completed') return false;
+    names.splice(1, 0, 'Set up runner');
+  }
+  if (steps.length < names.length) return false;
+  let interrupted = false;
+  for (const [index, step] of steps.entries()) {
+    if (!step || typeof step.name !== 'string') return false;
+    if (index < names.length ? step.name !== names[index]
+      : step.name !== 'Complete job' && !/^Post .+/.test(step.name)) return false;
+    if (interrupted) {
+      if ((step.status !== 'pending' && step.status !== 'queued') || step.conclusion !== null
+        || step.started_at !== null || step.completed_at !== null) return false;
+    } else {
+      if (step.name === 'Download tools' || !hasTime(step.started_at)) return false;
+      if (step.status === 'in_progress' && step.conclusion === null && step.completed_at === null) {
+        interrupted = true;
+      } else if (step.status !== 'completed' || step.conclusion !== 'success'
+        || !hasTime(step.completed_at) || Date.parse(step.completed_at) < Date.parse(step.started_at)) return false;
+    }
+  }
+  return interrupted;
+}
+
+export type RunnerLossDisposition = 'pending' | 'ambiguous' | 'retry_eligible' | 'terminal_no_steps' | 'terminal_steps_ran' | 'terminal_before_intune';
 
 export function classifyRunnerLoss(
   job: RunnerLossJob,
   run: PackagingWorkflowRun,
   attempt: WorkflowAttemptJobs,
-  annotations: Array<{ message: string }>,
+  annotations: Array<{ message: string; annotation_level?: string }>,
   expected: RunnerLossExpected,
   sharedRunCount: number,
 ): RunnerLossDisposition {
@@ -82,7 +149,16 @@ export function classifyRunnerLoss(
     || new Set(attempt.jobs.map(j => j.id)).size !== attempt.jobs.length
     || attempt.jobs.some(j => !Number.isSafeInteger(j.id) || j.id <= 0 || j.run_id !== run.id
       || j.run_attempt !== 1 || j.status !== 'completed' || !Array.isArray(j.steps))) return 'ambiguous';
-  if (attempt.jobs.some(j => j.steps!.length > 0)) return 'terminal_steps_ran';
+  const hasSteps = attempt.jobs.some(j => j.steps!.length > 0);
+  if (hasSteps) {
+    const initialProgress = (job.callback_run_id === null && job.progress_percent === 0)
+      || (job.callback_run_id === job.github_run_id && job.progress_percent === 5);
+    if (!stoppedBeforeIntune(attempt) || job.status !== 'packaging' || !initialProgress
+      || run.conclusion !== 'failure' || annotations.length !== 1 || annotations[0]?.annotation_level !== 'failure'
+      || !/^The self-hosted runner lost communication with the server\./.test(annotations[0].message)) {
+      return 'terminal_steps_ran';
+    }
+  }
   const config = job.package_config;
   const forceCreate = config !== null && typeof config === 'object' && !Array.isArray(config)
     && (config as Record<string, unknown>).forceCreate === true;
@@ -90,9 +166,9 @@ export function classifyRunnerLoss(
     && /\bself-hosted runner lost communication with the server\b/i.test(a.message));
   if (run.conclusion === 'failure' && runnerLost && job.status === 'packaging'
     && !!job.qa_candidate_id && /^[a-f0-9]{64}$/i.test(job.execution_profile_sha256 ?? '')
-    // Forced creates skip duplicate detection. Require explicit evidence of no callback or progress.
-    && (!forceCreate || (job.callback_run_id === null && job.progress_percent === 0))
+    // With no step record, forced creates still require zero callback activity.
+    && (hasSteps || !forceCreate || (job.callback_run_id === null && job.progress_percent === 0))
     && !job.intune_app_id && !job.cancelled_at && !job.archived_at
     && job.infrastructure_retry_count === 0 && sharedRunCount === 1) return 'retry_eligible';
-  return 'terminal_no_steps';
+  return hasSteps ? 'terminal_before_intune' : 'terminal_no_steps';
 }

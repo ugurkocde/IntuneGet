@@ -65,7 +65,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, ignored: true,
         reason: currentJob.callback_run_id ? 'run_not_owner' : 'run_identity_missing', job: currentJob });
     }
-    if (!shouldApplyCallback(currentJob.status, data.status, currentJob.updated_at, data.heartbeatAt)) {
+    // The workflow must persist this transition before its first Intune write,
+    // even when the confirmed owner's clock is behind the database.
+    const enteringUpload = currentJob.status === 'packaging' && data.status === 'uploading'
+      && currentJob.callback_run_id === incomingRun;
+    if (!shouldApplyCallback(currentJob.status, data.status, currentJob.updated_at, enteringUpload ? undefined : data.heartbeatAt)) {
       return NextResponse.json({
         success: currentJob.callback_run_id === incomingRun,
         ignored: true,
@@ -200,6 +204,10 @@ export async function POST(request: NextRequest) {
         else latestJob = await db.jobs.getById(data.jobId);
       }
       if (!updatedJob) {
+        if (data.status === 'uploading' && latestJob?.status !== 'uploading') {
+          return NextResponse.json({ success: false, ignored: true, reason: 'job_changed_during_callback', job: latestJob },
+            { status: 409 });
+        }
         return NextResponse.json({
           success: latestJob?.callback_run_id === incomingRun
             && !isRetiredRunCallback(latestJob.infrastructure_retry_run_id, data.runId, data.attemptId)
