@@ -152,6 +152,7 @@ describe('retired customer run callback fences', () => {
       expect.any(Object),
       expect.objectContaining({ id: jobId, status: 'deployed', intune_app_id: intuneAppId }),
     );
+    expect(state.history).toHaveBeenCalledWith(expect.objectContaining({ id: jobId, packaging_job_id: jobId }));
     expect(state.rewire.mock.invocationCallOrder[0]).toBeGreaterThan(state.history.mock.invocationCallOrder[0]);
   });
 

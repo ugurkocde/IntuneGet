@@ -246,6 +246,7 @@ export async function POST(request: NextRequest) {
     if (data.status === 'deployed' && data.intuneAppId) {
       try {
         await db.uploadHistory.create({
+          id: currentJob.id,
           packaging_job_id: data.jobId,
           user_id: currentJob.user_id,
           winget_id: currentJob.winget_id,

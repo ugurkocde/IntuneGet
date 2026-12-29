@@ -4,7 +4,14 @@ const { fetchMock } = vi.hoisted(() => ({ fetchMock: vi.fn() }));
 vi.mock('@/lib/supabase', async () => {
   const { createClient } = await import('@supabase/supabase-js');
   return { createServerClient: () => createClient('https://database.example.test', 'unit-test-only', {
-    auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: fetchMock },
+    auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: async (input, init) => {
+      const url = new URL(String(input));
+      const select = url.searchParams.get('select');
+      if (url.pathname.endsWith('/upload_history') && select === 'removed_at') return Response.json(null);
+      if (url.pathname.endsWith('/upload_history') && select === 'intune_app_id') return Response.json([]);
+      if (select === 'id,completed_at,intune_app_id,version,display_name') return Response.json(null);
+      return fetchMock(input, init);
+    } },
   }) };
 });
 import { supabaseDb } from '@/lib/db/supabase-adapter';

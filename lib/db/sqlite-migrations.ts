@@ -360,6 +360,11 @@ export const MIGRATIONS: SqliteMigration[] = [
       addColumnIfMissing(db, 'packaging_jobs', 'progress_message', 'TEXT');
     },
   },
+  {
+    version: 12,
+    name: 'remember when an owner stopped tracking an upload',
+    up: db => addColumnIfMissing(db, 'upload_history', 'removed_at', 'TEXT'),
+  },
 ];
 
 export function getSqliteSchemaVersion(db: BetterSqlite3.Database): number {

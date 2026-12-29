@@ -47,12 +47,14 @@ function createAwaitableQuery(
     operations.push({ method: 'in', args });
     return query;
   };
-  for (const method of ['not', 'limit']) query[method] = (...args: unknown[]) => {
+  let offset = 0;
+  for (const method of ['not', 'limit', 'range']) query[method] = (...args: unknown[]) => {
+    if (method === 'range') offset = Number(args[0]);
     operations.push({ method, args });
     return query;
   };
   query.then = (resolve: (value: { data: unknown; error: unknown }) => unknown) =>
-    Promise.resolve(result).then(resolve);
+    Promise.resolve(offset && Array.isArray(result.data) ? { ...result, data: result.data.slice(offset) } : result).then(resolve);
 
   return query;
 }
@@ -61,6 +63,19 @@ describe('GET /api/updates/available', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sqliteModeMock.mockReturnValue(false);
+  });
+
+  it('19 hides a stale result for a removed app', async () => {
+    parseAccessTokenMock.mockResolvedValue({ userId: 'user-1', tenantId: 'tenant-a' });
+    const data: Record<string, unknown[]> = {
+      update_check_results: [{ id: 'result', tenant_id: 'tenant-a', winget_id: 'Pkg', intune_app_id: 'app',
+        current_version: '1', latest_version: '2', is_managed: true }],
+      upload_history: [{ intune_tenant_id: 'tenant-a', winget_id: 'Pkg', intune_app_id: 'app', removed_at: 'today' }],
+      app_update_policies: [],
+    };
+    createServerClientMock.mockReturnValue({ from: (table: string) => createAwaitableQuery({ data: data[table], error: null }, []) });
+    const response = await GET(new NextRequest('http://localhost/api/updates/available?tenant_id=tenant-a'));
+    expect(await response.json()).toMatchObject({ count: 0, updates: [] });
   });
 
   it('applies tenant filter to updates and policy lookup', async () => {

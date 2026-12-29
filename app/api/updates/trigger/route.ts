@@ -3,6 +3,7 @@
  * POST - Manually trigger update(s) for apps
  */
 
+import { isRemoved } from '@/lib/db/stop-tracking';
 import { isValidUuid } from '@/lib/allow-available-uninstall';
 import { databaseErrorCode, errorForLog } from '@/lib/db/error-log';
 import { NextRequest, NextResponse } from 'next/server';
@@ -70,7 +71,7 @@ async function manualSource(supabase: ServerClient, policy: PolicyRow, standard:
     // A stopped attempt may already have saved the newer job's settings, even
     // when an older job finished last or the stored name has outer spaces.
     const { data: saved, error } = await supabase.from('upload_history')
-      .select('intune_app_id,version,job:packaging_jobs(created_at,package_config)')
+      .select('intune_app_id,version,job:packaging_jobs(created_at,package_config)').is('removed_at', null)
       .eq('id', origin).eq('user_id', user_id).eq('intune_tenant_id', tenant_id)
       .eq('winget_id', winget_id).eq('job.user_id', user_id).eq('job.tenant_id', tenant_id)
       .eq('job.winget_id', winget_id)
@@ -138,7 +139,7 @@ async function refreshManualSettings(
   if (built.status === 'read_error') throw new Error(built.message);
   if (built.status === 'orphaned_job' || !built.originalUploadHistoryId) throw new Error(settingsReadError);
 
-  const { data: source, error } = await supabase.from('upload_history').select('intune_app_id,version')
+  const { data: source, error } = await supabase.from('upload_history').select('intune_app_id,version').is('removed_at', null)
     .eq('id', built.originalUploadHistoryId).eq('packaging_job_id', candidate.id)
     .eq('user_id', userId).eq('intune_tenant_id', tenantId)
     .eq('winget_id', wingetId).maybeSingle();
@@ -309,7 +310,7 @@ export async function POST(request: NextRequest) {
           ? await getLatestSupabaseUpload(supabase, user.userId, req.tenant_id, req.winget_id)
           : null;
         const updateResult = rows.find(row => row.intune_app_id === latest?.intune_app_id) ?? rows[0];
-        if (!updateResult) {
+        if (!updateResult || await isRemoved(supabase, user.userId, req.tenant_id, updateResult.intune_app_id)) {
           response.failed++;
           response.results.push({
             ...card,

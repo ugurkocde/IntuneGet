@@ -1,3 +1,4 @@
+import { SOURCE_CHECK_ERROR } from './source-check';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { compareVersions } from '@/lib/version-compare';
 import { ACTIVE_DEPLOYMENT_STATUSES, FAILED_DEPLOYMENT_STATUSES } from '@/lib/deployment-status-groups';
@@ -58,7 +59,8 @@ export async function companionRetryDue(client: SupabaseClient | null, policy: A
   if (companionInProgress(rows) || rows.some(row => unresolved(row) || row.status === 'completed' || row.status === 'deployed')) return false;
   // The cancel route's fallback writes only the status. System cancellations have a timestamp but no actor.
   if (rows.some(row => row.cancelled_by || (row.status === 'cancelled' && !row.cancelled_at))) return false;
-  const attempts = rows.filter(row => row.auto_update_policy_id === policy.id);
+  const attempts = rows.filter(row => row.auto_update_policy_id === policy.id &&
+    !(row.status === 'cancelled' && row.error_code === SOURCE_CHECK_ERROR));
   return attempts.length > 0 && attempts.length < DEFAULT_SAFETY_CONFIG.maxConsecutiveFailures &&
     attempts.every(row => row.status === 'cancelled' || FAILED_DEPLOYMENT_STATUSES.includes(attemptStatus(row)));
 }

@@ -42,6 +42,7 @@ interface UploadHistoryRecord {
   display_name: string;
   intune_app_id: string;
   intune_tenant_id: string | null;
+  removed_at?: string | null;
   deployed_at?: string | null;
   packaging_jobs: { updateOnlyCompanion: unknown } | null;
 }
@@ -565,7 +566,7 @@ export async function GET(request: Request) {
       const { data: deployedRows, error: deployedError } = await fetchAllRows((afterId) => {
         // PostgREST -> preserves the JSON type. ->> would turn true and "true" into the same text.
         const query = supabase.from('upload_history').select(
-          'id,user_id,winget_id,version,display_name,intune_app_id,intune_tenant_id,deployed_at,' +
+          'id,user_id,winget_id,version,display_name,intune_app_id,intune_tenant_id,deployed_at,removed_at,' +
           'packaging_jobs(updateOnlyCompanion:package_config->updateOnlyCompanion)'
         ).in('user_id', batch);
         return (afterId ? query.gt('id', afterId) : query).order('id').limit(PAGE_SIZE);
@@ -580,8 +581,10 @@ export async function GET(request: Request) {
 
       const deployments = deployedRows as UploadHistoryRecord[];
       const isCompanion = (row: typeof deployments[number]) => isUpdateOnlyCompanion(row.packaging_jobs);
-      const deployedApps = deployments.filter(row => !isCompanion(row));
-      const companionUpdateKeys = new Set(deployments.filter(isCompanion)
+      const deployedApps = deployments.filter(row => !row.removed_at && !isCompanion(row));
+      const identity = (row: UploadHistoryRecord) => `${row.user_id}:${row.intune_tenant_id}:${row.intune_app_id}`;
+      const activeIds = new Set(deployments.filter(row => !row.removed_at).map(identity));
+      const excludedUpdateKeys = new Set(deployments.filter(row => isCompanion(row) || (row.removed_at && !activeIds.has(identity(row))))
         .map(row => `${row.user_id}:${row.intune_tenant_id || 'default'}:${row.winget_id}:${row.intune_app_id}`));
       if (deployments.length === 0) {
         return;
@@ -614,7 +617,7 @@ export async function GET(request: Request) {
       priorRows.forEach((row) => {
         priorMap.set(`${row.user_id}:${row.tenant_id}:${row.winget_id}:${row.intune_app_id}`, row);
         const appKey = `${row.user_id}:${row.tenant_id}:${row.winget_id}`;
-        if (!companionUpdateKeys.has(`${appKey}:${row.intune_app_id}`)) {
+        if (!excludedUpdateKeys.has(`${appKey}:${row.intune_app_id}`)) {
           priorRowsByApp.set(appKey, [...(priorRowsByApp.get(appKey) ?? []), row]);
         }
       });
@@ -624,7 +627,7 @@ export async function GET(request: Request) {
       // on-demand refresh for apps the cron never scans (teammate deployments,
       // claimed apps, manual mappings, catalog matches) are left alone; the
       // refresh recomputes them and the 30 day cleanup is their backstop.
-      const evaluatedUpdateKeys = new Set(companionUpdateKeys);
+      const evaluatedUpdateKeys = new Set(excludedUpdateKeys);
       const activeUpdateKeys = new Set<string>();
 
       // Group by user and tenant

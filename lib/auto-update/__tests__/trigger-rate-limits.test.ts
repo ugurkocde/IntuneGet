@@ -55,6 +55,12 @@ function query(table: string) {
       filters.push((row) => row[column] === value);
       return builder;
     },
+    or: (expression: string) => {
+      const excluded = expression.match(/^status\.neq\.cancelled,error_message\.is\.null,error_message\.neq\."(.+)"$/)?.[1];
+      expect(excluded).toBeTruthy();
+      filters.push(row => row.status !== 'cancelled' || row.error_message !== excluded);
+      return builder;
+    },
     gt: (column: string, value: string) => {
       filters.push((row) => String(row[column]) > value);
       return builder;
@@ -141,6 +147,17 @@ describe('auto-update rate limits', () => {
     state.failCooldownRead = false;
     state.reads = {};
     state.tables = { app_update_policies: [], auto_update_history: [] };
+  });
+
+  it('excludes only source-check cancellations from hourly limits and cooldowns', async () => {
+    const [policy] = policies(1, { user_id: 'user-1' });
+    state.tables.app_update_policies = [policy];
+    state.tables.auto_update_history = history(Array(5).fill(policy.id), 'cancelled').map(row => ({
+      ...row, triggered_at: new Date().toISOString(), error_message: 'Update source could not be verified before dispatch.',
+    }));
+    expect((await checkRateLimits('user-1', 'tenant-1', policy.id)).allowed).toBe(true);
+    state.tables.auto_update_history[0].error_message = null;
+    expect((await checkRateLimits('user-1', 'tenant-1', policy.id)).allowed).toBe(false);
   });
 
   it('enforces the tenant limit for a tenant with more than 200 policies', async () => {

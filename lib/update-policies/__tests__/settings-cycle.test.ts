@@ -55,7 +55,7 @@ async function setup(mode: string, msix = false) {
     let patch: object | undefined;
     let expected: string | undefined;
     const query = {
-      select: () => query, order: () => query, limit: () => query,
+      select: () => query, is: () => query, not: () => query, order: () => query, limit: () => query,
       eq(field: string, value: string) {
         if (field === 'updated_at') expected = value;
         return query;

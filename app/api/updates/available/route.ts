@@ -3,6 +3,7 @@
  * GET - Get all available updates with policy information
  */
 
+import { historyPages } from '@/lib/db/stop-tracking';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getDatabase, isSqliteMode } from '@/lib/db';
@@ -221,7 +222,7 @@ export async function GET(request: NextRequest) {
     // Query upload_history to determine which apps were deployed through IntuneGet
     let deployedQuery = supabase
       .from('upload_history')
-      .select('winget_id, intune_tenant_id, packaging_jobs(package_config)')
+      .select('winget_id, intune_tenant_id, intune_app_id, removed_at, packaging_jobs(package_config)')
       .eq('user_id', user.userId)
       .in('winget_id', wingetIds);
 
@@ -229,14 +230,17 @@ export async function GET(request: NextRequest) {
       deployedQuery = deployedQuery.eq('intune_tenant_id', tenantId);
     }
 
-    const { data: deployedApps } = await deployedQuery;
+    deployedQuery = deployedQuery.order('id');
+    const deployedApps = await historyPages((from, to) => deployedQuery.range(from, to));
+    const removed = new Set(deployedApps.filter(d => d.removed_at).map(d => `${d.intune_tenant_id}:${d.intune_app_id}`));
+    for (const d of deployedApps) if (!d.removed_at) removed.delete(`${d.intune_tenant_id}:${d.intune_app_id}`);
 
     const deployedSet = new Set<string>();
     if (deployedApps) {
       for (const d of deployedApps as unknown as Array<{
-        winget_id: string; intune_tenant_id: string | null; packaging_jobs?: { package_config: unknown } | null;
+        removed_at?: string | null; winget_id: string; intune_tenant_id: string | null; packaging_jobs?: { package_config: unknown } | null;
       }>) {
-        if (isUpdateOnlyCompanion(d.packaging_jobs?.package_config)) continue;
+        if (d.removed_at || isUpdateOnlyCompanion(d.packaging_jobs?.package_config)) continue;
         deployedSet.add(`${d.winget_id}:${d.intune_tenant_id}`);
       }
     }
@@ -262,6 +266,7 @@ export async function GET(request: NextRequest) {
 
     // Combine updates with policy info and filter out Unknown versions
     const updatesWithPolicies: AvailableUpdate[] = updates
+      .filter(update => !removed.has(`${update.tenant_id}:${update.intune_app_id}`))
       .map((update) => {
         const policyKey = `${update.winget_id}:${update.tenant_id}`;
         return {

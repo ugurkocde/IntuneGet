@@ -1,5 +1,6 @@
 'use client';
 
+import { StopTracking } from './StopTracking';
 import { T } from 'gt-next';
 import { hasDeploymentEditLink, mixesUpdateOnly, splitAppRole, type DeploymentPair, type PairDifferences } from '@/lib/split-app';
 import { InstallTitleFields, installOptionsForSave, SkipCurrentInstall, supportsSkipCurrentInstall } from '@/components/InstallOptions';
@@ -119,6 +120,10 @@ interface PackageConfigProps {
   replaceCartItemId?: string;
   onAddedToCart?: () => void;
   isDeployed?: boolean;
+  onStopTrackingOpenChange?: (open: boolean) => void;
+  onStopTracking?: (running: boolean) => void;
+  latestJobId?: string | null;
+  trackedAppCount?: number;
   onStartOver?: () => void;
   startedOver?: boolean;
   pair?: DeploymentPair;
@@ -155,7 +160,7 @@ export function PackageConfig(props: PackageConfigProps) {
   return <AccountPackageConfig key={packageDefaultsAccountScope ?? 0} {...props} />;
 }
 
-function AccountPackageConfig({ package: pkg, installers, versions = [], onClose, replaceCartItemId, onAddedToCart, isDeployed = false, onStartOver, startedOver, deployedConfig, pair, pairDifferences, intuneAppId, exactDeployment, contentReplacementUnavailable, storeManifest, configurationRefreshNotice, onRetryPair, pendingX64Only }: PackageConfigProps) {
+function AccountPackageConfig({ package: pkg, installers, versions = [], onClose, replaceCartItemId, onAddedToCart, isDeployed = false, onStopTrackingOpenChange, onStopTracking, latestJobId, trackedAppCount, onStartOver, startedOver, deployedConfig, pair, pairDifferences, intuneAppId, exactDeployment, contentReplacementUnavailable, storeManifest, configurationRefreshNotice, onRetryPair, pendingX64Only }: PackageConfigProps) {
   const isStoreApp = pkg.appSource === 'store';
   const canUpdateSettings = isDeployed && !!intuneAppId;
   const role = canUpdateSettings ? splitAppRole(deployedConfig) : null;
@@ -540,6 +545,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   // Unsaved-changes guard. The baseline snapshot is captured lazily on the
   // user's first interaction inside the modal, so programmatic settling on
   // mount (scope auto-sync, locale variant resolution) never counts as dirty.
+  const [showStopTracking, setShowStopTracking] = useState(false);
   const [showStartOver, setShowStartOver] = useState(false);
   const startOverButton = useRef<HTMLButtonElement>(null);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
@@ -561,7 +567,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const requestClose = () => {
     // While the discard dialog is open, Escape belongs to the dialog (Radix
     // prevents default but the event still bubbles to the document listener).
-    if (showDiscardConfirm || showStartOver) return;
+    if (showDiscardConfirm || showStartOver || showStopTracking) return;
     if (isDirty) {
       discardReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setShowDiscardConfirm(true);
@@ -943,17 +949,28 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                 <RefreshCw className="w-5 h-5 text-accent-cyan flex-shrink-0 mt-0.5" />
                 <div className="text-sm">
                   <p className="text-accent-cyan font-medium">Editing deployed configuration</p>
-                  {onStartOver && (
-                    <button
-                      ref={startOverButton}
-                      type="button"
-                      disabled={isUpdating || isAddingToCart || settingsSuccess || addedToCartSuccess}
-                      onClick={() => setShowStartOver(true)}
-                      className="my-2 rounded text-accent-cyan underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-accent-cyan disabled:opacity-50"
-                    >
-                      {isStoreApp ? <T>Start over</T> : <T>Start over with my defaults</T>}
-                    </button>
-                  )}
+                  <div className="flex flex-wrap gap-x-4">
+                    {onStartOver && (
+                      <button
+                        ref={startOverButton}
+                        type="button"
+                        disabled={isUpdating || isAddingToCart || settingsSuccess || addedToCartSuccess}
+                        onClick={() => setShowStartOver(true)}
+                        className="my-2 rounded text-accent-cyan underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-accent-cyan disabled:opacity-50"
+                      >
+                        {isStoreApp ? <T>Start over</T> : <T>Start over with my defaults</T>}
+                      </button>
+                    )}
+                    {onStopTracking && !replaceCartItemId && !startedOver && (
+                      <StopTracking wingetId={pkg.id} latestJobId={latestJobId ?? null}
+                        intuneAppId={intuneAppId} count={trackedAppCount ?? 0} split={!!pair || !!role}
+                        disabled={isUpdating || isAddingToCart || settingsSuccess || addedToCartSuccess}
+                        open={showStopTracking} setOpen={open => {
+                          setShowStopTracking(open);
+                          onStopTrackingOpenChange?.(open);
+                        }} onSuccess={onStopTracking} />
+                    )}
+                  </div>
                   {pair && !sameApp && <p><T>Update Only assignments go to the Update Only app. Other included targets go to the standard app. Excluded groups apply to both apps unless an app includes that group or has no targets. Category and uninstall setting changes apply to both. Relationships apply only to the app you opened.</T></p>}
                   {pair && !sameApp && pairDifferences?.exclusions && (
                     <p><T>These apps have different excluded groups. Remove any exclusion you no longer want first. Select Update Settings to apply the listed exclusions to both apps where possible.</T></p>
