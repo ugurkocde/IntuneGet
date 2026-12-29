@@ -710,7 +710,23 @@ function Remove-Item {}
 function Expand-Archive {}
 function Start-Sleep {}
 function Close-ADTInstallationProgress {}
-function Set-ADTRegistryKey {}
+function Set-ADTRegistryKey { param($Name) if ($Name -eq 'UninstallRegistryKey') { $global:marked = $true } }
+# Provide a minimal administrative image so the generated COM identity check runs.
+function Get-ChildItem {
+    $path = Join-Path $PSScriptRoot 'payload.msi'
+    if (-not [IO.File]::Exists($path)) {
+        $installer = New-Object -ComObject WindowsInstaller.Installer
+        $db = $installer.OpenDatabase($path, 3)
+        [void]$db.OpenView('CREATE TABLE Property (Property CHAR(72) NOT NULL, Value CHAR(0) NOT NULL PRIMARY KEY Property)').Execute()
+        [void]$db.OpenView("INSERT INTO Property (Property, Value) VALUES ('ProductCode', '$productCode')").Execute()
+        [void]$db.Commit()
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
+        [GC]::Collect()
+        [GC]::WaitForPendingFinalizers()
+    }
+    Microsoft.PowerShell.Management\Get-Item -LiteralPath $path
+}
 function Remove-ADTRegistryKey {}
 function Write-ADTLogEntry { param($Message,$Severity) if ($Severity -eq 'Error') { [Console]::Error.WriteLine($Message) } }
 function Resolve-ADTErrorRecord { param($ErrorRecord) $ErrorRecord.ToString() }
@@ -728,13 +744,26 @@ function Get-ADTApplication {
         }
         return
     }
-    if ($case -eq 'skip' -or ($global:started -and $case -ne 'verify')) {
-        [pscustomobject]@{ PSChildName='fixture'; PSPath='HKEY_LOCAL_MACHINE\fixture'
+    if ($case -like '*Skip' -or ($global:started -and $case -ne 'verify')) {
+        [pscustomobject]@{ PSChildName=$productCode; PSPath='HKEY_LOCAL_MACHINE\fixture'
             DisplayVersion='1.0.0'; DisplayName='Contract Test App'; Publisher='IntuneGet' }
     }
 }
+function Start-ADTMsiProcess {
+    param($Action, $FilePath, [switch]$PassThru)
+    if ($Action -ne 'Install' -or -not $FilePath) { throw 'Unexpected MSI invocation' }
+    if ($case -like '*Skip') {
+        if ($PassThru) { return @{ ExitCode = 1638 } }
+        return
+    }
+    $global:started = $true
+    if ($case -eq '1638') { throw 'msiexec failed with 1638' }
+    $adtSession.Code = [int]$case
+    if ($PassThru) { return @{ ExitCode = $adtSession.Code } }
+}
 function Start-ADTProcess {
-    param($FilePath, [switch]$NoWait)
+    param($FilePath, $ArgumentList, [switch]$NoWait)
+    if ($ArgumentList -like '/a"*') { return }
     if ($FilePath -like '*dependency.exe') {
         $global:dependencyStarted = $true
         if ($case -eq 'depFail') { throw 'dependency failed' }
@@ -743,13 +772,14 @@ function Start-ADTProcess {
         return @{ ExitCode = $adtSession.Code }
     }
     if ($FilePath -like '*cmd.exe') {
+        $global:postRan = $true
         if ($case -eq 'post') { throw 'post failed' }
-        $adtSession.Code = if ($case -in 'postHard', 'vendorUninstall') { 1641 } else { 0 }
+        $adtSession.Code = if ($case -in 'postHard', 'vendorUninstall', 'reviewed3010', 'reviewed1641') { 1641 } else { 0 }
         return
     }
     if ($case -eq 'install') { throw 'install failed' }
     $global:started = $true
-    $code = if ($case -in 'depHardSoft', 'vendorUninstall') { 3010 } elseif ($case -match '^\d+$') { [int]$case } else { 0 }
+    $code = if ($case -like 'reviewed*') { [int]$case.Substring(8) } elseif ($case -in 'depHardSoft', 'vendorUninstall') { 3010 } elseif ($case -match '^\d+$') { [int]$case } else { 0 }
     if ($NoWait) {
         return @{ Task = [System.Threading.Tasks.Task]::FromResult(@{ ExitCode = $code }) }
     }
@@ -757,9 +787,12 @@ function Start-ADTProcess {
 }
 function Close-ADTSession {
     param($ExitCode = $adtSession.Code)
+    if ($case -eq 'msiSkip' -and (-not $global:marked -or -not $global:postRan)) { throw 'Missing MSI marker or post-install command' }
     "$case/$ExitCode/$global:started$(if ($global:dependencyStarted) { '/dep' })"
 }
+$productCode = '{6FB7DAEC-5DAD-491E-9951-4684423F291C}'
 foreach ($case in $args) {
+    $global:marked = $global:postRan = $false
     $global:started = $false
     $global:dependencyStarted = $false
     $action = if ($case -eq 'vendorUninstall') { 'Uninstall' } elseif ($case -in 'Uninstall','Repair') { $case } else { 'Install' }
@@ -849,6 +882,32 @@ describe.runIf(canRunWindowsPowerShellPackager)('hosted restart reporting', () =
       expect(codes, errors).toEqual(['vendorUninstall/3010/True']);
     }, 30000);
   });
+
+  it.each(['msi', 'zip', 'exe'] as const)('handles installed and skipped MSI via %s', (type) => {
+    const generated = generateRegistryUninstallPackage(
+      type, undefined, [], {
+        restartRequired: true, postInstallCommands: ['echo done'],
+        ...(type === 'exe' && { reviewedInstallShieldAdministrativeImage: { expectedMsiFileName: 'payload.msi' } }),
+      }, [dependency], undefined, undefined, undefined,
+      'REGISTRY_UNINSTALL_PRODUCT:{6FB7DAEC-5DAD-491E-9951-4684423F291C}:Contract Test App',
+      '/quiet', 'machine', type === 'zip' ? 'msi' : '', type === 'zip' ? 'payload.msi' : ''
+    );
+    const { codes, errors } = runRestartCases(generated, ['msiSkip', 'depHardSkip', '0', '1641', '1638']);
+    expect(errors).toContain('msiexec failed with 1638');
+    expect(codes, errors).toEqual([
+      'msiSkip/0/False/dep', 'depHardSkip/3010/False/dep', '0/3010/True/dep',
+      '1641/1641/True/dep', '1638/60001/True/dep',
+    ]);
+  }, 30000);
+
+  it.each([false, true])('pins reviewed reboot precedence after post-install 1641 with restartRequired = %s', (restartRequired) => {
+    const generated = generateRegistryUninstallPackage('msi', undefined, [], {
+      restartRequired, reviewedInstallCompletionTimeoutMinutes: 15, postInstallCommands: ['echo done'],
+    });
+    const { codes, errors } = runRestartCases(generated, ['reviewed3010', 'reviewed1641', '1638']);
+    const expected = restartRequired ? 1641 : 3010;
+    expect(codes, errors).toEqual([`reviewed3010/${expected}/True`, `reviewed1641/${expected}/True`, '1638/60001/True']);
+  }, 30000);
 
   it('initializes the unused code under strict mode and leaves false identical to absent', () => {
     const plain = generateRegistryUninstallPackage('exe');

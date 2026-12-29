@@ -3053,6 +3053,16 @@ if ($removeExistingInstall) {
 # Generate install command. Reviewed administrative-image adapters take
 # precedence over generic launcher synthesis; application adapters remove
 # customer overrides.
+function Get-MsiInstallLines([string]$Command) {
+    if (-not $restartRequired) { return $Command }
+
+    # PSADT 4.1.8 returns 1638 without launching msiexec for an installed product.
+    # Keep verification, hooks and marker writes even when no install ran.
+    $indent = $Command -replace '\S.*$', ''
+    "${indent}`$msiResult = $($Command.TrimStart()) -PassThru"
+    "${indent}`$shouldInstallPackage = `$null -ne `$msiResult -and `$msiResult.ExitCode -ne 1638"
+}
+
 if ($reviewedInstallShieldAdministrativeImageConfigured) {
     $lines += @(
         '    # Create the reviewed administrative image in the target context; never run the vendor launcher as the installer.'
@@ -3093,7 +3103,7 @@ if ($reviewedInstallShieldAdministrativeImageConfigured) {
         '            throw "Administrative-image MSI product code [$embeddedMsiProductCode] does not match the manifest identity [$expectedEmbeddedMsiProductCode]."'
         '        }'
         '        Write-ADTLogEntry -Message "Validated the reviewed administrative-image MSI product identity; installing through PSADT." -Severity ''Info'' -Source ''Install-ADTDeployment'''
-        '        Start-ADTMsiProcess -Action ''Install'' -FilePath $embeddedMsiPath -AdditionalArgumentList ''REBOOT=ReallySuppress'''
+        Get-MsiInstallLines '        Start-ADTMsiProcess -Action ''Install'' -FilePath $embeddedMsiPath -AdditionalArgumentList ''REBOOT=ReallySuppress'''
         '    }'
         '    finally {'
         '        if (Test-Path -LiteralPath $embeddedMsiAdminDir) {'
@@ -3198,7 +3208,7 @@ if ($reviewedInstallShieldAdministrativeImageConfigured) {
                     '    # IntuneGet reviewed asynchronous MSI end'
                 )
             } else {
-                $lines += $msiInstallLine
+                $lines += Get-MsiInstallLines $msiInstallLine
             }
         }
         { $_ -in 'msix', 'appx' } {
@@ -3398,6 +3408,7 @@ if ($reviewedInstallShieldAdministrativeImageConfigured) {
                             } else {
                                 $nestedExecuteLine = "        Start-ADTMsiProcess -Action 'Install' -FilePath `$nestedInstallerPath"
                             }
+                            $nestedExecuteLine = Get-MsiInstallLines $nestedExecuteLine
                         }
                         { $_ -in 'msix', 'appx' } {
                             if ($IsUserScope) {
