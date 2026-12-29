@@ -1,0 +1,5 @@
+{
+  "title": "Restart and failure reporting for self-hosted packages",
+  "summary": "For self-hosted users, these changes take effect in packages built with the next packager release. With “Restart required” on or off, reviewed nested EXE installers now pass through 1641 or 3010. If you select “Let Intune act on the return code”, 1641 can restart the device immediately. A failed post-install check now reports 60001 instead of an earlier success or restart code. With “Restart required” on, a 1641 from removing an older version or running a post-install command is reported as 3010 unless the installer itself initiated a restart.",
+  "type": "fixed"
+}
