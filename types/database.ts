@@ -1210,6 +1210,7 @@ export interface Database {
           intune_tenant_id: string | null;
           app_source: string | null;
           deployed_at: string;
+          removed_at: string | null;
         };
         Insert: {
           id?: string;
@@ -1224,6 +1225,7 @@ export interface Database {
           intune_tenant_id?: string | null;
           app_source?: string | null;
           deployed_at?: string;
+          removed_at?: string | null;
         };
         Update: {
           id?: string;
@@ -1238,6 +1240,7 @@ export interface Database {
           intune_tenant_id?: string | null;
           app_source?: string | null;
           deployed_at?: string;
+          removed_at?: string | null;
         };
         Relationships: GenericRelationship[];
       };
