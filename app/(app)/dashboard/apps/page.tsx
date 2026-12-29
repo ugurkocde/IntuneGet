@@ -111,6 +111,7 @@ export default function AppCatalogPage() {
   // Initialize state from URL params
   const [searchQuery, setSearchQuery] = useState(searchParams.get('q') || searchParams.get('search') || '');
   const [selectedPackage, setSelectedPackage] = useState<NormalizedPackage | null>(null);
+  const [startOverScope, setStartOverScope] = useState<string | null>(null);
   const [openedConfig, setOpenedConfig] = useState<Pick<ReturnType<typeof useDeployedConfig>,
     'scopeKey' | 'deployedConfig' | 'intuneAppId' | 'pair' | 'pairDifferences' | 'contentReplacementUnavailable' | 'pairUnavailable'
   > | null>(null);
@@ -283,6 +284,11 @@ export default function AppCatalogPage() {
   // together with the draft until the editor closes or its scope changes.
   const snapshot = openedConfig?.scopeKey === configScopeKey ? openedConfig : null;
   const { deployedConfig, intuneAppId, pair, pairDifferences, contentReplacementUnavailable, pairUnavailable } = snapshot ?? liveConfig;
+  const startedOver = isSelectedDeployed && startOverScope === configScopeKey;
+  if (startOverScope !== null && startOverScope !== configScopeKey) setStartOverScope(null);
+  const sourceType = deployedConfig?.sourceType;
+  const canStartOver = isSelectedDeployed && !startedOver && sourceType !== 'custom' && sourceType !== 'curated' &&
+    !/^(custom|intuneget\.curated)\./i.test(selectedPackage?.id ?? '');
   const missingConfig = !!targetAppId && !isDeployedConfigPending && !isDeployedConfigError &&
     (!deployedConfig || typeof deployedConfig !== 'object' || Array.isArray(deployedConfig) || intuneAppId !== targetAppId);
   const isDeployedConfigBlocked = missingConfig || (isSelectedDeployed && !snapshot &&
@@ -529,12 +535,14 @@ export default function AppCatalogPage() {
   }, [hasSearched, mounted, selectedCategory, selectedPackage, sortBy]);
 
   const handleSelectPackage = (pkg: NormalizedPackage) => {
+    setStartOverScope(null);
     setOpenedConfig(null);
     setTargetAppId(null);
     setSelectedPackage(pkg);
   };
 
   const handleCloseConfig = () => {
+    setStartOverScope(null);
     setOpenedConfig(null);
     setTargetAppId(null);
     setSelectedPackage(null);
@@ -1095,23 +1103,25 @@ export default function AppCatalogPage() {
 
       {selectedPackage && manifestReady && !isDeployedConfigBlocked && (
         <PackageConfig
-          key={isSelectedDeployed ? configScopeKey : undefined}
-          onRetryPair={pairUnavailable ? () => {
+          key={startedOver ? configScopeKey + ':start-over' : isSelectedDeployed ? configScopeKey : undefined}
+          startedOver={startedOver}
+          onStartOver={canStartOver ? () => setStartOverScope(configScopeKey) : undefined}
+          onRetryPair={!startedOver && pairUnavailable ? () => {
             setOpenedConfig(null);
             void liveConfig.retryPair();
           } : undefined}
-          pair={pair}
-          pairDifferences={pairDifferences}
+          pair={startedOver ? undefined : pair}
+          pairDifferences={startedOver ? undefined : pairDifferences}
           package={selectedPackage}
           installers={selectedInstallers}
           versions={selectedVersions}
           onClose={handleCloseConfig}
-          isDeployed={isSelectedDeployed}
-          deployedConfig={deployedConfig}
-          intuneAppId={intuneAppId}
-          exactDeployment={!!targetAppId}
-          contentReplacementUnavailable={contentReplacementUnavailable}
-          configurationRefreshNotice={isSelectedDeployed && snapshot && isDeployedConfigError ? (
+          isDeployed={isSelectedDeployed && !startedOver}
+          deployedConfig={startedOver ? null : deployedConfig}
+          intuneAppId={startedOver ? null : intuneAppId}
+          exactDeployment={!startedOver && !!targetAppId}
+          contentReplacementUnavailable={startedOver ? undefined : contentReplacementUnavailable}
+          configurationRefreshNotice={!startedOver && isSelectedDeployed && snapshot && isDeployedConfigError ? (
             <div role="alert" className="rounded-lg border border-status-warning/30 bg-bg-surface p-4">
               <p><T>Could not refresh saved configuration. Your unsaved edits are kept.</T></p>
               {!historyUnavailable && <button type="button" onClick={() => void refetchDeployedConfig()} disabled={isFetchingDeployedConfig} className="mt-2 text-accent-cyan disabled:opacity-50"><T>Retry</T></button>}

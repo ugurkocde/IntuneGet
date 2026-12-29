@@ -15,6 +15,7 @@ vi.hoisted(() => {
 });
 
 const manifestState = vi.hoisted(() => ({ data: undefined as unknown, isFetching: false, error: null as Error | null }));
+vi.mock('gt-next', () => ({ T: ({ children }: { children: string }) => children }));
 vi.mock('@/hooks/use-packages', () => ({
   useLocaleVariants: () => ({ data: { variants: [] }, isSuccess: true }),
   usePackageManifest: () => manifestState,
@@ -712,5 +713,41 @@ describe('uninstall registry defaults', () => {
     await act(async () => button('Advanced').click());
     await act(async () => button('Save as my defaults').click());
     expect(settingsState.save).toHaveBeenCalledWith(expect.objectContaining(enabled));
+  });
+});
+
+describe('start over', () => {
+  it('uses the new package defaults and forces a new Win32 deployment', async () => {
+    settingsState.packageDefaults = defaults;
+    await render({ startedOver: true });
+    await act(async () => button('Add to Selection').click());
+    expect(useCartStore.getState().items[0]).toMatchObject({ forceCreate: true, startOver: true,
+      psadtConfig: { deployMode: 'NonInteractive', deferTimes: 5 } });
+  });
+
+  it('forces a new Store deployment without the policy marker', async () => {
+    await render({ startedOver: true, package: { ...pkg, appSource: 'store', id: '9NZVDKPMR9RD' }, installers: [] });
+    await act(async () => button('Add to Selection').click());
+    const item = useCartStore.getState().items[0];
+    expect(item).toMatchObject({ appSource: 'store', forceCreate: true });
+    expect(item).not.toHaveProperty('startOver');
+  });
+
+  it('disables the action while a successful add is closing', async () => {
+    await render({ isDeployed: true, onStartOver: vi.fn() });
+    await act(async () => button('Add to Selection').click());
+    expect(button('Start over with my defaults')?.disabled).toBe(true);
+  });
+
+  it('leaves ordinary redeploys unmarked', async () => {
+    await render({ isDeployed: true });
+    await act(async () => button('Add to Selection').click());
+    expect(useCartStore.getState().items[0]).toMatchObject({ forceCreate: true });
+    expect(useCartStore.getState().items[0]).not.toHaveProperty('startOver');
+  });
+
+  it('has no action for cart edits', async () => {
+    await render({ deployedConfig: oldItem, replaceCartItemId: oldItem.id });
+    expect(button('Start over')).toBeUndefined();
   });
 });

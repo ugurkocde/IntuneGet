@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, createElement } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import type { Win32CartItem } from '@/types/upload';
@@ -568,4 +569,64 @@ it.each(['categories', 'uninstall'])('can undo a partial %s save after a setting
   expect(updateSettingsMock).toHaveBeenLastCalledWith(expect.objectContaining({
     categories: category ? deployedConfig.categories : undefined, allowAvailableUninstall: category ? undefined : true,
   }));
+});
+
+it.each(['clean', 'edited', 'discard'])('respects handled Escape after the dialog closes (%s)', async mode => {
+  const onClose = vi.fn();
+  await render({ isDeployed: true, intuneAppId: 'app', deployedConfig: deployedWin32, onStartOver: vi.fn(), onClose });
+  if (mode !== 'clean') {
+    await act(async () => button('Assignment Configuration')!.click());
+    await act(async () => switchByLabel('Allow available uninstall')!.click());
+  }
+  const trigger = button('Start over with my defaults')!;
+  await act(async () => {
+    trigger.focus();
+    if (mode === 'discard') trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    else trigger.click();
+  });
+  const openDialog = () => document.querySelector('[role="dialog"][data-state="open"]');
+  expect(openDialog()).not.toBeNull();
+  // Trusted keys allow React to commit the capture-phase dismissal before
+  // the document bubble listener runs. Synthetic dispatch alone does not.
+  const flushDismissal = vi.fn((event: KeyboardEvent) => {
+    event.preventDefault();
+    flushSync(() => openDialog()?.querySelector<HTMLButtonElement>('button')?.click());
+  });
+  window.addEventListener('keydown', flushDismissal, { capture: true, once: true });
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  });
+  expect(flushDismissal).toHaveBeenCalledOnce();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(openDialog()).toBeNull();
+  await vi.waitFor(() => expect(document.activeElement === trigger).toBe(true));
+});
+
+it.each(['confirm', 'save'])('start over protects unsaved edits and pending close on %s', async action => {
+  const onStartOver = vi.fn();
+  const onClose = vi.fn();
+  await render({ isDeployed: true, intuneAppId: '11111111-1111-4111-8111-111111111111',
+    deployedConfig: { ...deployedWin32, allowAvailableUninstall: true }, onStartOver, onClose });
+  await act(async () => button('Assignment Configuration')!.click());
+  const toggle = switchByLabel('Allow available uninstall')!;
+  await act(async () => toggle.click());
+  const trigger = button('Start over with my defaults');
+  expect(trigger).toBeDefined();
+  if (action === 'save') {
+    await act(async () => button('Update Settings')!.click());
+    expect(trigger!.disabled).toBe(true);
+    return;
+  }
+  for (const choice of ['cancel', 'escape', 'confirm']) {
+    await act(async () => trigger!.click());
+    const dialog = document.querySelector('[role="dialog"][data-state="open"]')!;
+    expect(dialog.textContent).toContain('Start over with this app?');
+    await act(async () => {
+      if (choice === 'escape') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      else [...dialog.querySelectorAll('button')].find(b => b.textContent === (choice === 'cancel' ? 'Keep editing' : 'Start over'))!.click();
+    });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onStartOver).toHaveBeenCalledTimes(choice === 'confirm' ? 1 : 0);
+  }
 });
