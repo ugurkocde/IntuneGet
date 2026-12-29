@@ -115,16 +115,19 @@ function createTriggerSupabaseMocks(
   const createSingleResultChain = <T,>(data: T) => {
     const chain: {
       eq: ReturnType<typeof vi.fn>;
-      single: ReturnType<typeof vi.fn>;
+      maybeSingle: ReturnType<typeof vi.fn>;
+      order: ReturnType<typeof vi.fn>;
     } = {
       eq: vi.fn(),
-      single: vi.fn(),
+      maybeSingle: vi.fn(),
+      order: vi.fn(),
     };
     chain.eq.mockImplementation((key: string, value: unknown) => {
       if (key === 'tenant_id' && data && typeof data === 'object' && 'tenant_id' in data) Object.assign(data, { tenant_id: value });
       return chain;
     });
-    chain.single.mockResolvedValue({ data, error: null });
+    chain.order.mockResolvedValue({ data: [data], error: null });
+    chain.maybeSingle.mockResolvedValue({ data, error: null });
     return chain;
   };
 
@@ -146,7 +149,11 @@ function createTriggerSupabaseMocks(
           select: vi.fn(() => createSingleResultChain(policy && { ...policy })),
           update: vi.fn((payload: Record<string, unknown>) => {
             policyUpdatePayloads.push(payload);
-            const query = { eq: vi.fn(() => query), then: (resolve: (v: unknown) => unknown) => Promise.resolve({ data: null, error: null }).then(resolve) };
+            const query = {
+              eq: () => query, is: () => query, select: () => query,
+              maybeSingle: async () => ({ data: { ...policy, ...payload }, error: null }),
+              then: (resolve: (v: unknown) => unknown) => Promise.resolve({ data: null, error: null }).then(resolve),
+            };
             return query;
           }),
         };
@@ -323,7 +330,7 @@ describe('POST /api/updates/trigger', () => {
     );
   });
 
-  it('leaves stored policy fields untouched when installer lookup fails', async () => {
+  it('only fills missing deployment settings when installer lookup fails', async () => {
     const policy: AppUpdatePolicy = {
       id: 'policy-1',
       user_id: 'user-1',
@@ -371,10 +378,14 @@ describe('POST /api/updates/trigger', () => {
     expect(body.success).toBe(false);
     expect(body.failed).toBe(1);
     expect(body.results[0].error).toBe(failureMessage);
-    expect(policyUpdatePayloads).toEqual([]);
+    expect(policyUpdatePayloads).toEqual([{
+      deployment_config: expect.objectContaining({ architecture: 'x64' }),
+      original_upload_history_id: null,
+      updated_at: expect.any(String),
+    }]);
   });
 
-  it('leaves stored policy fields untouched when trigger throws', async () => {
+  it('only fills missing deployment settings when trigger throws', async () => {
     const policy: AppUpdatePolicy = {
       id: 'policy-1',
       user_id: 'user-1',
@@ -419,7 +430,11 @@ describe('POST /api/updates/trigger', () => {
     expect(body.success).toBe(false);
     expect(body.failed).toBe(1);
     expect(body.results[0].error).toContain('trigger crashed');
-    expect(policyUpdatePayloads).toEqual([]);
+    expect(policyUpdatePayloads).toEqual([{
+      deployment_config: expect.objectContaining({ architecture: 'x64' }),
+      original_upload_history_id: null,
+      updated_at: expect.any(String),
+    }]);
   });
 
   it('reports an update already in progress without counting a failure or dispatching', async () => {

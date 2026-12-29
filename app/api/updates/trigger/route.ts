@@ -3,6 +3,7 @@
  * POST - Manually trigger update(s) for apps
  */
 
+import { isValidUuid } from '@/lib/allow-available-uninstall';
 import { databaseErrorCode, errorForLog } from '@/lib/db/error-log';
 import { NextRequest, NextResponse } from 'next/server';
 import { DISPATCH_IDENTITY_KEY, UNCONFIRMED_AT_KEY, dispatchRateLimitHold, WorkflowDispatchUnconfirmedError, WorkflowDispatchRateLimitError, WorkflowDispatchRetryStopped } from '@/lib/workflow-dispatch-rate-limit';
@@ -55,12 +56,12 @@ export async function POST(request: NextRequest) {
     const body: TriggerUpdateRequest = await request.json();
 
     // Validate request - either single update or bulk
-    let updateRequests: { winget_id: string; tenant_id: string }[] = [];
+    let updateRequests: NonNullable<TriggerUpdateRequest['updates']>;
 
     if (body.updates && Array.isArray(body.updates) && body.updates.length > 0) {
       updateRequests = body.updates;
     } else if (body.winget_id && body.tenant_id) {
-      updateRequests = [{ winget_id: body.winget_id, tenant_id: body.tenant_id }];
+      updateRequests = [{ winget_id: body.winget_id, tenant_id: body.tenant_id, intune_app_id: body.intune_app_id }];
     } else {
       return NextResponse.json(
         { error: 'Either winget_id/tenant_id or updates array is required' },
@@ -74,6 +75,10 @@ export async function POST(request: NextRequest) {
         { error: 'Maximum 10 updates can be triggered at once' },
         { status: 400 }
       );
+    }
+
+    if (updateRequests.some(req => !req || (req.intune_app_id !== undefined && !isValidUuid(req.intune_app_id)))) {
+      return NextResponse.json({ error: 'intune_app_id must be a UUID' }, { status: 400 });
     }
 
     if (!isSupabaseServerConfigured()) {
@@ -149,6 +154,8 @@ export async function POST(request: NextRequest) {
     const userSettings = (userSettingsRow?.settings as Record<string, unknown> | null) || null;
     const globalCarryOver = Boolean(userSettings?.carryOverAssignments);
 
+    // A dispatch can fail or finish before the next card, leaving no active job to detect.
+    const started = new Set<string>();
     for (const req of updateRequests) {
       try {
         // Self-updating apps are excluded from update detection; guard here
@@ -164,37 +171,42 @@ export async function POST(request: NextRequest) {
           continue;
         }
 
-        // Get the update check result for this app
-        const { data: updateResult, error: updateError } = await supabase
-          .from('update_check_results')
-          .select('*')
+        let checks = supabase.from('update_check_results').select('*')
           .eq('user_id', user.userId)
           .eq('tenant_id', req.tenant_id)
-          .eq('winget_id', req.winget_id)
-          .single();
+          .eq('winget_id', req.winget_id);
+        if (req.intune_app_id) checks = checks.eq('intune_app_id', req.intune_app_id);
+        const { data: rows, error: updateError } = await checks.order('intune_app_id');
+        if (updateError) throw new Error('Could not load the update. Try again.');
 
-        if (updateError || !updateResult) {
+        // Older clients identify only the package. Prefer its latest standard deployment.
+        const latest = rows.length > 1
+          ? await getLatestSupabaseUpload(supabase, user.userId, req.tenant_id, req.winget_id)
+          : null;
+        const updateResult = rows.find(row => row.intune_app_id === latest?.intune_app_id) ?? rows[0];
+        if (!updateResult) {
           response.failed++;
           response.results.push({
             winget_id: req.winget_id,
             tenant_id: req.tenant_id,
             success: false,
-            error: 'Update not found',
+            error: 'Update not found. Refresh the updates list and try again.',
           });
           continue;
         }
 
         // Get or create policy for this app
-        let { data: policy } = await supabase
+        const { data: existing, error: readError } = await supabase
           .from('app_update_policies')
           .select('*')
           .eq('user_id', user.userId)
           .eq('tenant_id', req.tenant_id)
           .eq('winget_id', req.winget_id)
-          .single();
+          .maybeSingle();
+        if (readError) throw new Error('Could not load the update policy. Try again.');
 
-        // If no policy exists, check for prior deployment to get config
-        if (!policy) {
+        let policy = existing;
+        if (!policy?.deployment_config) {
           const built = await buildDeploymentConfigForApp(supabase, {
             userId: user.userId,
             tenantId: req.tenant_id,
@@ -232,33 +244,27 @@ export async function POST(request: NextRequest) {
 
           const { deploymentConfig, originalUploadHistoryId } = built;
 
-          // Create a policy for this manual trigger
-          const { data: newPolicy, error: policyError } = await supabase
-            .from('app_update_policies')
-            .insert({
-              user_id: user.userId,
-              tenant_id: req.tenant_id,
-              winget_id: req.winget_id,
-              policy_type: 'notify',
-              deployment_config: deploymentConfig as unknown as Json,
-              original_upload_history_id: originalUploadHistoryId,
-              is_enabled: true,
-            })
-            .select()
-            .single();
+          const config = {
+            deployment_config: deploymentConfig as unknown as Json,
+            original_upload_history_id: originalUploadHistoryId,
+          };
+          const policies = supabase.from('app_update_policies');
+          const saved = policy
+            ? await policies.update({ ...config, updated_at: new Date().toISOString() })
+              .eq('user_id', user.userId).eq('tenant_id', req.tenant_id)
+              .eq('id', policy.id).eq('updated_at', policy.updated_at)
+              .is('deployment_config', null).select().maybeSingle()
+            : await policies.insert({
+              ...config, user_id: user.userId, tenant_id: req.tenant_id,
+              winget_id: req.winget_id, policy_type: 'notify', is_enabled: true,
+            }).select().single();
 
-          if (policyError) {
-            response.failed++;
-            response.results.push({
-              winget_id: req.winget_id,
-              tenant_id: req.tenant_id,
-              success: false,
-              error: `Failed to create policy: ${policyError.message}`,
-            });
-            continue;
+          if (saved.error || !saved.data) {
+            throw new Error(saved.error && saved.error.code !== '23505'
+              ? 'Could not save the deployment settings. Try again.'
+              : 'The update policy changed. Refresh the updates list and try again.');
           }
-
-          policy = newPolicy;
+          policy = saved.data;
         }
 
         // This explicit attempt does not resume the stored automatic policy.
@@ -287,6 +293,16 @@ export async function POST(request: NextRequest) {
           continue;
         }
         const installerInfo = installerResolution.info;
+
+        const jobKey = JSON.stringify([req.tenant_id, req.winget_id, installerInfo.latestVersion]);
+        if (started.has(jobKey)) {
+          response.results.push({
+            winget_id: req.winget_id, tenant_id: req.tenant_id, success: false,
+            skipped: true, code: 'UPDATE_IN_PROGRESS',
+            error: 'This version was already requested. Check Deployments for its status.',
+          });
+          continue;
+        }
 
         const source = await getLatestSupabaseUpload(supabase, user.userId, req.tenant_id, req.winget_id, {
           intuneDisplayName: deploymentConfig?.intuneDisplayName ?? null,
@@ -556,6 +572,7 @@ export async function POST(request: NextRequest) {
         };
 
         if (triggerResult.success && triggerResult.packagingJobId) {
+          started.add(jobKey);
           const companionJobId = triggerResult.companionPackagingJobId;
           let dispatched = false;
           try {

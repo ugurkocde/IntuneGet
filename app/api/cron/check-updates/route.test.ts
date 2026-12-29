@@ -143,7 +143,7 @@ function query(table: string) {
       return builder;
     },
     is: (column: string, value: null) => {
-      if (table === 'packaging_jobs') { filters.push(row => row[column] == null); return builder; }
+      if (table === 'packaging_jobs' || table === 'app_update_policies') { filters.push(row => row[column] == null); return builder; }
       expect(column).toBe('companion_job');
       expect(value).toBeNull();
       expect(projection).toContain('companion_job:packaging_jobs()');
@@ -798,6 +798,108 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       delete (state.tables.app_update_policies[0].deployment_config as Row).updateOnlyCompanion;
       state.failQuery = lookup;
       expect((await runCron()).autoUpdates.triggered).toBe(1);
+    });
+
+    describe('manual updates', () => {
+      const first = '11111111-1111-1111-1111-111111111111';
+      const second = '22222222-2222-2222-2222-222222222222';
+      const target = { winget_id: 'Own.Outdated', tenant_id: 'tenant-1' };
+      async function manual(body: Row = target) {
+        const { POST } = await import('@/app/api/updates/trigger/route');
+        return POST(new NextRequest('http://localhost/api/updates/trigger', {
+          method: 'POST', headers: { Authorization: 'Bearer fixture' }, body: JSON.stringify(body),
+        }));
+      }
+
+      beforeEach(() => {
+        state.dispatch.mockResolvedValue({ success: true });
+        delete (state.tables.app_update_policies[0].deployment_config as Row).updateOnlyCompanion;
+        state.tables.update_check_results = [
+          updateRow('b', target.winget_id, second, { current_version: '1.2' }),
+          updateRow('a', target.winget_id, first),
+        ];
+        state.tables.upload_history[0].intune_app_id = second;
+      });
+
+      it.each(['deployment', 'catalog', 'conflict'])('repairs missing settings from %s safely', async source => {
+        const policy = state.tables.app_update_policies[0];
+        const settings = { policy_type: 'pin_version', pinned_version: '1', is_enabled: false, auto_update_scope: 'minor' };
+        Object.assign(policy, settings, { deployment_config: null, original_upload_history_id: null });
+        if (source === 'catalog') {
+          state.tables.upload_history = [];
+          const token = vi.spyOn(await import('@/lib/intune/graph-client'), 'getServicePrincipalTokenResult')
+            .mockResolvedValue({ ok: true, token: 'fixture' });
+          const read = vi.spyOn(await import('@/lib/intune-api'), 'readWin32AllowAvailableUninstall')
+            .mockResolvedValue({ status: 'hit', value: false });
+          onTestFinished(() => { token.mockRestore(); read.mockRestore(); });
+          vi.mocked(getCatalogSource).mockReturnValueOnce({
+            getAppNamePublisher: async () => ({ name: 'App', publisher: 'Vendor' }),
+          } as unknown as CatalogSource).mockReturnValueOnce({
+            getVersionInstallerInfo: async () => ({ installer_url: 'https://example.test/setup.exe', installer_type: 'exe' }),
+          } as unknown as CatalogSource);
+        } else {
+          state.tables.upload_history[0].packaging_job_id = 'prior';
+          state.tables.packaging_jobs = [{ id: 'prior', status: 'deployed', display_name: 'App', architecture: 'x64',
+            installer_type: 'exe', install_scope: 'machine', package_config: { allowAvailableUninstall: false } }];
+        }
+        if (source === 'conflict') state.afterSelect = table => {
+          if (table === 'app_update_policies') policy.updated_at = new Date().toISOString();
+        };
+        const result = await (await manual()).json();
+        expect(policy).toMatchObject(settings);
+        if (source === 'conflict') {
+          expect(result.results[0].error).toMatch(/try again/i);
+          expect(policy.deployment_config).toBeNull();
+          expect(state.triggerAutoUpdate).not.toHaveBeenCalled();
+          return;
+        }
+        expect(result, JSON.stringify(result)).toMatchObject({ triggered: 1 });
+        expect(policy.original_upload_history_id).toBe(source === 'catalog' ? null : 'h1');
+        expect(policy.deployment_config).toMatchObject({ displayName: 'App' });
+        expect(state.tables.packaging_jobs.at(-1)).toMatchObject({ version: '2.0.0' });
+      });
+
+      it.each(['exact', 'latest', 'ordered'])('selects the %s check result', async mode => {
+        if (mode !== 'latest') state.tables.upload_history = [];
+        const response = await manual({ ...target, intune_app_id: mode === 'exact' ? second : undefined });
+        expect(await response.json()).toMatchObject({ triggered: 1 });
+        expect(state.triggerAutoUpdate.mock.calls[0][1]).toMatchObject({
+          currentIntuneAppId: mode === 'ordered' ? first : second, currentVersion: mode === 'ordered' ? '1.0.0' : '1.2',
+        });
+      });
+
+      it('starts one job for two cards of one package', async () => {
+        const response = await manual({ updates: [first, second].map(intune_app_id => ({ ...target, intune_app_id })) });
+        expect(await response.json()).toMatchObject({ triggered: 1, failed: 0, results: [{ success: true }, { code: 'UPDATE_IN_PROGRESS' }] });
+        expect(state.tables.packaging_jobs).toHaveLength(1);
+      });
+
+      it('does not repackage a failed dispatch for the second card', async () => {
+        state.dispatch.mockRejectedValueOnce(new QaGateNotPassedError({
+          wingetId: target.winget_id, version: '2.0.0', architecture: 'x64',
+          installerSha256: 'a'.repeat(64), packageProfileSha256: 'b'.repeat(64), reason: 'missing',
+        }));
+        const response = await manual({ updates: [first, second].map(intune_app_id => ({ ...target, intune_app_id })) });
+        expect(await response.json()).toMatchObject({ triggered: 0, failed: 1 });
+        expect(state.tables.packaging_jobs.map(job => job.status)).toEqual(['cancelled']);
+      });
+
+      it('distinguishes a missing card from a private database failure', async () => {
+        state.tables.update_check_results.shift();
+        const missing = await manual({ ...target, intune_app_id: second });
+        expect((await missing.json()).results[0].error).toMatch(/Update not found.*refresh/i);
+        state.failQuery = 'update_check_results:*';
+        const failed = await (await manual()).json();
+        expect(failed.results[0].error).toMatch(/could not load/i);
+        expect(JSON.stringify(failed)).not.toContain('tenant-secret');
+      });
+
+      it('rejects invalid IDs before processing any cards', async () => {
+        const invalid = { ...target, intune_app_id: ['invalid'] };
+        expect((await manual(invalid)).status).toBe(400);
+        expect((await manual({ updates: [target, invalid] })).status).toBe(400);
+        expect(state.triggerAutoUpdate).not.toHaveBeenCalled();
+      });
     });
 
     it('creates both jobs on the next manual update after the QA gate cancels dispatch', async () => {
