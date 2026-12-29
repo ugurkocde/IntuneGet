@@ -75,6 +75,44 @@ describe('IntuneUploader Win32 app payload', () => {
     });
   });
 
+  it.each([
+    { restartBehavior: 'Suppress', expected: 'suppress' },
+    { restartBehavior: 'Prompt', expected: 'basedOnReturnCode' },
+    { restartBehavior: 'Force', expected: 'force' },
+    { restartBehavior: 'Defer', expected: 'basedOnReturnCode' },
+    { restartBehavior: undefined, expected: 'suppress' },
+    { restartBehavior: null, expected: 'suppress' },
+    { restartBehavior: 'unknown', expected: 'suppress' },
+    { restartBehavior: ['Force'], expected: 'suppress' },
+    { restartBehavior: 'constructor', expected: 'suppress' },
+  ])('maps restart behavior $restartBehavior to $expected', async ({ restartBehavior, expected }) => {
+    const graph = graphMock();
+    const uploader = new IntuneUploader(config) as unknown as TestableUploader;
+    const psadtConfig = restartBehavior === undefined ? {} : { restartBehavior };
+    const job = packagingJob({ package_config: { psadtConfig } });
+
+    await uploader.createWin32App(graph, job, 'app.intunewin');
+
+    expect(graph.post.mock.calls[0][1]).toMatchObject({
+      installExperience: { deviceRestartBehavior: expected },
+    });
+  });
+
+  it.each([
+    { package_config: null },
+    { package_config: { psadtConfig: null } },
+    { package_config: { psadtConfig: 'Force' } },
+    { package_config: { psadtConfig: [{ restartBehavior: 'Force' }] } },
+  ])('suppresses restarts for invalid package_config $package_config', async ({ package_config }) => {
+    const graph = graphMock();
+    const uploader = new IntuneUploader(config) as unknown as TestableUploader;
+    await uploader.createWin32App(graph, packagingJob({ package_config }), 'app.intunewin');
+
+    expect(graph.post.mock.calls[0][1]).toMatchObject({
+      installExperience: { deviceRestartBehavior: 'suppress' },
+    });
+  });
+
   it('creates the app with package metadata and unified detection rules', async () => {
     const graph = graphMock();
     const uploader = new IntuneUploader(config) as unknown as TestableUploader;

@@ -1,0 +1,5 @@
+{
+  "title": "Start over with your defaults",
+  "summary": "When configuring an app you already deployed, you can start with your new package defaults. Deploying creates a new app and leaves the original app and its assignments in place.",
+  "type": "new"
+}

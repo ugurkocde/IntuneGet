@@ -23,6 +23,8 @@ export type AutoUpdateScope = 'all' | 'minor' | 'major';
  * Contains all information needed to re-deploy an app with a new version
  */
 export interface UpdateOnlyCompanionConfig {
+  /** Identifies the new pair when its companion completes first. */
+  standardJobId?: string;
   intuneDisplayName: string;
   assignments: PackageAssignment[];
   categories?: IntuneAppCategorySelection[];
