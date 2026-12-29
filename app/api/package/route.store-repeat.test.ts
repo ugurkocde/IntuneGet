@@ -158,6 +158,12 @@ describe('POST /api/package Store repeat guard (#2245)', () => {
     expect(response.status).toBe(409);
   });
 
+  it('strips start over from Store jobs', async () => {
+    graph('ok');
+    expect((await post([storeItem({ startOver: true })])).status).toBe(200);
+    expect(created[0].package_config).not.toHaveProperty('startOver');
+  });
+
   it('allows the same Store app for a different tenant', async () => {
     graph('ok', 'fail');
     await post([withAssignment()]);

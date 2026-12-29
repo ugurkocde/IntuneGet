@@ -444,3 +444,56 @@ it('waits for the new opening if closed during an expired read', async () => {
   await advance();
   expect(state.editor.mock.calls[0][0].intuneAppId).toBe('new-app');
 });
+
+const currentEditor = () => state.editor.mock.calls.at(-1)![0];
+
+it.each(['ordinary', 'split', 'exact', 'reopen', 'scope', 'refresh'])('start over isolates the editor for %s', async scenario => {
+  const saved = { displayName: 'Saved', separateUpdateOnlyApp: scenario === 'split' };
+  Object.assign(state.config, { isError: false, deployedConfig: saved, intuneAppId: 'main',
+    pair: scenario === 'split' ? linked : undefined });
+  if (scenario === 'exact') {
+    state.params = new URLSearchParams('deploy=Fixture.App&intuneAppId=main');
+    await render();
+  } else await select();
+  await typeDraft();
+  expect(currentEditor().onStartOver).toBeTypeOf('function');
+  await act(async () => currentEditor().onStartOver());
+  expect(host.querySelector<HTMLInputElement>('[data-draft]')?.value).toBe('');
+  expect(currentEditor()).toMatchObject({ isDeployed: false, startedOver: true, exactDeployment: false,
+    deployedConfig: null, intuneAppId: null });
+  expect(currentEditor().pair).toBeUndefined();
+  expect(currentEditor().onStartOver).toBeUndefined();
+  if (scenario === 'reopen') {
+    await act(async () => currentEditor().onClose());
+    await select();
+    expect(currentEditor()).toMatchObject({ isDeployed: true, deployedConfig: saved });
+  } else if (scenario === 'scope') {
+    Object.assign(state.config, { scopeKey: 'other', deployedConfig: { displayName: 'Other' } });
+    await render();
+    expect(currentEditor()).toMatchObject({ isDeployed: true, deployedConfig: { displayName: 'Other' } });
+  } else if (scenario === 'refresh') {
+    Object.assign(state.config, { isError: true, error: new Error('offline') });
+    await render();
+    expect(currentEditor().startedOver).toBe(true);
+    expect(alert()).toBeNull();
+  }
+});
+
+it.each(['CUSTOM.Example', 'intuneget.Curated.Example'])('does not offer start over for %s without saved settings', async id => {
+  const previous = state.pkg.id;
+  try {
+    state.pkg.id = id;
+    Object.assign(state.config, { isError: false });
+    await select();
+    expect(currentEditor().onStartOver).toBeUndefined();
+  } finally {
+    state.pkg.id = previous;
+  }
+});
+
+it.each(['custom', 'curated', 'new'])('does not offer start over for %s', async sourceType => {
+  state.deployed = sourceType !== 'new';
+  Object.assign(state.config, { isError: false, deployedConfig: state.deployed ? { sourceType } : null });
+  await select();
+  expect(currentEditor().onStartOver).toBeUndefined();
+});

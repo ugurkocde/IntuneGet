@@ -70,6 +70,47 @@ it.each([{ archived_at: '2020-01-01' }, { cancelled_at: '2020-01-01' }, { status
 const deploy = (id: string) => client.updateJob(id, { status: 'deployed', intuneAppId: 'app' });
 const policy = () => db.updatePolicies.getByKey('user', 'tenant', 'Fixture.App');
 
+it.each(['first retry', 'second retry', 'companion retry first', 'standard retry first'])(
+  'keeps the split retry binding through SQLite completion (%s)', async order => {
+    const config = { startOver: true, separateUpdateOnlyApp: true, updatePolicy: 'auto_update' };
+    const original = await db.jobs.create({ ...app, package_config: config });
+    const failed = async (id: string) => db.jobs.update(id, { status: 'failed' });
+    await failed(original.id);
+    const retry = { ...config, splitStandardJobId: original.id };
+    if (order === 'second retry') await failed((await db.jobs.create({ ...app, package_config: retry })).id);
+    const standard = await db.jobs.create({ ...app, package_config: retry });
+    const child = { ...config, updateOnlyCompanion: true, updateOnlyCompanionOf: original.id,
+      intuneDisplayName: 'Fixture (Update Only)' };
+    if (order.endsWith('first')) await failed((await db.jobs.create({ ...app, package_config: child })).id);
+    const companion = await db.jobs.create({ ...app, package_config: child });
+    const sequence = order === 'standard retry first' ? [standard, companion] : [companion, standard];
+    for (const job of sequence) {
+      await db.jobs.claim(job.id, 'worker');
+      expect((await client.updateJob(job.id, { status: 'deployed',
+        intuneAppId: job === companion ? 'child' : 'main' })).updated).toBe(true);
+    }
+    expect(await policy()).toMatchObject({ policy_type: 'auto_update', original_upload_history_id: standard.id,
+      deployment_config: { updateOnlyCompanion: { standardJobId: original.id, currentIntuneAppId: 'child',
+        uploadHistoryId: companion.id } } });
+  });
+
+it('applies start over with Notify through the packager API and SQLite', async () => {
+  const prior = await db.jobs.create({ ...app, package_config: { updatePolicy: 'auto_update', intuneDisplayName: 'Old name',
+    assignments: [{ type: 'allUsers', intent: 'required' }] } });
+  await db.jobs.claim(prior.id, 'worker');
+  expect((await deploy(prior.id)).updated).toBe(true);
+  expect(await policy()).toMatchObject({ policy_type: 'auto_update', original_upload_history_id: prior.id,
+    deployment_config: { intuneDisplayName: 'Old name', assignments: [{ type: 'allUsers', intent: 'required' }] } });
+
+  const fresh = await db.jobs.create({ ...app, package_config: { startOver: true, forceCreate: true,
+    intuneDisplayName: 'New name', assignments: [] } });
+  await db.jobs.claim(fresh.id, 'worker');
+  expect((await client.updateJob(fresh.id, { status: 'deployed', intuneAppId: 'fresh' })).updated).toBe(true);
+  expect(await policy()).toMatchObject({ policy_type: 'notify', original_upload_history_id: fresh.id,
+    deployment_config: { intuneDisplayName: 'New name', assignments: [] } });
+  expect(await db.jobs.getById(prior.id)).toMatchObject({ status: 'deployed', intune_app_id: 'app' });
+});
+
 it.each(['absent', 'disabled', 'deleted'])('repairs interrupted work with policy state %s and preserves newer changes', async state => {
   const prior = state === 'absent' ? null : await db.updatePolicies.upsert({ ...app, policy_type: 'notify' });
   const job = await db.jobs.create({ ...app, package_config: { updatePolicy: 'auto_update' } });

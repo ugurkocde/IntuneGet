@@ -1103,6 +1103,43 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(Buffer.from(rules[1].scriptContent, 'base64').toString()).toContain("Get-AppxPackage -Name 'Vendor.App'");
   });
 
+  it.each([false, true])('stores start over and forces creation on every job (split %s)', async split => {
+    const item = makeWin32Item({ startOver: true, separateUpdateOnlyApp: split,
+      assignments: [{ type: 'allUsers', intent: 'updateOnly' }, { type: 'allDevices', intent: 'required' }] });
+    const response = await POST(new NextRequest('http://localhost/api/package', {
+      method: 'POST', headers: { Authorization: 'Bearer test-token' }, body: JSON.stringify({ items: [item] }),
+    }));
+    expect(response.status).toBe(200);
+    expect(createMock).toHaveBeenCalledTimes(split ? 2 : 1);
+    for (const [job] of createMock.mock.calls) {
+      expect(job.package_config).toMatchObject({ startOver: true, forceCreate: true });
+    }
+  });
+
+  it.each([{ startOver: 'true' }, { ...customMsix, startOver: true }])('strips invalid start over markers %j', async extra => {
+    const response = await POST(new NextRequest('http://localhost/api/package', {
+      method: 'POST', headers: { Authorization: 'Bearer test-token' }, body: JSON.stringify({ items: [makeWin32Item(extra)] }),
+    }));
+    expect(response.status).toBe(200);
+    expect(createMock.mock.calls[0][0].package_config).not.toHaveProperty('startOver');
+  });
+
+  it('strips start over for same-app jobs', async () => {
+    const target = '11111111-1111-4111-8111-111111111111';
+    getLatestDeployedMock.mockResolvedValue(makeJob({ user_id: 'user-1', tenant_id: 'tenant-1', winget_id: 'Test.App',
+      intune_app_id: target, status: 'deployed' }));
+    vi.mocked(acquireGraphToken).mockResolvedValue({ accessToken: 'fixture' } as Awaited<ReturnType<typeof acquireGraphToken>>);
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ id: target, '@odata.type': '#microsoft.graph.win32LobApp' })));
+    try {
+      const item = makeWin32Item({ startOver: true, updateMode: 'sameApp', targetIntuneAppId: target });
+      const response = await POST(new NextRequest('http://localhost/api/package', {
+        method: 'POST', headers: { Authorization: 'Bearer test-token' }, body: JSON.stringify({ items: [item] }),
+      }));
+      expect(response.status).toBe(200);
+      expect(createMock.mock.calls[0][0].package_config).not.toHaveProperty('startOver');
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it.each([true, false])('publishes the Update Only app separately when selected (%s)', async separateUpdateOnlyApp => {
     const required = { type: 'allDevices', intent: 'required' } as const;
     const updateOnly = { type: 'allUsers', intent: 'updateOnly' } as const;
@@ -1158,6 +1195,41 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(createMock).toHaveBeenCalledOnce();
     expect(createMock.mock.calls[0][0].package_config).toMatchObject({ assignments: [required] });
     expect(createMock.mock.calls[0][0].package_config.separateUpdateOnlyApp).toBe(retry ? true : undefined);
+  });
+
+  it.each([true, false])('owns the split retry binding across repeated retries (start over %s)', async startOver => {
+    const item = makeWin32Item({ separateUpdateOnlyApp: true, assignments: [{ type: 'allDevices', intent: 'required' }] });
+    const database = getDatabaseMock();
+    let stored = { ...item, ...(startOver ? { startOver: true } : {}) };
+    getDatabaseMock.mockReturnValue({ ...database, jobs: { ...database.jobs, getById: async (id: string) => ({
+      id, user_id: 'user-1', tenant_id: 'tenant-1', status: 'failed',
+      winget_id: item.wingetId, version: item.version, package_config: stored,
+    }) } });
+    let retrySplitStandardJobId = 'original';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const response = await POST(new NextRequest('http://localhost/api/package', {
+        method: 'POST', headers: { Authorization: 'Bearer test-token' },
+        body: JSON.stringify({ retrySplitStandardJobId, items: [{ ...item, splitStandardJobId: 'forged',
+          ...(!startOver ? { startOver: true } : {}) }] }),
+      }));
+      expect(response.status).toBe(200);
+      const job = createMock.mock.calls[attempt][0];
+      stored = job.package_config;
+      expect(stored.startOver).toBe(startOver ? true : undefined);
+      expect(job.package_config.splitStandardJobId).toBe(startOver ? 'original' : undefined);
+      retrySplitStandardJobId = job.id;
+    }
+  });
+
+  it.each([false, true])('strips a forged split retry binding from all new jobs (split %s)', async split => {
+    const item = makeWin32Item({ startOver: true, splitStandardJobId: 'forged', separateUpdateOnlyApp: split,
+      assignments: [{ type: 'allDevices', intent: 'required' }, { type: 'allUsers', intent: 'updateOnly' }] });
+    const response = await POST(new NextRequest('http://localhost/api/package', {
+      method: 'POST', headers: { Authorization: 'Bearer test-token' }, body: JSON.stringify({ items: [item] }),
+    }));
+    expect(response.status).toBe(200);
+    expect(createMock).toHaveBeenCalledTimes(split ? 2 : 1);
+    for (const [job] of createMock.mock.calls) expect(job.package_config).not.toHaveProperty('splitStandardJobId');
   });
 
   it.each(['msix', 'exe', 'active', 'unresolved'])('checks for automatic jobs before an owned companion retry (%s)', async mode => {
@@ -3853,6 +3925,11 @@ describe('POST /api/package (curated licence attestation)', () => {
     method: 'POST', headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
     body: JSON.stringify({ items }),
   }));
+
+  it('strips start over for curated jobs', async () => {
+    expect((await post([{ ...chromeItem, startOver: true }])).status).toBe(200);
+    expect(createMock.mock.calls[0][0].package_config).not.toHaveProperty('startOver');
+  });
 
   it('checks the canonical curated package ID before any demand or job for mixed casing', async () => {
     getApprovalFailuresMock.mockImplementation(async (_tenant: string, packageId: string) => packageId === acrobat.packageId
