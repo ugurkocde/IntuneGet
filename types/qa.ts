@@ -224,6 +224,8 @@ export interface QaVirusTotalSummary {
 
 /** Minimal database row used for card/list status badges. */
 export interface QaStatusRow {
+  virustotal_status?: QaVirusTotalStatus | null;
+  virustotal_malicious?: number | null;
   installer_sha256?: string | null;
   deployment_blocked?: boolean;
   winget_id: string;
@@ -271,14 +273,13 @@ export interface QaResultRow extends QaStatusRow {
   packager_commit: string | null;
   package_content_sha256: string | null;
   /** Optional: absent from rows read out of pre-VirusTotal catalog snapshots. */
-  virustotal_status?: QaVirusTotalStatus | null;
-  virustotal_malicious?: number | null;
   virustotal_suspicious?: number | null;
   virustotal_total_engines?: number | null;
   virustotal_scanned_at_utc?: string | null;
 }
 
 export interface QaStatus {
+  virusTotalFlagged?: boolean;
   deploymentBlocked?: boolean;
   outcome: QaOutcome | 'Queued' | 'Running';
   testedVersion: string;
