@@ -1,0 +1,5 @@
+{
+  "title": "Clearer status for versions that cannot be deployed automatically",
+  "summary": "When a version cannot be deployed automatically, the upload card now suggests choosing another version in the catalog. You can still cancel the waiting deployment.",
+  "type": "fixed"
+}
