@@ -376,7 +376,7 @@ jobs:
         with:
           repository: ugurkocde/IntuneGet
           # Update only after reviewing the referenced scripts in this commit.
-          ref: 4b775c4f6e508f9c3323b1a7efd4777b126c95d4
+          ref: 921077e6621e18106790698220833c360299c631
           path: intuneget
           filter: blob:none
           sparse-checkout: /.github/scripts/

@@ -1,0 +1,5 @@
+{
+  "title": "More accurate installation and removal results in Intune",
+  "summary": "New hosted packages now report verification failures even when an installer requests a restart. Reviewed installers also pass restart requests to Intune. With “Prompt user to restart” or a configuration set to “Defer”, Intune can restart the device immediately on a hard reboot request (1641). The default “Suppress restart (recommended)” setting, “Force restart” and the self-hosted packager are unchanged.",
+  "type": "fixed"
+}
