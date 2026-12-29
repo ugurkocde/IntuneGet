@@ -185,13 +185,14 @@ export interface CatalogSource {
     opts: { limit: number; category?: string | null; sort?: SearchSort }
   ): Promise<{ data: CuratedAppRpcRow[] | null; error: { message: string } | null }>;
 
-  /** curated_apps count + data query from /api/winget/popular getCuratedPackages. */
+  /** Returns the exact total unless skipCount is set, in which case total is zero. */
   getPopularApps(opts: {
     limit: number;
     offset: number;
     category?: string | null;
     sort: SearchSort;
     verifiedOnly?: boolean;
+    skipCount?: boolean;
   }): Promise<PopularPackagesResult | null>;
 
   /** RPC get_popular_curated_apps (normalized in winget-api). */
