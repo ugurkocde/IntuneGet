@@ -8,6 +8,7 @@ import { storedJobItem, buildStoredJobWorkflowInputs, resolveStoredJobInstallCom
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
 import {
   classifyInstallerSecuritySummary,
+  installerHoldReleasedAt,
   INSTALLER_SECURITY_REVIEW_MESSAGE,
   installerSecurityReason,
   loadInstallerSecurityHolds,
@@ -42,7 +43,7 @@ import { getPackageCompatibilityBlock, PACKAGE_VERSION_UNAVAILABLE_MESSAGE } fro
 import { enforceQaGate, describeQaGateError, QaGateError, QaGateNotPassedError, QaSecurityGateError, QaCompatibilityGateError } from '@/lib/qa/gate';
 import { CuratedCatalogError, CuratedEvidenceMismatchError, isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import type { Win32CartItem } from '@/types/upload';
-import type { Json } from '@/types/database';
+import type { Database, Json } from '@/types/database';
 import { holdCustomerUpstreamJob, reopenCustomerUpstreamJobs } from '@/lib/customer-upstream-recovery';
 import { RESUME_BATCH_SIZE, RESUME_PROBE_LIMIT, resumeProbeShares, loadDecidedResumeJobs, mergeResumeLanes } from '@/lib/qa/resume-lanes';
 
@@ -520,6 +521,36 @@ export async function GET(request: Request) {
         continue;
       }
 
+      // Rebuild the profile from the stored dispatch inputs and current trusted dependencies.
+      const currentProfile = async (linked: NonNullable<typeof candidate>) => {
+        const inputs = buildStoredJobWorkflowInputs(job, item, {
+          callbackUrl, qaOverride: false, sanitizeAssignments: false,
+        });
+        if (item.sourceType === 'curated' || item.sourceType === 'custom' ||
+            !/^[a-f0-9]{64}$/i.test(job.execution_profile_sha256 || '') ||
+            linked.id !== observed.qa_candidate_id || linked.winget_id !== job.winget_id ||
+            linked.version !== job.version || linked.architecture !== inputs.architecture ||
+            linked.installer_sha256?.toUpperCase() !== inputs.installerSha256.toUpperCase() ||
+            inputs.architecture !== observed.architecture ||
+            inputs.installerSha256.toUpperCase() !== observed.installer_sha256?.toUpperCase()) throw new Error('Unverified customer identity');
+        const installScope = resolveApplicationInstallScope(inputs.wingetId, inputs.installScope);
+        const packageDependencies = await resolveWingetPackageDependencies({
+          wingetId: inputs.wingetId, version: inputs.version, architecture: inputs.architecture,
+          installerSha256: inputs.installerSha256, installScope,
+        });
+        const identity = buildQaPackageIdentityFromWorkflowInput({ ...inputs, installScope, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies });
+        return { inputs, installScope, identity, packageDependencies };
+      };
+      const relinkProfile = (patch: Database['public']['Tables']['packaging_jobs']['Update']) => {
+        let relink = supabase.from('packaging_jobs').update(patch).eq('id', job.id).eq('status', 'awaiting_qa').eq('updated_at', job.updated_at)
+          .eq('execution_profile_sha256', job.execution_profile_sha256!)
+          .eq('winget_id', job.winget_id).eq('version', job.version)
+          .is('github_run_id', null).is('callback_run_id', null).is('intune_app_id', null)
+          .is('cancelled_at', null).is('archived_at', null);
+        relink = guardObservedIdentity(relink, true);
+        return relink.select('id').maybeSingle();
+      };
+
       // A completed VM run may still be awaiting result publication. Keep its
       // customer jobs waiting for normal QA reconciliation, including during
       // continuity, without treating publication failure as installer failure.
@@ -530,22 +561,7 @@ export async function GET(request: Request) {
         // Recompute from dispatch inputs and today's trusted dependency graph;
         // the stored profile hash alone cannot authorize changed commands.
         try {
-          const inputs = buildStoredJobWorkflowInputs(job, item, {
-            callbackUrl, qaOverride: false, sanitizeAssignments: false,
-          });
-          if (item.sourceType === 'curated' || item.sourceType === 'custom' ||
-              !/^[a-f0-9]{64}$/i.test(job.execution_profile_sha256 || '') ||
-              candidate.id !== observed.qa_candidate_id || candidate.winget_id !== job.winget_id ||
-              candidate.version !== job.version || candidate.architecture !== inputs.architecture ||
-              candidate.installer_sha256?.toUpperCase() !== inputs.installerSha256.toUpperCase() ||
-              inputs.architecture !== observed.architecture ||
-              inputs.installerSha256.toUpperCase() !== observed.installer_sha256?.toUpperCase()) throw new Error('Unverified customer identity');
-          const installScope = resolveApplicationInstallScope(inputs.wingetId, inputs.installScope);
-          const packageDependencies = await resolveWingetPackageDependencies({
-            wingetId: inputs.wingetId, version: inputs.version, architecture: inputs.architecture,
-            installerSha256: inputs.installerSha256, installScope,
-          });
-          const identity = buildQaPackageIdentityFromWorkflowInput({ ...inputs, installScope, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies });
+          const { inputs, installScope, identity, packageDependencies } = await currentProfile(candidate);
           if (identity.executionProfileSha256 !== job.execution_profile_sha256?.toUpperCase()) {
             // A fresh run cannot clear a hold on the current QA result.
             if (differsOnlyByPackagerCommit({
@@ -570,7 +586,7 @@ export async function GET(request: Request) {
                 (demand.state === 'waiting' && !demand.candidateId)) throw new Error('Requalification pending');
             const now = new Date().toISOString();
             if (demand.state === 'failed' && await stopRepeat()) continue;
-            let relink = supabase.from('packaging_jobs').update({
+            const changed = await relinkProfile({
               execution_profile_sha256: identity.executionProfileSha256,
               presentation_profile_sha256: identity.presentationProfileSha256,
               qa_candidate_id: demand.candidateId, qa_requested_at: now,
@@ -580,13 +596,7 @@ export async function GET(request: Request) {
                 error_code: 'QA_FAILED_EXECUTION_PROFILE', error_stage: 'validation', error_category: 'installer',
                 qa_completed_at: now, completed_at: now,
               } : { status_message: 'Waiting for installation validation before deployment' }),
-            }).eq('id', job.id).eq('status', 'awaiting_qa').eq('updated_at', job.updated_at)
-              .eq('execution_profile_sha256', job.execution_profile_sha256!)
-              .eq('winget_id', job.winget_id).eq('version', job.version)
-              .is('github_run_id', null).is('callback_run_id', null).is('intune_app_id', null)
-              .is('cancelled_at', null).is('archived_at', null);
-            relink = guardObservedIdentity(relink, true);
-            const changed = await relink.select('id').maybeSingle();
+            });
             if (changed.error) throw new Error('Customer requalification unavailable');
             if (changed.data && demand.state === 'failed') {
               failed++;
@@ -693,6 +703,42 @@ export async function GET(request: Request) {
       }
 
       if (candidateSecurityStatus === 'hold') {
+        const releasedAt = candidate && candidate.installer_sha256?.toLowerCase() === observed.installer_sha256?.toLowerCase()
+          ? await installerHoldReleasedAt(supabase, candidate.installer_sha256, candidate.finished_at) : null;
+        if (candidate && releasedAt) {
+          try {
+            const { inputs, installScope, identity } = await currentProfile(candidate);
+            // Demand may return the same stopped row. Remember that request for
+            // this release and profile, without treating the stop as a failure.
+            const pending = 'Waiting for installation validation after security review';
+            if (job.status_message === pending && job.execution_profile_sha256 === identity.executionProfileSha256 &&
+                Date.parse(job.qa_requested_at || '') >= releasedAt) {
+              waiting++;
+              continue;
+            }
+            const demand = await ensureQaDemand(supabase, {
+              ...inputs, installScope, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG),
+              priority: customerPriority, demandSource: job.is_auto_update ? 'auto_update' : 'customer',
+              requireExactProfile: true,
+            });
+            if (demand.identity.executionProfileSha256 !== identity.executionProfileSha256 ||
+                !demand.candidateId || (demand.state === 'failed' && demand.candidateId !== candidate.id)) {
+              waiting++;
+              continue;
+            }
+            const changed = await relinkProfile({
+              execution_profile_sha256: identity.executionProfileSha256,
+              presentation_profile_sha256: identity.presentationProfileSha256,
+              qa_candidate_id: demand.candidateId, qa_requested_at: new Date().toISOString(),
+              status_message: pending,
+            });
+            if (changed.error || changed.data) waiting++;
+          } catch {
+            waiting++;
+          }
+          // The next tick checks the linked candidate through all normal gates.
+          continue;
+        }
         const schedule = await nextHeldCheck();
         const { data: heldJob, error: holdError } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
           status_message: INSTALLER_SECURITY_REVIEW_MESSAGE,

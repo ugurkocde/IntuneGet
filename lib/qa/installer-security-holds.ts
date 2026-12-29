@@ -36,3 +36,21 @@ export async function loadInstallerSecurityHolds(client: SupabaseClient<Database
   }
   return holds;
 }
+
+// The lowercase hash is the primary key. Read its current row directly so a
+// missing or partial active-hold list can never serve as proof of release.
+export async function installerHoldReleasedAt(
+  client: SupabaseClient<Database>, hash: string | null, finishedAt: string | null,
+): Promise<number | null> {
+  const timestamp = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/;
+  if (!hash || !/^[a-f0-9]{64}$/i.test(hash) || !finishedAt || !timestamp.test(finishedAt)) return null;
+  try {
+    const { data, error } = await client.from('qa_installer_security_holds')
+      .select('sha256,released_at').eq('sha256', hash.toLowerCase()).maybeSingle();
+    if (error || data?.sha256?.toLowerCase() !== hash.toLowerCase() || !data.released_at || !timestamp.test(data.released_at)) return null;
+    const releasedAt = Date.parse(data.released_at);
+    return releasedAt > Date.parse(finishedAt) ? releasedAt : null;
+  } catch {
+    return null;
+  }
+}
