@@ -1,0 +1,5 @@
+{
+  "title": "Deployments show validation results after security review",
+  "summary": "After an installer hold ends, deployments now report failed tests and recheck successful results before packaging. Deployments waiting for a test slot show that validation is pending.",
+  "type": "fixed"
+}
