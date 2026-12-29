@@ -1,0 +1,5 @@
+{
+  "title": "Self-hosted deployments respect restart settings",
+  "summary": "Review your saved Restart behavior before updating the self-hosted packager. Each automatic update creates a new Win32 app, so a Force or Prompt setting you saved earlier takes effect with the next version. Force requires a restart. With Prompt, the installer return code determines whether a restart is needed. Apps already in Intune keep their current settings.",
+  "type": "fixed"
+}
