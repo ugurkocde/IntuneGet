@@ -955,6 +955,7 @@ function UploadJobCard({
     awaiting_qa: {
       icon: ShieldCheck,
       label: job.qa_status?.category === 'testing' ? 'Testing app'
+        : job.qa_status?.reasonCode === 'PUBLICATION_BLOCKED' ? 'Version not available'
         : job.qa_status?.category === 'unavailable' ? 'Validation status unavailable'
           : ['installer_security_hold', 'source_retry', 'reputation_unknown'].includes(job.qa_status?.category || '') ? 'Validation on hold'
             : 'Waiting for validation',
