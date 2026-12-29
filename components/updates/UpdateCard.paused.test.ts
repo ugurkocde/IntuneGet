@@ -37,3 +37,31 @@ it.each(['A fixture upload failed', '<img src=x onerror=alert(1)>', null])('show
     expect(node.querySelector('img')).toBeNull();
   } finally { await act(async () => root.unmount()); node.remove(); }
 });
+
+it.each(['reselect', 'redeploy'] as const)('replaces the green automatic status with %s instructions', async action => {
+  const node = document.createElement('div');
+  const root = createRoot(node);
+  const update = { id: 'fixture-update', winget_id: 'Fixture.App', display_name: 'Fixture app',
+    current_version: '1.0', latest_version: '1.1', detected_at: '2026-11-13T12:00:00Z', is_managed: true,
+    policy: { id: 'fixture-policy', policy_type: 'auto_update', is_enabled: true, consecutive_failures: 0,
+      link_action: action } } as AvailableUpdate;
+  try {
+    await act(async () => root.render(createElement(UpdateCard, { update, onPolicyChange: vi.fn(), onTriggerUpdate: vi.fn() })));
+    const notice = node.querySelector('[role="status"]')?.textContent;
+    expect(notice).toContain('no linked deployment');
+    expect(notice).toContain('wait for it to finish');
+    expect([...node.querySelectorAll('span')].some(span => span.textContent === 'Auto-update')).toBe(false);
+    if (action === 'reselect') {
+      expect(notice).toContain('Notify only');
+      expect(notice).toContain('Auto-update');
+      expect(notice).toContain('latest deployment');
+      expect(notice).not.toContain('catalog');
+    } else {
+      expect(notice).toContain('Auto update');
+      expect(notice).toContain('new Intune app');
+      expect(notice).toContain('assignments');
+      expect(notice).toContain('Deploy as new app anyway');
+      expect(notice).toContain('Deployments');
+    }
+  } finally { await act(async () => root.unmount()); }
+});

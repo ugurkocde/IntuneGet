@@ -101,3 +101,17 @@ describe('available updates route in SQLite mode', () => {
     expect(response.status).toBe(401);
   });
 });
+
+it('warns when a self-hosted policy loses its link and clears the warning after relinking', async () => {
+  const { sqliteDb } = await import('@/lib/db/sqlite');
+  await seedResult();
+  const policy = await sqliteDb.updatePolicies.upsert({
+    user_id: 'u1', tenant_id: 't1', winget_id: 'Vendor.App', policy_type: 'auto_update',
+    is_enabled: true, original_upload_history_id: 'previous',
+  });
+  for (const id of [null, 'new']) {
+    await sqliteDb.updatePolicies.update(policy.id, 'u1', { original_upload_history_id: id });
+    const body = await (await route.GET(getRequest())).json();
+    expect(body.updates[0].policy.link_action).toBe(id ? undefined : 'redeploy');
+  }
+});
