@@ -552,7 +552,7 @@ describe('managed uninstall bounded diagnostics', () => {
 });
 
 function generateRegistryUninstallPackage(
-  installerType: 'exe' | 'inno' | 'burn' | 'nullsoft' | 'msi' | 'wix' | 'zip' | 'msix',
+  installerType: 'exe' | 'inno' | 'burn' | 'nullsoft' | 'msi' | 'wix' | 'zip' | 'msix' | 'portable',
   displayName = 'Contract Test App',
   installerSuccessCodes: number[] = [],
   psadtConfig: unknown = {},
@@ -703,7 +703,9 @@ function Open-ADTSession {
 }
 function Test-Path { param($LiteralPath) $LiteralPath -notlike '*.psd1' }
 function New-Item {}
-function Copy-Item {}
+function Copy-Item { if ($case -eq 'depHardPortable') { $global:started = $true } }
+function Get-Item { Microsoft.PowerShell.Management\Get-Item -LiteralPath $PSScriptRoot }
+function Get-ItemProperty { @{ UninstallRegistryKey = 'fixture' } }
 function Remove-Item {}
 function Expand-Archive {}
 function Start-Sleep {}
@@ -712,8 +714,20 @@ function Set-ADTRegistryKey {}
 function Remove-ADTRegistryKey {}
 function Write-ADTLogEntry { param($Message,$Severity) if ($Severity -eq 'Error') { [Console]::Error.WriteLine($Message) } }
 function Resolve-ADTErrorRecord { param($ErrorRecord) $ErrorRecord.ToString() }
-function Get-AppxPackage { [pscustomobject]@{ Name='Contoso.App'; Version='1.0.0' } }
+function Add-AppxPackage { $global:started = $true }
+function Get-AppxPackage {
+    if ($case -ne 'depHardAppx' -or $global:started) {
+        [pscustomobject]@{ Name='Contoso.App'; Version='1.0.0' }
+    }
+}
 function Get-ADTApplication {
+    if ($case -eq 'vendorUninstall') {
+        if (-not $global:started) {
+            [pscustomobject]@{ PSChildName='fixture'; DisplayName='Contract Test App'; Publisher='IntuneGet'
+                QuietUninstallStringFilePath='C:\fixture\remove.exe'; QuietUninstallStringArgumentList=@('/quiet') }
+        }
+        return
+    }
     if ($case -eq 'skip' -or ($global:started -and $case -ne 'verify')) {
         [pscustomobject]@{ PSChildName='fixture'; PSPath='HKEY_LOCAL_MACHINE\fixture'
             DisplayVersion='1.0.0'; DisplayName='Contract Test App'; Publisher='IntuneGet' }
@@ -723,16 +737,19 @@ function Start-ADTProcess {
     param($FilePath, [switch]$NoWait)
     if ($FilePath -like '*dependency.exe') {
         $global:dependencyStarted = $true
-        return @{ ExitCode = if ($case -in 'dependency', '1641') { 3010 } else { 0 } }
+        if ($case -eq 'depFail') { throw 'dependency failed' }
+        $adtSession.Code = if ($case -like 'depHard*') { 1641 }
+            elseif ($case -in 'dependency', '1641', 'postHard') { 3010 } else { 0 }
+        return @{ ExitCode = $adtSession.Code }
     }
     if ($FilePath -like '*cmd.exe') {
         if ($case -eq 'post') { throw 'post failed' }
-        $adtSession.Code = 0
+        $adtSession.Code = if ($case -in 'postHard', 'vendorUninstall') { 1641 } else { 0 }
         return
     }
     if ($case -eq 'install') { throw 'install failed' }
     $global:started = $true
-    $code = if ($case -match '^\d+$') { [int]$case } else { 0 }
+    $code = if ($case -in 'depHardSoft', 'vendorUninstall') { 3010 } elseif ($case -match '^\d+$') { [int]$case } else { 0 }
     if ($NoWait) {
         return @{ Task = [System.Threading.Tasks.Task]::FromResult(@{ ExitCode = $code }) }
     }
@@ -745,7 +762,7 @@ function Close-ADTSession {
 foreach ($case in $args) {
     $global:started = $false
     $global:dependencyStarted = $false
-    $action = if ($case -in 'Uninstall','Repair') { $case } else { 'Install' }
+    $action = if ($case -eq 'vendorUninstall') { 'Uninstall' } elseif ($case -in 'Uninstall','Repair') { $case } else { 'Install' }
     & "$PSScriptRoot/deployment.ps1" -DeploymentType $action -DeployMode Silent
 }
 `);
@@ -777,6 +794,61 @@ describe.runIf(canRunWindowsPowerShellPackager)('hosted restart reporting', () =
     const { codes, errors } = runRestartCases(generated, ['0', '3010', '1641']);
     expect(codes, errors).toEqual(['0/0/True', '3010/3010/True', '1641/3010/True']);
   }, 30000);
+
+  describe.each([false, true])('restartRequired enabled = %s', (enabled) => {
+    const config = enabled ? { restartRequired: true } : {};
+
+    it('keeps dependency 1641 soft for both installed and skipped MSIX', () => {
+      const generated = generateRegistryUninstallPackage(
+        'msix', 'Contoso App', [], config, [dependency], 'Contoso.App', 'Contoso App',
+        '1.0.0', 'MSIX_UNINSTALL:Contoso.App', '', 'user'
+      );
+      const { codes, errors } = runRestartCases(generated, ['depHardAppx', 'depHardSkip']);
+      expect(codes, errors).toEqual(['depHardAppx/3010/True/dep', 'depHardSkip/3010/False/dep']);
+    }, 30000);
+
+    it('keeps dependency 1641 soft for reviewed installs and aborts on dependency failure', () => {
+      const generated = generateRegistryUninstallPackage('exe', undefined, [], {
+        ...config, reviewedInstallCompletionTimeoutMinutes: 15,
+      }, [dependency]);
+      const { codes, errors } = runRestartCases(generated, ['depHardZero', 'depHardSoft', 'depFail']);
+      expect(errors).toContain('dependency failed');
+      expect(codes, errors).toEqual([
+        'depHardZero/3010/True/dep', 'depHardSoft/3010/True/dep', 'depFail/60001/False/dep',
+      ]);
+    }, 30000);
+
+    it('keeps dependency 1641 soft for a portable install', () => {
+      const generated = generateRegistryUninstallPackage(
+        'portable', undefined, [], config, [dependency], undefined, undefined, undefined,
+        undefined, '', 'user'
+      );
+      const { codes, errors } = runRestartCases(generated, ['depHardPortable']);
+      expect(codes, errors).toEqual(['depHardPortable/3010/True/dep']);
+    }, 30000);
+
+    it('prioritizes installer 1641 over dependency 3010 only when enabled', () => {
+      const generated = generateRegistryUninstallPackage('exe', undefined, [], config, [dependency]);
+      const { codes, errors } = runRestartCases(generated, ['1641']);
+      expect(codes, errors).toEqual([`1641/${enabled ? 1641 : 3010}/True/dep`]);
+    }, 30000);
+
+    it('prioritizes post-install 1641 over dependency 3010 only when enabled', () => {
+      const generated = generateRegistryUninstallPackage('exe', undefined, [], {
+        ...config, postInstallCommands: ['echo done'],
+      }, [dependency]);
+      const { codes, errors } = runRestartCases(generated, ['postHard']);
+      expect(codes, errors).toEqual([`postHard/${enabled ? 1641 : 3010}/True/dep`]);
+    }, 30000);
+
+    it('keeps a vendor uninstall reboot soft after post-uninstall 1641', () => {
+      const generated = generateRegistryUninstallPackage('burn', undefined, [], {
+        ...config, postUninstallCommands: ['echo done'],
+      });
+      const { codes, errors } = runRestartCases(generated, ['vendorUninstall']);
+      expect(codes, errors).toEqual(['vendorUninstall/3010/True']);
+    }, 30000);
+  });
 
   it('initializes the unused code under strict mode and leaves false identical to absent', () => {
     const plain = generateRegistryUninstallPackage('exe');
@@ -3507,7 +3579,7 @@ describe('PSADT offline dependency contract', () => {
       );
       expect(generated).toContain('$script:DependencyRebootExitCode = 3010');
       expect(generated).toContain(
-        'if (($script:InstallRebootExitCode -or $script:UninstallRebootExitCode -or $script:DependencyRebootExitCode) -and $adtSession.GetExitCode() -ne 1641)'
+        'if ($script:InstallRebootExitCode -or $script:UninstallRebootExitCode -or $script:DependencyRebootExitCode)'
       );
     },
     30_000
@@ -5824,7 +5896,7 @@ if (@($selectedApplications).Count -le 1) { throw 'Ambiguity accepted' }
       '$script:UninstallRebootExitCode = 3010'
     );
     expect(packager).toContain(
-      'if (($script:InstallRebootExitCode -or $script:UninstallRebootExitCode -or $script:DependencyRebootExitCode) -and $adtSession.GetExitCode() -ne 1641)'
+      'if ($script:InstallRebootExitCode -or $script:UninstallRebootExitCode -or $script:DependencyRebootExitCode)'
     );
     expect(packager).toContain('Close-ADTSession -ExitCode 3010');
   });

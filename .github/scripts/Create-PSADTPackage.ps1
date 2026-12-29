@@ -2855,6 +2855,11 @@ $lines += @(
 )
 $lines += $dependencyInstallLines
 if ($restartRequired) {
+    # Waited dependencies also set the session code. Keep their reboot request
+    # in the dependency flag so it cannot be mistaken for a main installer 1641.
+    if ($PackageDependencies.Count -gt 0) {
+        $lines += '    $adtSession.SetExitCode(0)'
+    }
     # Direct and nested Appx installs can skip the main package after dependencies.
     $lines += '    $shouldInstallPackage = $true'
 }
@@ -4253,8 +4258,10 @@ if ($checkCurrentVersion) { $lines += '    if ($skipInstall) { return }' }
 
 if ($restartRequired) {
     $lines += @(
-        '    if ($shouldInstallPackage -and $adtSession.GetExitCode() -ne 1641) {'
-        '        if ($installerInitiatedRestart) {'
+        '    if ($shouldInstallPackage) {'
+        '        if ($installerInitiatedRestart -or $adtSession.GetExitCode() -eq 1641) {'
+        '            $script:InstallRebootExitCode = $null'
+        '            $script:DependencyRebootExitCode = $null'
         '            $adtSession.SetExitCode(1641)'
         '        } else {'
         '            $script:InstallRebootExitCode = 3010'
@@ -5330,7 +5337,7 @@ $lines += @(
     'try'
     '{'
     '    & "$($adtSession.DeploymentType)-ADTDeployment"'
-    '    if (($script:InstallRebootExitCode -or $script:UninstallRebootExitCode -or $script:DependencyRebootExitCode) -and $adtSession.GetExitCode() -ne 1641) {'
+    '    if ($script:InstallRebootExitCode -or $script:UninstallRebootExitCode -or $script:DependencyRebootExitCode) {'
     '        Close-ADTSession -ExitCode 3010'
     '    } else {'
     '        Close-ADTSession'
