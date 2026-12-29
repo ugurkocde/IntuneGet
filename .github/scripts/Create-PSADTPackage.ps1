@@ -4278,18 +4278,20 @@ if ($IsUserScope) {
 
 if ($checkCurrentVersion) { $lines += '    if ($skipInstall) { return }' }
 
+$sessionFailed = '$sessionExitCode -ne 0 -and $sessionExitCode -notin $adtSession.AppRebootExitCodes -and $sessionExitCode -notin $adtSession.AppSuccessExitCodes'
 if ($restartRequired) {
     $lines += @(
-        # A removal or a caught hook error can leave a failure in the session.
-        '    if ($shouldInstallPackage) {'
-        '        $sessionExitCode = $adtSession.GetExitCode()'
-        '        if ($sessionExitCode -eq 0 -or $sessionExitCode -in $adtSession.AppRebootExitCodes -or $sessionExitCode -in $adtSession.AppSuccessExitCodes) {'
+        # Removal may have requested a reboot even when the main package was skipped.
+        '    $sessionExitCode = $adtSession.GetExitCode()'
+        "    if ($sessionFailed) {"
+        '        $script:InstallRebootExitCode = $null'
+        # A hook failure must also win over a pending dependency reboot. Without
+        # a hook, retain the existing treatment of best-effort removal warnings.
+        if ($postInstallPowerShell) { '        $script:DependencyRebootExitCode = $null' }
+        '    } elseif ($shouldInstallPackage) {'
         # A stored nonzero code would mask a post-install UI failure at close.
-        '            $adtSession.SetExitCode(0)'
-        '            $script:InstallRebootExitCode = if ($installerInitiatedRestart) { 1641 } else { 3010 }'
-        '        } else {'
-        '            $script:InstallRebootExitCode = $null'
-        '        }'
+        '        $adtSession.SetExitCode(0)'
+        '        $script:InstallRebootExitCode = if ($installerInitiatedRestart) { 1641 } else { 3010 }'
         '    }'
     )
 }
@@ -5246,6 +5248,14 @@ if ($postUninstallCommands.Count -gt 0) {
 
 if ($postUninstallPowerShell) {
     $lines += @(Get-PostPowerShellHookLines -Text $postUninstallPowerShell -Phase 'Uninstall')
+    if ($restartRequired) {
+        $lines += @(
+            '    $sessionExitCode = $adtSession.GetExitCode()'
+            "    if ($sessionFailed) {"
+            '        $script:UninstallRebootExitCode = $null'
+            '    }'
+        )
+    }
 }
 
 # Add registry marker removal - scope-aware cleanup
@@ -5376,6 +5386,14 @@ $lines += @(
     'catch'
     '{'
     '    Write-ADTLogEntry -Message "An error occurred: $(Resolve-ADTErrorRecord -ErrorRecord $_)" -Severity ''Error'' -Source ''Main'''
+    if ($restartRequired) {
+        # PSADT ignores 60001 when a previous process left a nonzero session
+        # code. Discard stale success/reboot codes but keep a real failure.
+        '    $sessionExitCode = $adtSession.GetExitCode()'
+        '    if ($sessionExitCode -in $adtSession.AppSuccessExitCodes -or $sessionExitCode -in $adtSession.AppRebootExitCodes) {'
+        '        $adtSession.SetExitCode(0)'
+        '    }'
+    }
     '    Close-ADTSession -ExitCode 60001'
     '}'
 )

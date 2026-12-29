@@ -713,18 +713,19 @@ function Expand-Archive {}
 function Start-Sleep {}
 function Close-ADTInstallationProgress {}
 function Show-ADTInstallationPrompt { throw 'prompt failed' }
+# Model MSI removal. Only that path stores the removal code in PSADT 4.1.8.
 function Uninstall-ADTApplication {
     $global:removed = $true
     if ($case -match '^remove(1603|1605)') {
         $adtSession.Code = [int]$Matches[1]
         throw 'removal failed'
     }
-    $adtSession.Code = 1641
+    $adtSession.Code = if ($case -like 'removeSoft*') { 3010 } else { 1641 }
 }
 function Invoke-ADTAllUsersRegistryAction { param($ScriptBlock) [pscustomobject]@{ SID='fixture' } | ForEach-Object $ScriptBlock }
 function Set-ADTRegistryKey {
     param($Name)
-    if ($Name -eq 'UninstallRegistryKey' -or ($case -like '*Portable*' -and $Name -eq 'Version')) {
+    if ($Name -eq 'UninstallRegistryKey' -or (($case -like '*Portable*' -or $case -like 'remove*Skip') -and $Name -eq 'Version')) {
         $global:marked = $true
     }
 }
@@ -747,6 +748,8 @@ function Get-ChildItem {
 function Remove-ADTRegistryKey {}
 function Write-ADTLogEntry { param($Message,$Severity) if ($Severity -eq 'Error') { [Console]::Error.WriteLine($Message) } }
 function Resolve-ADTErrorRecord { param($ErrorRecord) $ErrorRecord.ToString() }
+function Get-AppxProvisionedPackage { [pscustomobject]@{ DisplayName='Contoso.App'; Version='1.0.0' } }
+function Start-Job { throw 'Unexpected provisioning' }
 function Add-AppxPackage { $global:started = $true }
 function Get-AppxPackage {
     if ($case -ne 'depHardAppx' -or $global:started) {
@@ -766,7 +769,7 @@ function Get-ADTApplication {
         }
         return
     }
-    if ($case -like 'remove*' -and -not $global:started) {
+    if ($case -like 'remove*' -and -not $global:started -and -not $global:removed) {
         return [pscustomobject]@{ PSChildName='fixture'; PSPath='HKEY_LOCAL_MACHINE\old'
             DisplayVersion='0.9.0'; DisplayName='Contract Test App'; Publisher='IntuneGet' }
     }
@@ -798,7 +801,7 @@ function Start-ADTProcess {
         $global:dependencyStarted = $true
         if ($case -eq 'depFail') { throw 'dependency failed' }
         $adtSession.Code = if ($case -like 'depHard*') { 1641 }
-            elseif ($case -in 'dependency', '1641', 'postHard', 'remove1603Dep', 'remove1603PortableDep') { 3010 } else { 0 }
+            elseif ($case -in 'dependency', '1641', 'postHard', 'remove1603Dep', 'remove1603PortableDep', 'removeDepSkip') { 3010 } else { 0 }
         return @{ ExitCode = $adtSession.Code }
     }
     if ($FilePath -eq 'hook.exe') {
@@ -1055,6 +1058,53 @@ describe.runIf(canRunWindowsPowerShellPackager)('hosted restart reporting', () =
     expect(codes, errors).toEqual([
       'caught/1603/True', 'caughtVendor1641/1603/True', 'explicit/1618/True', 'explicitVendor1641/1618/True',
     ]);
+  }, 30000);
+
+  it.each([
+    ['msix', 'user'], ['msix', 'machine'], ['zip', 'user'], ['zip', 'machine'], ['msi', 'machine'],
+  ] as const)('preserves hook failures after removal and skipped %s %s', (type, scope) => {
+    const generated = generateRegistryUninstallPackage(
+      type, undefined, [], {
+        restartRequired: true, removeExistingInstall: true,
+        postInstallPowerShell: [
+          "if ($case -like '*Caught*') {",
+          "    try { Start-ADTProcess -FilePath 'hook.exe' -ErrorAction Stop } catch {}",
+          "} elseif ($case -ne 'removeOkSkip') { $adtSession.SetExitCode(1618) }",
+        ].join('\n'),
+      }, [dependency], 'Contoso.App', undefined, '1.0.0',
+      type === 'msi' ? 'REGISTRY_UNINSTALL_PRODUCT:{6FB7DAEC-5DAD-491E-9951-4684423F291C}:Contract Test App'
+        : 'MSIX_UNINSTALL:Contoso.App',
+      '', scope, type === 'zip' ? 'msix' : '', type === 'zip' ? 'setup.msix' : ''
+    );
+    const { codes, errors } = runRestartCases(generated, [
+      'removeExplicitSkip', 'removeCaughtSkip', 'removeSoftCaughtSkip', 'removeDepSkip', 'removeOkSkip',
+    ]);
+    expect(codes, errors).toEqual([
+      'removeExplicitSkip/1618/False/dep', 'removeCaughtSkip/1603/False/dep',
+      'removeSoftCaughtSkip/1603/False/dep', 'removeDepSkip/1618/False/dep', 'removeOkSkip/3010/False/dep',
+    ]);
+  }, 30000);
+
+  it('reports a thrown hook error even after a stored success or reboot', () => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [42], {
+      restartRequired: true,
+      postInstallPowerShell: [
+        "if ($case -eq '0') { Start-ADTProcess -FilePath 'hook.exe' -ErrorAction Stop }",
+        "throw 'hook failed'",
+      ].join('\n'),
+    });
+    const { codes, errors } = runRestartCases(generated, ['1641', '3010', '42', '0']);
+    expect(errors).toContain('hook failed');
+    expect(errors).toContain('hook process failed');
+    expect(codes, errors).toEqual(['1641/60001/True', '3010/60001/True', '42/60001/True', '0/1603/True']);
+  }, 30000);
+
+  it('preserves hook failures after a vendor uninstall reboot', () => {
+    const generated = generateRegistryUninstallPackage('burn', undefined, [], {
+      restartRequired: true, postUninstallPowerShell: '$adtSession.SetExitCode(1618)',
+    });
+    const { codes, errors } = runRestartCases(generated, ['vendorUninstall']);
+    expect(codes, errors).toEqual(['vendorUninstall/1618/True']);
   }, 30000);
 
   it('preserves the dependency reboot after failed removal on a reviewed EXE', () => {
