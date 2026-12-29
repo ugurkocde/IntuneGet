@@ -712,8 +712,11 @@ function Start-Sleep {}
 function Close-ADTInstallationProgress {}
 function Show-ADTInstallationPrompt { throw 'prompt failed' }
 function Uninstall-ADTApplication {
-    if ($case -eq 'removeFail') { throw 'removal failed' }
     $global:removed = $true
+    if ($case -match '^remove(1603|1605)') {
+        $adtSession.Code = [int]$Matches[1]
+        throw 'removal failed'
+    }
     $adtSession.Code = 1641
 }
 function Set-ADTRegistryKey { param($Name) if ($Name -eq 'UninstallRegistryKey') { $global:marked = $true } }
@@ -743,6 +746,11 @@ function Get-AppxPackage {
     }
 }
 function Get-ADTApplication {
+    # Fail only the removal lookup, not the independent registration snapshot.
+    if ($case -eq 'lookupFail' -and (Get-Variable matchesPreInstallIdentity -ErrorAction Ignore)) {
+        $global:lookupFailed = $true
+        throw 'lookup failed'
+    }
     if ($case -eq 'vendorUninstall') {
         if (-not $global:started) {
             [pscustomobject]@{ PSChildName='fixture'; DisplayName='Contract Test App'; Publisher='IntuneGet'
@@ -793,7 +801,9 @@ function Start-ADTProcess {
     }
     if ($case -eq 'install') { throw 'install failed' }
     $global:started = $true
-    $code = if ($case -eq 'uiFail') { 1641 } elseif ($case -in 'depHardSoft', 'vendorUninstall') { 3010 } elseif ($case -match '^\d+$') { [int]$case } else { 0 }
+    $code = if ($case -eq 'uiFail' -or $case -like 'remove*Vendor1641') { 1641 }
+        elseif ($case -eq 'remove1605Success') { 42 }
+        elseif ($case -in 'depHardSoft', 'vendorUninstall', 'uiFailSoft') { 3010 } elseif ($case -match '^\d+$') { [int]$case } else { 0 }
     if ($NoWait) {
         return @{ Task = [System.Threading.Tasks.Task]::FromResult(@{ ExitCode = $code }) }
     }
@@ -806,13 +816,15 @@ function Close-ADTSession {
     }
     if ($case -eq 'msiSkip' -and (-not $global:marked -or -not $global:postRan)) { throw 'Missing MSI marker or post-install command' }
     # PSADT preserves a stored nonzero exit code when closing on a UI error.
-    if ($case -eq 'uiFail' -and $adtSession.Code) { $ExitCode = $adtSession.Code }
-    if ($case -eq 'removeHard' -and -not $global:removed) { throw 'Missing removal' }
+    if ($case -like 'uiFail*' -and $adtSession.Code) { $ExitCode = $adtSession.Code }
+    if ($case -like 'remove*' -and -not $global:removed) { throw 'Missing removal' }
+    if ($case -eq 'lookupFail' -and -not $global:lookupFailed) { throw 'Missing lookup failure' }
+    if (($case -like 'remove*' -or $case -eq 'lookupFail') -and -not $global:marked) { throw 'Missing install marker' }
     "$case/$ExitCode/$global:started$(if ($global:dependencyStarted) { '/dep' })"
 }
 $productCode = '{6FB7DAEC-5DAD-491E-9951-4684423F291C}'
 foreach ($case in $args) {
-    $global:removed = $global:msiCalled = $global:marked = $global:postRan = $false
+    $global:lookupFailed = $global:removed = $global:msiCalled = $global:marked = $global:postRan = $false
     $global:started = $false
     $global:dependencyStarted = $false
     $action = if ($case -eq 'vendorUninstall') { 'Uninstall' } elseif ($case -in 'Uninstall','Repair') { $case } else { 'Install' }
@@ -982,13 +994,33 @@ describe.runIf(canRunWindowsPowerShellPackager)('hosted restart reporting', () =
     expect(codes, errors).toEqual(['uiFail/60001/True']);
   }, 30000);
 
-  it('keeps removal of the old version soft and stops on removal failure', () => {
+  it('reports a post-install UI error after a vendor 3010', () => {
     const generated = generateRegistryUninstallPackage('exe', undefined, [], {
-      restartRequired: true, removeExistingInstall: true, reviewedInstallCompletionTimeoutMinutes: 15,
+      restartRequired: true,
+      customPrompts: [{ enabled: true, timing: 'post-install', title: 'Done', message: 'Installed' }],
     });
-    const { codes, errors } = runRestartCases(generated, ['removeHard', 'removeFail']);
-    expect(codes, errors).toEqual(['removeHard/3010/True', 'removeFail/60001/False']);
-    expect(errors).toContain('removal failed');
+    const { codes, errors } = runRestartCases(generated, ['uiFailSoft']);
+    expect(errors).toContain('prompt failed');
+    expect(codes, errors).toEqual(['uiFailSoft/60001/True']);
+  }, 30000);
+
+  it.each([false, true])('continues after pre-install failures with reviewed = %s', (reviewed) => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [42], {
+      restartRequired: true, removeExistingInstall: true,
+      ...(reviewed && { reviewedInstallCompletionTimeoutMinutes: 15 }),
+    });
+    expect(generated).toContain('AppSuccessExitCodes = @(0, 42)');
+    const expected: Record<string, number> = {
+      removeHard: 3010,
+      remove1605: reviewed ? 1605 : 3010,
+      remove1603: reviewed ? 1603 : 3010,
+      lookupFail: 3010,
+      remove1605Vendor1641: reviewed ? 1605 : 1641,
+      remove1603Vendor1641: reviewed ? 1603 : 1641,
+    };
+    if (!reviewed) expected.remove1605Success = 3010;
+    const { codes, errors } = runRestartCases(generated, Object.keys(expected));
+    expect(codes, errors).toEqual(Object.entries(expected).map(([name, code]) => `${name}/${code}/True`));
   }, 30000);
 
   it('reports only completed installs without enabling a prompt', () => {

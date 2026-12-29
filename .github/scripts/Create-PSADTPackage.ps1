@@ -2863,6 +2863,7 @@ if ($restartRequired) {
     # Direct and nested Appx installs can skip the main package after dependencies.
     $lines += '    $shouldInstallPackage = $true'
     $lines += '    $installerInitiatedRestart = $false'
+    $lines += '    $failedRemovalExitCode = $null'
 }
 
 if ($reviewedAppxInstallEvidenceConfigured) {
@@ -3052,7 +3053,7 @@ if ($removeExistingInstall) {
         '    }'
         '    catch {'
         '        Write-ADTLogEntry -Message "Pre-install removal failed: $($_.Exception.Message)" -Severity ''Warning'' -Source ''Install-ADTDeployment'''
-        if ($restartRequired) { '        throw' }
+        if ($restartRequired) { '        $failedRemovalExitCode = $adtSession.GetExitCode()' }
         '    }'
         ''
     )
@@ -4281,15 +4282,21 @@ if ($checkCurrentVersion) { $lines += '    if ($skipInstall) { return }' }
 
 if ($restartRequired) {
     $lines += @(
-        '    if ($shouldInstallPackage) {'
+        # NoWait and non-process installs can leave a failed removal's code in the session.
+        '    if ($failedRemovalExitCode -and $adtSession.GetExitCode() -eq $failedRemovalExitCode) {'
+        '        $script:InstallRebootExitCode = $null'
+        '        $script:DependencyRebootExitCode = $null'
+        '        $installerInitiatedRestart = $false'
+        '    } elseif ($shouldInstallPackage) {'
+        # A stored nonzero code would mask a post-install UI failure at close.
         '        if ($installerInitiatedRestart -or $adtSession.GetExitCode() -eq 1641) {'
         '            $script:InstallRebootExitCode = $null'
         '            $script:DependencyRebootExitCode = $null'
         '            $installerInitiatedRestart = $true'
-        '            $adtSession.SetExitCode(0)'
         '        } else {'
         '            $script:InstallRebootExitCode = 3010'
         '        }'
+        '        $adtSession.SetExitCode(0)'
         '    }'
     )
 }
@@ -4305,7 +4312,6 @@ if ($restartPromptCall) {
     $lines += $restartPromptCall
 }
 if ($restartRequired) {
-    # A stored nonzero code would mask a post-install UI failure at close.
     $lines += '    if ($shouldInstallPackage -and $installerInitiatedRestart) { $adtSession.SetExitCode(1641) }'
 }
 
