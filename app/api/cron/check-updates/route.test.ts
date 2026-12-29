@@ -7,6 +7,7 @@ type Row = Record<string, unknown>;
 const state = vi.hoisted(() => ({
   tables: {} as Record<string, Array<Record<string, unknown>>>,
   catalog: [] as Array<{ winget_id: string; latest_version: string }>,
+  scan: null as null | ((users: string[], projection: string) => Promise<void | string>),
   failDeployedFetch: false,
   failQuery: null as string | null,
   failure: { code: '42501', message: 'private@example.test tenant-secret', details: 'tenant-secret private@example.test', hint: 'private hint' },
@@ -38,6 +39,7 @@ function query(table: string) {
   let limit: number | null = null;
   let ascending = true;
   let orderBy: string | null = null;
+  let scanUsers: string[] | undefined;
   let inFilterChars = 0;
   let projection: string | undefined;
   let exactCount = false;
@@ -48,6 +50,10 @@ function query(table: string) {
   let inserting = false;
   let conflict = false;
   let historyUser: unknown;
+  function projectJob(id: unknown) {
+    const job = state.tables.packaging_jobs?.find(job => job.id === id);
+    return job ? { updateOnlyCompanion: (job.package_config as Row)?.updateOnlyCompanion ?? null } : null;
+  }
   const run = () => {
     if (conflict) return { data: null, error: { code: '23505' } };
     const operation = inserting ? 'insert' : mode === 'delete' ? (inFilterChars ? 'stale' : 'cleanup')
@@ -88,8 +94,8 @@ function query(table: string) {
       ...(projection?.includes('companion_version:') ? {
         companion_version: ((row.deployment_config as Row)?.updateOnlyCompanion as Row)?.deployedVersion,
       } : {}),
-      ...(table === 'upload_history' && projection?.includes('packaging_jobs(package_config)')
-        ? { packaging_jobs: state.tables.packaging_jobs?.find(job => job.id === row.packaging_job_id) ?? null }
+      ...(table === 'upload_history' && projection?.includes('packaging_jobs(updateOnlyCompanion:package_config->updateOnlyCompanion)')
+        ? { packaging_jobs: projectJob(row.packaging_job_id) }
         : {}),
     }));
     state.afterSelect?.(table);
@@ -189,11 +195,13 @@ function query(table: string) {
       return builder;
     },
     in: (column: string, values: unknown[]) => {
+      if (table === 'upload_history' && column === 'user_id') scanUsers = values.map(String);
       inFilterChars += values.map(String).join(',').length;
       filters.push((row) => values.includes(row[column]));
       return builder;
     },
     gt: (column: string, value: string) => {
+      scanUsers = undefined; // Only intercept the first page.
       filters.push((row) => String(row[column]) > value);
       return builder;
     },
@@ -231,7 +239,9 @@ function query(table: string) {
       return Promise.resolve({ error: null });
     },
     then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
-      Promise.resolve(run()).then(resolve, reject),
+      (state.scan && scanUsers
+        ? state.scan(scanUsers, projection!).then(message => message ? { data: null, error: { message } } : run())
+        : Promise.resolve(run())).then(resolve, reject),
   };
   return builder;
 }
@@ -358,6 +368,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
     process.env.CRON_SECRET = 'secret';
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role';
+    state.scan = null;
     state.failQuery = null;
     state.failDeployedFetch = false;
     state.failPriorFetch = false;
@@ -487,7 +498,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
   });
 
   it.each([
-    'upload_history:*,packaging_jobs(package_config)',
+    'upload_history:id,user_id,winget_id,version,display_name,intune_app_id,intune_tenant_id,deployed_at,packaging_jobs(updateOnlyCompanion:package_config->updateOnlyCompanion)',
     'update_check_results:id, user_id, tenant_id, winget_id, intune_app_id, current_version, display_name, latest_version, is_managed, notified_at',
     'upsert', 'update_check_results:stale', 'update_check_results:cleanup', 'app_update_policies:*',
     'notification_preferences:user_id, notify_critical_only',
@@ -1608,6 +1619,103 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       state.getLatestInstallerInfo.mockImplementation(async () => ({ ok: true, info: { version: '2.0.0' } }));
       state.triggerAutoUpdate.mockResolvedValue({ success: true });
     }
+
+    describe('version scan', () => {
+      const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+      function seedBatches(count: number) {
+        vi.useFakeTimers();
+        vi.setSystemTime(86_400_000); // UTC day one starts with the second batch.
+        state.tables.notification_preferences = Array.from({ length: count }, (_, user) => ({
+          user_id: 'user-' + user, email_enabled: true,
+        }));
+        seedAccounts(Array.from({ length: Math.ceil(count / 50) }, (_, i) => [50 * i, 1]));
+        for (const policy of state.tables.app_update_policies) policy.last_auto_update_at = null;
+      }
+
+      it('reads just the scan columns and excludes only a JSON true marker', async () => {
+        const markers = [true, 'true', false, undefined];
+        state.tables.packaging_jobs = markers.map((marker, id) => ({
+          id, package_config: marker === undefined ? {} : { updateOnlyCompanion: marker },
+        }));
+        state.tables.upload_history = Array.from({ length: 5 }, (_, id) => ({
+          ...deployment('h-' + id, 'Own.Outdated', 'app-' + id, '1.0.0'),
+          user_id: 'user-' + id, packaging_job_id: id,
+        }));
+        const projections: string[] = [];
+        state.scan = async (_, projection) => { projections.push(projection); };
+        await runCron();
+        expect(projections).toEqual([
+          'id,user_id,winget_id,version,display_name,intune_app_id,intune_tenant_id,deployed_at,packaging_jobs(updateOnlyCompanion:package_config->updateOnlyCompanion)',
+        ]);
+        expect(state.tables.update_check_results.map(row => row.intune_app_id).sort())
+          .toEqual(['app-1', 'app-2', 'app-3', 'app-4']);
+      });
+
+      it('overlaps three batches and dispatches tied policies in rotated order', async () => {
+        seedBatches(201);
+        let active = 0;
+        let peak = 0;
+        const finished: string[] = [];
+        state.scan = async ([first]) => {
+          peak = Math.max(peak, ++active);
+          await wait(first === 'user-50' ? 2000 : 500);
+          finished.push(first);
+          active--;
+        };
+        const run = runCron();
+        await vi.runAllTimersAsync();
+        expect((await run).updatesFound).toBe(5);
+        expect(peak).toBe(3);
+        expect(finished.at(-1)).toBe('user-50');
+        expect(state.triggerAutoUpdate.mock.calls.map(([policy]) => policy.user_id))
+          .toEqual(['user-50', 'user-100', 'user-150', 'user-200', 'user-0']);
+      });
+
+      it('counts only unstarted users when the deadline passes with three active batches', async () => {
+        seedBatches(217);
+        state.scan = async () => { await wait(240_000); };
+        const run = runCron();
+        await vi.runAllTimersAsync();
+        expect(await run).toMatchObject({ usersDeferred: 67, updatesFound: 3, autoUpdates: { deferred: 3 } });
+      });
+
+      it('reports a failed read while its peers and later batches finish', async () => {
+        seedBatches(151);
+        const finished: string[] = [];
+        state.scan = async ([first]) => {
+          await wait(first === 'user-50' ? 600 : 300);
+          finished.push(first);
+          if (first === 'user-100') return 'read failed';
+        };
+        const run = runCron();
+        await vi.runAllTimersAsync();
+        expect(await run).toMatchObject({ usersDeferred: 0, updatesFound: 3,
+          errors: ['Skipped a batch, could not load deployed apps: read failed'] });
+        expect(finished[0]).toBe('user-100');
+        expect(state.triggerAutoUpdate).toHaveBeenCalledTimes(3);
+      });
+
+      it('stops starting batches and drains even a second rejection before returning 500', async () => {
+        seedBatches(201);
+        const finished: string[] = [];
+        state.scan = async ([first]) => {
+          await wait(500);
+          finished.push(first);
+          if (first !== 'user-150') throw new Error(first);
+        };
+        const run = GET(new Request('http://localhost/api/cron/check-updates', {
+          headers: { authorization: 'Bearer secret' },
+        })).then(response => ({ response, atReturn: [...finished] }));
+        await vi.runAllTimersAsync();
+        const { response, atReturn } = await run;
+        expect(response.status).toBe(500);
+        expect(await response.json()).toEqual({ error: 'user-50' });
+        expect(atReturn).toEqual(['user-50', 'user-100', 'user-150']);
+        expect(finished).toEqual(atReturn);
+        expect(state.triggerAutoUpdate).not.toHaveBeenCalled();
+      });
+    });
 
     function holdStarts() {
       vi.useFakeTimers();
