@@ -693,9 +693,11 @@ function Get-Module { $true }
 function Get-ADTBoundParametersAndDefaultValues { @{} }
 function Remove-ADTHashtableNullOrEmptyValues { param($Hashtable) $Hashtable }
 function Open-ADTSession {
+    param([int[]]$AppSuccessExitCodes, [int[]]$AppRebootExitCodes)
     $session = [pscustomobject]@{
         DeploymentType = $DeploymentType; DirFiles = $PSScriptRoot; LogPath = $PSScriptRoot
         AppVersion = '1.0.0'; Code = 0
+        AppSuccessExitCodes = $AppSuccessExitCodes; AppRebootExitCodes = $AppRebootExitCodes
     }
     $session | Add-Member ScriptMethod GetExitCode { $this.Code }
     $session | Add-Member ScriptMethod SetExitCode { param($code) $this.Code = $code }
@@ -703,7 +705,7 @@ function Open-ADTSession {
 }
 function Test-Path { param($LiteralPath) $LiteralPath -notlike '*.psd1' }
 function New-Item {}
-function Copy-Item { if ($case -eq 'depHardPortable') { $global:started = $true } }
+function Copy-Item { if ($case -like '*Portable*') { $global:started = $true } }
 function Get-Item { Microsoft.PowerShell.Management\Get-Item -LiteralPath $PSScriptRoot }
 function Get-ItemProperty { @{ UninstallRegistryKey = 'fixture' } }
 function Remove-Item {}
@@ -719,7 +721,13 @@ function Uninstall-ADTApplication {
     }
     $adtSession.Code = 1641
 }
-function Set-ADTRegistryKey { param($Name) if ($Name -eq 'UninstallRegistryKey') { $global:marked = $true } }
+function Invoke-ADTAllUsersRegistryAction { param($ScriptBlock) [pscustomobject]@{ SID='fixture' } | ForEach-Object $ScriptBlock }
+function Set-ADTRegistryKey {
+    param($Name)
+    if ($Name -eq 'UninstallRegistryKey' -or ($case -like '*Portable*' -and $Name -eq 'Version')) {
+        $global:marked = $true
+    }
+}
 # Provide a minimal administrative image so the generated COM identity check runs.
 function Get-ChildItem {
     $path = Join-Path $PSScriptRoot 'payload.msi'
@@ -790,8 +798,12 @@ function Start-ADTProcess {
         $global:dependencyStarted = $true
         if ($case -eq 'depFail') { throw 'dependency failed' }
         $adtSession.Code = if ($case -like 'depHard*') { 1641 }
-            elseif ($case -in 'dependency', '1641', 'postHard') { 3010 } else { 0 }
+            elseif ($case -in 'dependency', '1641', 'postHard', 'remove1603Dep', 'remove1603PortableDep') { 3010 } else { 0 }
         return @{ ExitCode = $adtSession.Code }
+    }
+    if ($FilePath -eq 'hook.exe') {
+        $adtSession.SetExitCode(1603)
+        throw 'hook process failed'
     }
     if ($FilePath -like '*cmd.exe') {
         $global:postRan = $true
@@ -801,7 +813,7 @@ function Start-ADTProcess {
     }
     if ($case -eq 'install') { throw 'install failed' }
     $global:started = $true
-    $code = if ($case -eq 'uiFail' -or $case -like 'remove*Vendor1641') { 1641 }
+    $code = if ($case -eq 'uiFail' -or $case -like '*Vendor1641') { 1641 }
         elseif ($case -eq 'remove1605Success') { 42 }
         elseif ($case -in 'depHardSoft', 'vendorUninstall', 'uiFailSoft') { 3010 } elseif ($case -match '^\d+$') { [int]$case } else { 0 }
     if ($NoWait) {
@@ -810,13 +822,19 @@ function Start-ADTProcess {
     $adtSession.Code = $code
 }
 function Close-ADTSession {
-    param($ExitCode = $adtSession.Code)
+    param([int]$ExitCode)
     if ($env:EXPECTED_MSI_PROPERTIES -and (-not $global:msiCalled -or -not $global:marked)) {
         throw 'Missing MSI invocation or marker'
     }
     if ($case -eq 'msiSkip' -and (-not $global:marked -or -not $global:postRan)) { throw 'Missing MSI marker or post-install command' }
-    # PSADT preserves a stored nonzero exit code when closing on a UI error.
-    if ($case -like 'uiFail*' -and $adtSession.Code) { $ExitCode = $adtSession.Code }
+    # PSADT 4.1.8 only ignores an explicit 60001 when a nonzero code is stored.
+    if ($PSBoundParameters.ContainsKey('ExitCode') -and (!$adtSession.Code -or $ExitCode -ne 60001)) {
+        $adtSession.SetExitCode($ExitCode)
+    }
+    $ExitCode = $adtSession.GetExitCode()
+    if ($ExitCode -notin $adtSession.AppRebootExitCodes -and $ExitCode -in $adtSession.AppSuccessExitCodes) {
+        $ExitCode = 0
+    }
     if ($case -like 'remove*' -and -not $global:removed) { throw 'Missing removal' }
     if ($case -eq 'lookupFail' -and -not $global:lookupFailed) { throw 'Missing lookup failure' }
     if (($case -like 'remove*' -or $case -eq 'lookupFail') -and -not $global:marked) { throw 'Missing install marker' }
@@ -899,12 +917,12 @@ describe.runIf(canRunWindowsPowerShellPackager)('hosted restart reporting', () =
       expect(codes, errors).toEqual([`1641/${enabled ? 1641 : 3010}/True/dep`]);
     }, 30000);
 
-    it('prioritizes post-install 1641 over dependency 3010 only when enabled', () => {
+    it('keeps a post-install 1641 soft with a dependency reboot', () => {
       const generated = generateRegistryUninstallPackage('exe', undefined, [], {
         ...config, postInstallCommands: ['echo done'],
       }, [dependency]);
       const { codes, errors } = runRestartCases(generated, ['postHard']);
-      expect(codes, errors).toEqual([`postHard/${enabled ? 1641 : 3010}/True/dep`]);
+      expect(codes, errors).toEqual(['postHard/3010/True/dep']);
     }, 30000);
 
     it('keeps a vendor uninstall reboot soft after post-uninstall 1641', () => {
@@ -1021,6 +1039,39 @@ describe.runIf(canRunWindowsPowerShellPackager)('hosted restart reporting', () =
     if (!reviewed) expected.remove1605Success = 3010;
     const { codes, errors } = runRestartCases(generated, Object.keys(expected));
     expect(codes, errors).toEqual(Object.entries(expected).map(([name, code]) => `${name}/${code}/True`));
+  }, 30000);
+
+  it.each([false, true])('preserves hook failures with reviewed = %s', (reviewed) => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [], {
+      restartRequired: true,
+      ...(reviewed && { reviewedInstallCompletionTimeoutMinutes: 15 }),
+      postInstallPowerShell: [
+        "if ($case -like 'caught*') {",
+        "    try { Start-ADTProcess -FilePath 'hook.exe' -ErrorAction Stop } catch {}",
+        '} else { $adtSession.SetExitCode(1618) }',
+      ].join('\n'),
+    });
+    const { codes, errors } = runRestartCases(generated, ['caught', 'caughtVendor1641', 'explicit', 'explicitVendor1641']);
+    expect(codes, errors).toEqual([
+      'caught/1603/True', 'caughtVendor1641/1603/True', 'explicit/1618/True', 'explicitVendor1641/1618/True',
+    ]);
+  }, 30000);
+
+  it('preserves the dependency reboot after failed removal on a reviewed EXE', () => {
+    const generated = generateRegistryUninstallPackage('exe', undefined, [], {
+      restartRequired: true, removeExistingInstall: true, reviewedInstallCompletionTimeoutMinutes: 15,
+    }, [dependency]);
+    const { codes, errors } = runRestartCases(generated, ['remove1603Dep']);
+    expect(codes, errors).toEqual(['remove1603Dep/3010/True/dep']);
+  }, 30000);
+
+  it('preserves failed removal outcomes on user portable installs with and without a dependency reboot', () => {
+    const generated = generateRegistryUninstallPackage(
+      'portable', undefined, [], { restartRequired: true, removeExistingInstall: true },
+      [dependency], undefined, undefined, undefined, undefined, '', 'user'
+    );
+    const { codes, errors } = runRestartCases(generated, ['remove1603Portable', 'remove1603PortableDep']);
+    expect(codes, errors).toEqual(['remove1603Portable/1603/True/dep', 'remove1603PortableDep/3010/True/dep']);
   }, 30000);
 
   it('reports only completed installs without enabling a prompt', () => {

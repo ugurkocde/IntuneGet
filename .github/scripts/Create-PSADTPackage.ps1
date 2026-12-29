@@ -2863,7 +2863,6 @@ if ($restartRequired) {
     # Direct and nested Appx installs can skip the main package after dependencies.
     $lines += '    $shouldInstallPackage = $true'
     $lines += '    $installerInitiatedRestart = $false'
-    $lines += '    $failedRemovalExitCode = $null'
 }
 
 if ($reviewedAppxInstallEvidenceConfigured) {
@@ -3053,7 +3052,6 @@ if ($removeExistingInstall) {
         '    }'
         '    catch {'
         '        Write-ADTLogEntry -Message "Pre-install removal failed: $($_.Exception.Message)" -Severity ''Warning'' -Source ''Install-ADTDeployment'''
-        if ($restartRequired) { '        $failedRemovalExitCode = $adtSession.GetExitCode()' }
         '    }'
         ''
     )
@@ -4282,21 +4280,16 @@ if ($checkCurrentVersion) { $lines += '    if ($skipInstall) { return }' }
 
 if ($restartRequired) {
     $lines += @(
-        # NoWait and non-process installs can leave a failed removal's code in the session.
-        '    if ($failedRemovalExitCode -and $adtSession.GetExitCode() -eq $failedRemovalExitCode) {'
-        '        $script:InstallRebootExitCode = $null'
-        '        $script:DependencyRebootExitCode = $null'
-        '        $installerInitiatedRestart = $false'
-        '    } elseif ($shouldInstallPackage) {'
+        # A removal or a caught hook error can leave a failure in the session.
+        '    if ($shouldInstallPackage) {'
+        '        $sessionExitCode = $adtSession.GetExitCode()'
+        '        if ($sessionExitCode -eq 0 -or $sessionExitCode -in $adtSession.AppRebootExitCodes -or $sessionExitCode -in $adtSession.AppSuccessExitCodes) {'
         # A stored nonzero code would mask a post-install UI failure at close.
-        '        if ($installerInitiatedRestart -or $adtSession.GetExitCode() -eq 1641) {'
-        '            $script:InstallRebootExitCode = $null'
-        '            $script:DependencyRebootExitCode = $null'
-        '            $installerInitiatedRestart = $true'
+        '            $adtSession.SetExitCode(0)'
+        '            $script:InstallRebootExitCode = if ($installerInitiatedRestart) { 1641 } else { 3010 }'
         '        } else {'
-        '            $script:InstallRebootExitCode = 3010'
+        '            $script:InstallRebootExitCode = $null'
         '        }'
-        '        $adtSession.SetExitCode(0)'
         '    }'
     )
 }
@@ -4310,9 +4303,6 @@ if ($endBalloonCalls) {
 }
 if ($restartPromptCall) {
     $lines += $restartPromptCall
-}
-if ($restartRequired) {
-    $lines += '    if ($shouldInstallPackage -and $installerInitiatedRestart) { $adtSession.SetExitCode(1641) }'
 }
 
 $lines += @(
@@ -5372,7 +5362,9 @@ $lines += @(
     '{'
     '    & "$($adtSession.DeploymentType)-ADTDeployment"'
     if ($restartRequired) {
-        '    if ($script:InstallRebootExitCode -or $script:UninstallRebootExitCode -or $script:DependencyRebootExitCode) {'
+        '    if ($script:InstallRebootExitCode) {'
+        '        Close-ADTSession -ExitCode $script:InstallRebootExitCode'
+        '    } elseif ($script:UninstallRebootExitCode -or $script:DependencyRebootExitCode) {'
     } else {
         '    if ($script:UninstallRebootExitCode -or $script:DependencyRebootExitCode) {'
     }
