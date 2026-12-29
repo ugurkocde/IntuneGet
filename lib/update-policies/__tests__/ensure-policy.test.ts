@@ -198,8 +198,8 @@ describe('ensureUpdatePolicy', () => {
     expect(insertMock).toHaveBeenCalledWith(expect.objectContaining({deployment_config:config,original_upload_history_id:'new-history'}));
   });
 
-  it('skips auto_update instead of writing a null-config row when no config can be built', async () => {
-    buildDeploymentConfigForAppMock.mockResolvedValue({ status: 'orphaned_job' });
+  it.each(['orphaned_job', 'read_error'])('skips auto_update without saving when the builder returns %s', async status => {
+    buildDeploymentConfigForAppMock.mockResolvedValue({ status });
 
     const result = await ensureUpdatePolicy({ ...ARGS, policyType: 'auto_update' });
 
