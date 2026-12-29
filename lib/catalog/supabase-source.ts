@@ -704,16 +704,19 @@ export class SupabaseCatalogSource implements CatalogSource {
 
   // The catalog snapshot only covers default profiles. Deployment tests can
   // publish newer evidence for the same payload without updating that snapshot.
-  private async withPackageEvidence<T extends QaStatusRow>(rows: T[], details = false): Promise<T[]> {
+  private async withPackageEvidence<T extends QaStatusRow>(rows: T[], details = false): Promise<T[] | null> {
     if (!rows.length || !process.env.SUPABASE_SERVICE_ROLE_KEY) return rows;
+    const deadline = AbortSignal.timeout(3000);
+    // On timeout, check exact blocks before suppressing unverified passes.
+    const fallback = () => deadline.aborted ? null : rows;
     try {
       const { data, error } = await createServerClient().from('qa_package_results')
         .select(details ? PACKAGE_DETAIL_COLUMNS :
           'winget_id, tested_version, architecture, installer_sha256, outcome, tested_at_utc, package_profile_sha256, virustotal_malicious')
         .in('winget_id', [...new Set(rows.map(row => row.winget_id))])
         .in('tested_version', [...new Set(rows.map(row => row.tested_version))])
-        .order('tested_at_utc', { ascending: false }).limit(1000);
-      if (error || !data || data.length >= 1000) return rows;
+        .order('tested_at_utc', { ascending: false }).limit(1000).abortSignal(deadline);
+      if (deadline.aborted || error || !data || data.length >= 1000) return fallback();
 
       const key = (row: QaStatusRow) => JSON.stringify([row.winget_id, row.tested_version,
         row.architecture, row.installer_sha256?.toUpperCase()]);
@@ -740,7 +743,7 @@ export class SupabaseCatalogSource implements CatalogSource {
         return { ...row, ...run, ...(details ? { display_name: run.display_name || row.winget_id, publisher: run.publisher || '' } : {}) };
       });
     } catch {
-      return rows;
+      return fallback();
     }
   }
 
@@ -763,9 +766,17 @@ export class SupabaseCatalogSource implements CatalogSource {
       return [];
     }
 
-    const rows = await this.withPackageEvidence((data || []) as QaStatusRow[]);
-    try { return await this.withDeploymentBlocks(rows); }
-    catch { return rows.filter(row => row.outcome !== 'Passed'); }
+    return this.withQaAvailability((data || []) as QaStatusRow[]);
+  }
+
+  private async withQaAvailability<T extends QaStatusRow>(rows: T[], details = false): Promise<T[]> {
+    const evidence = await this.withPackageEvidence(rows, details);
+    const marked = await this.withDeploymentBlocks(evidence ?? rows);
+    if (evidence) return marked;
+    const safe = marked.filter(row => row.outcome !== 'Passed' || row.deployment_blocked ||
+      (row.virustotal_malicious ?? 0) >= 1);
+    if (details && !safe.length) throw new Error('QA evidence timed out');
+    return safe;
   }
 
   async getQaResult(
@@ -818,8 +829,10 @@ export class SupabaseCatalogSource implements CatalogSource {
 
     if (!data) return null;
     const rows = [data as QaResultRow];
-    const results = options?.catalogOnly ? rows : await this.withPackageEvidence(rows, true);
-    return (await this.withDeploymentBlocks(results))[0] ?? null;
+    const results = options?.catalogOnly
+      ? await this.withDeploymentBlocks(rows)
+      : await this.withQaAvailability(rows, true);
+    return results[0] ?? null;
   }
 
   async getQaCandidateStatuses(ids: string[]): Promise<QaCandidateStatusRow[]> {

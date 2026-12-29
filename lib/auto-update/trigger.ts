@@ -656,12 +656,13 @@ export class AutoUpdateTrigger {
         const ids = [retryId ? undefined : packagingJob.id, packagingJob.companionPackagingJobId]
           .filter((id): id is string => !!id);
         const now = new Date().toISOString();
-        const cleanup = await Promise.allSettled([
-          this.supabase.from('packaging_jobs').update({
+        const cancelJobs = async () => this.supabase.from('packaging_jobs').update({
             status: 'cancelled', cancelled_at: now, ...(!removed && { error_code: SOURCE_CHECK_ERROR }),
           })
             .in('id', ids).eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
-            .in('status', ['queued', 'awaiting_qa']).is('github_run_id', null).is('callback_run_id', null).throwOnError(),
+            .in('status', ['queued', 'awaiting_qa']).is('github_run_id', null).is('callback_run_id', null).throwOnError();
+        const cleanup = await Promise.allSettled([
+          cancelJobs().catch(cancelJobs),
           removed && resetPolicy(this.supabase, policy),
           // Release only our companion retry claim, never a concurrent settings edit.
           !removed && claimVersion && this.supabase.from('app_update_policies')

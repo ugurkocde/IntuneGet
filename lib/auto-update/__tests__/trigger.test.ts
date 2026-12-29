@@ -91,6 +91,7 @@ interface TableHandlers {
   updateSpy?: ReturnType<typeof vi.fn>;
   insertSpy?: ReturnType<typeof vi.fn>;
   conflict?: boolean;
+  throwOnError?: ReturnType<typeof vi.fn>;
   terminalError?: unknown;
 }
 
@@ -100,9 +101,11 @@ function createSupabaseMock(tables: Record<string, TableHandlers>) {
       const handlers = tables[table] || {};
       const builder: Record<string, unknown> = {};
       const chain = () => builder;
-      for (const method of ['select', 'eq', 'is', 'or', 'not', 'contains', 'order', 'limit', 'lt']) {
+      for (const method of ['select', 'eq', 'match', 'is', 'or', 'not', 'contains', 'order', 'limit', 'lt']) {
         builder[method] = vi.fn(chain);
       }
+      builder.in = vi.fn(chain);
+      builder.throwOnError = handlers.throwOnError;
       const filters: Record<string, string> = {};
       builder.eq = vi.fn((key: string, value: string) => { filters[key] = value; return builder; });
       let checkpoint = '';
@@ -2521,7 +2524,7 @@ describe('unresolved hosted dispatch admission', () => {
 });
 
 describe('unfinished hosted auto-updates', () => {
-  function setup() {
+  function setup(cancel?: ReturnType<typeof vi.fn>, removed = false) {
     vi.clearAllMocks();
     const jobs: Record<string, unknown>[] = [];
     const read = vi.fn((filters: Record<string, string>, condition: string) => {
@@ -2538,10 +2541,15 @@ describe('unfinished hosted auto-updates', () => {
       });
       return { data: data ?? null, error: null };
     });
+    const policyWrite = vi.fn();
     const supabase = createSupabaseMock({ packaging_jobs: {
-      checkpointRead: read, insertSpy: vi.fn(job => jobs.push(job)),
+      checkpointRead: read, insertSpy: vi.fn(job => jobs.push(job)), throwOnError: cancel,
       singleResult: { data: { id: 'new-job' }, error: null },
-    } });
+    }, upload_history: { maybeSingleSpy: vi.fn(() => ({
+      data: removed && jobs.length ? { removed_at: new Date().toISOString() } : null,
+      error: !removed && cancel && jobs.length ? {} : null,
+    })) },
+      app_update_policies: { updateSpy: policyWrite } });
     const trigger = makeTrigger(supabase);
     const policy = { ...makePolicy({ displayName: 'App', psadtConfig: DEFAULT_PSADT_CONFIG }),
       original_upload_history_id: 'prior-upload', consecutive_failures: 0 };
@@ -2553,11 +2561,34 @@ describe('unfinished hosted auto-updates', () => {
     const history = vi.spyOn(trigger as never, 'createHistoryRecord' as never).mockResolvedValue({ id: 'history' } as never);
     const failures = vi.spyOn(trigger as never, 'incrementFailureCount' as never).mockResolvedValue(undefined as never);
     const run = (latestVersion = UPDATE_INFO.latestVersion, manual = false) =>
-      trigger.triggerAutoUpdate(policy, { ...UPDATE_INFO, latestVersion }, manual
+      trigger.triggerAutoUpdate(policy, { ...UPDATE_INFO, latestVersion, currentIntuneAppId: cancel ? 'app' : null }, manual
         ? { skipRateLimits: true, skipPriorDeploymentCheck: true, bypassUpdateScope: true }
         : { admitViaQaResume: true });
-    return { jobs, run, history, failures, read };
+    return { jobs, run, history, failures, read, policyWrite, supabase };
   }
+
+  it.each([[true, false], [false, false], [true, true]])(
+    'retries only the guarded cancellation once, retry succeeds: %s, removed: %s', async (succeeds, removed) => {
+      const cancel = vi.fn().mockRejectedValueOnce(new Error('private'));
+      if (succeeds) cancel.mockResolvedValue({});
+      else cancel.mockRejectedValue(new Error('private'));
+      const { run, policyWrite, supabase } = setup(cancel, removed);
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      onTestFinished(() => log.mockRestore());
+      expect(await run()).toMatchObject({ skipped: true, code: removed ? 'POLICY_CHANGED' : 'SAVED_SETTINGS_UNVERIFIED' });
+      expect(cancel).toHaveBeenCalledTimes(2);
+      expect(policyWrite).toHaveBeenCalledTimes(removed ? 1 : 0);
+      expect(log.mock.calls).toEqual(succeeds ? [] : [['Stop tracking after job insert', 'CANCELLATION_INCOMPLETE']]);
+      const writes = supabase.from.mock.results.map(result => result.value)
+        .filter(query => query.update.mock.calls[0]?.[0].status === 'cancelled' && query.in.mock.calls.length);
+      expect(writes).toHaveLength(2);
+      for (const query of writes) {
+        expect(query.update.mock.calls[0][0].error_code).toBe(removed ? undefined : 'UPDATE_SOURCE_UNVERIFIED');
+        expect(query.in.mock.calls).toEqual([['id', ['new-job']], ['status', ['queued', 'awaiting_qa']]]);
+        expect(query.eq.mock.calls).toEqual([['user_id', 'user-1'], ['tenant_id', 'tenant-1']]);
+        expect(query.is.mock.calls).toEqual([['github_run_id', null], ['callback_run_id', null]]);
+      }
+    });
 
   it('blocks an archived uncertain dispatch even when no active job remains', async () => {
     const { jobs, run, history } = setup();

@@ -1,0 +1,5 @@
+{
+  "title": "More reliable Store app tracking and installation test results",
+  "summary": "Store apps stay removed from tracking when deployment finishes at the same time. Self-hosted badges show VirusTotal warnings, and updates on hold only report a passing retest when every affected installer passed.",
+  "type": "fixed"
+}

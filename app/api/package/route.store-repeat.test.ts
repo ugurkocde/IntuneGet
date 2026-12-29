@@ -113,6 +113,30 @@ describe('POST /api/package Store repeat guard (#2245)', () => {
     vi.restoreAllMocks();
   });
 
+  it('uses the deployed job id for Store upload history', async () => {
+    graph('ok');
+    const history = vi.spyOn(mocks.getDatabase().uploadHistory, 'create');
+    expect((await post([storeItem()])).status).toBe(200);
+    expect(created[0].status).toBe('deployed');
+    expect(history).toHaveBeenCalledWith(expect.objectContaining({
+      id: created[0].id, packaging_job_id: created[0].id,
+    }));
+  });
+
+  it.each(['23505', '08006'])('keeps a successful deployment repeatable after history error %s', async code => {
+    graph('ok');
+    const history = vi.spyOn(mocks.getDatabase().uploadHistory, 'create')
+      .mockRejectedValueOnce({ code, message: 'private' });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const first = await (await post([storeItem()])).json();
+    expect(created[0].status).toBe('deployed');
+    expect(first.success).toBe(true);
+    expect(history).toHaveBeenCalledOnce();
+    expect(log.mock.calls).toEqual([['Store deployment', 'UPLOAD_HISTORY_WRITE_FAILED']]);
+    expect((await post([storeItem()])).status).toBe(200);
+    expect(created[1].status).toBe('deployed');
+  });
+
   it('refuses with a retryable 503 before anything is created when the repeat check fails', async () => {
     graph('ok');
     const db = mocks.getDatabase();
