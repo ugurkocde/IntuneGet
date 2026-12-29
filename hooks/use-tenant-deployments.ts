@@ -8,7 +8,7 @@ interface TenantDeploymentsResponse {
   tenantDeployments: { wingetId: string; deployedBy: string | null }[];
 }
 
-export function useTenantDeployments() {
+export function useTenantDeployments(enabled = true) {
   const { getAccessToken, isAuthenticated, user } = useMicrosoftAuth();
   const { isMspUser, selectedTenantId } = useMspOptional();
   const tenantKey = isMspUser ? selectedTenantId || 'primary' : 'self';
@@ -29,7 +29,7 @@ export function useTenantDeployments() {
       }
       return response.json();
     },
-    enabled: isAuthenticated,
+    enabled: enabled && isAuthenticated,
     staleTime: 5 * 60 * 1000,
   });
   const tenantDeployments = useMemo(() => new Map(

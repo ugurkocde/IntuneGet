@@ -10,7 +10,7 @@ interface DeployedPackagesResponse {
   count: number;
 }
 
-export function useDeployedPackages() {
+export function useDeployedPackages(enabled = true) {
   const { getAccessToken, isAuthenticated } = useMicrosoftAuth();
   const { isMspUser, selectedTenantId } = useMspOptional();
   const tenantKey = isMspUser ? selectedTenantId || 'primary' : 'self';
@@ -37,7 +37,7 @@ export function useDeployedPackages() {
 
       return response.json();
     },
-    enabled: isAuthenticated,
+    enabled: enabled && isAuthenticated,
     staleTime: 5 * 60 * 1000,
   });
 

@@ -144,6 +144,13 @@ function buildSetClause(
 }
 
 export const sqliteDeployedConfig = {
+  deployedWingetIds(userId: string, tenantId: string) {
+    const rows = getDb().prepare(`SELECT DISTINCT winget_id FROM upload_history
+      WHERE user_id = ? AND (intune_tenant_id = ? OR intune_tenant_id IS NULL)`)
+      .all(userId, tenantId) as { winget_id: string }[];
+    return rows.map(row => row.winget_id).filter(Boolean);
+  },
+
   companionAttempts(policy: Pick<AppUpdatePolicy, 'user_id' | 'tenant_id' | 'winget_id'>, version: string) {
     const rows = getDb().prepare(`SELECT * FROM packaging_jobs
       WHERE winget_id = ? AND user_id = ? AND tenant_id = ? AND version = ?
