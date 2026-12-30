@@ -101,7 +101,7 @@ function hasTime(value: unknown): value is string {
 }
 
 /** Only a complete, known workflow with a single interrupted early step is safe. */
-export function stoppedBeforeIntune(attempt: WorkflowAttemptJobs): boolean {
+function earlyInterruption(attempt: WorkflowAttemptJobs): 'lost' | 'shutdown' | false {
   if (attempt.total_count !== 1 || !Array.isArray(attempt.jobs) || attempt.jobs.length !== 1) return false;
   const job = attempt.jobs[0];
   if (job?.status !== 'completed' || job.conclusion !== 'failure' || !Array.isArray(job.steps)) return false;
@@ -112,23 +112,35 @@ export function stoppedBeforeIntune(attempt: WorkflowAttemptJobs): boolean {
     names.splice(1, 0, 'Set up runner');
   }
   if (steps.length < names.length) return false;
-  let interrupted = false;
+  let interrupted: 'lost' | 'shutdown' | false = false;
   for (const [index, step] of steps.entries()) {
     if (!step || typeof step.name !== 'string') return false;
     if (index < names.length ? step.name !== names[index]
       : step.name !== 'Complete job' && !/^Post .+/.test(step.name)) return false;
-    if (interrupted) {
+    if (interrupted === 'shutdown') {
+      const complete = index === steps.length - 1;
+      if ((step.name === 'Complete job') !== complete || step.status !== 'completed'
+        || step.conclusion !== (complete ? 'success' : 'skipped')) return false;
+    } else if (interrupted === 'lost') {
       if ((step.status !== 'pending' && step.status !== 'queued') || step.conclusion !== null
         || step.started_at !== null || step.completed_at !== null) return false;
     } else {
       if (step.name === 'Download tools' || !hasTime(step.started_at)) return false;
       if (step.status === 'in_progress' && step.conclusion === null && step.completed_at === null) {
-        interrupted = true;
-      } else if (step.status !== 'completed' || step.conclusion !== 'success'
-        || !hasTime(step.completed_at) || Date.parse(step.completed_at) < Date.parse(step.started_at)) return false;
+        interrupted = 'lost';
+      } else {
+        if (step.status !== 'completed' || !hasTime(step.completed_at)
+          || Date.parse(step.completed_at) < Date.parse(step.started_at)) return false;
+        if (step.conclusion === 'cancelled') interrupted = 'shutdown';
+        else if (step.conclusion !== 'success') return false;
+      }
     }
   }
   return interrupted;
+}
+
+export function stoppedBeforeIntune(attempt: WorkflowAttemptJobs): boolean {
+  return earlyInterruption(attempt) !== false;
 }
 
 export type RunnerLossDisposition = 'pending' | 'ambiguous' | 'retry_eligible' | 'terminal_no_steps' | 'terminal_steps_ran' | 'terminal_before_intune';
@@ -153,16 +165,19 @@ export function classifyRunnerLoss(
   if (hasSteps) {
     const initialProgress = (job.callback_run_id === null && job.progress_percent === 0)
       || (job.callback_run_id === job.github_run_id && job.progress_percent === 5);
-    if (!stoppedBeforeIntune(attempt) || job.status !== 'packaging' || !initialProgress
+    const interruption = earlyInterruption(attempt);
+    if (!interruption || job.status !== 'packaging' || !initialProgress
       || run.conclusion !== 'failure' || annotations.length !== 1 || annotations[0]?.annotation_level !== 'failure'
-      || !/^The self-hosted runner lost communication with the server\./.test(annotations[0].message)) {
+      || (interruption === 'shutdown'
+        ? annotations[0].message !== 'The operation was canceled.'
+        : !/^The self-hosted runner lost communication with the server\./.test(annotations[0].message))) {
       return 'terminal_steps_ran';
     }
   }
   const config = job.package_config;
   const forceCreate = config !== null && typeof config === 'object' && !Array.isArray(config)
     && (config as Record<string, unknown>).forceCreate === true;
-  const runnerLost = annotations.some(a => typeof a.message === 'string'
+  const runnerLost = hasSteps || annotations.some(a => typeof a.message === 'string'
     && /\bself-hosted runner lost communication with the server\b/i.test(a.message));
   if (run.conclusion === 'failure' && runnerLost && job.status === 'packaging'
     && !!job.qa_candidate_id && /^[a-f0-9]{64}$/i.test(job.execution_profile_sha256 ?? '')

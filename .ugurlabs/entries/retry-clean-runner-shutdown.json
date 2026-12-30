@@ -1,0 +1,5 @@
+{
+  "title": "Retry packages after a build machine restart",
+  "summary": "Eligible deployments now retry once automatically if the build machine shuts down during setup, checkout or tool caching, before the app reaches Intune.",
+  "type": "fixed"
+}

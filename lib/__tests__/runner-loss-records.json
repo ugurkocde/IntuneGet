@@ -1,5 +1,5 @@
 {
-  "note": "Real records of 2026-12-29, reduced to the fields the classifier needs. No ids, tenants or runner names.",
+  "note": "Real records of 2026-12-29 and 2026-12-30, reduced to the fields the classifier needs. No ids, tenants or runner names.",
   "checkoutLoss": {
     "jobs": [
       {
@@ -105,5 +105,102 @@
         "message": "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error."
       }
     ]
+  },
+  "checkoutCancelled": {
+    "jobs": [
+      {
+        "status": "completed",
+        "conclusion": "failure",
+        "run_attempt": 1,
+        "steps": [
+          {"name":"Set up job","number":1,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:10:29Z","completed_at":"2026-12-30T09:10:36Z"},
+          {"name":"Set up runner","number":2,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:10:36Z","completed_at":"2026-12-30T09:10:37Z"},
+          {"name":"Prepare callback helper","number":3,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:10:37Z","completed_at":"2026-12-30T09:10:37Z"},
+          {"name":"Reset workspace missing git metadata before checkout","number":4,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:10:37Z","completed_at":"2026-12-30T09:10:38Z"},
+          {"name":"Checkout private repository","number":5,"status":"completed","conclusion":"cancelled","started_at":"2026-12-30T09:10:38Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Clean workspace while retaining the public Git objects","number":6,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Checkout public repository for scripts","number":7,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Capture IntuneGet ref","number":8,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Setup callback helper function","number":9,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Check disk space","number":10,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Validate installer filename resolver","number":11,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Validate dispatch payload and callback boundary","number":12,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Send initial status callback","number":13,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Cache packaging tools","number":14,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Download tools","number":15,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Download and verify installer","number":16,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Create PSADT package","number":17,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Create IntuneWin package","number":18,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Extract encryption info and encrypted content file","number":19,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Clean up temp files","number":20,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Authenticate to Microsoft Graph","number":21,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Check for duplicate app","number":22,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Verify source app still exists","number":23,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Upload to Intune","number":24,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Apply assignments","number":25,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Apply categories","number":26,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Apply ESP profiles","number":27,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Apply app relationships","number":28,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Send success callback","number":29,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Remove sensitive temporary data","number":30,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Send failure callback (fallback)","number":31,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Post Checkout private repository","number":62,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Complete job","number":63,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"}
+        ]
+      }
+    ],
+    "annotations": [
+      {
+        "annotation_level": "failure",
+        "message": "The operation was canceled."
+      }
+    ]
+  },
+  "uploadCancelled": {
+    "jobs": [
+      {
+        "status": "completed",
+        "conclusion": "failure",
+        "run_attempt": 1,
+        "steps": [
+          {"name":"Set up job","number":1,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:06:51Z","completed_at":"2026-12-30T09:06:55Z"},
+          {"name":"Set up runner","number":2,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:06:55Z","completed_at":"2026-12-30T09:06:56Z"},
+          {"name":"Prepare callback helper","number":3,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:06:56Z","completed_at":"2026-12-30T09:06:57Z"},
+          {"name":"Reset workspace missing git metadata before checkout","number":4,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:06:57Z","completed_at":"2026-12-30T09:06:57Z"},
+          {"name":"Checkout private repository","number":5,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:06:57Z","completed_at":"2026-12-30T09:07:25Z"},
+          {"name":"Clean workspace while retaining the public Git objects","number":6,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:07:25Z","completed_at":"2026-12-30T09:07:27Z"},
+          {"name":"Checkout public repository for scripts","number":7,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:07:27Z","completed_at":"2026-12-30T09:07:55Z"},
+          {"name":"Capture IntuneGet ref","number":8,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:07:55Z","completed_at":"2026-12-30T09:07:59Z"},
+          {"name":"Setup callback helper function","number":9,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:07:59Z","completed_at":"2026-12-30T09:08:00Z"},
+          {"name":"Check disk space","number":10,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:08:00Z","completed_at":"2026-12-30T09:08:04Z"},
+          {"name":"Validate installer filename resolver","number":11,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:08:04Z","completed_at":"2026-12-30T09:08:05Z"},
+          {"name":"Validate dispatch payload and callback boundary","number":12,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:08:05Z","completed_at":"2026-12-30T09:08:06Z"},
+          {"name":"Send initial status callback","number":13,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:08:06Z","completed_at":"2026-12-30T09:08:07Z"},
+          {"name":"Cache packaging tools","number":14,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:08:07Z","completed_at":"2026-12-30T09:08:13Z"},
+          {"name":"Download tools","number":15,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:08:13Z","completed_at":"2026-12-30T09:08:17Z"},
+          {"name":"Download and verify installer","number":16,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:08:17Z","completed_at":"2026-12-30T09:08:48Z"},
+          {"name":"Create PSADT package","number":17,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:08:48Z","completed_at":"2026-12-30T09:08:52Z"},
+          {"name":"Create IntuneWin package","number":18,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:08:52Z","completed_at":"2026-12-30T09:09:21Z"},
+          {"name":"Extract encryption info and encrypted content file","number":19,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:09:21Z","completed_at":"2026-12-30T09:09:23Z"},
+          {"name":"Clean up temp files","number":20,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:09:23Z","completed_at":"2026-12-30T09:09:40Z"},
+          {"name":"Authenticate to Microsoft Graph","number":21,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:09:40Z","completed_at":"2026-12-30T09:09:42Z"},
+          {"name":"Check for duplicate app","number":22,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:09:42Z","completed_at":"2026-12-30T09:09:46Z"},
+          {"name":"Verify source app still exists","number":23,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:09:46Z","completed_at":"2026-12-30T09:09:46Z"},
+          {"name":"Upload to Intune","number":24,"status":"completed","conclusion":"cancelled","started_at":"2026-12-30T09:09:46Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Apply assignments","number":25,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Apply categories","number":26,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Apply ESP profiles","number":27,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Apply app relationships","number":28,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Send success callback","number":29,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Remove sensitive temporary data","number":30,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Send failure callback (fallback)","number":31,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Post Cache packaging tools","number":60,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Post Checkout public repository for scripts","number":61,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Post Checkout private repository","number":62,"status":"completed","conclusion":"skipped","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"},
+          {"name":"Complete job","number":63,"status":"completed","conclusion":"success","started_at":"2026-12-30T09:11:02Z","completed_at":"2026-12-30T09:11:02Z"}
+        ]
+      }
+    ],
+    "annotations": []
   }
 }
