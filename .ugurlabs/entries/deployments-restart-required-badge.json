@@ -1,0 +1,5 @@
+{
+  "title": "See which deployments ask for a restart",
+  "summary": "Deployments now shows a Restart required badge on apps packaged with the restart required option.",
+  "type": "improved"
+}

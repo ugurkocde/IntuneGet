@@ -319,6 +319,61 @@ const click = async (label: string) => {
 const titles = () => [...document.querySelectorAll('h3')].map(h => h.textContent);
 const counters = () => [...document.querySelectorAll('[role="button"]')].map(card => card.textContent);
 
+const restart = { psadtConfig: { restartRequired: true } };
+
+it('shows Restart required only for boolean true', async () => {
+  f.fetch.mockResolvedValue(Response.json({ jobs: [
+    ...[true, false, 'true', 1, null].map((restartRequired, i) => ({
+      ...job(i + 1), package_config: { psadtConfig: { restartRequired } },
+    })),
+    { ...job(6), package_config: { psadtConfig: {} } },
+    { ...job(7), package_config: null },
+    job(8),
+  ] }));
+  await render();
+  expect(titles()).toHaveLength(8);
+  expect(document.querySelector('h3')?.parentElement?.textContent).toBe('Fixture app 1Restart required');
+  expect(document.body.textContent?.match(/Restart required/g)).toHaveLength(1);
+});
+
+it('shows Restart required alongside Update Only', async () => {
+  f.fetch.mockResolvedValue(Response.json({ jobs: [
+    { ...job(1, 'Pair'), package_config: { ...companion, ...restart } },
+  ] }));
+  await render();
+  expect(document.querySelector('h3')?.parentElement?.textContent).toBe('PairUpdate OnlyRestart required');
+});
+
+it('shows Restart required for another owner in tenant view without offering editing', async () => {
+  f.fetch.mockImplementation(async (url: string) => Response.json({ jobs: url.includes('scope=tenant') ? [
+    { ...job(1), user_id: 'other', intune_app_id: 'other-app', package_config: restart },
+  ] : [] }));
+  await render();
+  await click('All in tenant');
+  expect(document.querySelector('h3')?.parentElement?.textContent).toBe('Fixture app 1Restart required');
+  expect(document.body.textContent).not.toContain('Edit app in IntuneGet');
+});
+
+it('hides Restart required for Store apps even with the setting enabled', async () => {
+  f.fetch.mockResolvedValue(Response.json({ jobs: [{ ...job(1), app_source: 'store', package_config: restart }] }));
+  await render();
+  expect(titles()).toEqual(['Fixture app 1']);
+  expect(document.body.textContent).not.toContain('Restart required');
+});
+
+it('keeps the same request count and hides the Update Only toggle with just a restart job', async () => {
+  f.fetch.mockResolvedValueOnce(Response.json({ jobs: [job(1)] }))
+    .mockResolvedValueOnce(Response.json({ jobs: [{ ...job(1), package_config: restart }] }));
+  await render();
+  const calls = f.fetch.mock.calls.length;
+  await act(async () => root.render(null));
+  f.fetch.mockClear();
+  await render();
+  expect(titles()).toEqual(['Fixture app 1']);
+  expect(toggle()).toBeUndefined();
+  expect(f.fetch).toHaveBeenCalledTimes(calls);
+});
+
 it('marks only the separate companion when both apps have the same title', async () => {
   f.fetch.mockImplementation(async () => Response.json({ jobs: [
     { ...job(1, 'Pair'), package_config: standard },
