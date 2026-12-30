@@ -557,6 +557,17 @@ export async function POST(request: NextRequest) {
         if (app?.id?.toLowerCase() !== target || app?.['@odata.type'] !== '#microsoft.graph.win32LobApp') {
           return NextResponse.json({ error: 'Update target is not the expected Win32 app', code: 'SAME_APP_TARGET_MISSING' }, { status: 409 });
         }
+        const account = app.installExperience?.runAsAccount;
+        const requiredAccount = resolveApplicationInstallScope(item.wingetId, item.installScope) === 'user' ? 'user' : 'system';
+        if ((account === 'system' || account === 'user') && account !== requiredAccount) {
+          const current = account === 'system' ? 'the system' : 'the signed-in user';
+          const required = requiredAccount === 'system' ? 'the system' : 'the signed-in user';
+          return NextResponse.json({
+            error: `The existing Intune app runs as ${current}, but this package must run as ${required}. Intune cannot change this setting on an existing app. Please deploy it as a new app.`,
+            code: 'SAME_APP_RUN_AS_ACCOUNT_CHANGE',
+            retryable: false,
+          }, { status: 409 });
+        }
         item.targetIntuneAppId = deployed.intune_app_id!.toLowerCase();
         const previous = deployed.package_config as (Partial<Win32CartItem> & {
           updateOnlyCompanion?: boolean; updateOnlyCompanionOf?: string;
