@@ -1419,6 +1419,43 @@ describe('POST /api/package (workflow dispatch)', () => {
         expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
       });
 
+      it.each([
+        ['user', 200],
+        ['system', 409],
+      ] as const)('checks the reconciled user scope against live account %s', async (account, status) => {
+        withPrevious(null, 'x64', 'Test.App', account);
+        getLiveInstallersMock.mockResolvedValueOnce([{
+          architecture: 'x64', url: 'https://example.com/setup.exe', sha256: 'A'.repeat(64),
+          type: 'exe', scope: 'user', silentArgs: '/S',
+        }]);
+        const response = await post(sameApp({ installScope: 'machine' }));
+        expect(response.status).toBe(status);
+        if (status === 200) {
+          expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(
+            expect.objectContaining({ updateMode: 'sameApp', installScope: 'user' }), undefined, expect.anything());
+        } else {
+          expect(await response.json()).toMatchObject({ code: 'SAME_APP_RUN_AS_ACCOUNT_CHANGE' });
+          expect(createMock).not.toHaveBeenCalled();
+          expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+        }
+      });
+
+      it('refuses the whole cart when the second app requires a different run account', async () => {
+        withPrevious(null, 'x64', 'Test.App', 'user');
+        const response = await POST(new NextRequest('http://localhost:3000/api/package', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items: [makeWin32Item({ wingetId: 'First.App', displayName: 'First App' }), sameApp()] }),
+        }));
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({
+          code: 'SAME_APP_RUN_AS_ACCOUNT_CHANGE',
+          package: { wingetId: 'Test.App', displayName: 'Test App', version: '1.0.0' },
+        });
+        expect(createMock).not.toHaveBeenCalled();
+        expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      });
+
       it.each(['system', 'unknown', undefined])('allows a machine same-app update with live account %s', async account => {
         withPrevious(null, 'x64', 'Test.App', account);
         expect((await post(sameApp({ installScope: 'machine' }))).status).toBe(200);
