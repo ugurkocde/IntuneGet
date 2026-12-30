@@ -1,0 +1,5 @@
+{
+  "title": "In-place updates flag incompatible install contexts",
+  "summary": "When an update requires switching between system and user installation, IntuneGet now stops before packaging and tells you to deploy a new app. Intune cannot change this setting on an existing app.",
+  "type": "fixed"
+}

@@ -1388,15 +1388,80 @@ describe('POST /api/package (workflow dispatch)', () => {
       const target = '11111111-1111-4111-8111-111111111111';
       const sameApp = (extra: Record<string, unknown> = {}) =>
         makeWin32Item({ updateMode: 'sameApp', targetIntuneAppId: target, ...extra });
-      const withPrevious = (packageConfig: Record<string, unknown> | null, architecture = 'x64', wingetId = 'Test.App') => {
+      const withPrevious = (packageConfig: Record<string, unknown> | null, architecture = 'x64', wingetId = 'Test.App', runAsAccount?: string) => {
         getLatestDeployedMock.mockResolvedValue(makeJob({
           user_id: 'user-1', tenant_id: 'tenant-1', winget_id: wingetId, intune_app_id: target, status: 'deployed',
           archived_at: null, architecture, package_config: packageConfig,
         }));
         vi.mocked(acquireGraphToken).mockResolvedValue({ accessToken: 'fake-token' } as Awaited<ReturnType<typeof acquireGraphToken>>);
-        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: target, '@odata.type': '#microsoft.graph.win32LobApp' }), { status: 200 })));
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+          id: target, '@odata.type': '#microsoft.graph.win32LobApp',
+          installExperience: runAsAccount ? { runAsAccount } : undefined,
+        }), { status: 200 })));
       };
       afterEach(() => { vi.unstubAllGlobals(); });
+
+      it.each([
+        ['th-ch.YouTubeMusic', 'machine', 'system'],
+        ['bornova.numara', 'user', 'user'],
+      ])('blocks a same-app run account change required by %s', async (wingetId, installScope, account) => {
+        withPrevious(null, 'x64', wingetId, account);
+        getLiveInstallersMock.mockResolvedValue([{
+          architecture: 'x64', url: 'https://example.com/setup.exe', sha256: 'A'.repeat(64),
+          type: 'exe', scope: account === 'system' ? 'user' : 'machine', silentArgs: '/S',
+        }]);
+        const response = await post(sameApp({ wingetId, installScope }));
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({
+          code: 'SAME_APP_RUN_AS_ACCOUNT_CHANGE', retryable: false, error: expect.stringContaining('deploy it as a new app'),
+        });
+        expect(createMock).not.toHaveBeenCalled();
+        expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['user', 200],
+        ['system', 409],
+      ] as const)('checks the reconciled user scope against live account %s', async (account, status) => {
+        withPrevious(null, 'x64', 'Test.App', account);
+        getLiveInstallersMock.mockResolvedValueOnce([{
+          architecture: 'x64', url: 'https://example.com/setup.exe', sha256: 'A'.repeat(64),
+          type: 'exe', scope: 'user', silentArgs: '/S',
+        }]);
+        const response = await post(sameApp({ installScope: 'machine' }));
+        expect(response.status).toBe(status);
+        if (status === 200) {
+          expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(
+            expect.objectContaining({ updateMode: 'sameApp', installScope: 'user' }), undefined, expect.anything());
+        } else {
+          expect(await response.json()).toMatchObject({ code: 'SAME_APP_RUN_AS_ACCOUNT_CHANGE' });
+          expect(createMock).not.toHaveBeenCalled();
+          expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+        }
+      });
+
+      it('refuses the whole cart when the second app requires a different run account', async () => {
+        withPrevious(null, 'x64', 'Test.App', 'user');
+        const response = await POST(new NextRequest('http://localhost:3000/api/package', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items: [makeWin32Item({ wingetId: 'First.App', displayName: 'First App' }), sameApp()] }),
+        }));
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({
+          code: 'SAME_APP_RUN_AS_ACCOUNT_CHANGE',
+          package: { wingetId: 'Test.App', displayName: 'Test App', version: '1.0.0' },
+        });
+        expect(createMock).not.toHaveBeenCalled();
+        expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      });
+
+      it.each(['system', 'unknown', undefined])('allows a machine same-app update with live account %s', async account => {
+        withPrevious(null, 'x64', 'Test.App', account);
+        expect((await post(sameApp({ installScope: 'machine' }))).status).toBe(200);
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledWith(
+          expect.objectContaining({ updateMode: 'sameApp', installScope: 'machine' }), undefined, expect.anything());
+      });
 
       it('refreshes a custom MSIX same-app requirement from the saved intent', async () => {
         withPrevious({ assignments: [{ type: 'allUsers', intent: 'updateOnly' }] }, 'x64', customMsix.wingetId);
