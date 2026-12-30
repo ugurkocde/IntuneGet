@@ -86,6 +86,23 @@ describe('QA candidate normalization', () => {
     expect(command).not.toContain('ALLUSERS=""');
   });
 
+  it('tests YouTube Music in user scope when the manifest omits scope', () => {
+    const wingetId = 'th-ch.YouTubeMusic';
+    const installer = { ...binary, Architecture: 'x86' };
+    expect(selectQaVmInstaller([installer], wingetId)?.installer).toBe(installer);
+    const config = buildQaCatalogTestConfig({
+      app: { wingetId, name: 'YouTube Music', publisher: 'th-ch', version: '3.12.1' },
+      manifest: { InstallerType: 'nullsoft' },
+      installer,
+    });
+    expect(config.scope).toBe('user');
+    expect(config.detectionRules).toEqual([
+      expect.objectContaining({
+        keyPath: 'HKEY_CURRENT_USER\\SOFTWARE\\IntuneGet\\Apps\\th_ch_YouTubeMusic',
+      }),
+    ]);
+  });
+
   it('prefers unspecified scope before falling back to the opposite scope', () => {
     expect(selectQaVmInstaller([machine, binary], 'xAI.GrokBot')?.installer).toBe(binary);
     expect(selectQaVmInstaller([machine], 'xAI.GrokBot')?.installer).toBe(machine);
