@@ -54,6 +54,23 @@ describe('deferred same-app dispatch reauthorization', () => {
     expect(graph.mock.calls.some(([url]) => String(url).startsWith('https://api.github.com/'))).toBe(false);
   });
 
+  it.each([
+    ['sameApp', 'system', 'machine'],
+    ['sameApp', 'user', 'user'],
+    ['create', 'machine', 'user'],
+  ] as const)('dispatches %s from %s to %s', async (updateMode, recorded, resolved) => {
+    job.install_scope = recorded;
+    vi.mocked(reconcileCatalogInstaller).mockImplementationOnce(async item => ({
+      item: { ...item, installScope: resolved }, trustedInstallers: [],
+    }));
+    await expect(triggerPackagingWorkflow({ ...inputs, updateMode,
+      targetIntuneAppId: updateMode === 'sameApp' ? target : undefined,
+      installScope: recorded === 'user' ? 'user' : 'machine' }, config, { skipRunCapture: true }))
+      .resolves.toEqual({ success: true });
+    const dispatch = graph.mock.calls.find(([url]) => String(url).startsWith('https://api.github.com/'))!;
+    expect(JSON.parse(dispatch[1].body).client_payload.config.installScope).toBe(resolved);
+  });
+
   it.each(['id', 'tenant_id', 'winget_id', 'version', 'status'])('rejects changed persisted %s before Graph', async field => {
     job[field] = 'changed';
     await expect(triggerPackagingWorkflow(inputs, config)).rejects.toThrow(/stored.*binding/i);

@@ -6,6 +6,7 @@ import { UNCONFIRMED_AT_KEY } from '@/lib/workflow-dispatch-rate-limit';
 import { qaSourceKey } from '@/lib/qa/source-backoff';
 import { loadInstallerSecurityHolds } from '@/lib/qa/installer-security-holds';
 import { findNewerPassedVersion } from '@/lib/qa/newer-passed-version';
+import { sameAppScopeChangeMessage } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { automaticUpdateGuard } from '@/lib/auto-update/resume-guard';
 import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
 import { createInstallerHealthKey, InstallerPreflightError } from '@/lib/installer-preflight';
@@ -202,13 +203,17 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
     const manifestPaused = replaced && previous.upstreamManifestUnavailable === true && !fallbackDue;
     let unavailable = false;
     if (!manifestPaused && ((head && head !== previous.upstreamManifestSha) || fallbackDue)) {
+      let scopeChange: string | null = null;
       try {
         const reconciled = await reconcileCatalogInstaller(item);
         // Even a malformed provider response cannot switch a customer's version.
         if (reconciled.item.version !== job.version || reconciled.item.wingetId !== job.winget_id) throw new Error('Selected version changed');
         if (replaced) {
           wake = reconciled.item.installerUrl !== item.installerUrl || !same(reconciled.item.installerSha256, item.installerSha256);
-          if (wake) refreshed = reconciled.item;
+          if (wake && item.updateMode === 'sameApp') {
+            scopeChange = sameAppScopeChangeMessage(item.installScope || job.install_scope, reconciled.item.installScope);
+          }
+          if (wake && !scopeChange) refreshed = reconciled.item;
         } else {
           wake = wakeOnTimeout || fingerprint(reconciled.item) !== previous.upstreamFingerprint;
         }
@@ -221,6 +226,10 @@ export async function reopenCustomerUpstreamJobs(client: SupabaseClient<Database
         if (replaced && error instanceof InstallerPreflightError && !error.retryable) unavailable = true;
         else if (wakeOnTimeout) wake = true;
         else { await defer(); continue; }
+      }
+      if (scopeChange) {
+        await fail('SAME_APP_RUN_AS_ACCOUNT_CHANGE', scopeChange, 'validation');
+        continue;
       }
     }
     if (wake) retryAt = new Date(now).toISOString();
