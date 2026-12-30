@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { toolCacheLoss } from '@/lib/__tests__/runner-loss-records.json';
+import { checkoutCancelled, toolCacheLoss } from '@/lib/__tests__/runner-loss-records.json';
 
 type Filter = [string, ...unknown[]];
 
@@ -577,6 +577,21 @@ describe('once-only runner recovery integration', () => {
     state.getCheckRunAnnotations.mockResolvedValue(toolCacheLoss.annotations);
     return attempt;
   }
+  it.each([0, 1])('handles a clean checkout shutdown after %i retries', async count => {
+    Object.assign(state.recentJobs[0], { progress_percent: 0, infrastructure_retry_count: count });
+    (await state.getWorkflowRunAttemptJobs()).jobs[0].steps = checkoutCancelled.jobs[0].steps;
+    state.getCheckRunAnnotations.mockResolvedValue(checkoutCancelled.annotations);
+    expect(await (await call()).json()).toMatchObject({ reconciled: 1 });
+    expect(state.queries.find(q => q.kind === 'update')?.data).toMatchObject(count === 0 ? {
+      status: 'awaiting_qa', infrastructure_retry_count: 1, infrastructure_retry_run_id: '42',
+      github_run_id: null, callback_run_id: null, progress_percent: 0,
+      status_message: 'The build machine was lost before the app reached Intune. Retrying once automatically.',
+    } : {
+      status: 'failed', error_code: 'WORKFLOW_RUNNER_LOST',
+      error_message: 'The build machine was lost again before the app reached Intune. Nothing was changed in Intune. Deploy again to retry.',
+    });
+    expect(state.cleanup).toHaveBeenCalledTimes(count);
+  });
   it('retires the lost cache run without cleaning up the automatic update', async () => {
     await cacheLoss();
     expect(await (await call()).json()).toMatchObject({ reconciled: 1 });
