@@ -139,6 +139,17 @@ export async function GET(request: Request) {
     .in('status', ['dispatched', 'running']);
   if (activeError) throw new Error(`Could not reconcile QA candidates: ${activeError.message}`);
 
+  // A slow Actions start should not cost an app a retry.
+  if (githubActions.status === 'degraded_performance' &&
+      active?.some(candidate => candidate.status === 'dispatched' && !candidate.started_at)) {
+    return NextResponse.json({
+      success: true,
+      dispatched: false,
+      reason: 'github_actions_unavailable',
+      githubActionsStatus: githubActions.status,
+    });
+  }
+
   // A queued GitHub owner can strand a newer pending dispatch indefinitely.
   // Repair the owner before burning the pending app's timeout/retry budget.
   // Healthy VM work never pays for GitHub inventory inspection.

@@ -38,7 +38,7 @@ export async function getGitHubActionsHealth(
     }
 
     return {
-      operational: actions.status === 'operational',
+      operational: actions.status === 'operational' || actions.status === 'degraded_performance',
       status: actions.status,
     };
   } catch {
