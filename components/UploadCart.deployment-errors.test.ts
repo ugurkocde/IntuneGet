@@ -76,6 +76,26 @@ async function deploy(response: Response | (() => Response), entries: (Win32Cart
 }
 
 describe('deployment result presentation', () => {
+  it.each(['SAME_APP_RUN_AS_ACCOUNT_CHANGE', 'MANIFEST_CHANGED'])('shows recovery advice for %s', async code => {
+    await deploy(Response.json({ code, error: 'Deployment blocked', retryable: false,
+      package: { wingetId: item.wingetId, displayName: item.displayName, version: item.version } }, { status: 409 }));
+    const alert = document.querySelector('[role="alert"]')!.textContent;
+    if (code === 'SAME_APP_RUN_AS_ACCOUNT_CHANGE') {
+      expect(alert).toContain('as a new app');
+      expect(alert).not.toContain('trusted WinGet manifest');
+    } else {
+      expect(alert).toContain('trusted WinGet manifest');
+    }
+  });
+
+  it('explains a run account change returned as an individual dispatch failure', async () => {
+    await deploy(Response.json({ jobs: [], errors: [{ wingetId: item.wingetId,
+      code: 'SAME_APP_RUN_AS_ACCOUNT_CHANGE', error: 'private upstream text' }] }));
+    const alert = document.querySelector('[role="alert"]')!.textContent;
+    expect(alert).toContain('as a new app');
+    expect(alert).not.toContain('private upstream text');
+  });
+
   it('shows the fixed failure reason for its app and retains the cart without claiming no Intune changes', async () => {
     await deploy(Response.json({ success: false, jobs: [], errors: [{ wingetId: item.wingetId, error: 'Packaging pipeline not configured' }], message: '0 job(s) processed, 1 failed' }));
     const alert = document.querySelector('[role="alert"]')!;

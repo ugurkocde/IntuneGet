@@ -18,6 +18,7 @@ import { assertCuratedLicenceAccepted } from '@/lib/curated-catalog/licence';
 import { applyInstallerUrlOverride } from './installer-url-overrides';
 import { reconcileCatalogInstaller } from './catalog-installer-reconciliation';
 import { enforceInstallerPreflight, InstallerPreflightError } from './installer-preflight';
+import { sameAppScopeChangeMessage } from './auto-update/stored-job-workflow-inputs';
 import { enforceQaGate } from './qa/gate';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import {
@@ -208,6 +209,7 @@ export async function triggerPackagingWorkflow(
   const intuneDisplayName = normalizeIntuneDisplayName(inputs.intuneDisplayName);
   if (!intuneDisplayName.ok) throw new Error(INTUNE_DISPLAY_NAME_RULE_MESSAGE);
 
+  let acceptedScope: string | null | undefined;
   let sameAppOwner: string | undefined;
   // Bind explicit content replacement to an existing deployment.
   if (inputs.updateMode === 'sameApp') {
@@ -228,6 +230,7 @@ export async function triggerPackagingWorkflow(
       throw new Error('Same app stored job binding changed.');
     }
     sameAppOwner = job.user_id;
+    acceptedScope = stored.installScope || job.install_scope;
     const deployed = await db.jobs.getLatestDeployed(job.user_id, inputs.tenantId, inputs.wingetId, target);
     if (!deployed || deployed.user_id !== job.user_id || deployed.tenant_id !== inputs.tenantId ||
         deployed.winget_id !== inputs.wingetId || deployed.status !== 'deployed' ||
@@ -368,6 +371,10 @@ export async function triggerPackagingWorkflow(
           effectiveInputs.installerSuccessCodes
         ),
       };
+  if (inputs.updateMode === 'sameApp') {
+    const message = sameAppScopeChangeMessage(acceptedScope, inputs.installScope);
+    if (message) throw new InstallerPreflightError('SAME_APP_RUN_AS_ACCOUNT_CHANGE', message);
+  }
   // Final dispatch boundary: custom callers bypass catalog reconciliation, so
   // they must still prove an unattended install contract before GitHub sees
   // the installer URL or any tenant-scoped packaging request.

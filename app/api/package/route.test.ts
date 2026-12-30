@@ -1401,6 +1401,17 @@ describe('POST /api/package (workflow dispatch)', () => {
       };
       afterEach(() => { vi.unstubAllGlobals(); });
 
+      it('reports a run account change at immediate dispatch as a validation failure', async () => {
+        withPrevious(null, 'x64', 'Test.App', 'system');
+        const error = new InstallerPreflightError('SAME_APP_RUN_AS_ACCOUNT_CHANGE', 'Please deploy it as a new app.');
+        triggerPackagingWorkflowMock.mockRejectedValueOnce(error);
+        const body = await (await post(sameApp())).json();
+        expect(body.errors).toEqual([expect.objectContaining({ code: error.code, error: error.message })]);
+        expect(updateMock).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+          status: 'failed', error_category: 'validation', error_code: error.code, error_message: error.message,
+        }));
+      });
+
       it.each([
         ['th-ch.YouTubeMusic', 'machine', 'system'],
         ['bornova.numara', 'user', 'user'],

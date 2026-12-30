@@ -1,4 +1,5 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { reconcileCatalogInstaller } from './catalog-installer-reconciliation';
 import { triggerPackagingWorkflow, type WorkflowInputs } from './github-actions';
 
 const { getById, getLatestDeployed, acquireGraphToken } = vi.hoisted(() => ({
@@ -7,7 +8,9 @@ const { getById, getLatestDeployed, acquireGraphToken } = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => ({ getDatabase: () => ({ jobs: { getById, getLatestDeployed } }) }));
 vi.mock('@/lib/graph-token', () => ({ acquireGraphToken }));
 vi.mock('@/lib/catalog-installer-reconciliation', () => ({ reconcileCatalogInstaller: vi.fn(async (item) => ({ item, trustedInstallers: [] })) }));
-vi.mock('@/lib/installer-preflight', () => ({ enforceInstallerPreflight: vi.fn(), InstallerPreflightError: class extends Error {} }));
+vi.mock('@/lib/installer-preflight', async importOriginal => ({
+  ...await importOriginal<typeof import('./installer-preflight')>(), enforceInstallerPreflight: vi.fn(),
+}));
 vi.mock('@/lib/qa/gate', () => ({ enforceQaGate: vi.fn() }));
 vi.mock('@/lib/winget-dependencies', () => ({ resolveWingetPackageDependencies: vi.fn(async () => []) }));
 const target = '11111111-1111-4111-8111-111111111111';
@@ -32,6 +35,25 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
 describe('deferred same-app dispatch reauthorization', () => {
+  it.each(['config', 'column'])('rejects a scope already rewritten by resume using the stored %s', async source => {
+    if (source === 'config') Object.assign(job.package_config as object, { installScope: 'user' });
+    else job.install_scope = 'user';
+    await expect(triggerPackagingWorkflow({ ...inputs, installScope: 'machine' }, config, { skipRunCapture: true }))
+      .rejects.toMatchObject({ code: 'SAME_APP_RUN_AS_ACCOUNT_CHANGE', retryable: false,
+        message: expect.stringContaining('deploy it as a new app') });
+    expect(graph.mock.calls.some(([url]) => String(url).startsWith('https://api.github.com/'))).toBe(false);
+  });
+
+  it('rejects a system to user change during catalog reconciliation', async () => {
+    job.install_scope = 'machine';
+    vi.mocked(reconcileCatalogInstaller).mockImplementationOnce(async item => ({
+      item: { ...item, installScope: 'user' }, trustedInstallers: [],
+    }));
+    await expect(triggerPackagingWorkflow({ ...inputs, installScope: 'machine' }, config, { skipRunCapture: true }))
+      .rejects.toMatchObject({ code: 'SAME_APP_RUN_AS_ACCOUNT_CHANGE', retryable: false });
+    expect(graph.mock.calls.some(([url]) => String(url).startsWith('https://api.github.com/'))).toBe(false);
+  });
+
   it.each(['id', 'tenant_id', 'winget_id', 'version', 'status'])('rejects changed persisted %s before Graph', async field => {
     job[field] = 'changed';
     await expect(triggerPackagingWorkflow(inputs, config)).rejects.toThrow(/stored.*binding/i);

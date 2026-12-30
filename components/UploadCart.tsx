@@ -777,7 +777,9 @@ export function UploadCart() {
                       )}
                       {error.blockedBeforeDispatch && !error.retryable && !needsVersionReview && (
                         <p className="text-text-muted mt-1">
-                          Keep this app in the cart and try again after its trusted WinGet manifest is updated, or remove it to deploy the remaining apps.
+                          {error.code === 'SAME_APP_RUN_AS_ACCOUNT_CHANGE'
+                            ? 'Remove this update from the cart and deploy it as a new app.'
+                            : 'Keep this app in the cart and try again after its trusted WinGet manifest is updated, or remove it to deploy the remaining apps.'}
                         </p>
                       )}
                     </div>

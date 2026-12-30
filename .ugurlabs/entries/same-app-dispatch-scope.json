@@ -1,0 +1,5 @@
+{
+  "title": "In-place updates recheck the install account after testing",
+  "summary": "If an update needs to switch between the system and the signed-in user while it waits for testing, IntuneGet stops the update and tells you to deploy it as a new app.",
+  "type": "fixed"
+}

@@ -1465,6 +1465,8 @@ export async function POST(request: NextRequest) {
             // compatibility evidence. A block there is a validation outcome
             // with its own reason, not a failure to start the workflow.
             const qaGateError = isQaGateError(result.reason) ? result.reason : null;
+            const scopeChange = result.reason instanceof InstallerPreflightError && result.reason.code === 'SAME_APP_RUN_AS_ACCOUNT_CHANGE'
+              ? result.reason : null;
             const reputationHold = qaGateError instanceof QaGateNotPassedError && qaGateError.details.reason === 'reputation';
             const dispatchError = qaGateError
               ? describeQaGateError(qaGateError)
@@ -1474,9 +1476,9 @@ export async function POST(request: NextRequest) {
                 status: reputationHold ? 'awaiting_qa' : 'failed',
                 status_message: reputationHold ? dispatchError : null,
                 progress_percent: 0,
-                error_stage: qaGateError ? 'validation' : 'authenticate',
-                error_category: qaGateError ? null : 'network',
-                error_code: qaGateError ? qaGateError.code : rateLimit?.code ?? 'WORKFLOW_DISPATCH_FAILED',
+                error_stage: qaGateError || scopeChange ? 'validation' : 'authenticate',
+                error_category: scopeChange ? 'validation' : qaGateError ? null : 'network',
+                error_code: scopeChange?.code ?? qaGateError?.code ?? rateLimit?.code ?? 'WORKFLOW_DISPATCH_FAILED',
                 error_message: dispatchError,
                 completed_at: reputationHold ? null : new Date().toISOString(),
               };
@@ -1499,6 +1501,7 @@ export async function POST(request: NextRequest) {
             const failure = {
               wingetId: dispatch?.item.wingetId || 'unknown',
               error: dispatchError,
+              ...(scopeChange ? { code: scopeChange.code, itemId: dispatch?.item.id } : {}),
               ...(uncertainCode ? { code: uncertainCode } : {}),
             };
             const text = databaseErrorText(result.reason);
