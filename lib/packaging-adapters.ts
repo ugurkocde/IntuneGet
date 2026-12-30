@@ -310,6 +310,14 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
     requiredInstallScope: 'user',
   },
   {
+    // YouTube Music 3.12.1 uses Electron Builder's one-click NSIS web
+    // installer without perMachine. Run 52793126278 registered a per-user
+    // uninstaller under systemprofile that QA could not find.
+    // https://github.com/pear-devs/pear-desktop/blob/v3.12.1/electron-builder.yml
+    wingetId: 'th-ch.YouTubeMusic',
+    requiredInstallScope: 'user',
+  },
+  {
     // Numara's assisted NSIS installer defaults to per-user mode. Select its
     // supported all-users mode explicitly for the machine installation profile.
     // https://github.com/bornova/numara-calculator/blob/v7.6.3/electron-builder.yml

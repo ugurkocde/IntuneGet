@@ -695,6 +695,8 @@ describe('application packaging adapters', () => {
     expect(
       resolveApplicationInstallScope(' streetwriters.notesnook ', undefined)
     ).toBe('user');
+    expect(resolveApplicationInstallScope('th-ch.YouTubeMusic', 'machine')).toBe('user');
+    expect(resolveApplicationInstallScope(' TH-CH.YOUTUBEMUSIC ', undefined)).toBe('user');
     expect(
       resolveApplicationInstallScope(
         'AppiumDevelopers.AppiumInspector',
