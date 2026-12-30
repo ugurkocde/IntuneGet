@@ -1,0 +1,5 @@
+{
+  "title": "Faster feedback when Intune refuses app creation",
+  "summary": "The updated self-hosted workflow tries to refresh the access token before the last retry when Intune reports a temporary authorization problem. If Intune rejects every attempt with HTTP 401, the workflow reports the original error without spending more time searching for the app.",
+  "type": "fixed"
+}
