@@ -1,0 +1,5 @@
+{
+  "title": "Clearer deployment errors for newly connected tenants",
+  "summary": "When Intune temporarily refuses a deployment for a newly connected tenant, the updated self-hosted workflow retries after a delay. If Intune keeps refusing the request, the workflow reports a temporary service error and no longer says the token expired.",
+  "type": "fixed"
+}

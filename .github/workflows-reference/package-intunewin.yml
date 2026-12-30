@@ -858,7 +858,7 @@ jobs:
                 # The Intune backend sometimes returns HTTP 401 with an internal
                 # Forbidden response. A new token cannot fix that transient service error.
                 $isIntuneBackendForbidden = $statusCode -eq 401 -and
-                  ($errDetail -match '"ErrorCode"\s*:\s*"Forbidden"|manage\.microsoft\.com|proxy' -or
+                  ($errDetail -match '(?<quote>"|\\"|\\u0022)ErrorCode\k<quote>\s*:\s*\k<quote>Forbidden\k<quote>|manage\.microsoft\.com|proxy' -or
                    $errMsg -match 'backend.*Forbidden')
 
                 if ($isIntuneBackendForbidden -and $attempt -lt $MaxRetries) {
@@ -3155,10 +3155,10 @@ jobs:
                 Send-ErrorCallback -Stage 'upload' -Category 'permission' -Code 'INTUNE_FORBIDDEN' `
                   -Message "Access denied (403) - check that DeviceManagementApps.ReadWrite.All permission is granted" `
                   -Details @{ statusCode = $statusCode; operation = $(if ($sameApp) { 'updateApp' } else { 'createApp' }); error = $errorMsg; errorDetail = $errorDetail; intuneResourceState = $orphanCleanupState }
-              } elseif ($statusCode -eq 401 -and ($errorDetail -match '"ErrorCode"\s*:\s*"Forbidden"' -or $errorDetail -match 'fef\.[\w-]+\.manage\.microsoft\.com')) {
+              } elseif ($statusCode -eq 401 -and ($errorDetail -match '(?<quote>"|\\"|\\u0022)ErrorCode\k<quote>\s*:\s*\k<quote>Forbidden\k<quote>' -or $errorDetail -match 'fef\.[\w-]+\.manage\.microsoft\.com')) {
                 # Intune backend returns 401 wrapping a Forbidden response from
                 # fef.<region>.manage.microsoft.com when the service is having transient
-                # trouble. Token refresh upstream already retried; surface a clearer message.
+                # trouble. The request already retried without refreshing the token.
                 Send-ErrorCallback -Stage 'upload' -Category 'intune_api' -Code 'INTUNE_SERVICE_TRANSIENT' `
                   -Message "Intune service returned a transient backend error. Please retry the deployment shortly." `
                   -Details @{ statusCode = $statusCode; error = $errorMsg; errorDetail = $errorDetail; intuneResourceState = $orphanCleanupState }
