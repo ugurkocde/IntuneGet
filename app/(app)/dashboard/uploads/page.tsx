@@ -117,6 +117,7 @@ interface PackagingJob {
     sourceType?: string;
     updateOnlyCompanion?: true;
     separateUpdateOnlyApp?: true;
+    psadtConfig?: { restartRequired?: boolean };
   };
 }
 
@@ -1107,6 +1108,9 @@ function UploadJobCard({
                 <h3 className="text-text-primary text-[15px] font-semibold [overflow-wrap:anywhere]">{job.display_name}</h3>
                 {splitAppRole(job.package_config) === 'companion' && (
                   <StatusBadge tone="neutral" className="text-text-secondary"><T>Update Only</T></StatusBadge>
+                )}
+                {job.app_source !== 'store' && job.package_config?.psadtConfig?.restartRequired === true && (
+                  <StatusBadge tone="neutral" className="text-text-secondary"><T>Restart required</T></StatusBadge>
                 )}
               </div>
               <p className="text-text-secondary text-sm mt-0.5">
