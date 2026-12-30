@@ -784,8 +784,20 @@ jobs:
             )
 
             $normalizedMethod = $Method.ToUpperInvariant()
+            $only401 = $true
+            $refreshBeforeRetry = $false
             for ($attempt = 0; $attempt -le $MaxRetries; $attempt++) {
-              $token = Get-GraphToken
+              if ($refreshBeforeRetry) {
+                # Keep the previous token for the last request if refresh fails.
+                try {
+                  $freshToken = Get-GraphToken -Force
+                  $token = $freshToken
+                } catch {
+                  Write-Warning "Token refresh failed. Retrying with the previous token."
+                }
+              } else {
+                $token = Get-GraphToken
+              }
               $headers = @{
                 "Authorization" = "Bearer $token"
                 "Content-Type"  = $ContentType
@@ -828,6 +840,8 @@ jobs:
                 }
                 $errMsg = $_.Exception.Message
                 $errDetail = $_.ErrorDetails.Message
+                # Auth and rate-limit text can trigger retries even without a status.
+                $only401 = $only401 -and $statusCode -eq 401
                 $isSafeMethod = @("GET", "PUT", "PATCH", "DELETE") -contains $normalizedMethod
 
                 # Multi Admin Approval returns the request id an admin needs in the
@@ -856,15 +870,16 @@ jobs:
                 }
 
                 # The Intune backend sometimes returns HTTP 401 with an internal
-                # Forbidden response. A new token cannot fix that transient service error.
+                # Forbidden response. Cached tokens may predate new permissions.
                 $isIntuneBackendForbidden = $statusCode -eq 401 -and
                   ($errDetail -match '(?<quote>"|\\"|\\u0022)ErrorCode\k<quote>\s*:\s*\k<quote>Forbidden\k<quote>|manage\.microsoft\.com|proxy' -or
                    $errMsg -match 'backend.*Forbidden')
 
                 if ($isIntuneBackendForbidden -and $attempt -lt $MaxRetries) {
                   $delay = [Math]::Min(45, 8 * [Math]::Pow(2, $attempt)) + (Get-Random -Minimum 1 -Maximum 5)
-                  Write-Host "Transient Intune backend authorization response on attempt $($attempt + 1) - retrying in ${delay}s without refreshing the token..."
+                  Write-Host "Transient Intune backend authorization response on attempt $($attempt + 1) - retrying in ${delay}s..."
                   Start-Sleep -Seconds $delay
+                  $refreshBeforeRetry = $attempt -eq ($MaxRetries - 1)
                   continue
                 }
 
@@ -952,6 +967,9 @@ jobs:
                   Write-Host "::error::  Request body (truncated): $safeBody"
                 }
 
+                if ($normalizedMethod -eq "POST") {
+                  $_.Exception.Data['GraphOnly401'] = $only401
+                }
                 throw
               }
             }
@@ -2468,11 +2486,14 @@ jobs:
               $createDeadline = (Get-Date -AsUTC).AddSeconds(300)
               for ($createAttempt = 1; $createAttempt -le $maxCreateAttempts; $createAttempt++) {
                 try {
-                  # The helper retries rejected 401 and 429 responses. Reconcile uncertain writes here.
                   $app = Invoke-GraphRequest -Uri $mobileAppsUri -Method POST -Body $appBody
                   break
                 } catch {
                   $createError = $_
+                  # An earlier create pass may still have succeeded despite empty lookups.
+                  if ($createAttempt -eq 1 -and $createError.Exception.Data['GraphOnly401']) {
+                    throw
+                  }
                   $createResponse = $createError.Exception.Response
                   Write-Warning "App creation returned an uncertain result. Reconciling by job marker."
                   $confirmedAbsent = $true
@@ -3158,7 +3179,7 @@ jobs:
               } elseif ($statusCode -eq 401 -and ($errorDetail -match '(?<quote>"|\\"|\\u0022)ErrorCode\k<quote>\s*:\s*\k<quote>Forbidden\k<quote>' -or $errorDetail -match 'fef\.[\w-]+\.manage\.microsoft\.com')) {
                 # Intune backend returns 401 wrapping a Forbidden response from
                 # fef.<region>.manage.microsoft.com when the service is having transient
-                # trouble. The request already retried without refreshing the token.
+                # trouble. The helper attempts a token refresh before the last retry.
                 Send-ErrorCallback -Stage 'upload' -Category 'intune_api' -Code 'INTUNE_SERVICE_TRANSIENT' `
                   -Message "Intune service returned a transient backend error. Please retry the deployment shortly." `
                   -Details @{ statusCode = $statusCode; error = $errorMsg; errorDetail = $errorDetail; intuneResourceState = $orphanCleanupState }

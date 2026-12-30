@@ -30,15 +30,29 @@ const cases: [string, string, string, number, string][] = [
   ['permission denied', escaped, '403 (Forbidden)', 403, 'INTUNE_FORBIDDEN'],
 ];
 
-function run(body: string, message: string, status: number) {
+function run(body: string, message: string, status: number, mode = '') {
   const script = `
 $ErrorActionPreference = 'Stop'
-$script:requests = $script:refreshes = $script:sleeps = 0
-function Get-GraphToken { param([switch]$Force) if ($Force) { $script:refreshes++ } }
+$script:requests = $script:sleeps = 0
+$script:refreshes = @()
+$script:token = 'cached'
+$script:callback = $null
+function Get-GraphToken {
+  param([switch]$Force)
+  if ($Force) {
+    $script:refreshes += $script:requests
+    if ($env:MODE -eq 'fail') { throw 'refresh failed' }
+    $script:token = 'fresh'
+  }
+  $script:token
+}
 function Start-Sleep { param($Seconds) $script:sleeps++ }
 function Write-Host {}
+function Write-Warning {}
 function Invoke-RestMethod {
+  param($Headers)
   $script:requests++
+  if ($env:MODE -eq 'recover' -and $script:requests -eq 4 -and $Headers.Authorization -eq 'Bearer fresh') { return 'ok' }
   $e = [Exception]::new($env:EXCEPTION_MESSAGE)
   $e | Add-Member Response ([pscustomobject]@{ StatusCode = [int]$env:STATUS_CODE })
   $record = [Management.Automation.ErrorRecord]::new($e, 'Graph', 'InvalidOperation', $null)
@@ -48,19 +62,24 @@ function Invoke-RestMethod {
 function Send-ErrorCallback { param($Stage, $Category, $Code, $Message, $Details) $script:callback = $Code }
 ${request}
 try {
-  Invoke-GraphRequest -Uri 'https://example.invalid/app'
+  $response = Invoke-GraphRequest -Uri 'https://example.invalid/app'
 } catch {
+  if ($env:MODE -eq 'fail' -and $_.ErrorDetails.Message -ne $env:GRAPH_BODY) { throw }
   ${classify}
   ${callbacks}
 }
-@{ requests = $requests; refreshes = $refreshes; sleeps = $sleeps; callback = $callback } | ConvertTo-Json -Compress
+@{ response = $response; requests = $requests; refreshes = $refreshes; sleeps = $sleeps; callback = $callback } | ConvertTo-Json -Compress
 `;
+  return runPowerShell(script, { MODE: mode, GRAPH_BODY: body, EXCEPTION_MESSAGE: message, STATUS_CODE: String(status) });
+}
+
+function runPowerShell(script: string, env: Record<string, string>) {
   const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], {
     encoding: 'utf8',
-    timeout: 120000,
+    timeout: 60_000,
     env: {
       PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP,
-      GRAPH_BODY: body, EXCEPTION_MESSAGE: message, STATUS_CODE: String(status),
+      ...env,
     },
   });
   if (result.error) throw result.error;
@@ -68,11 +87,80 @@ try {
   return JSON.parse(result.stdout);
 }
 
-it.each(cases)('%s', (_name, body, message, status, callback) => {
+it.each(cases)('%s', { timeout: 60_000 }, (_name, body, message, status, callback) => {
   expect(run(body, message, status)).toEqual({
     requests: status === 401 ? 4 : 1,
-    refreshes: callback === unauthorized ? 3 : 0,
+    response: null,
+    refreshes: callback === unauthorized ? [1, 2, 3] : callback === transient ? [3] : [],
     sleeps: callback === transient ? 3 : 0,
     callback,
+  });
+});
+
+it('succeeds on the last retry with the refreshed token', { timeout: 60_000 }, () => {
+  expect(run(escaped, english, 401, 'recover')).toEqual({
+    requests: 4, refreshes: [3], sleeps: 3, response: 'ok', callback: null,
+  });
+});
+
+it('preserves the Graph error and callback when refresh fails', { timeout: 60_000 }, () => {
+  expect(run(escaped, english, 401, 'fail')).toEqual({
+    requests: 4, refreshes: [3], sleeps: 3, response: null, callback: transient,
+  });
+});
+
+const create = section('function New-IntuneAppForJob {', 'if (-not $sameApp) {');
+
+function runCreate(firstStatus: number) {
+  return runPowerShell(`
+$ErrorActionPreference = 'Stop'
+$script:createCalls = $script:posts = $script:reconciles = 0
+function Write-Host {}
+function Write-Warning {}
+function Start-Sleep {}
+function Get-GraphToken { 'stub' }
+${request.replace('function Invoke-GraphRequest', 'function Invoke-RealRequest')}
+function Invoke-GraphRequest {
+  if ($args -contains 'POST') { $script:createCalls++ }
+  Invoke-RealRequest @args
+}
+function Invoke-RestMethod {
+  param($Method)
+  if ($Method -ne 'POST') {
+    if (!$script:posts) { return @{ value = @() } }
+    $script:reconciles++
+    return @{ value = @(@{ id = 'recovered'; notes = "IntuneGet deployment job: $env:JOB_ID" }) }
+  }
+  $script:posts++
+  $status = if ($script:posts -eq 1) { [int]$env:FIRST_STATUS } else { 401 }
+  $script:lastError = [Exception]::new("HTTP $status")
+  $lastError | Add-Member Response ([pscustomobject]@{ StatusCode = $status })
+  $record = [Management.Automation.ErrorRecord]::new($lastError, 'Graph', 'InvalidOperation', $null)
+  $record.ErrorDetails = [Management.Automation.ErrorDetails]::new($env:GRAPH_BODY)
+  throw $record
+}
+$intuneDisplayName = 'Test app'
+$appBody = '{}'
+${create}
+try {
+  $result = New-IntuneAppForJob
+} catch {
+  $original = [object]::ReferenceEquals($_.Exception, $lastError)
+  $thrown = $_.Exception.Response.StatusCode
+}
+@{ createCalls = $createCalls; posts = $posts; reconciles = $reconciles; appId = $result.id
+   original = $original; thrown = $thrown } | ConvertTo-Json -Compress
+`, { FIRST_STATUS: String(firstStatus), GRAPH_BODY: escaped, JOB_ID: 'test-job' });
+}
+
+it('skips reconciliation after only 401 responses and rethrows the create error', { timeout: 60_000 }, () => {
+  expect(runCreate(401)).toEqual({
+    createCalls: 1, posts: 4, reconciles: 0, appId: null, original: true, thrown: 401,
+  });
+});
+
+it('recovers the app by job marker after a 429 followed by 401 responses', { timeout: 60_000 }, () => {
+  expect(runCreate(429)).toEqual({
+    createCalls: 1, posts: 4, reconciles: 1, appId: 'recovered', original: null, thrown: null,
   });
 });
