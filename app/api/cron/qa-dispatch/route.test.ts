@@ -741,6 +741,36 @@ describe('GET /api/cron/qa-dispatch', () => {
     expect(dispatchQaCandidateMock).not.toHaveBeenCalled();
   });
 
+  it('dispatches queued work during degraded Actions performance when nothing is active', async () => {
+    const queued = candidate('deployment-config');
+    const stub = createSupabaseStub([queued]);
+    createServerClientMock.mockReturnValue(stub.client);
+    getGitHubActionsHealthMock.mockResolvedValue({ operational: true, status: 'degraded_performance' });
+
+    expect(await (await GET(cronRequest())).json()).toMatchObject({ dispatched: true, candidateId: queued.id });
+    expect(stub.claimedIds).toEqual([queued.id]);
+    expect(dispatchQaCandidateMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves a delayed dispatch and its retry budget during degraded Actions performance', async () => {
+    const active = { ...candidate('catalog-default'), status: 'dispatched', attempts: 2,
+      dispatched_at: '2026-09-24T18:00:00Z', started_at: null, github_run_id: null };
+    const stub = createSupabaseStub([candidate('deployment-config')], [], { activeCandidates: [active] });
+    createServerClientMock.mockReturnValue(stub.client);
+    getGitHubActionsHealthMock.mockResolvedValue({ operational: true, status: 'degraded_performance' });
+    cancelStaleWaitingQaRunsMock.mockResolvedValue([36037902554]);
+
+    expect(await (await GET(cronRequest())).json()).toEqual({
+      success: true, dispatched: false, reason: 'github_actions_unavailable',
+      githubActionsStatus: 'degraded_performance',
+    });
+    expect(cancelStaleWaitingQaRunsMock).not.toHaveBeenCalled();
+    expect(stub.rollbackIds).toEqual([]);
+    expect(stub.terminalErrorIds).toEqual([]);
+    expect(stub.claimedIds).toEqual([]);
+    expect(dispatchQaCandidateMock).not.toHaveBeenCalled();
+  });
+
   it('does not reconcile or dispatch while GitHub Actions is unavailable', async () => {
     const row = candidate('catalog-default');
     const { client, claimedIds } = createSupabaseStub([row]);
