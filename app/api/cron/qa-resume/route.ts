@@ -4,7 +4,7 @@ import { QA_DEPLOYMENT_TEST_PSADT_CONFIG } from '@/lib/qa/deployment-test-config
 import { isUnityHubConverter, isUnityHubMsix, resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { buildQaPackageIdentityFromWorkflowInput, differsOnlyByPackagerCommit } from '@/lib/qa/package-profile';
 import { resolveWingetPackageDependencies, WingetDependencyCompatibilityError } from '@/lib/winget-dependencies';
-import { storedJobItem, buildStoredJobWorkflowInputs, resolveStoredJobInstallCommand } from '@/lib/auto-update/stored-job-workflow-inputs';
+import { sameAppScopeChangeMessage, storedJobItem, buildStoredJobWorkflowInputs, resolveStoredJobInstallCommand } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
 import {
   classifyInstallerSecuritySummary,
@@ -303,6 +303,13 @@ export async function GET(request: Request) {
               uninstallCommand: job.uninstall_command || item.uninstallCommand,
               installScope: (job.install_scope || item.installScope) as Win32CartItem['installScope'],
             });
+            if (item.updateMode === 'sameApp') {
+              const message = sameAppScopeChangeMessage(item.installScope || job.install_scope, reconciled.item.installScope);
+              if (message) {
+                await failUnchangedManifestJob('SAME_APP_RUN_AS_ACCOUNT_CHANGE', message);
+                continue;
+              }
+            }
             item = reconciled.item;
           } catch (error) {
             if (error instanceof UninstallDetectionError) {
@@ -1338,6 +1345,7 @@ export async function GET(request: Request) {
         const failureStatus = claimedPackaging ? 'packaging' : 'awaiting_qa';
         const licenceRequired = error instanceof CuratedLicenceError;
         const invalidDetection = error instanceof UninstallDetectionError;
+        const scopeChanged = error instanceof InstallerPreflightError && error.code === 'SAME_APP_RUN_AS_ACCOUNT_CHANGE';
         const rateLimit = error instanceof WorkflowDispatchRateLimitError || error instanceof WorkflowDispatchUnconfirmedError ? error : null;
         const rateHold = rateLimit ? dispatchRateLimitHold(rateLimit, customRetry && rateLimit instanceof WorkflowDispatchUnconfirmedError
           ? { ...otherDetails, [UNCONFIRMED_AT_KEY]: dispatchAttemptAt ?? new Date().toISOString() } : clearedDetails) : null;
@@ -1398,14 +1406,14 @@ export async function GET(request: Request) {
           .from('packaging_jobs')
           .update({
             status: 'failed',
-            status_message: licenceRequired
+            status_message: scopeChanged ? error.message : licenceRequired
               ? 'The tenant has not accepted the publisher licence agreement for this application'
               : qaDeferred
               ? 'Packaging could not start during the continuity window'
               : 'Installation test passed, but packaging could not start automatically',
-            error_code: licenceRequired ? error.code : invalidDetection ? 'UNINSTALL_DETECTION_INVALID' : 'QA_RESUME_DISPATCH_FAILED',
-            error_stage: licenceRequired ? 'validation' : 'authenticate',
-            error_category: licenceRequired || invalidDetection ? 'validation' : 'network',
+            error_code: licenceRequired || scopeChanged ? error.code : invalidDetection ? 'UNINSTALL_DETECTION_INVALID' : 'QA_RESUME_DISPATCH_FAILED',
+            error_stage: licenceRequired || scopeChanged ? 'validation' : 'authenticate',
+            error_category: licenceRequired || invalidDetection || scopeChanged ? 'validation' : 'network',
             error_message: error instanceof Error ? error.message : 'Unknown resume error',
             completed_at: new Date().toISOString(),
           })

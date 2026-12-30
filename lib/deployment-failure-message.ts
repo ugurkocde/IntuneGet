@@ -30,7 +30,7 @@ export function describeDeploymentFailure(data: unknown, items: readonly CartApp
 
   const lines = result.errors.slice(0, MAX_LINES).map((value: unknown) => {
     const entry = value && typeof value === 'object'
-      ? value as { wingetId?: unknown; itemId?: unknown; error?: unknown } : {};
+      ? value as { wingetId?: unknown; itemId?: unknown; error?: unknown; code?: unknown } : {};
     const item = typeof entry.itemId === 'string' && entry.itemId.length > 0
       ? items.find(app => app.id === entry.itemId)
       : typeof entry.wingetId === 'string' && entry.wingetId.length > 0
@@ -39,6 +39,9 @@ export function describeDeploymentFailure(data: unknown, items: readonly CartApp
     const name = item
       ? (item.displayName || item.wingetId).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120)
       : 'Selected app';
+    if (item && entry.code === 'SAME_APP_RUN_AS_ACCOUNT_CHANGE') {
+      return `${name || 'Selected app'}: The install account has changed. Deploy this update as a new app.`;
+    }
     const reason = item && typeof entry.error === 'string' && SAFE_REASONS.has(entry.error)
       ? entry.error : 'Could not be started';
     return `${name || 'Selected app'}: ${reason}`;

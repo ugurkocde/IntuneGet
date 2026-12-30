@@ -576,13 +576,14 @@ describe('GET /api/cron/qa-resume', () => {
     expect(JSON.stringify(body)).not.toContain('private upstream');
   });
 
-  it.each(['uninstall', 'removed', 'metadata mismatch', 'unrecognized preflight', 'retryable', 'unknown', 'concurrent cancel', 'concurrent config', 'concurrent version', 'concurrent candidate', 'write error'])('isolates manifest reconciliation failure from the remaining batch: %s', async kind => {
+  it.each(['scope change', 'uninstall', 'removed', 'metadata mismatch', 'unrecognized preflight', 'retryable', 'unknown', 'concurrent cancel', 'concurrent config', 'concurrent version', 'concurrent candidate', 'write error'])('isolates manifest reconciliation failure from the remaining batch: %s', async kind => {
     const job = {
       id: 'recovered-job', winget_id: 'Vendor.App', version: '1.0', status: 'awaiting_qa',
       updated_at: '2026-10-18T00:00:00Z', qa_candidate_id: null, architecture: 'x64',
       installer_url: 'https://example.test/old.exe', installer_sha256: 'B'.repeat(64),
       cancelled_at: null, archived_at: null, github_run_id: null, intune_app_id: null,
-      package_config: { sourceType: 'winget', installerSha256: 'B'.repeat(64), architecture: 'x64' },
+      package_config: { sourceType: 'winget', installerSha256: 'B'.repeat(64), architecture: 'x64',
+        ...(kind === 'scope change' && { updateMode: 'sameApp', installScope: 'user' }) },
       is_auto_update: true,
     };
     const store = jobStore(job);
@@ -598,6 +599,7 @@ describe('GET /api/cron/qa-resume', () => {
       throw new Error('Unexpected table');
     }) });
     reconcileCatalogInstallerMock.mockImplementation(async () => {
+      if (kind === 'scope change') return { item: { ...job.package_config, installScope: 'machine' } };
       if (kind === 'concurrent cancel') store.row.cancelled_at = '2026-10-18T00:01:00Z';
       if (kind === 'concurrent config') store.row.updated_at = '2026-10-18T00:01:00Z';
       if (kind === 'concurrent version') store.row.version = '2.0';
@@ -609,14 +611,17 @@ describe('GET /api/cron/qa-resume', () => {
     const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
     expect(response.status).toBe(200);
     const body = await response.json();
-    expect(body).toMatchObject({ resumed: 0, failed: kind === 'removed' || kind === 'uninstall' ? 1 : 0 });
+    expect(body).toMatchObject({ resumed: 0, failed: kind === 'scope change' || kind === 'removed' || kind === 'uninstall' ? 1 : 0 });
     expect(getPackageCompatibilityBlockMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ wingetId: later.winget_id }));
     expect(ensureQaDemandMock).not.toHaveBeenCalled();
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
     expect(findPendingApprovalBlocksMock).not.toHaveBeenCalled();
     expect(JSON.stringify(store.row)).not.toContain('private.invalid');
     expect(JSON.stringify(body)).not.toContain('tenant-private');
-    if (kind === 'uninstall') {
+    if (kind === 'scope change') {
+      expect(store.row).toMatchObject({ status: 'failed', error_code: 'SAME_APP_RUN_AS_ACCOUNT_CHANGE',
+        error_category: 'validation', error_message: expect.stringContaining('deploy it as a new app') });
+    } else if (kind === 'uninstall') {
       expect(store.row).toMatchObject({ status: 'failed', error_code: 'UNINSTALL_DETECTION_INVALID',
         status_message: 'Invalid registered version.', error_message: 'Invalid registered version.' });
       expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledWith(store.row.id, 'failed', 'Invalid registered version.');
@@ -4221,6 +4226,15 @@ describe('GET /api/cron/qa-resume', () => {
       expect(store.row.status).toBe('packaging');
       expect(store.row).not.toHaveProperty('completed_at');
       expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+    });
+
+    it('ends a changed run account as a validation failure after QA', async () => {
+      const { store, run } = setup();
+      const error = new InstallerPreflightError('SAME_APP_RUN_AS_ACCOUNT_CHANGE', 'Please deploy it as a new app.');
+      triggerPackagingWorkflowMock.mockRejectedValueOnce(error);
+      expect(await (await run()).json()).toMatchObject({ held: 0, failed: 1, resumed: 0 });
+      expect(store.row).toMatchObject({ status: 'failed', error_code: error.code, error_category: 'validation',
+        status_message: error.message, error_message: error.message, completed_at: expect.any(String) });
     });
 
     it('classifies invalid uninstall detection after QA as a validation failure', async () => {

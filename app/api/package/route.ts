@@ -1,3 +1,4 @@
+import { sameAppScopeChangeMessage } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { companionActive, companionAttempts, companionInProgress } from '@/lib/auto-update/companion-retry';
 import { mixesUpdateOnly, splitAssignments } from '@/lib/split-app';
 import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
@@ -819,12 +820,10 @@ export async function POST(request: NextRequest) {
 
     // Reconciliation can switch the install scope even when the URL and hash match.
     for (const [item, account] of liveAccounts) {
-      const requiredAccount = item.installScope === 'user' ? 'user' : 'system';
-      if (account !== requiredAccount) {
-        const current = account === 'system' ? 'the system' : 'the signed-in user';
-        const required = requiredAccount === 'system' ? 'the system' : 'the signed-in user';
+      const message = sameAppScopeChangeMessage(account, item.installScope);
+      if (message) {
         return NextResponse.json({
-          error: `The existing Intune app runs as ${current}, but this package must run as ${required}. Intune cannot change this setting on an existing app. Please deploy it as a new app.`,
+          error: message,
           code: 'SAME_APP_RUN_AS_ACCOUNT_CHANGE',
           package: { wingetId: item.wingetId, displayName: item.displayName || item.wingetId, version: item.version },
           retryable: false,
@@ -1465,6 +1464,8 @@ export async function POST(request: NextRequest) {
             // compatibility evidence. A block there is a validation outcome
             // with its own reason, not a failure to start the workflow.
             const qaGateError = isQaGateError(result.reason) ? result.reason : null;
+            const scopeChange = result.reason instanceof InstallerPreflightError && result.reason.code === 'SAME_APP_RUN_AS_ACCOUNT_CHANGE'
+              ? result.reason : null;
             const reputationHold = qaGateError instanceof QaGateNotPassedError && qaGateError.details.reason === 'reputation';
             const dispatchError = qaGateError
               ? describeQaGateError(qaGateError)
@@ -1474,9 +1475,9 @@ export async function POST(request: NextRequest) {
                 status: reputationHold ? 'awaiting_qa' : 'failed',
                 status_message: reputationHold ? dispatchError : null,
                 progress_percent: 0,
-                error_stage: qaGateError ? 'validation' : 'authenticate',
-                error_category: qaGateError ? null : 'network',
-                error_code: qaGateError ? qaGateError.code : rateLimit?.code ?? 'WORKFLOW_DISPATCH_FAILED',
+                error_stage: qaGateError || scopeChange ? 'validation' : 'authenticate',
+                error_category: scopeChange ? 'validation' : qaGateError ? null : 'network',
+                error_code: scopeChange?.code ?? qaGateError?.code ?? rateLimit?.code ?? 'WORKFLOW_DISPATCH_FAILED',
                 error_message: dispatchError,
                 completed_at: reputationHold ? null : new Date().toISOString(),
               };
@@ -1499,6 +1500,7 @@ export async function POST(request: NextRequest) {
             const failure = {
               wingetId: dispatch?.item.wingetId || 'unknown',
               error: dispatchError,
+              ...(scopeChange ? { code: scopeChange.code, itemId: dispatch?.item.id } : {}),
               ...(uncertainCode ? { code: uncertainCode } : {}),
             };
             const text = databaseErrorText(result.reason);

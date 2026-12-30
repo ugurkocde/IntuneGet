@@ -10,6 +10,15 @@ import { parseX64OnlyFromRecord } from '@/lib/x64-only';
 
 type StoredPackagingJob = Database['public']['Tables']['packaging_jobs']['Row'];
 
+// Resume can rewrite the workflow scope before dispatch. Compare against the
+// original cart selection, falling back to the row for older jobs.
+export function sameAppScopeChangeMessage(accepted: string | null | undefined, resolved?: string) {
+  if (!accepted || (accepted === 'user') === (resolved === 'user')) return null;
+  const current = accepted === 'user' ? 'the signed-in user' : 'the system';
+  const required = resolved === 'user' ? 'the signed-in user' : 'the system';
+  return `The existing Intune app runs as ${current}, but this package must run as ${required}. Intune cannot change this setting on an existing app. Please deploy it as a new app.`;
+}
+
 export function storedJobItem(job: StoredPackagingJob): Win32CartItem {
   const item = job.package_config as unknown as Win32CartItem;
   // Keep explicit cart detection rules; automatic updates also store them on the row.

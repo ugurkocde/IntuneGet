@@ -593,6 +593,29 @@ it('keeps a generated command change with the same URL and hash blocked', async 
   expect(await reopenCustomerUpstreamJobs(client())).toBe(0);
   expect(job().status).toBe('blocked_upstream');
 });
+it.each([
+  ['sameApp', 'user', false],
+  ['sameApp', 'machine', true],
+  ['create', 'user', true],
+] as const)('checks the replacement scope for %s resolving to %s', async (updateMode, installScope, reopen) => {
+  const stored = { ...item, updateMode };
+  job().package_config = stored;
+  job().install_scope = item.installScope;
+  await blockReplacement();
+  rows.qa_winget_poll_state[0].head_sha = 'b'.repeat(40);
+  const refreshed = { ...stored, installScope, installerSha256: 'B'.repeat(64) };
+  reconcile.mockResolvedValue({ item: refreshed });
+  expect(await reopenCustomerUpstreamJobs(client())).toBe(reopen ? 1 : 0);
+  if (reopen) {
+    expect(job()).toMatchObject({ status: 'awaiting_qa', package_config: refreshed, install_scope: installScope });
+  } else {
+    expect(job()).toMatchObject({ status: 'failed', error_code: 'SAME_APP_RUN_AS_ACCOUNT_CHANGE',
+      error_category: 'validation', completed_at: expect.any(String), error_message: expect.stringContaining('deploy it as a new app'),
+      package_config: stored, install_scope: item.installScope });
+    expect(complete).toHaveBeenCalledExactlyOnceWith(job().id, 'failed', job().error_message);
+  }
+});
+
 it('ends a replaced job when the new installer no longer supports uninstall detection', async () => {
   job().package_config = { ...item, displayName: 'Example', psadtConfig: { uninstallRegistryDetection: true } };
   await blockReplacement();
