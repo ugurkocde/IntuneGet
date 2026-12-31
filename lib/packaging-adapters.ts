@@ -89,7 +89,7 @@ const POSTGRESQL_PACKAGING_ADAPTER: ApplicationPackagingAdapter = {
   ],
 };
 
-const VISUAL_STUDIO_MANAGED_INSTALL_PATHS = {
+export const VISUAL_STUDIO_MANAGED_INSTALL_PATHS = {
   // Visual Studio 2022 and newer full IDE editions use Program Files. Build
   // Tools 2022 remains below Program Files (x86), as documented by Microsoft's
   // unattended Build Tools deployment example. The shared Visual Studio
@@ -1838,7 +1838,7 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
           '--quiet',
           '--norestart',
         ],
-        completionTimeoutMinutes: 15,
+        completionTimeoutMinutes: 40,
       },
     })
   ),
