@@ -2749,6 +2749,10 @@ export interface Database {
         Args: { p_kind: 'ordinary' | 'curated'; p_id: string; p_packager_commit: string };
         Returns: Json;
       };
+      release_curated_infrastructure_hold: {
+        Args: { p_key: string; p_expected_updated_at: string; p_run_id: string; p_attempt: number };
+        Returns: undefined;
+      };
       qa_retest_grant_eligible: {
         Args: { p_candidate_id: string };
         Returns: boolean;
