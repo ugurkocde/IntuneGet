@@ -189,6 +189,121 @@ def contracts(sql, transport):
     finally:
         sql('drop database '+database+' with(force)',database='postgres',role=None)
 
+def covering_index_contracts(sql):
+    database = 'recent_cover_' + uuid.uuid4().hex
+    migration = (NEW.parent / '20261231130000_catalog_recent_count_index.sql').read_text()
+    index = 'idx_version_history_observed_winget'
+
+    def run(text):
+        return sql(text, database=database, role='fixture_owner')
+
+    def value(text):
+        return json.loads(run(text).stdout)
+
+    def snapshot():
+        return value("""
+            select row_to_json(p) from (
+                select prosrc, proconfig, proacl, proowner from pg_proc
+                where oid='public.get_catalog_recent_update_count(date)'::regprocedure
+            ) p
+        """)
+
+    def counts():
+        return value("""
+            select json_build_array(
+                public.get_catalog_recent_update_count('2026-03-01'),
+                public.get_catalog_recent_update_count('2026-03-04'),
+                public.get_catalog_recent_update_count('2026-03-08'),
+                public.get_catalog_recent_update_count(null))
+        """)
+
+    def index_state():
+        return value(f"""
+            select json_build_array(indexrelid::oid, pg_get_indexdef(indexrelid))
+            from pg_index where indexrelid='public.{index}'::regclass and indisvalid
+        """)
+
+    def measure(body):
+        query = body.replace('date_from', "date '2026-03-01'")
+        root = value("""
+            set random_page_cost=1.1;
+            set work_mem='3500kB';
+            set effective_cache_size='768MB';
+            set jit=off;
+            explain (analyze, buffers, format json)
+        """ + query)[0]['Plan']
+        scans = {}
+        pending = [root]
+        while pending:
+            node = pending.pop()
+            pending.extend(node.get('Plans', []))
+            if node.get('Relation Name') == 'version_history' and node['Actual Loops']:
+                scans[node['Alias']] = node
+        assert set(scans) == {'v', 'p'}, scans
+        return root['Shared Hit Blocks'] + root['Shared Read Blocks'], scans
+
+    sql('create database ' + database + ' owner fixture_owner', database='postgres', role=None)
+    try:
+        # Keep visibility deterministic until the explicit vacuum. Scatter the
+        # 4,289 recent rows across wide heap pages, with earlier rows for every app.
+        run("""
+            create table public.curated_apps(winget_id text primary key, is_locale_variant boolean);
+            create table public.version_history(
+                id serial primary key, winget_id text, created_at timestamptz, installers jsonb
+            ) with (autovacuum_enabled=false);
+            insert into public.curated_apps
+                select 'Fixture.'||g, g%4=0 from generate_series(1,16492) g;
+            insert into public.version_history(winget_id,created_at,installers)
+                select 'Fixture.'||((g-1)%16492+1),
+                       '2026-03-01 00:00+00'::timestamptz + (g-91091)*interval '141 seconds',
+                       jsonb_build_array(repeat('p',1450))
+                from generate_series(1,95379) g order by (g*17)%95379;
+            create index idx_version_history_observed on public.version_history(created_at desc,id desc);
+            create index idx_version_history_winget_id_created_at_id on public.version_history(winget_id,created_at,id);
+            analyze public.curated_apps;
+            analyze public.version_history;
+        """)
+        run('begin;' + NEW.read_text() + 'commit;')
+        before = snapshot()
+        expected = counts()
+        assert expected[0] > expected[1] > 0 and expected[2:] == [0, None], expected
+        baseline, scans = measure(before['prosrc'])
+        assert scans['v']['Node Type'] in ('Index Scan', 'Bitmap Heap Scan'), scans
+        print(f'RED recent count visits heap, shared buffers={baseline}', flush=True)
+
+        for attempt in range(2):
+            run('begin;' + migration + 'commit;')
+            assert snapshot() == before
+            assert counts() == expected
+            if attempt == 0:
+                built = index_state()
+            else:
+                assert index_state() == built
+        options = value("""
+            select to_json(reloptions) from pg_class where oid='public.version_history'::regclass
+        """)
+        assert {'autovacuum_vacuum_insert_threshold=1000', 'autovacuum_vacuum_insert_scale_factor=0.04',
+                'autovacuum_vacuum_threshold=1000', 'autovacuum_vacuum_scale_factor=0.04'} <= set(options)
+        run('vacuum (analyze) public.version_history')
+        buffers, scans = measure(before['prosrc'])
+        assert scans['v']['Index Name'] == index, scans
+        assert all(n['Node Type'] == 'Index Only Scan' and n['Heap Fetches'] == 0
+                   for n in scans.values()), scans
+        assert buffers * 5 < baseline * 4, (baseline, buffers)
+        print(f'GREEN recent count index only scans, shared buffers={buffers}', flush=True)
+
+        run(f'drop index public.{index}')
+        run(f'create index {index} on public.version_history(created_at desc,id desc) include (winget_id)')
+        prebuilt = index_state()
+        assert prebuilt[1] == built[1]
+        run('begin;' + migration + 'commit;')
+        assert index_state() == prebuilt
+        assert snapshot() == before and counts() == expected
+    finally:
+        sql('drop database ' + database + ' with (force)', database='postgres', role=None)
+
+
+
 def query_interval(stdout):
     starts = [float(line[3:]) for line in stdout.splitlines() if line.startswith('t0=')]
     ends = [float(line[3:]) for line in stdout.splitlines() if line.startswith('t1=')]
@@ -218,3 +333,4 @@ if __name__=='__main__':
     ports=t['subprocess'].run(['docker','inspect','--format','{{json .HostConfig.PortBindings}}',t['CONTAINER']],capture_output=True,text=True,check=True,env=t['ENV'],timeout=10)
     assert json.loads(ports.stdout) in (None,{})
     contracts(t['sql'], t)
+    covering_index_contracts(t['sql'])
