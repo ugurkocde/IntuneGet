@@ -91,3 +91,43 @@ The old eight session PG17 baseline is retained as information even when it does
 live verification not runnable; post-merge production verification
 
 After deployment, require zero recent path SQLSTATE 57014 failures for two full hours. Compare total error rates with the preceding production window and revert in the same cycle if they rise. Count recent SQL timeouts and client aborts separately from the remaining history page failures. Keep earlier failed milestones on record; this count change does not establish recovery of the history page path.
+
+### Covering index for the seven day count
+
+The recent scan needs `winget_id` as well as the observation timestamp and ID. Including it in the index avoids reading wide history rows on cold pages. Both history scans can skip heap visibility checks on pages marked all visible. At 95,379 rows, the table becomes eligible for vacuum after about 977 inserts, less than a quarter of the 4,289 rows in the seven day window. Updates also clear visibility, even for HOT updates. A separate trigger at about 1,454 dead tuples batches that work on the 150 MB table. Actual vacuum scheduling depends on worker availability. The function, permissions and caller stay unchanged. Keep `idx_version_history_observed` for now. It is a possible later cleanup after checking other queries and index usage.
+
+For production, record the current table options and prebuild before applying `20261231130000_catalog_recent_count_index.sql`. Run each statement separately with autocommit. The concurrent build reads the full table while allowing writes.
+
+```sql
+SELECT reloptions FROM pg_class WHERE oid = 'public.version_history'::regclass;
+
+CREATE INDEX CONCURRENTLY idx_version_history_observed_winget
+    ON public.version_history (created_at DESC, id DESC) INCLUDE (winget_id);
+
+SELECT indisvalid, pg_get_indexdef(indexrelid)
+FROM pg_index
+WHERE indexrelid = 'public.idx_version_history_observed_winget'::regclass;
+```
+
+Proceed only with a valid index and the exact keys, ordering and included column above. The migration rejects an invalid index. If a failed build left one, run only the concurrent drop below outside a transaction, repeat the concurrent build and validity check, then retry the migration. For valid indexes, `IF NOT EXISTS` checks only the name. It skips the prebuilt index and applies the vacuum settings. Self-hosted installations can apply the migration alone in one transaction during a maintenance window. The ordinary build blocks writes while scanning the table.
+
+After commit, run this separately to populate the visibility map.
+
+```sql
+VACUUM (ANALYZE) public.version_history;
+```
+
+Check the seven day count against the previous result for the same data. Inspect the function body's plan for index only scans on both history aliases, low heap fetches and fewer shared buffers. Track recent count timeouts separately from history page errors.
+
+For rollback, run the drop outside a transaction. Reset only options that previously used defaults and restore any recorded overrides with `ALTER TABLE ... SET`.
+
+```sql
+DROP INDEX CONCURRENTLY IF EXISTS public.idx_version_history_observed_winget;
+
+ALTER TABLE public.version_history RESET (
+    autovacuum_vacuum_insert_threshold,
+    autovacuum_vacuum_insert_scale_factor,
+    autovacuum_vacuum_threshold,
+    autovacuum_vacuum_scale_factor
+);
+```
