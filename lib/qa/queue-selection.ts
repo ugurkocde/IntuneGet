@@ -1,3 +1,5 @@
+import { curatedQueueInputs } from './curated-queue';
+import { resolveCuratedAppForLive } from './live-curated';
 import { isQaRunnerArchitectureSupported } from './candidate';
 import { validateCurrentQaPackageProfile } from './package-profile';
 import type { Database, Json } from '@/types/database';
@@ -125,8 +127,26 @@ export async function readRunHints(supabase: SupabaseClient, timeoutMs: number):
   }
 }
 
-// Start at the FIFO head. Only a long run can yield, and only to a peer
-// that serves more jobs or a shorter peer serving the same number.
+// Compare against the first eligible ordinary row after applying the shared
+// run plan. Keep the cooldown and priority comparison inside the claim's RPC.
+export async function readCuratedQueueLeader(supabase: SupabaseClient, ordinaryId: string | null) {
+  const { data, error } = await supabase.rpc('qa_curated_before', { p_ordinary_id: ordinaryId });
+  if (error) throw new Error('Could not inspect curated QA order');
+  if (!data) return null;
+  try {
+    curatedQueueInputs(data);
+  } catch {
+    // Dispatch retires malformed requests before trying the ordinary queue.
+    return null;
+  }
+  const app = resolveCuratedAppForLive(data.app_id);
+  if (!app) return null;
+  return { wingetId: app.packageId, displayName: app.name, version: data.version,
+    architecture: app.architecture, enqueuedAt: data.enqueued_at };
+}
+
+// Within a priority, an overdue long run takes precedence over a deferrable
+// long head. Otherwise prefer greater demand, then shorter runs on ties.
 export async function planQaQueue(supabase: SupabaseClient, now: Date, cachedRead?: () => Promise<RunHint[]>) {
   const hints = cachedRead ? await cachedRead().catch(() => {
     console.warn('[qa-queue] using FIFO', { reason: 'cache-error' });

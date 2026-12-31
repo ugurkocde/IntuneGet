@@ -5,7 +5,9 @@ vi.mock('next/cache', () => ({ unstable_cache: (read: () => unknown) => read }))
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/supabase', () => ({ createServerClient: mocks.client }));
 vi.mock('@/lib/qa/dispatch', () => ({ dispatchQaCandidate: mocks.dispatch, dispatchReaderStaticScan: async () => false }));
-vi.mock('@/lib/qa/curated-queue', () => ({ dispatchCuratedQueue: async () => ({ handled: false }) }));
+vi.mock('@/lib/github-actions', () => ({ getGitHubActionsConfig: () => ({ owner: 'owner', workflowsRepo: 'qa', token: 'test-token', ref: 'main' }) }));
+import { releaseFixture } from '@/lib/curated-catalog/test-fixtures';
+import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
 vi.mock('@/lib/qa/live-session-data', () => ({ loadQaLiveCuratedSnapshot: async () => null }));
 vi.mock('@/lib/qa/github-actions-health', () => ({ getGitHubActionsHealth: async () => ({ operational: true }) }));
 vi.mock('@/lib/qa/github-actions-waiting-runs', () => ({ cancelStaleWaitingQaRuns: async () => [] }));
@@ -32,7 +34,7 @@ function fixture() {
   const repairRows: Array<Record<string, unknown>> = [];
   const grantRows: Array<Record<string, unknown>> = [];
   const superseded: string[] = [];
-  const control: { beforeUpdate?: () => void; claimReason?: string } = {};
+  const control: { curated?: Record<string, unknown>; beforeUpdate?: () => void; claimReason?: string } = {};
   let compatibilityReads = 0, sourceReads = 0;
   const errors = new Set<string>();
   const securityHolds: Array<Record<string, unknown>> = [];
@@ -43,6 +45,7 @@ function fixture() {
   const hints: Array<{id: string; seconds: number | null; jobs: number}> = [];
   const client = {
     rpc: vi.fn(async (name: string, args: { p_id?: string; p_candidate_id?: string; p_sha256?: string }) => {
+      if (name === 'qa_curated_before' || name === 'next_qa_curated_security_eligible') return { data: control.curated ?? null, error: null };
       if (name === 'qa_queue_run_hints') {
         if (errors.has('timeout')) return new Promise<never>(() => {});
         return { data: hints.map(h => ({ ...rows.find(r => r.id === h.id), ...h })), error: errors.has(name) ? { message: 'unavailable' } : null };
@@ -54,7 +57,7 @@ function fixture() {
       if (name === 'qa_vt_candidate_lookup_retry_at') return { data: vtRetryAtByHash.get(args.p_sha256!) ?? null, error: null };
       if (name !== 'claim_qa_work') throw new Error('Unexpected RPC');
       if (control.claimReason) return { data: { reason: control.claimReason, queue: 'ordinary' }, error: null };
-      claimed.push(args.p_id!); return { data: { row: rows.find(r => r.id === args.p_id) }, error: null };
+      claimed.push(args.p_id!); return { data: { row: rows.find(r => r.id === args.p_id) ?? control.curated }, error: null };
     }),
     from(table: string) {
       if (table === 'qa_package_blocks') compatibilityReads++;
@@ -208,7 +211,7 @@ for (const unavailable of [false, true]) it(`withholds quarantined Passed recent
   mocks.client.mockReturnValue(f.client); const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   expect((await getQaLiveSnapshot()).recent.map(r => r.outcome)).toEqual(['Failed']); warn.mockRestore();
 });
-afterEach(() => { delete process.env.CRON_SECRET; vi.clearAllMocks(); });
+afterEach(() => { delete process.env.CRON_SECRET; vi.unstubAllGlobals(); vi.clearAllMocks(); });
 it('makes the first public ordinary next row equal the actual dispatch claim with both retry sources and exact compatibility blocks', async () => {
   const f = fixture(); mocks.client.mockReturnValue(f.client); mocks.dispatch.mockResolvedValue(undefined); process.env.CRON_SECRET = 'test-secret';
   const live = await getQaLiveSnapshot();
@@ -363,4 +366,25 @@ describe('long-run scheduling', () => {
     if (age === 12) expect(info).toHaveBeenCalledWith('[qa-dispatch] long run', expect.objectContaining({ reason: 'started-max-wait' }));
     info.mockRestore();
   });
+});
+
+it('shows the curated turn first and dispatches that request ahead of a customer', async () => {
+  const f = fixture();
+  f.rows.splice(0, f.rows.length, candidate(19,2050));
+  const release = releaseFixture(CURATED_APPS[0]).candidate;
+  const next = { id: f.first.id, app_id: release.appId, version: release.version, enqueued_at: '2026-10-01T00:00:00Z',
+    kind: 'release', verification_key: `release:${release.id}`, priority: 2000, turn_due: true,
+    inputs: { candidate: JSON.stringify(release), previous: '', app_label: `Chrome [${release.id}]` } };
+  f.control.curated = next;
+  mocks.client.mockReturnValue(f.client);
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, {status:204})));
+  process.env.CRON_SECRET = 'test-secret';
+  const live = await getQaLiveSnapshot();
+  const response = await GET(new Request('https://example.com/api/cron/qa-dispatch', { headers: { authorization: 'Bearer test-secret' } }));
+  expect(await response.json()).toMatchObject({ dispatched: true, candidateId: next.id });
+  expect(f.client.rpc).toHaveBeenCalledWith('qa_curated_before', { p_ordinary_id: f.rows[0].id });
+  expect(f.claimed).toEqual([next.id]);
+  expect(JSON.stringify(live.queue)).not.toMatch(/inputs|turn_due|app_label/);
+  expect(live.queue.next[0]).toMatchObject({wingetId:'IntuneGet.Curated.Chrome', version:next.version});
+  expect(live.queue.next[1].wingetId).toBe(f.rows[0].winget_id);
 });

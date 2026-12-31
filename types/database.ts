@@ -683,6 +683,7 @@ export interface Database {
       qa_pipeline_control: {
         Row: {
           id: string;
+          last_curated_dispatch_at: string;
           last_dispatch_kind: 'ordinary' | 'curated' | null;
           paused: boolean;
           reason: string | null;
@@ -695,6 +696,7 @@ export interface Database {
         Insert: {
           id: string;
           paused?: boolean;
+          last_curated_dispatch_at?: string;
           last_dispatch_kind?: 'ordinary' | 'curated' | null;
           reason?: string | null;
           required_packager_commit?: string | null;
@@ -2735,6 +2737,7 @@ export interface Database {
       };
     };
     Functions: {
+      qa_curated_before: { Args: { p_ordinary_id: string | null }; Returns: Json };
       next_qa_curated_security_eligible: { Args: Record<string, never>; Returns: Json };
       qa_installer_security_waiting_errors: { Args: Record<string, never>; Returns: Json };
       qa_installer_security_recheck_schedule: { Args: { p_sha256: string[] }; Returns: Array<{ sha256: string; demand: boolean; eligible_at: string; malicious: number }> };

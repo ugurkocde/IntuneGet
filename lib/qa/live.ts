@@ -1,7 +1,7 @@
 import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
 import 'server-only';
 import { unstable_cache } from 'next/cache';
-import { loadStaleQaCatalogCandidateIds, orderQaQueue, planQaQueue, readRunHints, qaQueueCandidateReason } from './queue-selection';
+import { loadStaleQaCatalogCandidateIds, orderQaQueue, planQaQueue, readCuratedQueueLeader, readRunHints, qaQueueCandidateReason } from './queue-selection';
 import { loadInstallerSecurityHolds } from './installer-security-holds';
 import { loadSecurityRecheckSchedule, publicSecurityRecheck } from './security-recheck-schedule';
 import { getPackageCompatibilityBlocks, packageCompatibilityKey } from '@/lib/package-eligibility';
@@ -607,7 +607,8 @@ export async function getQaLiveSnapshot(): Promise<QaLiveResponse> {
     apps = (appResult.data || []) as AppRow[];
   }
 
-  return buildQaLiveResponse({
+  const leader = await readCuratedQueueLeader(supabase, queued[0]?.id ?? null);
+  const response = buildQaLiveResponse({
     now: new Date(),
     current,
     queuedCount: countResult.count || 0,
@@ -621,4 +622,9 @@ export async function getQaLiveSnapshot(): Promise<QaLiveResponse> {
     control,
     curated,
   });
+  if (leader) {
+    response.queue.next = [{ ...leader, architecture: architecture(leader.architecture) }, ...response.queue.next].slice(0, 10);
+    response.queue.count++;
+  }
+  return response;
 }
