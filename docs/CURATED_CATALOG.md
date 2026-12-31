@@ -123,6 +123,13 @@ For an emergency withdrawal, run the workflow manually with `withdraw_release_id
 
 Run locally with `CURATED_DRY_RUN=true node scripts/curated-automation.mjs plan` after `node scripts/build-curated-runtime.mjs` to see the plan without dispatching anything. `npm run curated:validate` and `npm run curated:discover -- --output output/curated/discovery.json` remain available.
 
+### Release a config hold after an infrastructure failure
+
+1. Confirm on GitHub that infrastructure failed before VM execution and the `verify` job was skipped on every attempt. A missing live session alone proves nothing.
+2. Read the held `config` row in `curated_verification_queue`. Keep the full precision of `updated_at` and check the run ID and attempt against GitHub.
+3. As `service_role`, call `public.release_curated_infrastructure_hold` with `verification_key`, `updated_at`, `hold.runId` and `hold.attempt`, in that order.
+4. Read the row back by `verification_key`. Confirm that `status` is `queued` and both `hold` and `github_run_id` are null.
+
 ### Upgrade test exemption
 
 Apps whose own updater handles upgrades (`autoUpdate: "vendor-managed"` in the definition) may be qualified without an upgrade from an earlier build when no older immutable official build is available. Google, for example, publishes no historical Chrome enterprise MSI. All other apps (`autoUpdate: "none"`: 7-Zip, Git for Windows and PuTTY) always require a genuine earlier release.

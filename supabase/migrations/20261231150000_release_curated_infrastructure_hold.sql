@@ -1,4 +1,5 @@
 -- Manual recovery after QA confirms an infrastructure failure before VM execution.
+-- Live sessions are best effort. First confirm on GitHub that the verify job was skipped.
 create function public.release_curated_infrastructure_hold(
   p_key text, p_expected_updated_at timestamptz, p_run_id text, p_attempt integer
 ) returns void language plpgsql security invoker set search_path = '' as $$
@@ -17,13 +18,15 @@ begin
     raise exception 'Cannot release missing, stale or incompatible curated hold';
   end if;
 
-  -- Dispatch alone sets verifying. Sync can also record a failure_detail without a VM report.
-  if exists (select 1 from public.curated_qa_runs where github_run_id = p_run_id)
-     or exists (select 1 from public.curated_config_verifications
-       where github_run_id = p_run_id
-          or (id = (q.hold->>'configVerificationId')::uuid
-              and (status in ('failed', 'passed') or verified_at is not null))) then
-    raise exception 'Cannot release curated hold with lifecycle evidence';
+  -- A verifying config is still unclassified. The VM may already have run.
+  -- A prior pass can leave verified_at set after a reset to requested. Keep that hold.
+  if exists (select 1 from public.qa_live_sessions where github_run_id::text = p_run_id)
+     or exists (select 1 from public.curated_qa_runs where github_run_id = p_run_id)
+     or exists (select 1 from public.curated_config_verifications where github_run_id = p_run_id)
+     or not exists (select 1 from public.curated_config_verifications
+       where id = (q.hold->>'configVerificationId')::uuid
+         and status = 'requested' and verified_at is null) then
+    raise exception 'Cannot release curated hold with lifecycle evidence or an ineligible config';
   end if;
   if public.qa_curated_installer_security_held(q.inputs) then
     raise exception 'Cannot release curated hold for a security-held installer';

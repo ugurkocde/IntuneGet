@@ -21,6 +21,8 @@ beforeAll(async () => {
     create table qa_candidates(id uuid primary key,status text,priority int,enqueued_at timestamptz,next_retry_at timestamptz,test_level text,demand_source text,
       attempts int default 0,dispatched_at timestamptz,phase text,phase_started_at timestamptz,phase_updated_at timestamptz,failure_summary text,updated_at timestamptz,
       winget_id text,version text,architecture text,installer_sha256 text);
+    create table qa_live_sessions(github_run_id bigint,github_run_attempt int);
+    grant select on qa_live_sessions to service_role;
     create table curated_qa_runs(github_run_id text,github_run_attempt int,kind text,config_verification_id uuid,app_id text,tested_version text,candidate_id text,outcome text,package_profile_sha256 text,packager_commit text);
     create table curated_config_verifications(id uuid primary key,status text,github_run_id text,verified_at timestamptz,failure_detail text);
     create table catalog_file_reputation(id int);
@@ -40,7 +42,7 @@ beforeAll(async () => {
   else await db.exec('alter table qa_pipeline_control add column last_dispatch_kind text');
 },30000);
 beforeEach(async () => {
-  await db.exec('truncate curated_config_verifications,curated_verification_queue,qa_candidates,curated_qa_runs,qa_pipeline_control,packaging_jobs,qa_installer_security_holds,qa_package_blocks,qa_retest_grants');
+  await db.exec('truncate qa_live_sessions,curated_config_verifications,curated_verification_queue,qa_candidates,curated_qa_runs,qa_pipeline_control,packaging_jobs,qa_installer_security_holds,qa_package_blocks,qa_retest_grants');
   await db.query("insert into qa_pipeline_control(id,paused,required_packager_commit,scheduler_packager_commit,scheduler_seen_at,last_dispatch_kind)values('global',false,$1,$1,now(),'curated')",[pin]);
 });
 afterAll(async () => db?.close());
@@ -122,7 +124,8 @@ describe('manual curated infrastructure release', () => {
   });
   const key = `config:${configId}`;
   const stamp = '2026-12-19T12:00:00.123456Z';
-  const release = () => db.query('select release_curated_infrastructure_hold($1,$2,$3,$4)', [key, stamp, '42', 1]);
+  const release = (args: (string | number | null)[] = [key, stamp, '42', 1]) =>
+    db.query('select release_curated_infrastructure_hold($1,$2,$3,$4)', args);
   const snapshot = async () => (await db.query<{ row: { id: string; updated_at: string } }>(
     'select to_jsonb(q) as row from curated_verification_queue q where verification_key=$1', [key])).rows;
   const next = async () => (await db.query<{ id: string | null }>("select next_qa_curated_security_eligible()->>'id' as id")).rows[0].id;
@@ -172,6 +175,10 @@ describe('manual curated infrastructure release', () => {
     ['attempt mismatch', `update curated_verification_queue set hold=hold || '{"attempt":2}'`],
     ['VM failure', "insert into curated_qa_runs(github_run_id,github_run_attempt,outcome) values('42',1,'Failed')"],
     ['another attempt', "insert into curated_qa_runs(github_run_id,github_run_attempt,outcome) values('42',2,'Passed')"],
+    ['live session', 'insert into qa_live_sessions values(42,1)'],
+    ['live session for another attempt', 'insert into qa_live_sessions values(42,2)'],
+    ['verifying config', "update curated_config_verifications set status='verifying'"],
+    ['missing config', 'delete from curated_config_verifications'],
     ['failed config', "update curated_config_verifications set status='failed'"],
     ['passed config', "update curated_config_verifications set status='passed'"],
     ['verification timestamp', 'update curated_config_verifications set verified_at=now()'],
@@ -182,6 +189,17 @@ describe('manual curated infrastructure release', () => {
     await db.exec(setup);
     const before = await snapshot();
     await expect(release()).rejects.toThrow(/Cannot release/);
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it.each([
+    ['key', [null, stamp, '42', 1]],
+    ['timestamp', [key, null, '42', 1]],
+    ['run id', [key, stamp, null, 1]],
+    ['attempt', [key, stamp, '42', null]],
+  ] as const)('refuses a null %s without changing the queue', async (_, args) => {
+    const before = await snapshot();
+    await expect(release([...args])).rejects.toThrow(/Cannot release/);
     expect(await snapshot()).toEqual(before);
   });
 
