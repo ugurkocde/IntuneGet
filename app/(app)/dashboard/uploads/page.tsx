@@ -74,6 +74,7 @@ const recordedScannerMessages = new Map([
 
 interface PackagingJob {
   qa_status?: CustomerQaStatus;
+  newer_passed_version?: string;
   security_hold_skip?: CustomerSecurityHoldSkip;
   installer_sha256?: string | null;
   id: string;
@@ -931,6 +932,7 @@ function UploadJobCard({
 }) {
   const prefersReducedMotion = useReducedMotion();
 
+  const newerVersion = job.status === 'qa_failed' && job.newer_passed_version;
   const superseded = job.status === 'failed' && job.error_code === 'QA_SUPERSEDED_BY_NEWER_VERSION';
   const securityBlocked = job.status === 'qa_failed' && job.qa_status?.category === 'installer_security_hold';
   const recordedScanMessage = job.status === 'qa_failed' && !job.qa_status
@@ -1368,7 +1370,12 @@ function UploadJobCard({
             </p>
           )}
 
-          {superseded ? (
+          {newerVersion && (
+            <p className="mt-3 text-sm text-text-primary">
+              <T>Version <Var>{newerVersion}</Var> passed validation and can be deployed.</T>
+            </p>
+          )}
+          {superseded || newerVersion ? (
             <div className="mt-3">
               <Button asChild size="sm" variant="outline" className="border-accent-cyan/30 text-accent-cyan bg-accent-cyan/5 hover:bg-accent-cyan/10">
                 <Link href={`/dashboard/apps?search=${encodeURIComponent(job.winget_id)}`}>

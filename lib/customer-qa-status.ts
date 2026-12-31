@@ -4,7 +4,8 @@ import { COMPATIBILITY_BATCH_LIMIT, PACKAGE_VERSION_UNAVAILABLE_MESSAGE, package
 import type { PackagingJob } from '@/lib/db/types';
 import type { CustomerInstallerFindings, CustomerQaStatus, CustomerSecurityHoldSkip } from '@/types/customer-qa';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
-import { INSTALLER_SECURITY_REVIEW_MESSAGE, loadInstallerSecurityHolds, installerSecurityReason } from '@/lib/qa/installer-security-holds';
+import { findNewerPassedVersions } from '@/lib/qa/newer-passed-version';
+import { classifyInstallerSecuritySummary, INSTALLER_SECURITY_REVIEW_MESSAGE, loadInstallerSecurityHolds, installerSecurityReason } from '@/lib/qa/installer-security-holds';
 import { loadSecurityHoldSkipsByJobIds } from '@/lib/qa/security-hold-skip';
 import { qaSourceKey, qaSourceRetryAtMany } from '@/lib/qa/source-backoff';
 import type { Database } from '@/types/database';
@@ -285,6 +286,39 @@ async function attachSecurityHoldSkips<T extends PackagingJob>(
 
 export async function enrichCustomerQaStatus<T extends PackagingJob>(
   jobs: T[]
-): Promise<Array<T & { qa_status?: CustomerQaStatus; security_hold_skip?: CustomerSecurityHoldSkip }>> {
-  return attachSecurityHoldSkips(await annotateCurrentDependency(await enrichExistingCustomerQaStatus(jobs)));
+): Promise<Array<T & { qa_status?: CustomerQaStatus; security_hold_skip?: CustomerSecurityHoldSkip; newer_passed_version?: string }>> {
+  const enriched = await attachSecurityHoldSkips(await annotateCurrentDependency(await enrichExistingCustomerQaStatus(jobs)));
+  const eligible = enriched.filter(job => {
+    const config = job.package_config;
+    return job.status === 'qa_failed' && job.app_source !== 'store' && job.installer_type !== 'msstore'
+      && !(config && typeof config === 'object' && !Array.isArray(config) && config.appSource === 'store')
+      && job.qa_status?.category !== 'installer_security_hold' && job.error_code !== 'QA_SECURITY_FLAGGED_CURRENT_VERSION'
+      && !classifyInstallerSecuritySummary(job.error_message) && !classifyInstallerSecuritySummary(job.status_message)
+      && job.status_message !== INSTALLER_SECURITY_REVIEW_MESSAGE
+      && job.winget_id && job.version && job.architecture && Number.isFinite(Date.parse(job.created_at));
+  });
+  if (!eligible.length || eligible.length > 50 || !isSupabaseServerConfigured()) return enriched;
+  const controller = new AbortController();
+  const deadline = Date.now() + 3000;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const versions = await Promise.race([
+      findNewerPassedVersions(createServerClient(), eligible.map(job => ({
+        wingetId: job.winget_id, architecture: job.architecture!, version: job.version, jobCreatedAt: job.created_at,
+      })), deadline, controller.signal),
+      new Promise<undefined>(resolve => {
+        timer = setTimeout(() => { controller.abort(); resolve(undefined); }, 3000);
+      }),
+    ]);
+    if (!versions) return enriched;
+    const byJob = new Map(eligible.map((job, i) => [job, versions[i]]));
+    return enriched.map(job => {
+      const version = byJob.get(job);
+      return version ? { ...job, newer_passed_version: version } : job;
+    });
+  } catch {
+    return enriched;
+  } finally {
+    clearTimeout(timer);
+  }
 }
