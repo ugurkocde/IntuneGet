@@ -36,6 +36,18 @@ function skippedFixture(app = CURATED_APPS[0]) {
   return f;
 }
 describe('authenticated curated evidence', () => {
+  it('binds log provenance to the exact successful evidence job and retains the VM gate', () => {
+    const { report, run, artifact, context } = fixture();
+    const job = { source: 'job-log' as const, id: 789, name: 'evidence', digest: artifact.digest,
+      run_id: run.id, run_attempt: 1, head_sha: run.head_sha, status: 'completed', conclusion: 'success' };
+    expect(releaseFromVerification(report, run, job, context).evidence.provenance)
+      .toMatchObject({ source: 'job-log', artifactId: '789', artifactSha256: context.artifactSha256 });
+    for (const change of [{ run_id: 1 }, { run_attempt: 2 }, { name: 'verify' }, { conclusion: 'failure' },
+      { head_sha: '2'.repeat(40) }, { digest: 'wrong' }]) {
+      expect(() => releaseFromVerification(report, run, { ...job, ...change }, context)).toThrow();
+    }
+    expect(() => releaseFromVerification({ ...report, vmRestored: false }, run, job, context)).toThrow();
+  });
   it('binds a release to the successful run, exact artifact and production profile', () => {
     const f = fixture(); const result = releaseFromVerification(f.report, f.run, f.artifact, f.context);
     expect(result.evidence.provenance.artifactId).toBe('456');

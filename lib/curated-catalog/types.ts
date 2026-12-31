@@ -91,7 +91,7 @@ export interface CuratedRelease {
   approvedBy: string;
   approvedAt: string;
   evidence: {
-    provenance: { repository: string; workflowPath: string; workflowCommit: string; websiteCommit: string; runId: string; runAttempt: number; artifactId: string; artifactSha256: string };
+    provenance: { repository: string; workflowPath: string; workflowCommit: string; websiteCommit: string; runId: string; runAttempt: number; artifactId: string; artifactSha256: string; source?: 'job-log' };
     verifiedAt: string;
     installerSha256: string;
     installerVersion: string;

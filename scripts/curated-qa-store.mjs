@@ -126,7 +126,7 @@ export async function syncHistory(runs, readEvidence, context) {
     if (rows.length >= HISTORY_BATCH) break;
     if (known.has(`${run.id}:${run.run_attempt || 1}`)) continue;
     let report;
-    try { report = (await readEvidence(run.id)).report; } catch { continue; }
+    try { report = (await readEvidence(run.id, run)).report; } catch { continue; }
     const row = historyRow(run, report, context);
     if (row) rows.push(row);
   }
@@ -198,7 +198,7 @@ export async function processConfigVerifications({ runs, releases, apps, readEvi
         continue;
       }
       let report = null;
-      try { report = (await readEvidence(run.id)).report; } catch { report = null; }
+      try { report = (await readEvidence(run.id, run)).report; } catch { report = null; }
       if (run.conclusion === 'success' && report) {
         try {
           await authenticate(run, report);

@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { createCuratedGitHubClient, GITHUB_RATE_LIMIT_WAIT_MS } from './curated-github.mjs';
+import { createHash } from 'node:crypto';
+import { delimiter, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { zipSync } from 'fflate';
+import { readVerificationEvidence, createCuratedGitHubClient, GITHUB_RATE_LIMIT_WAIT_MS } from './curated-github.mjs';
 
 const start = Date.parse('2026-10-06T07:30:40Z');
 const commits = ['api', 'repos/ugurkocde/IntuneGet-Workflows/commits?sha=main&path=qa%2Fcurated&per_page=1'];
@@ -167,5 +171,70 @@ describe('curated GitHub quota recovery', () => {
     const h = harness([response(404)]);
     await expect(h.gh(commits, { optional: true })).resolves.toBeNull();
     expect(h.wait).not.toHaveBeenCalled();
+  });
+});
+
+describe('curated evidence transport', () => {
+  const repository = 'ugurkocde/IntuneGet-Workflows';
+  const base = `repos/${repository}/actions`;
+  const run = { repository: { full_name: repository }, id: 123, run_attempt: 2, head_sha: 'a'.repeat(40),
+    path: '.github/workflows/curated-catalog-verification.yml', event: 'workflow_dispatch', head_branch: 'main',
+    status: 'completed', conclusion: 'success' };
+  const job = { id: 456, run_id: run.id, run_attempt: 2, head_sha: run.head_sha,
+    name: 'evidence', status: 'completed', conclusion: 'success' };
+  const provenance = { repository, workflowPath: run.path, workflowCommit: run.head_sha, runId: '123', runAttempt: '2' };
+  const json = Buffer.from(JSON.stringify({ provenance }));
+  const hash = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+  function record(data = json) {
+    const lines = ['BEGIN ' + hash(data), ...data.toString('base64').match(/.{1,4096}/g)!.map(part => 'DATA ' + part), 'END'];
+    return lines.map(line => '2026-12-31T19:45:41.2725676Z CURATED_EVIDENCE_V1 ' + line).join('\r\n');
+  }
+  const log = record();
+  function read(body = log, jobs = [job], current = run) {
+    const h = harness([response(200, {}, { total_count: 0, artifacts: [] }), response(200, {}, { total_count: jobs.length, jobs }),
+      response(200, {}, '\uFEFF2026-12-31T19:45:41.2725676Z ##[group]Run \x1b[36;1mscript\x1b[0m\r\n' + body + '\r\n')]);
+    return { result: readVerificationEvidence(h.gh, 123, current, tmpdir()), spawn: h.spawn };
+  }
+  it('reads only the attempt-specific successful job log, including a full size report', async () => {
+    const { result, spawn } = read(record(Buffer.from(json.toString().padEnd(49152))));
+    await expect(result).resolves.toMatchObject({ report: { provenance }, artifact: { source: 'job-log', id: 456 } });
+    expect(spawn).toHaveBeenNthCalledWith(2, 'gh', ['api', base + '/runs/123/attempts/2/jobs?per_page=100', '--include'], expect.anything());
+    expect(spawn).toHaveBeenNthCalledWith(3, 'gh', ['api', base + '/jobs/456/logs', '--allow-escape-sequences', '--include'], expect.anything());
+  });
+  it.each([
+    ['spoof', 'installer: ' + log], ['duplicate', log + '\n' + log], ['truncated', log.slice(0, -1)],
+    ['checksum', log.replace(hash(json), '0'.repeat(64))], ['malformed', log.replace('DATA ', 'DATA !')],
+    ['oversize', record(Buffer.from(json.toString().padEnd(49153)))],
+    ...Object.entries({ runAttempt: '1', runId: '124', workflowCommit: 'b'.repeat(40), workflowPath: 'wrong', repository: 'wrong' })
+      .map(([key, value]) => [key, record(Buffer.from(JSON.stringify({ provenance: { ...provenance, [key]: value } })))]),
+  ])('refuses %s', async (_, body) => {
+    await expect(read(body).result).rejects.toThrow();
+  });
+  it('rejects ambiguous or unrelated jobs before downloading logs', async () => {
+    for (const jobs of [[], [job, job], ...[{ name: 'verify' }, { run_id: 999 }, { run_attempt: 1 },
+      { head_sha: 'b'.repeat(40) }, { conclusion: 'failure' }].map(change => [{ ...job, ...change }])]) {
+      const { result, spawn } = read(log, jobs);
+      await expect(result).rejects.toThrow();
+      expect(spawn).toHaveBeenCalledTimes(2);
+    }
+    await expect(read(log, [job], { ...run, path: 'wrong' }).result).rejects.toThrow();
+    await expect(read(log, [job], { ...run, id: 999 }).result).rejects.toThrow();
+  });
+  it('reads an existing verified ZIP and never falls back from a corrupt one', async ({ onTestFinished }) => {
+    if (process.platform === 'win32') {
+      const gitBin = join(process.env.ProgramFiles!, 'Git', 'usr', 'bin');
+      vi.stubEnv('PATH', gitBin + delimiter + process.env.PATH);
+      onTestFinished(() => vi.unstubAllEnvs());
+    }
+    const zip = Buffer.from(zipSync({ 'curated-verification.json': json }));
+    const artifact = { id: 99, name: 'curated-verification-evidence', expired: false, size_in_bytes: zip.length,
+      digest: 'sha256:' + hash(zip), workflow_run: { id: run.id, head_sha: run.head_sha } };
+    for (const data of [zip, Buffer.from('corrupt')]) {
+      const h = harness([response(200, {}, { total_count: 1, artifacts: [artifact] }), response(200, {}, data)]);
+      const result = readVerificationEvidence(h.gh, 123, run, tmpdir());
+      if (data === zip) await expect(result).resolves.toEqual({ report: { provenance }, artifact, artifactSha256: hash(zip) });
+      else await expect(result).rejects.toThrow(/checksum/);
+      expect(h.spawn).toHaveBeenCalledTimes(2);
+    }
   });
 });

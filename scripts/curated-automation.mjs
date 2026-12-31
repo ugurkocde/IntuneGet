@@ -9,15 +9,13 @@
 //
 // Neither mode downloads, extracts or runs an installer on this machine. The
 // isolated QA VM does that; this script only handles bounded JSON evidence.
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { createHash, randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { catalogEntries, compareReleaseVersions, releaseAlreadySigned, sha256, canonicalJson, signCatalog, validateRelease, verifyCatalog, verifyCatalogSignature } from '../lib/curated-catalog/core.mjs';
 import { discoverCandidate, discoverPreviousCandidate, upgradeBaselineFromApproved } from '../lib/curated-catalog/discovery.mjs';
 import { curatedMonitor } from '../lib/curated-catalog/monitor.mjs';
-import { createCuratedGitHubClient } from './curated-github.mjs';
+import { createCuratedGitHubClient, readVerificationEvidence } from './curated-github.mjs';
 import { createCuratedGitRunner, prepareCuratedPublication } from './curated-publication.mjs';
 import { assertCuratedSecurityProject, curatedInstallerSecurityHeld, enqueueCuratedVerification, processConfigVerifications, supabaseConfigured, syncHistory } from './curated-qa-store.mjs';
 
@@ -60,25 +58,7 @@ const appById = id => CURATED_APPS.find(app => app.id === id);
 const releaseIdFor = candidate => `${candidate.appId}:${candidate.id}`;
 const trustedKeys = async () => ({ ...(await readJson(KEYS_PATH)), ...JSON.parse(process.env.CURATED_CATALOG_PUBLIC_KEYS || '{}') });
 
-/** Downloads one bounded evidence JSON entry and checks GitHub's artifact digest. */
-async function runEvidence(runId) {
-  const artifacts = (await gh(['api', `repos/${QA}/actions/runs/${runId}/artifacts?per_page=100`])).artifacts
-    .filter(item => item.name === 'curated-verification-evidence' && !item.expired);
-  if (artifacts.length !== 1) throw new Error('Expected one immutable evidence artifact.');
-  const artifact = artifacts[0];
-  if (artifact.size_in_bytes > 2_097_152) throw new Error('Verification artifact is too large.');
-  const zip = await gh(['api', `repos/${QA}/actions/artifacts/${artifact.id}/zip`], { raw: true });
-  const artifactSha256 = createHash('sha256').update(zip).digest('hex');
-  if (artifact.digest !== `sha256:${artifactSha256}`) throw new Error('GitHub artifact checksum mismatch.');
-  const archive = resolve(root, `${randomUUID()}.zip`);
-  return writeFile(archive, zip, { flag: 'wx' }).then(async () => {
-    // Read one fixed JSON entry without extracting arbitrary artifact paths.
-    const extracted = spawnSync('unzip', ['-p', archive, 'curated-verification.json'], { encoding: 'utf8', maxBuffer: 262_144 });
-    await rm(archive, { force: true });
-    if (extracted.status !== 0) throw new Error('The bounded verification JSON entry is unavailable.');
-    return { artifact, artifactSha256, report: JSON.parse(extracted.stdout) };
-  });
-}
+const runEvidence = (runId, run) => readVerificationEvidence(gh, runId, run, root);
 
 /** Builds a release only from a passing protected run on main with authenticated evidence. */
 async function approvedRelease(runId, approvedAt) {
@@ -87,7 +67,7 @@ async function approvedRelease(runId, approvedAt) {
   if (run.status !== 'completed' || run.conclusion !== 'success' || run.head_branch !== 'main' || run.path.split('@')[0] !== `.github/workflows/${VERIFY_WORKFLOW}`) {
     throw new Error('Verification has not passed on protected main.');
   }
-  const { artifact, artifactSha256, report } = await runEvidence(runId);
+  const { artifact, artifactSha256, report } = await runEvidence(runId, run);
   if (!/^[a-f0-9]{40}$/.test(report.provenance?.websiteCommit || '') || !/^[a-f0-9]{40}$/.test(run.head_sha)) throw new Error('Invalid verification commit.');
   for (const [repository, commit] of [[WEBSITE, report.provenance.websiteCommit], [QA, run.head_sha]]) {
     const comparison = await gh(['api', `repos/${repository}/compare/${commit}...main`]);
@@ -105,7 +85,7 @@ async function approvedRelease(runId, approvedAt) {
   } catch (cause) {
     throw Object.assign(new Error('Current curated installer security could not be verified.'), { code: 'CURATED_INSTALLER_SECURITY_UNAVAILABLE', cause });
   }
-  const evidence = { ...report, authenticatedArtifact: { id: artifact.id, sha256: artifactSha256 },
+  const evidence = { ...report, authenticatedArtifact: { id: artifact.id, sha256: artifactSha256, ...(artifact.source && { source: artifact.source }) },
     automatedApproval: { approvedBy: AUTOMATED_APPROVER, approvedAt, unsignedException: exceptions.unsignedException ?? null, upgradeException: exceptions.upgradeException ?? null } };
   return { app, release, evidence };
 }
@@ -122,7 +102,7 @@ async function authenticateRun(run, report) {
   if (current.status !== 'completed' || current.conclusion !== 'success' || current.head_branch !== 'main' || current.path.split('@')[0] !== `.github/workflows/${VERIFY_WORKFLOW}`) {
     throw new Error('Verification has not passed on protected main.');
   }
-  if (report.provenance?.runId !== String(run.id) || report.provenance?.workflowCommit !== current.head_sha) throw new Error('Verification report provenance is invalid.');
+  if (current.id !== run.id || current.run_attempt !== run.run_attempt || report.provenance?.runId !== String(run.id) || report.provenance?.workflowCommit !== current.head_sha) throw new Error('Verification report provenance is invalid.');
   for (const [repository, commit] of [[WEBSITE, report.provenance.websiteCommit], [QA, current.head_sha]]) {
     if (!/^[a-f0-9]{40}$/.test(commit || '')) throw new Error('Invalid verification commit.');
     const comparison = await gh(['api', `repos/${repository}/compare/${commit}...main`]);
@@ -276,7 +256,7 @@ async function plan() {
     let lastFailureDetail = lastFailedStep;
     if (lastFailure && !lastFailure.policyError) {
       try {
-        const { report } = await runEvidence(lastFailure.id);
+        const { report } = await runEvidence(lastFailure.id, lastFailure);
         lastFailedStep = report.failedStep || 'unknown';
         lastFailureDetail = [lastFailedStep, report.failedMessage, report.failedSignature && `observed signer ${report.failedSignature}`].filter(Boolean).join('; ');
       } catch { lastFailedStep = 'no evidence'; lastFailureDetail = lastFailedStep; }
@@ -344,7 +324,7 @@ async function plan() {
     alerts.push(`The signed catalog on main expires at ${payload.expiresAt}; automatic renewal has not merged yet.`);
   }
 
-  // Every completed run, pass or fail, is kept in Supabase beyond artifact retention.
+  // Every completed run, pass or fail, is kept in Supabase beyond Actions retention.
   if (supabaseConfigured() && process.env.CURATED_DRY_RUN !== 'true') {
     try { console.log(`Recorded ${await syncHistory(allRuns, runEvidence, { apps: CURATED_APPS, buildCuratedCartItem })} curated QA run(s) in Supabase.`); }
     catch (error) { alerts.push(`Curated QA history could not be recorded: ${error.message}`); }
