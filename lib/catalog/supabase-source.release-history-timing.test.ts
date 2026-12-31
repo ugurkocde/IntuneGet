@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SupabaseCatalogSource } from './supabase-source';
 import type { ReleaseHistoryFilters } from './release-history';
 
-const filters = { app: 'Private.Filter', query: '', month: '', kind: '', page: 1 } as ReleaseHistoryFilters;
+const filters: ReleaseHistoryFilters = { app: 'Private.Filter', query: '', month: '', kind: '' as ReleaseHistoryFilters['kind'], page: 1 };
 const result = { rows: [], total: 7 };
 let clock: number;
 let controller: AbortController;
@@ -152,13 +152,32 @@ describe('release history RPC diagnostics', () => {
       app: true, query: true, month: true, from: true, to: true, architecture: true,
       kind: 'updated', laterPage: true,
     });
-    const logged = JSON.stringify(warn.mock.calls);
     const header = new Headers(fetchMock.mock.calls[0][1].headers).get('x-client-info')!;
     const timing = warn.mock.calls[0][1];
-    expect(header).toContain(`; ig-hist=${timing.inst}.${timing.seq}.v2`);
+    // Clock readings and correlation identifiers can contain the same digits as a filter.
+    expect(timing.inst).toMatch(/^[0-9a-f]{8}$/);
+    expect(Number.isSafeInteger(timing.seq)).toBe(true);
+    expect(timing.seq).toBeGreaterThan(0);
+    const searchable = { ...timing };
+    for (const key of ['entryMs', 'dispatchMs', 'headersMs', 'settledMs', 'startedAt', 'emittedAt', 'wallMinusMonoMs']) {
+      expect(Number.isFinite(timing[key])).toBe(true);
+      delete searchable[key];
+    }
+    expect(timing.abortFiredMs).toBeNull();
+    if (timing.elu !== null) {
+      expect(Number.isFinite(timing.elu)).toBe(true);
+      delete searchable.elu;
+    }
+    delete searchable.inst;
+    delete searchable.seq;
+    const [message, , ...rest] = warn.mock.calls[0];
+    const logged = JSON.stringify([[message, searchable, ...rest]]);
+    const correlation = `; ig-hist=${timing.inst}.${timing.seq}.v2`;
+    expect(header).toContain(correlation);
+    const searchableHeader = header.replace(correlation, '; ig-hist=inst.seq.v2');
     for (const value of ['Private.Application', 'Private.Search', '2044-03', '2044-03-01', '2044-03-21', 'arm64', '9876']) {
       expect(logged).not.toContain(value);
-      expect(header).not.toContain(value);
+      expect(searchableHeader).not.toContain(value);
     }
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
