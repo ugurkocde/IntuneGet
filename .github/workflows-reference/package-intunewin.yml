@@ -963,8 +963,70 @@ jobs:
                 Write-Host "::error::  Error: $errMsg"
                 if ($errDetail) { Write-Host "::error::  Response body: $errDetail" }
                 if ($statusCode -eq 400 -and $Body) {
-                  $safeBody = if ($Body.Length -gt 500) { $Body.Substring(0, 500) + "...[truncated]" } else { $Body }
-                  Write-Host "::error::  Request body (truncated): $safeBody"
+                  try {
+                    $lines = [Collections.Generic.List[string]]::new()
+                    $architectures = '^(?:none|x86|x64|arm|arm64)(?:,(?:none|x86|x64|arm|arm64))*\z'
+                    $visible = [Collections.Generic.Dictionary[string,string]]::new()
+                    $visible['@odata.type'] = '^#microsoft\.graph\.[A-Za-z0-9]+\z'
+                    $visible['runAsAccount'] = '^(system|user)\z'
+                    $visible['deviceRestartBehavior'] = '^(basedOnReturnCode|allow|suppress|force)\z'
+                    $visible['applicableArchitectures'] = $architectures
+                    $visible['allowedArchitectures'] = $architectures
+                    $visible['minimumSupportedWindowsRelease'] = '^[0-9]{2}([0-9]{2}|H[12])\z'
+                    $visible['ruleType'] = '^(detection|requirement)\z'
+                    $visible['operationType'] = '^(exists|notExists|version|modifiedDate|createdDate|string|sizeInMB|integer)\z'
+                    $visible['operator'] = '^(notConfigured|equal|notEqual|greaterThan|greaterThanOrEqual|lessThan|lessThanOrEqual)\z'
+                    $deferred = [Collections.Generic.List[object]]::new()
+                    function Add-BodyField($node, $path, $depth, $field) {
+                      $kind = $node.ValueKind.ToString().ToLowerInvariant()
+                      $detail = switch ($kind) {
+                        'string' {
+                          $value = $node.GetString()
+                          $length = "string length=$($value.Length)"
+                          if ($value.Length -le 128 -and $visible.ContainsKey($field) -and $value -cmatch $visible[$field]) {
+                            "$length value=$value"
+                          } else { $length }
+                        }
+                        'array' { "array length=$($node.GetArrayLength())" }
+                        'object' { if (-not $node.EnumerateObject().MoveNext()) { 'object empty' } else { 'object' } }
+                        'number' { "number value=$($node.GetRawText())" }
+                        { $_ -in 'true','false' } { "boolean value=$kind" }
+                        default { $kind }
+                      }
+                      $lines.Add("${path}: $detail")
+                      if ($kind -notin 'object','array') { return }
+                      # List every root field before expanding its children.
+                      if ($depth -eq 1) {
+                        $deferred.Add(@{ node = $node; path = $path; kind = $kind })
+                      } else { Add-BodyChildren $node $path $depth $kind }
+                    }
+                    function Add-BodyChildren($node, $path, $depth, $kind) {
+                      $index = 0
+                      $children = if ($kind -eq 'object') { ,$node.EnumerateObject() } else { ,$node.EnumerateArray() }
+                      foreach ($child in $children) {
+                        if ($lines.Count -ge 100) {
+                          if ($lines.Count -eq 100) { $lines.Add('[truncated: line limit]') }
+                          return
+                        }
+                        if ($depth -ge 8) { $lines.Add("$path [truncated: depth limit]"); return }
+                        if ($kind -eq 'object') {
+                          $name = if ($child.Name -cmatch '^[a-zA-Z0-9_@.-]{1,80}\z') { $child.Name } else { '[field]' }
+                          Add-BodyField $child.Value "$path.$name" ($depth + 1) $name
+                        } else {
+                          Add-BodyField $child "$path[$index]" ($depth + 1) ''
+                          $index++
+                        }
+                      }
+                    }
+                    $doc = [System.Text.Json.JsonDocument]::Parse($Body)
+                    try {
+                      Add-BodyField $doc.RootElement '$' 0 ''
+                      foreach ($item in $deferred) { Add-BodyChildren $item.node $item.path 1 $item.kind }
+                    } finally { $doc.Dispose() }
+                    Write-Host "Request body shape:`n$($lines -join "`n")"
+                  } catch {
+                    Write-Host "Request body length=$($Body.Length)"
+                  }
                 }
 
                 if ($normalizedMethod -eq "POST") {
