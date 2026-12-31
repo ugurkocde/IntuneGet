@@ -123,6 +123,13 @@ For an emergency withdrawal, run the workflow manually with `withdraw_release_id
 
 Run locally with `CURATED_DRY_RUN=true node scripts/curated-automation.mjs plan` after `node scripts/build-curated-runtime.mjs` to see the plan without dispatching anything. `npm run curated:validate` and `npm run curated:discover -- --output output/curated/discovery.json` remain available.
 
+### Release a config hold after an infrastructure failure
+
+1. Confirm on GitHub that infrastructure failed before VM execution and the `verify` job was skipped on every attempt. A failed live session registration leaves no session row. A GitHub rerun of a held run also leaves no row because `begin_qa_live_curated_session` returns `refused`. Check the `verify` job on **every attempt**, including reruns.
+2. Read the held `config` row in `curated_verification_queue`. Keep the full precision of `updated_at` and check the run ID and attempt against GitHub.
+3. As `service_role`, call `public.release_curated_infrastructure_hold` with `verification_key`, `updated_at`, `hold.runId`, `hold.attempt` and `p_evidence`, in that order. Supply a nonblank statement of up to 4,000 characters listing the run, each attempt checked on GitHub and each `verify` conclusion. For example, `Run 42, attempt 1 verify skipped, attempt 2 verify skipped`. This is an operator statement. It does not prove that the VM never ran.
+4. Read the row back by `verification_key`. Confirm that `status` is `queued` and `hold`, `github_run_id`, `dispatched_at` and `finished_at` are null. Confirm one new row in `curated_infrastructure_hold_releases` for the queue ID and run ID with the original hold, timestamps and your evidence. If the audit insert fails, the release rolls back.
+
 ### Upgrade test exemption
 
 Apps whose own updater handles upgrades (`autoUpdate: "vendor-managed"` in the definition) may be qualified without an upgrade from an earlier build when no older immutable official build is available. Google, for example, publishes no historical Chrome enterprise MSI. All other apps (`autoUpdate: "none"`: 7-Zip, Git for Windows and PuTTY) always require a genuine earlier release.
