@@ -125,3 +125,23 @@ at least one actual demand-key job queued when eligible demand exists, and zero
 five-row multi-route503/504 bursts within two minutes in the same window.
 Changed-feed jobs, skipped ticks, zero-row overlap skips and health200 do not
 establish demand recovery. Preserve all older failed windows and misses.
+
+## Demand selection indexes
+
+Cold heap reads can exhaust the cron selector's 8 s budget. Covering indexes
+let it read deployment dates, enabled auto-update keys and both catalog version
+checks from the indexes when pages are all-visible. The policy predicate matches
+the selector's `IS TRUE` condition. More frequent vacuuming after upload inserts
+and policy updates helps keep those pages all-visible. The migration leaves
+selection order, timeouts and existing indexes unchanged.
+
+To roll back, run the following in a maintenance window.
+
+```sql
+DROP INDEX IF EXISTS public.upload_history_demand_idx,
+  public.app_update_policies_demand_idx, public.qa_candidates_demand_coverage_idx;
+ALTER TABLE public.upload_history RESET (
+  autovacuum_vacuum_insert_threshold, autovacuum_vacuum_insert_scale_factor
+);
+ALTER TABLE public.app_update_policies RESET (autovacuum_vacuum_scale_factor);
+```
