@@ -1,6 +1,6 @@
 import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
 import 'server-only';
-import { loadStaleQaCatalogCandidateIds, orderQaQueue, qaQueueCandidateReason } from './queue-selection';
+import { loadStaleQaCatalogCandidateIds, orderQaQueue, planQaQueue, qaQueueCandidateReason } from './queue-selection';
 import { loadInstallerSecurityHolds } from './installer-security-holds';
 import { loadSecurityRecheckSchedule, publicSecurityRecheck } from './security-recheck-schedule';
 import { getPackageCompatibilityBlocks, packageCompatibilityKey } from '@/lib/package-eligibility';
@@ -505,6 +505,8 @@ export async function getQaLiveSnapshot(): Promise<QaLiveResponse> {
 
   const current = (activeResult.data as CandidateRow | null) || null;
   const queueRows = (queueResult.data || []) as CandidateRow[];
+  const plan = queueRows.length > 1 ? await planQaQueue(supabase, now) : null;
+  const displayRows = plan?.apply(queueRows) ?? queueRows;
   const securityHolds = await loadInstallerSecurityHolds(supabase, queueRows.map(row => row.installer_sha256));
   const queued: CandidateRow[] = [];
   const waiting: NonNullable<QaLiveSnapshotInput['waiting']> = [];
@@ -521,7 +523,7 @@ export async function getQaLiveSnapshot(): Promise<QaLiveResponse> {
   while (cursor < queueRows.length && !(lookupsClosed && waiting.length >= 10)) {
     const chunk: CandidateRow[] = [];
     while (cursor < queueRows.length && chunk.length < 25 && !(lookupsClosed && waiting.length >= 10)) {
-      const candidate = queueRows[cursor++];
+      const candidate = displayRows[cursor++];
       if (candidate.status !== 'queued' && !securityHolds.has(candidate.installer_sha256.toLowerCase())) continue;
       const reason = qaQueueCandidateReason(candidate, now, securityHolds);
       if (reason === 'installer-security-hold' && waiting.length < 10) {
