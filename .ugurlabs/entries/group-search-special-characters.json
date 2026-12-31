@@ -1,0 +1,5 @@
+{
+  "title": "Group search handles double quotes and backslashes",
+  "summary": "You can now search for Entra groups whose names contain double quotes or backslashes. Entering only spaces shows the same groups as an empty search.",
+  "type": "fixed"
+}
