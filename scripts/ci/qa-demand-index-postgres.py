@@ -436,6 +436,121 @@ def cron_budget_contracts(sql):
         sql('drop database '+database+' with(force)',database='postgres',role=None)
 
 
+COVERING_FIXTURE = """
+create table qa_demand_backfill_selections(winget_id text primary key,last_selected_at timestamptz not null);
+-- Approximate heap widths including fields the selector never projects.
+alter table upload_history add column payload text;
+alter table app_update_policies add column payload text;
+alter table qa_candidates add column payload text;
+insert into curated_apps
+  select 'Fixture.App'||g,'2',true,true,'win32',false from generate_series(1,1500) g;
+insert into upload_history
+  select 'Fixture.App'||(g%1500+1),'2026-01-01'::timestamptz + g*interval '1 second',repeat('u',340)
+  from generate_series(1,25000) g;
+insert into app_update_policies
+  select 'Fixture.App'||(g%1500+1),case when g%3=0 then 'auto_update' else 'notify' end,
+         g%7<>0,repeat('p',1450)
+  from generate_series(1,5000) g;
+-- Scatter versions across heap pages. Leave 150 keys eligible, including
+-- custom failures and previously selected keys that affect priority.
+insert into qa_candidates
+  select 'Fixture.App'||app_id,case when app_id<=650 then '2' else '1' end,
+         case when app_id<=1350 or (g>11000 and g%13=0) then '2' else '1' end,
+         'psadt-package',case when g%13=0 then 'failed' else 'passed' end,
+         case when g<=11000 then '{"profileKind":"catalog-default"}' else '{"profileKind":"custom"}' end::jsonb,
+         '2026-01-01'::timestamptz,repeat('c',800)
+  from (select g, g*7919%1500+1 as app_id from generate_series(1,26000) g) scattered;
+insert into qa_demand_backfill_selections
+  select 'Fixture.App'||g,'2026-02-01' from generate_series(1451,1500) g;
+
+create index idx_upload_history_winget_id on upload_history(winget_id);
+create index idx_app_update_policies_type on app_update_policies(policy_type);
+create index idx_app_update_policies_auto_update on app_update_policies(policy_type,is_enabled)
+  where policy_type='auto_update' and is_enabled=true;
+create index qa_candidates_current_catalog_profile_idx on qa_candidates(winget_id,version)
+  where test_level='psadt-package' and status<>'superseded'
+    and test_config @> '{"profileKind":"catalog-default"}'::jsonb;
+"""
+
+
+def covering_index_contracts(sql):
+    database = 'demand_cover_' + uuid.uuid4().hex
+    migrations = ROOT / 'supabase/migrations'
+    indexes = {'upload_history_demand_idx', 'app_update_policies_demand_idx',
+               'qa_candidates_demand_coverage_idx'}
+
+    def run(text):
+        return sql(text, database=database, role='fixture_owner').stdout
+
+    def migrate(name):
+        run('begin;\n' + (migrations / name).read_text() + '\ncommit;')
+
+    def snapshot():
+        return json.loads(run("""
+            select json_build_object('body',prosrc,'config',proconfig,'acl',proacl::text,'owner',proowner)
+            from pg_proc where oid='public.qa_cron_demand_backfill_ids(integer)'::regprocedure
+        """))
+
+    def results():
+        return [json.loads(run(f"""
+            select json_agg(winget_id order by ordinality)
+            from public.qa_cron_demand_backfill_ids({limit}) with ordinality
+        """)) for limit in ['NULL', '0', '1', '3', '100', '101']]
+
+    def measure(body):
+        # Give both plans the same visibility map. EXPLAIN of the RPC itself
+        # only shows a Function Scan, so execute its installed RETURN QUERY.
+        run("""
+            vacuum (analyze) upload_history, app_update_policies, qa_candidates, curated_apps,
+                qa_demand_backfill_selections, package_eligibility_blocks, qa_package_blocks,
+                qa_catalog_reconciliations, qa_winget_poll_state
+        """)
+        query = body.split(' RETURN QUERY\n', 1)[1].split('\nEND;', 1)[0].replace('p_limit', '3')
+        root = json.loads(run("""
+            set search_path='';
+            set random_page_cost=1.1;
+            set work_mem='3500kB';
+            set effective_cache_size='768MB';
+            set jit=off;
+            explain (analyze, buffers, format json)
+        """ + query))[0]['Plan']
+        scans = [n for n in executed_nodes(root) if n.get('Index Name') in indexes]
+        return root['Shared Hit Blocks'] + root['Shared Read Blocks'], scans
+
+    sql('create database ' + database + ' owner fixture_owner', database='postgres', role=None)
+    try:
+        run(FIXTURE.split('insert into curated_apps', 1)[0] + COVERING_FIXTURE)
+        for name in [
+            '20260823195500_recognize_live_qa_version_coverage.sql',
+            '20261115102714_qa_demand_failure_lookup_index.sql',
+            '20261115144200_qa_demand_failure_key_scope.sql',
+            '20261123143806_qa_demand_timeout_overlap.sql',
+            '20261123204151_qa_demand_eligible_priority_scope.sql',
+            '20261123233922_qa_cron_demand_budget.sql',
+            '20261124021000_qa_demand_selection_rotation.sql',
+        ]:
+            migrate(name)
+        before = snapshot()
+        baseline, scans = measure(before['body'])
+        assert not scans, scans
+        expected = results()
+        assert list(map(len, expected)) == [3, 1, 1, 3, 100, 100]
+        print(f'RED cron demand without covering indexes shared buffers={baseline}', flush=True)
+
+        for _ in range(2):
+            migrate('20261231030000_qa_demand_covering_indexes.sql')
+            assert snapshot() == before
+        buffers, scans = measure(before['body'])
+        assert results() == expected
+        assert {n['Index Name'] for n in scans} == indexes, scans
+        assert all(n['Node Type'] == 'Index Only Scan' for n in scans), scans
+        assert sum(n['Index Name'] == 'qa_candidates_demand_coverage_idx' for n in scans) == 2, scans
+        assert buffers * 2 < baseline, (baseline, buffers)
+        print(f'GREEN cron demand index only scans, ordered parity and metadata unchanged, shared buffers={buffers}', flush=True)
+    finally:
+        sql('drop database ' + database + ' with (force)', database='postgres', role=None)
+
+
 if __name__ == '__main__':
     t = runpy.run_path(str(ROOT/'scripts/qa-automation/vt-ledger-postgres.test.py'))
     if not t['re'].fullmatch(r'[a-f0-9]{12,64}', t['CONTAINER']):
@@ -449,5 +564,6 @@ if __name__ == '__main__':
     bounded_demand_contracts(t['sql'], with_timeout=True)
     eligible_priority_contracts(t['sql'])
     cron_budget_contracts(t['sql'])
+    covering_index_contracts(t['sql'])
     rotation = runpy.run_path(str(ROOT/'scripts/ci/qa-selector-rotation-postgres.py'))
     rotation['rotation_contracts'](t['sql'])
