@@ -608,6 +608,19 @@ describe('PSADT QA package identity', () => {
     expect(normalized.identity.profile.installer.silentArgs).toBe('/S /allusers');
   });
 
+  it('carries Epson Scan 2 uninstall switches through the QA profile', () => {
+    const normalized = normalizeQaWorkflowPackageInput({
+      wingetId: 'EPSON.EpsonScan2', displayName: 'Epson Scan 2', publisher: 'EPSON',
+      version: '6.7.89.1', architecture: 'x86', installerSha256: 'b'.repeat(64),
+      installerType: 'exe', sourceInstallerType: 'exe', silentSwitches: '/NODISP',
+      uninstallCommand: 'REGISTRY_UNINSTALL:Epson Scan 2', installScope: 'machine',
+    });
+    expect(normalized.identity.profile.psadtConfig.reviewedUninstallArguments).toEqual(['-sms', '/NODISP']);
+    expect(JSON.parse(normalized.psadtConfigJson).reviewedUninstallArguments).toEqual(['-sms', '/NODISP']);
+    expect(normalized.identity.profile.installer.uninstallCommand).toBe('REGISTRY_UNINSTALL:Epson Scan 2');
+    expect(normalized.identity.profile.installer.silentArgs).toBe('/NODISP');
+  });
+
   it('binds JetBrains Toolbox customer packages to headless removal', () => {
     const normalized = normalizeQaWorkflowPackageInput({
       wingetId: 'JetBrains.Toolbox',

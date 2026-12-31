@@ -1994,6 +1994,13 @@ describe('application packaging adapters', () => {
     expect(adapted.reviewedInstallArgumentsOverride).toBeUndefined();
   });
 
+  it('adds Epson Scan 2 uninstall switches without overriding installation', () => {
+    const adapted = applyApplicationPackagingAdapter('EPSON.EpsonScan2', DEFAULT_PSADT_CONFIG);
+
+    expect(adapted.reviewedUninstallArguments).toEqual(['-sms', '/NODISP']);
+    expect(adapted.reviewedInstallArgumentsOverride).toBeUndefined();
+  });
+
   it('uses JetBrains Toolbox\'s documented headless uninstall mode', () => {
     const adapted = applyApplicationPackagingAdapter(
       'jetbrains.toolbox',
