@@ -280,10 +280,18 @@ def covering_index_contracts(sql):
             else:
                 assert index_state() == built
         options = value("""
-            select to_json(reloptions) from pg_class where oid='public.version_history'::regclass
+            select json_object_agg(option_name, option_value)
+            from pg_class, pg_options_to_table(reloptions)
+            where oid='public.version_history'::regclass
         """)
-        assert {'autovacuum_vacuum_insert_threshold=1000', 'autovacuum_vacuum_insert_scale_factor=0.04',
-                'autovacuum_vacuum_threshold=1000', 'autovacuum_vacuum_scale_factor=0.04'} <= set(options)
+        # Use the production table size and seven day window, before locale filtering.
+        insert_trigger = (int(options['autovacuum_vacuum_insert_threshold'])
+                          + float(options['autovacuum_vacuum_insert_scale_factor']) * 95379)
+        assert insert_trigger <= 4289 / 3, f'Insert trigger {insert_trigger} exceeds a third of the window'
+        assert options['autovacuum_vacuum_insert_threshold'] == '500'
+        assert options['autovacuum_vacuum_insert_scale_factor'] == '0.005'
+        assert options['autovacuum_vacuum_threshold'] == '500'
+        assert options['autovacuum_vacuum_scale_factor'] == '0.01'
         run('vacuum (analyze) public.version_history')
         buffers, scans = measure(before['prosrc'])
         assert scans['v']['Index Name'] == index, scans
@@ -299,9 +307,18 @@ def covering_index_contracts(sql):
         run('begin;' + migration + 'commit;')
         assert index_state() == prebuilt
         assert snapshot() == before and counts() == expected
+
+        # Simulate a failed concurrent build inside a transaction that rolls back.
+        failed = sql(f"""
+            begin;
+            update pg_index set indisvalid=false where indexrelid='public.{index}'::regclass;
+            set local role fixture_owner;
+            {migration}
+            rollback;
+        """, database=database, role=None, check=False)
+        assert failed.returncode and f'{index} is invalid' in failed.stderr, failed.stderr
     finally:
         sql('drop database ' + database + ' with (force)', database='postgres', role=None)
-
 
 
 def query_interval(stdout):

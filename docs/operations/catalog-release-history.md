@@ -94,7 +94,7 @@ After deployment, require zero recent path SQLSTATE 57014 failures for two full 
 
 ### Covering index for the seven day count
 
-The recent scan needs `winget_id` as well as the observation timestamp and ID. Including it in the index avoids reading wide history rows on cold pages. Both history scans can skip heap visibility checks on pages marked all visible. At about 95,000 rows the per-table settings trigger vacuum at roughly 4,800 inserts or dead tuples, refreshing visibility in batches. The function, permissions and caller stay unchanged. Keep `idx_version_history_observed` for now. It is a possible later cleanup after checking other queries and index usage.
+The recent scan needs `winget_id` as well as the observation timestamp and ID. Including it in the index avoids reading wide history rows on cold pages. Both history scans can skip heap visibility checks on pages marked all visible. At 95,379 rows, the table becomes eligible for vacuum after about 977 inserts, less than a quarter of the 4,289 rows in the seven day window. Updates also clear visibility, even for HOT updates. A separate trigger at about 1,454 dead tuples batches that work on the 150 MB table. Actual vacuum scheduling depends on worker availability. The function, permissions and caller stay unchanged. Keep `idx_version_history_observed` for now. It is a possible later cleanup after checking other queries and index usage.
 
 For production, record the current table options and prebuild before applying `20261231130000_catalog_recent_count_index.sql`. Run each statement separately with autocommit. The concurrent build reads the full table while allowing writes.
 
@@ -109,7 +109,7 @@ FROM pg_index
 WHERE indexrelid = 'public.idx_version_history_observed_winget'::regclass;
 ```
 
-Proceed only with a valid index and the exact keys, ordering and included column above. If the build failed and left an invalid index, drop that failed build with the concurrent drop below and retry. The migration uses `IF NOT EXISTS`, which checks only the name. It skips the prebuilt index and applies the vacuum settings. Self-hosted installations can apply the migration alone in one transaction during a maintenance window. The ordinary build blocks writes while scanning the table.
+Proceed only with a valid index and the exact keys, ordering and included column above. The migration rejects an invalid index. If a failed build left one, run only the concurrent drop below outside a transaction, repeat the concurrent build and validity check, then retry the migration. For valid indexes, `IF NOT EXISTS` checks only the name. It skips the prebuilt index and applies the vacuum settings. Self-hosted installations can apply the migration alone in one transaction during a maintenance window. The ordinary build blocks writes while scanning the table.
 
 After commit, run this separately to populate the visibility map.
 
