@@ -3973,7 +3973,7 @@ describe('PSADT offline dependency contract', () => {
   );
 
   it.runIf(canRunWindowsPowerShellPackager).each(['x86', 'x64', 'arm64'])(
-    'runs Windows App Runtime %s only when staging is insufficient', architecture => {
+    'checks Windows App Runtime %s before and after installation in both shells', architecture => {
       const dependency = {
         packageIdentifier: 'Microsoft.WindowsAppRuntime.2', version: '2.7.2', architecture,
         packageFamilyName: 'Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe',
@@ -3982,30 +3982,69 @@ describe('PSADT offline dependency contract', () => {
         installerSha256: createHash('sha256').update('dependency-fixture').digest('hex'),
         installerType: 'portable', silentArgs: '--quiet', successCodes: [0], rebootCodes: [1641, 3010], order: 1,
       };
+      if (architecture === 'x64') {
+        for (const minimumVersion of ['2.7', '2.7.2', '2.7.2.0', '2', '2.7.0-preview', '2.7.0.0.0', '2..0', ' 2.7', '1.2147483648', '2.7.3']) {
+          const pack = () => generateRegistryUninstallPackage('inno', 'Runtime Contract App', [], {}, [{ ...dependency, minimumVersion }]);
+          if (['2.7', '2.7.2', '2.7.2.0'].includes(minimumVersion)) expect(pack).not.toThrow();
+          else expect(pack, minimumVersion).toThrow(/Windows App Runtime metadata/);
+        }
+      }
       const generated = generateRegistryUninstallPackage('inno', 'Runtime Contract App', [], {}, [dependency]);
       const block = generated.slice(generated.indexOf('# Install offline WinGet dependency: Microsoft.WindowsAppRuntime.2'),
         generated.indexOf('# Snapshot uninstall entries'));
       expect(generated).toContain('RequireAdmin = $True');
       expect(generated.slice(generated.indexOf('function Uninstall-ADTDeployment'))).not.toContain(dependency.packageIdentifier);
-      const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
+      const fixture = String.raw`
 $ErrorActionPreference = 'Stop'
 $adtSession = @{ DirFiles = $PWD.Path }
-function Test-Path { $true }
-function Write-ADTLogEntry {}
+$env:PROCESSOR_ARCHITEW6432 = ''
+$env:PROCESSOR_ARCHITECTURE = @{ x86='x86'; x64='AMD64'; arm64='ARM64' }['${architecture}']
+function Test-Path { param($LiteralPath, $PathType) $PathType -eq 'Leaf' -or $state -ne 'absent' }
+function Write-ADTLogEntry { param($Message) $script:log += $Message }
 function Get-FileHash { @{ Hash = $hash } }
+function Start-Sleep { $script:sleeps++ }
+function Get-AppxProvisionedPackage {
+    if ($state -ne 'unprovisioned') {
+        foreach ($pkg in Get-AppxPackage -AllUsers -PackageTypeFilter Main) {
+            [pscustomobject]@{ PackageName = $pkg.PackageFullName }
+        }
+    }
+}
 function Get-AppxPackage {
     param([switch]$AllUsers, $PackageTypeFilter, $Name, $ErrorAction)
-    if (!$AllUsers -or $PackageTypeFilter -ne 'Framework' -or $state -eq 'unreadable') { throw 'Unavailable' }
-    if ($state -eq 'missing') { return }
-    [pscustomobject]@{
-        PackageFamilyName = if ($state -eq 'wrong') { 'other' } else { 'Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe' }
-        Architecture = if ($state -eq 'partial') { 'Neutral' } else { '${architecture.toUpperCase()}' }
-        Version = if ($state -eq 'older') { '2.7.1.0' } elseif ($state -eq 'higher') { '2.8.0.0' } else { '2.7.2.0' }
-        Status = if ($state -eq 'bad') { 'Tampered' } else { 'Ok' }
-        PackageUserInformation = @(@{
-            UserSecurityId = if ($state -eq 'user') { 'S-1-5-21-1001' } else { 'S-1-5-18' }
-            InstallState = if ($state -eq 'user') { 'Installed' } else { 'Staged' }
-        })
+    if (!$AllUsers -or $state -eq 'unreadable') { throw 'Unavailable' }
+    if ($state -eq 'missing' -or ($state -eq 'lag' -and !$script:sleeps)) { return }
+    $version = switch ($state) { higher {'2.8.1.0'} older {'2.7.1.0'} default {'2.7.2.0'} }
+    foreach ($arch in 'x86','x64','arm64') {
+        if ($state -eq 'partial' -and $arch -eq 'x86') { continue }
+        $suffix = @{ x86='x8'; x64='x6'; arm64='a6' }[$arch]
+        foreach ($kind in 'Framework','Main','Singleton','DDLM') {
+            if ($state -eq $kind -or ($kind -eq 'Framework') -ne ($PackageTypeFilter -eq 'Framework')) { continue }
+            if ($kind -in 'Main','Singleton' -and $arch -ne '${architecture}') { continue }
+            $id = switch ($kind) {
+                Framework { 'Microsoft.WindowsAppRuntime.2' }
+                Main { 'MicrosoftCorporationII.WinAppRuntime.Main.2' }
+                Singleton { 'MicrosoftCorporationII.WinAppRuntime.Singleton' }
+                DDLM { "Microsoft.WinAppRuntime.DDLM.$version-$suffix" }
+            }
+            $v = if ($kind -eq 'Singleton') { "800$version" } else { $version }
+            [pscustomobject]@{
+                Name = $id
+                PackageFullName = "$($id)_$($v)_$($arch)__8wekyb3d8bbwe"
+                PackageFamilyName = if ($state -eq 'wrong') { 'other' } else { "$($id)_8wekyb3d8bbwe" }
+                Architecture = $arch
+                Version = $v
+                InstallLocation = if ($state -eq 'empty') { '' } else { $PWD.Path }
+                Status = if ($state -eq 'bad') { 'Error' } else { 'Ok' }
+                PackageUserInformation = @([pscustomobject]@{
+                    UserSecurityId = [pscustomobject]@{
+                        Sid = if ($state -eq 'user') { 'S-1-5-21-123' } else { 'S-1-5-18' }
+                        Username = if ($state -eq 'user') { 'User' } else { 'NT AUTHORITY\SYSTEM' }
+                    }
+                    InstallState = if ($state -eq 'paused') { 'Paused' } else { 'Staged' }
+                })
+            }
+        }
     }
 }
 function Start-ADTProcess {
@@ -4014,22 +4053,43 @@ function Start-ADTProcess {
     if ($ArgumentList -cne '--quiet' -or $Timeout.TotalMinutes -le 0 -or $TimeoutAction -ne 'Stop' -or
         ($SuccessExitCodes -join ',') -ne '0' -or ($RebootExitCodes -join ',') -ne '1641,3010') { throw 'Invalid options' }
     $script:calls++
-    return @{ ExitCode = 3010 }
+    return @{ ExitCode = $code }
 }
-function Test-Runtime($state, $hash) {
-    $script:calls = 0
+function Test-Runtime($state, $code, $hash = '${dependency.installerSha256}') {
+    $script:calls = $script:sleeps = 0
+    $script:log = ''
     $script:DependencyRebootExitCode = $null
-    ${block}
-    "$script:calls/$script:DependencyRebootExitCode"
+    try {
+        ${block}
+        "$state/$code/$script:calls/$script:DependencyRebootExitCode"
+    } catch {
+        if ($_.Exception.Message -match 'SHA-256' -and !$script:calls) { 'hash'; return }
+        if ($_.Exception.Message -notmatch 'Windows App Runtime.*missing' -or !$script:log -or $script:sleeps -ne 2) { throw }
+        if ($state -in 'Main','Singleton','DDLM' -and $_.Exception.Message -notmatch $state) { throw }
+        if ($state -eq 'paused' -and $script:log -notmatch 'states=Paused') { throw }
+        "$state/$code/$script:calls/failed"
+    }
 }
-foreach ($state in 'equal','higher','partial','older','wrong','unreadable','user','missing','bad') { Test-Runtime $state '${dependency.installerSha256}' }
-try { Test-Runtime 'older' 'bad'; throw 'Hash mismatch ignored' } catch { if ($_.Exception.Message -notmatch 'SHA-256') { throw } }
-if ($script:calls) { throw 'Executed a tampered dependency' }
-# The last invocation intentionally threw. Report success only after checking the catch above.
-exit 0
-`], { encoding: 'utf8' });
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout.trim().split(/\r?\n/)).toEqual(['0/', '0/', ...Array(7).fill('1/3010')]);
+foreach ($state in 'equal','higher','partial','older','wrong','unreadable','user','missing','bad','paused','empty','absent','Main','Singleton','DDLM','unprovisioned','lag') { Test-Runtime $state 0 }
+Test-Runtime 'missing' 3010
+Test-Runtime 'missing' 1641
+Test-Runtime 'older' 0 'bad'
+$script:nativeBootstrap = $true
+Test-Runtime 'DDLM' 0
+`;
+      for (const shell of ['pwsh', 'powershell.exe']) {
+        const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', fixture
+          .replace('$requiresDDLM = -not [RuntimePlatform]::NativeBootstrap()', '$requiresDDLM = !$script:nativeBootstrap')
+          .replace('$supportsX64 = [RuntimePlatform]::SupportsX64()', '$supportsX64 = $true')],
+          { encoding: 'utf8' });
+        expect(result.status, shell + result.stderr).toBe(0);
+        expect(result.stdout.trim().split(/\r?\n/), shell).toEqual([
+          'equal/0/0/', 'higher/0/0/',
+          ...['partial', 'older', 'wrong', 'unreadable', 'user', 'missing', 'bad', 'paused', 'empty', 'absent',
+            'Main', 'Singleton', 'DDLM', 'unprovisioned'].map(state => state + '/0/1/failed'),
+          'lag/0/1/', 'missing/3010/1/3010', 'missing/1641/1/3010', 'hash', 'DDLM/0/0/',
+        ]);
+      }
     }, 60_000
   );
 

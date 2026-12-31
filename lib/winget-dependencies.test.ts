@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { NormalizedInstaller } from '@/types/winget';
 import {
   resolveWingetPackageDependencies,
@@ -167,6 +167,32 @@ describe('resolveWingetPackageDependencies', () => {
       { url: url.replace('x64', 'arm64') }, { url: url.replace('https:', 'http:') },
     ] satisfies Partial<NormalizedInstaller>[])('rejects %j', async change => {
       await expect(resolve(change)).rejects.toThrow();
+    });
+    it.each(['2.7', '2.7.2', '2.7.2.0'])('accepts minimum %s', async minimum => {
+      await expect(resolve({}, id, 'x64', minimum)).resolves.toHaveLength(1);
+    });
+    it.each(['2', '2.7.0-preview', '2.7.0.0.0', '2..0', ' 2.7', '1.2147483648', '2.7.3'])(
+      'rejects minimum %s', async minimum => {
+        await expect(resolve({}, id, 'x64', minimum)).rejects.toThrow();
+      }
+    );
+    it('reports an unreviewed installer type before falling back', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const result = await resolveWingetPackageDependencies({
+          wingetId: 'Example.App', version: '1', architecture: 'x64', installerSha256: ROOT_SHA, installScope: 'machine',
+        }, fixtureIo({
+          'Example.App@1': [installer({ packageDependencies: [{ packageIdentifier: id }] })],
+          [id + '@2.8.0']: [installer({ type: 'exe' })],
+          [id + '@2.7.2']: [installer({
+            type: 'portable', silentArgs: '--quiet', url, packageFamilyName: id + '_8wekyb3d8bbwe',
+          })],
+        }, { [id]: ['2.7.2', '2.8.0'] }));
+        expect(result[0].version).toBe('2.7.2');
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(id + ' 2.8.0 for x64: unreviewed installer type exe'));
+      } finally {
+        warn.mockRestore();
+      }
     });
     it('enforces minimum and machine scope', async () => {
       await expect(resolve({}, id, 'x64', '2.7.3')).rejects.toThrow(/No compatible/);

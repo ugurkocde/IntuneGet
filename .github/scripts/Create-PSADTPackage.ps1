@@ -274,7 +274,8 @@ foreach ($dependency in $PackageDependencies) {
         $runtimeArch = [string]$dependency.architecture
         if ($IsUserScope -or [string]$dependency.fileName -notmatch '\.exe\z' -or
             $runtimeVersion -notmatch '\A2\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z' -or
-            ($runtimeMinimum -and [version]"$runtimeVersion.0" -lt [version]$runtimeMinimum) -or
+            ($runtimeMinimum -and ($runtimeMinimum -notmatch '\A[0-9]+(?:\.[0-9]+){1,3}\z' -or
+                $null -eq ($runtimeMinimum -as [version]) -or [version]"$runtimeVersion.0" -lt [version]$runtimeMinimum)) -or
             $runtimeArch -cnotin @('x86', 'x64', 'arm64') -or
             $runtimeSha -notmatch '\A[a-f0-9]{64}\z' -or $runtimeArgs -cne '--quiet' -or
             $dependency.nestedInstallerType -or $dependency.nestedInstallerPath -or $dependency.nestedInstallerFiles -or
@@ -2620,24 +2621,103 @@ foreach ($dependency in @($PackageDependencies | Sort-Object order)) {
         $installIndent = '        '
     }
     if ($isRuntimeDependency) {
-        # LocalSystem stages frameworks. ProvisionPackageForAllUsersAsync excludes frameworks.
-        # Require the SYSTEM staging record, never another user's registration alone.
+        $runtimeCheck = @'
+    # WindowsAppSDK v2.7.2 installer/dev/{install.cpp,windowsappruntime_definitions.h,
+    # MachineTypeAttributes.h}. Main and Singleton are native. DDLM follows framework
+    # applicability but, unlike frameworks, must be provisioned. Identities below are
+    # from windowsappruntimeinstall-x64.exe .rsrc/PACKAGE/* AppxManifest.xml.
+    function Get-RuntimeGaps {
+        try {
+            if (-not ('RuntimePlatform' -as [type])) {
+                Add-Type -ErrorAction Stop -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class RuntimePlatform {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+    static extern IntPtr GetModuleHandle(string name);
+    [DllImport("kernel32.dll", ExactSpelling=true)]
+    static extern IntPtr GetProcAddress(IntPtr module, string name);
+    [DllImport("kernelbase.dll")]
+    static extern int GetMachineTypeAttributes(ushort machine, out uint attributes);
+    static bool Has(string name) {
+        return GetProcAddress(GetModuleHandle("kernelbase.dll"), name) != IntPtr.Zero;
+    }
+    public static bool NativeBootstrap() { return Has("TryCreatePackageDependency2"); }
+    public static bool SupportsX64() {
+        if (!Has("GetMachineTypeAttributes")) return false;
+        uint flags;
+        Marshal.ThrowExceptionForHR(GetMachineTypeAttributes(0x8664, out flags));
+        return (flags & 1) != 0;
+    }
+}
+"@
+            }
+            # v2.7.2 MddBootstrap.cpp:418, MddWin11.h:45 and IsWindowsVersion.h:60.
+            $requiresDDLM = -not [RuntimePlatform]::NativeBootstrap()
+            $cpu = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+            $native = @{ AMD64='x64'; ARM64='arm64'; x86='x86' }[$cpu]
+            if (!$native) { throw "Unknown native architecture $cpu" }
+            $arches = @($native, 'x86', '__TARGET__')
+            if ($native -eq 'arm64') {
+                $supportsX64 = [RuntimePlatform]::SupportsX64()
+                if ($supportsX64) { $arches += 'x64' }
+            }
+            $minimum = [version]'__VERSION__.0'
+            $singletonMinimum = [version]'800__VERSION__.0'
+            $frameworks = @(Get-AppxPackage -AllUsers -PackageTypeFilter Framework -Name Microsoft.WindowsAppRuntime.2 -ErrorAction Stop)
+            $apps = @(Get-AppxPackage -AllUsers -PackageTypeFilter Main -Name 'Microsoft*WinAppRuntime.*' -ErrorAction Stop)
+            $provisioned = @(Get-AppxProvisionedPackage -Online -ErrorAction Stop | Select-Object -ExpandProperty PackageName)
+            $healthy = @{}
+            foreach ($pkg in ($frameworks + $apps)) {
+                $arch = [string]$pkg.Architecture
+                $version = [version]$pkg.Version
+                $suffix = @{ x86='x8'; x64='x6'; arm64='a6' }[$arch]
+                $family = [string]$pkg.PackageFamilyName
+                $kind = switch ($family) {
+                    'Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe' { 'Framework' }
+                    'MicrosoftCorporationII.WinAppRuntime.Main.2_8wekyb3d8bbwe' { 'Main' }
+                    'MicrosoftCorporationII.WinAppRuntime.Singleton_8wekyb3d8bbwe' { 'Singleton' }
+                    "Microsoft.WinAppRuntime.DDLM.$version-$($suffix)_8wekyb3d8bbwe" { 'DDLM' }
+                }
+                if (!$kind) { continue }
+                $system = $false
+                $failed = $false
+                $states = foreach ($reg in $pkg.PackageUserInformation) {
+                    if ($reg.InstallState -notin 'Staged','Installed') { $failed = $true }
+                    if ($reg.UserSecurityId.Sid -eq 'S-1-5-18') { $system = $true }
+                    [string]$reg.InstallState
+                }
+                $available = $provisioned -contains $pkg.PackageFullName
+                $location = [string]$pkg.InstallLocation
+                $exists = $location -and (Test-Path -LiteralPath $location -PathType Container -ErrorAction Stop)
+                Write-ADTLogEntry -Message "Runtime $($pkg.PackageFullName) status=$($pkg.Status) states=$($states -join ',') SYSTEM=$system provisioned=$available location=[$location] exists=$exists"
+                if ($failed -or !$exists -or $pkg.Status -ne 'Ok') { continue }
+                if ($kind -eq 'Framework') {
+                    if (!$system) { continue }
+                } elseif (!$available) { continue }
+                if ($kind -eq 'Singleton') {
+                    if ($version -lt $singletonMinimum) { continue }
+                } elseif ($version.Major -ne 2 -or $version -lt $minimum) { continue }
+                $healthy["$kind $arch"] = $true
+            }
+            foreach ($kind in 'Main','Singleton') {
+                if (!$healthy["$kind $native"]) { "$kind $native" }
+            }
+            foreach ($arch in ($arches | Select-Object -Unique)) {
+                if (!$healthy["Framework $arch"]) { "Framework $arch" }
+                if (!$healthy["DDLM $arch"]) {
+                    if ($requiresDDLM) { "DDLM $arch" }
+                    else { Write-ADTLogEntry -Message "DDLM $arch unavailable, native bootstrap supported." }
+                }
+            }
+        } catch { "unreadable runtime inventory: $($_.Exception.Message)" }
+    }
+    $runtimeGaps = @(Get-RuntimeGaps)
+    if ($runtimeGaps.Count) {
+        Write-ADTLogEntry -Message "Windows App Runtime missing or unhealthy before install: $($runtimeGaps -join ', ')"
+'@
+        $dependencyInstallLines += $runtimeCheck.Replace('__VERSION__', $dependencyVersionEscaped).Replace('__TARGET__', $dependency.architecture)
         $dependencyInstallLines += @(
-            '    $runtimeSatisfied = $false'
-            '    try {'
-            '        $frameworks = Get-AppxPackage -AllUsers -PackageTypeFilter Framework -Name Microsoft.WindowsAppRuntime.2 -ErrorAction Stop'
-            '        foreach ($framework in $frameworks) {'
-            "            if (`$framework.PackageFamilyName -ne 'Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe' -or"
-            "                `$framework.Architecture -ne '$($dependency.architecture)' -or"
-            "                `$framework.Status -ne 'Ok' -or [version]`$framework.Version -lt [version]'$dependencyVersionEscaped') { continue }"
-            '            foreach ($registration in $framework.PackageUserInformation) {'
-            '                if ([string]$registration.UserSecurityId -eq ''S-1-5-18'' -and $registration.InstallState -eq ''Staged'') {'
-            '                    $runtimeSatisfied = $true'
-            '                }'
-            '            }'
-            '        }'
-            '    } catch { $runtimeSatisfied = $false }'
-            '    if (-not $runtimeSatisfied) {'
             "        if ((Get-FileHash -LiteralPath `$dependencyPath -Algorithm SHA256 -ErrorAction Stop).Hash -ne '$($dependency.installerSha256)') {"
             "            throw 'Windows App Runtime SHA-256 mismatch.'"
             '        }'
@@ -2731,6 +2811,20 @@ foreach ($dependency in @($PackageDependencies | Sort-Object order)) {
             "${installIndent}    `$adtSession.SetExitCode(0)"
             "${installIndent}}"
         )
+    }
+    if ($isRuntimeDependency) {
+        $dependencyInstallLines += @'
+        $pendingRestart = $dependencyResult.ExitCode -in 1641,3010
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            $runtimeGaps = @(Get-RuntimeGaps)
+            Write-ADTLogEntry -Message "Windows App Runtime exit=$($dependencyResult.ExitCode) attempt=$attempt missing or unhealthy=[$($runtimeGaps -join ', ')]"
+            if (!$runtimeGaps.Count -or $pendingRestart) { break }
+            if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+        }
+        if ($runtimeGaps.Count -and !$pendingRestart) {
+            throw "Windows App Runtime missing or unhealthy after install: $($runtimeGaps -join ', ')"
+        }
+'@
     }
     if ($isRuntimeDependency -or ($isWebView2Dependency -and -not $IsUserScope)) {
         $dependencyInstallLines += '    }'

@@ -250,6 +250,14 @@ function highestMinimum(left?: string, right?: string): string | undefined {
   return compareVersions(left, right) >= 0 ? left : right;
 }
 
+function validateRuntimeMinimum(id: string, minimum?: string) {
+  if (WINDOWS_APP_RUNTIME_2.test(id) && minimum &&
+      (!/^[0-9]+(?:\.[0-9]+){1,3}$/.test(minimum) ||
+       minimum.split('.').some(part => Number(part) > 2147483647))) {
+    throw new Error('Invalid Windows App Runtime minimumVersion');
+  }
+}
+
 function rootPackageDependencies(
   wingetId: string,
   declared: readonly PackageDependencyReference[] | undefined
@@ -259,6 +267,7 @@ function rootPackageDependencies(
     ...(declared || []),
     ...(REVIEWED_ROOT_DEPENDENCY_OVERRIDES[wingetId.toLowerCase()] || []),
   ]) {
+    validateRuntimeMinimum(dependency.packageIdentifier, dependency.minimumVersion);
     const key = dependency.packageIdentifier.toLowerCase();
     const existing = merged.get(key);
     merged.set(key, {
@@ -368,6 +377,7 @@ export async function resolveWingetPackageDependencies(
         ].join(' -> ')}`
       );
     }
+    validateRuntimeMinimum(packageIdentifier, minimumVersion);
     const effectiveMinimum = highestMinimum(minimums.get(key), minimumVersion);
     minimums.set(key, effectiveMinimum);
     const existing = resolved.get(key);
@@ -408,6 +418,12 @@ export async function resolveWingetPackageDependencies(
           selectedVersion = version;
           selectedInstaller = candidate;
           break;
+        }
+        if (WINDOWS_APP_RUNTIME_2.test(packageIdentifier)) {
+          const skipped = chooseInstaller(installers, targetArchitecture);
+          if (skipped) {
+            console.warn(`Skipping ${packageIdentifier} ${version} for ${targetArchitecture}: unreviewed installer type ${skipped.type}`);
+          }
         }
       }
       if (!selectedInstaller || !selectedVersion) {
