@@ -1,0 +1,5 @@
+{
+  "title": "Find a validated version after a deployment fails",
+  "summary": "When a newer version has passed validation, Uploads shows its version number and links to the app catalog so you can choose it instead of retrying the failed version.",
+  "type": "improved"
+}
