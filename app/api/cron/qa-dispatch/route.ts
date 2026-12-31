@@ -9,7 +9,7 @@ import { getQaPipelineControl, isQaPackagerReleaseReady } from '@/lib/qa/pipelin
 import { qaTimeoutRecoveryUpdate } from '@/lib/qa/recovery';
 import { buildQaCandidatePreflightRequest } from '@/lib/qa/candidate-preflight';
 import { diagnoseInstallerSource, InstallerPreflightError, isRetryableForBackgroundDispatch } from '@/lib/installer-preflight';
-import { loadStaleQaCatalogCandidateIds, orderQaQueue, qaQueueCandidateReason } from '@/lib/qa/queue-selection';
+import { loadStaleQaCatalogCandidateIds, orderQaQueue, planQaQueue, qaQueueCandidateReason } from '@/lib/qa/queue-selection';
 import { loadInstallerSecurityHolds } from '@/lib/qa/installer-security-holds';
 import { getGitHubActionsHealth } from '@/lib/qa/github-actions-health';
 import { cancelStaleWaitingQaRuns } from '@/lib/qa/github-actions-waiting-runs';
@@ -298,6 +298,8 @@ export async function GET(request: Request) {
   } | null = null;
   const supersededAt = new Date().toISOString();
 
+  const plan = await planQaQueue(supabase, now);
+  const plannedPages = plan.reordered;
   for (let pageIndex = 0; pageIndex < MAX_QUEUE_SCAN_PAGES; pageIndex++) {
     let queueQuery = orderQaQueue(supabase
       .from('qa_candidates')
@@ -308,7 +310,11 @@ export async function GET(request: Request) {
       .eq('status', 'queued')
       .lte('next_retry_at', now.toISOString()))
       .limit(QUEUE_SCAN_PAGE_SIZE);
-    if (cursor) {
+    if (plannedPages) {
+      const ids = plan.ordered.slice(pageIndex * QUEUE_SCAN_PAGE_SIZE, (pageIndex + 1) * QUEUE_SCAN_PAGE_SIZE);
+      if (!ids.length) break;
+      queueQuery = queueQuery.in('id', ids);
+    } else if (cursor) {
       const enqueuedAt = postgrestQuoted(cursor.enqueuedAt);
       const id = postgrestQuoted(cursor.id);
       queueQuery = queueQuery.or(
@@ -318,7 +324,10 @@ export async function GET(request: Request) {
 
     const { data: page, error: queueError } = await queueQuery;
     if (queueError) throw queueError;
-    if (!page?.length) break;
+    if (!page?.length) {
+      if (plannedPages) continue;
+      break;
+    }
     scanned += page.length;
 
     const eligible = [];
@@ -403,8 +412,8 @@ export async function GET(request: Request) {
     }
     cursor = nextCursor;
 
-    for (const candidate of eligible) {
-      if (staleIds.has(candidate.id)) continue;
+    const ready = eligible.filter(row => !staleIds.has(row.id));
+    for (const candidate of plan.apply(ready)) {
       const sourceKey = qaSourceKey(candidate);
       const sourceRetryAt = await qaSourceRetryAt(supabase, sourceKey);
       if (sourceRetryAt) {
@@ -478,6 +487,7 @@ export async function GET(request: Request) {
 
       try {
         await dispatchQaCandidate(claimed);
+        try { plan.logDispatch(candidate); } catch { /* Logging cannot undo a successful dispatch. */ }
         // Dispatch has already succeeded; never roll back its claim if bookkeeping fails.
         try {
           const { error: clearError } = await supabase.from('qa_source_backoff')
@@ -594,7 +604,7 @@ export async function GET(request: Request) {
       }
     }
 
-    if (page.length < QUEUE_SCAN_PAGE_SIZE) break;
+    if (!plannedPages && page.length < QUEUE_SCAN_PAGE_SIZE) break;
   }
 
   const reason = lastInstallerQuarantine

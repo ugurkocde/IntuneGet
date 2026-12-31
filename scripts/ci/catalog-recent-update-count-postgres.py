@@ -292,7 +292,25 @@ def covering_index_contracts(sql):
         assert options['autovacuum_vacuum_insert_scale_factor'] == '0.005'
         assert options['autovacuum_vacuum_threshold'] == '500'
         assert options['autovacuum_vacuum_scale_factor'] == '0.01'
-        run('vacuum (analyze) public.version_history')
+        # A pin can prevent a cleanup lock, or an older snapshot can hold back
+        # visibility. VACUUM ANALYZE refreshes both counts on this idle fixture.
+        max_vacuums = 5
+        for attempt in range(max_vacuums):
+            if attempt:
+                time.sleep(0.1)
+            run('vacuum (analyze) public.version_history')
+            visible, pages = value("""
+                select json_build_array(relallvisible, relpages)
+                from pg_class where oid='public.version_history'::regclass
+            """)
+            if visible == pages and pages > 0:
+                break
+        else:
+            raise AssertionError(
+                f'public.version_history: {visible}/{pages} pages all-visible '
+                f'after {max_vacuums} vacuums'
+            )
+
         buffers, scans = measure(before['prosrc'])
         assert scans['v']['Index Name'] == index, scans
         assert all(n['Node Type'] == 'Index Only Scan' and n['Heap Fetches'] == 0

@@ -1,6 +1,6 @@
 import { isQaRunnerArchitectureSupported } from './candidate';
 import { validateCurrentQaPackageProfile } from './package-profile';
-import type { Json } from '@/types/database';
+import type { Database, Json } from '@/types/database';
 import type { InstallerSecurityHolds } from './installer-security-holds';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
@@ -95,4 +95,97 @@ export function qaQueueCandidateReason(candidate: QaQueueCandidate, now: Date, h
     candidateArchitecture: candidate.architecture, candidateInstallerSha256: candidate.installer_sha256,
   });
   return validation.valid ? null : validation.reason;
+}
+
+type RunHint = Database['public']['Functions']['qa_queue_run_hints']['Returns'][number];
+
+const MAX_WAIT_MS = 12 * 60 * 60 * 1000;
+
+export async function readRunHints(supabase: SupabaseClient, timeoutMs: number): Promise<RunHint[]> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const lookup = supabase.rpc('qa_queue_run_hints', {});
+    const result = await Promise.race([
+      'abortSignal' in lookup ? lookup.abortSignal(controller.signal) : lookup,
+      new Promise<null>(resolve => {
+        timer = setTimeout(() => { resolve(null); controller.abort(); }, timeoutMs);
+      }),
+    ]);
+    if (!result || result.error || !Array.isArray(result.data)) {
+      console.warn('[qa-queue] using FIFO', { reason: result ? 'lookup-error' : 'timeout', timeoutMs });
+      return [];
+    }
+    return result.data;
+  } catch {
+    console.warn('[qa-queue] using FIFO', { reason: 'lookup-failed', timeoutMs });
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Start at the FIFO head. Only a long run can yield, and only to a peer
+// that serves more jobs or a shorter peer serving the same number.
+export async function planQaQueue(supabase: SupabaseClient, now: Date, cachedRead?: () => Promise<RunHint[]>) {
+  const hints = cachedRead ? await cachedRead().catch(() => {
+    console.warn('[qa-queue] using FIFO', { reason: 'cache-error' });
+    return [];
+  }) : await readRunHints(supabase, 2000);
+  return orderByRunHints(hints, now);
+}
+
+export function orderByRunHints(hints: RunHint[], now: Date) {
+  const byId = new Map(hints.map(h => [h.id, h]));
+  // Keep blocked rows in their original slots so dispatch can retire them.
+  const pending = hints.filter(h => !h.blocked);
+  const ordered: string[] = [];
+  const moved = new Set<string>();
+  const aged = (h: RunHint) => !!h.deferred_since && now.getTime() - Date.parse(h.deferred_since) >= MAX_WAIT_MS;
+  const overdue = (h: RunHint) => (h.seconds ?? 0) > 3600 && aged(h);
+  for (const slot of hints) {
+    if (slot.blocked) {
+      ordered.push(slot.id);
+      continue;
+    }
+    let pick = 0;
+    for (let i = 1; i < pending.length; i++) {
+      const head = pending[pick], peer = pending[i];
+      if (peer.priority !== head.priority || (head.seconds ?? 0) <= 3600 || aged(head)) break;
+      if (overdue(peer) || peer.jobs > head.jobs ||
+          (peer.jobs === head.jobs && (peer.seconds ?? 0) < (head.seconds ?? 0))) {
+        moved.add(head.id);
+        pick = i;
+      }
+    }
+    ordered.push(pending.splice(pick, 1)[0].id);
+  }
+  const rank = new Map(ordered.map((id, i) => [id, i]));
+  return {
+    // When a peer crosses a page boundary, fetch by the planned IDs so the
+    // normal keyset cursor never skips a deferred row or reads it twice.
+    reordered: moved.size > 0,
+    ordered,
+    apply<T extends QaQueueCandidate>(rows: T[]): T[] {
+      if (!moved.size) return rows;
+      const known = rows.filter(r => byId.get(r.id)?.priority === r.priority);
+      known.sort((a, b) => rank.get(a.id)! - rank.get(b.id)!);
+      let i = 0;
+      return rows.map(r => byId.get(r.id)?.priority === r.priority ? known[i++] : r);
+    },
+    logDispatch(candidate: QaQueueCandidate) {
+      const first = hints[0];
+      if (first && moved.has(first.id) && first.id !== candidate.id && first.priority === candidate.priority &&
+          rank.get(candidate.id)! < rank.get(first.id)!) log(first, 'deferred-for-demand');
+      const h = byId.get(candidate.id);
+      if (h && (h.seconds ?? 0) > 3600) log(h, aged(h) ? 'started-max-wait' : 'started-next-ready');
+    },
+  };
+
+  function log(h: RunHint, reason: string) {
+    console.info('[qa-dispatch] long run', {
+      app: h.winget_id, version: h.version, expectedMinutes: Math.ceil(h.seconds! / 60),
+      waitingJobs: h.jobs, reason,
+    });
+  }
 }
