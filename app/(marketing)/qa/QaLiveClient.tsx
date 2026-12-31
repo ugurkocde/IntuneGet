@@ -507,7 +507,11 @@ function DashboardContent() {
                 </button>
               ) : null}
             </>
-          ) : <p className="text-sm text-text-muted"><T>The queue is clear.</T></p>}
+          ) : (
+            <p className="text-sm text-text-muted">
+              {data.queue.count === 0 ? <T>The queue is clear.</T> : <T>Waiting for the next dispatch check.</T>}
+            </p>
+          )}
         </section>
 
         <section className="overflow-hidden rounded-2xl border border-overlay/10 bg-bg-elevated" aria-labelledby="recent-heading">
