@@ -12,7 +12,12 @@ export interface VerificationRun {
   path: string; event: string; status: string; conclusion: string;
   head_branch: string; head_sha: string;
 }
+interface VerificationJobLog {
+  source: 'job-log'; id: number; name: string; digest: string;
+  run_id: number; run_attempt: number; head_sha: string; status: string; conclusion: string;
+}
 export interface VerificationArtifact {
+  source?: undefined;
   id: number; name: string; expired: boolean; digest: string;
   workflow_run: { id: number; head_sha: string };
 }
@@ -34,13 +39,18 @@ const requireValue = (condition: unknown, message: string) => {
 };
 
 /** API metadata must be fetched by the protected workflow, never read from the report. */
-export function releaseFromVerification(report: VerificationReport, run: VerificationRun, artifact: VerificationArtifact,
+export function releaseFromVerification(report: VerificationReport, run: VerificationRun, artifact: VerificationArtifact | VerificationJobLog,
   context: { websiteCommit: string; artifactSha256: string; approvedBy: string; approvedAt: string; unsignedException?: string; upgradeException?: string }) {
   requireValue(run.repository.full_name === REPOSITORY && run.path.split('@')[0] === WORKFLOW &&
     run.event === 'workflow_dispatch' && run.head_branch === 'main' && run.status === 'completed' && run.conclusion === 'success', 'Only a successful protected curated verification run can qualify a release.');
-  requireValue(Number.isSafeInteger(artifact.id) && artifact.id > 0 && artifact.name === 'curated-verification-evidence' && !artifact.expired &&
-    artifact.workflow_run.id === run.id && artifact.workflow_run.head_sha === run.head_sha &&
-    artifact.digest === `sha256:${context.artifactSha256}`, 'Verification artifact provenance or checksum does not match the run.');
+  requireValue(Number.isSafeInteger(artifact.id) && artifact.id > 0 &&
+    artifact.digest === `sha256:${context.artifactSha256}` &&
+    (artifact.source === 'job-log'
+      ? artifact.name === 'evidence' && artifact.status === 'completed' && artifact.conclusion === 'success' &&
+        artifact.run_id === run.id && artifact.run_attempt === run.run_attempt && artifact.head_sha === run.head_sha
+      : artifact.name === 'curated-verification-evidence' && !artifact.expired &&
+        artifact.workflow_run.id === run.id && artifact.workflow_run.head_sha === run.head_sha),
+    'Verification artifact provenance or checksum does not match the run.');
   requireValue(report.schemaVersion === 1 && report.status === 'passed' && report.vmRestored === true &&
     report.provenance.repository === REPOSITORY && report.provenance.workflowPath === WORKFLOW && report.provenance.workflowCommit === run.head_sha &&
     report.provenance.runId === String(run.id) && report.provenance.runAttempt === String(run.run_attempt) &&
@@ -98,7 +108,9 @@ export function releaseFromVerification(report: VerificationReport, run: Verific
       verifiedAt: report.verifiedAt, installerSha256: measured, installerVersion: report.qa.installerVersion, architecture: app.architecture,
       sourceReviewedBy: context.approvedBy, sourceReportUrl: reportUrl, signature,
       provenance: { repository: REPOSITORY, workflowPath: WORKFLOW, workflowCommit: run.head_sha, websiteCommit: context.websiteCommit,
-        runId: String(run.id), runAttempt: run.run_attempt, artifactId: String(artifact.id), artifactSha256: context.artifactSha256 },
+        runId: String(run.id), runAttempt: run.run_attempt, artifactId: String(artifact.id), artifactSha256: context.artifactSha256,
+        // For log evidence the stable identifier is the job ID and the digest covers the JSON bytes.
+        ...(artifact.source && { source: artifact.source }) },
       security: { ...report.inspection.current.security, reportUrl },
       qa: previous === null ? { ...reportedQa, upgrade: { tested: false, reason: upgradeException! }, reportUrl } : { ...reportedQa, reportUrl },
     },

@@ -1,3 +1,6 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { writeFile, rm } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -88,4 +91,83 @@ export function createCuratedGitHubClient({
       throw new Error(`GitHub request failed: ${label} (${detail.trim().slice(0, 200)})`);
     }
   };
+}
+
+const QA = 'ugurkocde/IntuneGet-Workflows';
+const WORKFLOW = '.github/workflows/curated-catalog-verification.yml';
+const actions = `repos/${QA}/actions`;
+const validId = value => Number.isSafeInteger(value) && value > 0;
+
+async function readArchive(gh, artifact, root) {
+  if (artifact.size_in_bytes > 2_097_152) throw new Error('Verification artifact is too large.');
+  const zip = await gh(['api', `${actions}/artifacts/${artifact.id}/zip`], { raw: true });
+  const artifactSha256 = createHash('sha256').update(zip).digest('hex');
+  if (artifact.digest !== `sha256:${artifactSha256}`) throw new Error('GitHub artifact checksum mismatch.');
+  const archive = resolve(root, `${randomUUID()}.zip`);
+  return writeFile(archive, zip, { flag: 'wx' }).then(async () => {
+    // Read one fixed JSON entry without extracting arbitrary artifact paths.
+    const extracted = spawnSync('unzip', ['-p', archive, 'curated-verification.json'], { encoding: 'utf8', maxBuffer: 262_144 });
+    await rm(archive, { force: true });
+    if (extracted.status !== 0) throw new Error('The bounded verification JSON entry is unavailable.');
+    return { artifact, artifactSha256, report: JSON.parse(extracted.stdout) };
+  });
+}
+
+function parseEvidenceLog(bytes) {
+  if (bytes.length > 1_048_576) throw new Error('Verification log is too large.');
+  const marker = 'CURATED_EVIDENCE_V1';
+  const lines = bytes.toString('utf8').replace(/^\uFEFF/, '').split(/\r?\n/)
+    .filter(line => line.includes(marker))
+    .map(line => line.replace(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z /, ''));
+  const digest = /^CURATED_EVIDENCE_V1 BEGIN ([a-f0-9]{64})$/.exec(lines.shift())?.[1];
+  if (!digest || lines.pop() !== `${marker} END` || !lines.length || lines.length > 16) {
+    throw new Error('Expected one bounded verification record.');
+  }
+  const encoded = lines.map((line, i) => {
+    const chunk = /^CURATED_EVIDENCE_V1 DATA ([A-Za-z0-9+/=]{1,4096})$/.exec(line)?.[1];
+    if (!chunk || (i < lines.length - 1 && chunk.length !== 4096)) throw new Error('Invalid verification chunk.');
+    return chunk;
+  }).join('');
+  const data = Buffer.from(encoded, 'base64');
+  if (data.length > 49152 || data.toString('base64') !== encoded || createHash('sha256').update(data).digest('hex') !== digest) {
+    throw new Error('Invalid verification encoding or checksum.');
+  }
+  return { artifactSha256: digest, report: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)) };
+}
+
+async function readJobLog(gh, run) {
+  const page = await gh(['api', `${actions}/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`]);
+  const jobs = page.jobs.filter(job => job.name === 'evidence');
+  const [job] = jobs;
+  if (page.total_count !== page.jobs.length || jobs.length !== 1 || !validId(job.id) ||
+      job.run_id !== run.id || job.run_attempt !== run.run_attempt || job.head_sha !== run.head_sha ||
+      job.status !== 'completed' || job.conclusion !== 'success') throw new Error('Expected one successful evidence job for this attempt.');
+  // Runner diagnostics include ANSI escapes. Parse raw bytes only and never print the log.
+  const log = await gh(['api', `${actions}/jobs/${job.id}/logs`, '--allow-escape-sequences'], { raw: true });
+  const result = parseEvidenceLog(log);
+  return { ...result, artifact: { source: 'job-log', id: job.id, name: job.name, run_id: job.run_id,
+    run_attempt: job.run_attempt, head_sha: job.head_sha, status: job.status, conclusion: job.conclusion,
+    digest: `sha256:${result.artifactSha256}` } };
+}
+
+/** Failed runs can supply history, but only successful runs qualify for approval. */
+export async function readVerificationEvidence(gh, runId, run, root) {
+  if (!validId(run.id) || String(run.id) !== String(runId) || !validId(run.run_attempt) ||
+      run.repository.full_name !== QA || run.path.split('@')[0] !== WORKFLOW || run.event !== 'workflow_dispatch' ||
+      run.head_branch !== 'main' || run.status !== 'completed' || !/^[a-f0-9]{40}$/.test(run.head_sha)) {
+    throw new Error('Invalid curated verification run.');
+  }
+  const page = await gh(['api', `${actions}/runs/${run.id}/artifacts?per_page=100`]);
+  const matches = page.artifacts.filter(item => item.name === 'curated-verification-evidence');
+  const [artifact] = matches;
+  if (page.total_count !== page.artifacts.length || matches.length > 1 || (artifact &&
+      (!validId(artifact.id) || artifact.expired !== false || artifact.workflow_run.id !== run.id || artifact.workflow_run.head_sha !== run.head_sha))) {
+    throw new Error('Invalid verification artifact metadata.');
+  }
+  // Never downgrade to another source after a failed integrity check.
+  const result = artifact ? await readArchive(gh, artifact, root) : await readJobLog(gh, run);
+  const provenance = result.report.provenance;
+  if (provenance?.repository !== QA || provenance.workflowPath !== WORKFLOW || provenance.workflowCommit !== run.head_sha ||
+      provenance.runId !== String(run.id) || provenance.runAttempt !== String(run.run_attempt)) throw new Error('Incorrect verification report provenance.');
+  return result;
 }
