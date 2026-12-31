@@ -116,6 +116,7 @@ function createSupabaseStub(
   queued: Array<ReturnType<typeof candidate>>,
   additionalPages: Array<Array<ReturnType<typeof candidate>>> = [],
   options: {
+    legacyQueue?: boolean;
     paused?: boolean;
     requiredPackagerCommit?: string | null;
     claimNullIds?: string[];
@@ -149,6 +150,7 @@ function createSupabaseStub(
 
   const client = {
     rpc: vi.fn(async (name: string, args: { p_id?: string; p_candidate_id?: string; p_sha256?: string }) => {
+      if (options.legacyQueue && name === 'qa_queue_run_hints') return { data: null, error: { code: 'PGRST202' } };
       if (name === 'qa_retest_grant_eligible') return {
         data: options.grantEligibleIds?.includes(args.p_candidate_id!) === true,
         error: options.grantError || null,
@@ -190,6 +192,7 @@ function createSupabaseStub(
       if (table !== 'qa_candidates') throw new Error(`Unexpected table: ${table}`);
       return {
         select: vi.fn((columns: string) => {
+          if (options.legacyQueue && columns.includes('deferred_since')) return query({ data: null, error: { code: '42703', message: 'missing column' } });
           if (columns === '*') return query({ data: activeCandidates, error: null });
           if (columns === 'id') {
             return query({ data: activeCandidates.map(({ id }) => ({ id })), error: null });
@@ -1020,6 +1023,15 @@ describe('GET /api/cron/qa-dispatch', () => {
     expect(dispatchQaCandidateMock).toHaveBeenCalledOnce();
   });
 
+  it('dispatches FIFO without the hints RPC or deferral column', async () => {
+    const first = candidate('catalog-default'), second = candidate('catalog-default');
+    second.id = testUuid(51);
+    const { client, claimedIds } = createSupabaseStub([first, second], [], { legacyQueue: true });
+    createServerClientMock.mockReturnValue(client);
+    expect(await (await GET(cronRequest())).json()).toMatchObject({ dispatched: true, candidateId: first.id });
+    expect(claimedIds).toEqual([first.id]);
+  });
+
   it('dispatches a current deployment-config profile', async () => {
     const deploymentConfig = candidate('deployment-config');
     const { client, supersededIds, claimedIds } = createSupabaseStub([deploymentConfig]);
@@ -1215,7 +1227,6 @@ describe('GET /api/cron/qa-dispatch', () => {
     'PREFLIGHT_IN_PROGRESS', 'UPSTREAM_UNAVAILABLE',
   ].map(code => ({ earlierAttempts, code }))))('keeps $code honest after $earlierAttempts earlier attempts and dispatches the next candidate', async ({ earlierAttempts, code }) => {
     const unavailable = candidate('catalog-default');
-    Object.assign(unavailable, { deferred_since: '2026-08-08T13:00:00.000Z' });
     unavailable.id = testUuid(50);
     unavailable.attempts = earlierAttempts;
     const valid = candidate('catalog-default');
@@ -1246,8 +1257,8 @@ describe('GET /api/cron/qa-dispatch', () => {
       failure_summary: 'Installer verification is blocked. The app was not tested. Automatic source rechecks remain scheduled.',
       next_retry_at: '2026-09-24T12:30:00.000Z',
       enqueued_at: expect.any(String),
-      deferred_since: '2026-08-08T13:00:00.000Z',
     }));
+    expect(rollbackPayloads[0]).not.toHaveProperty('deferred_since');
   });
 
   it.each(['INSTALLER_NOT_FOUND', 'INSTALLER_ACCESS_DENIED'])('backs off the publisher source for %s without quarantining it', async code => {

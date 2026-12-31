@@ -137,16 +137,23 @@ export async function planQaQueue(supabase: SupabaseClient, now: Date, cachedRea
 
 export function orderByRunHints(hints: RunHint[], now: Date) {
   const byId = new Map(hints.map(h => [h.id, h]));
-  const pending = [...hints];
+  // Keep blocked rows in their original slots so dispatch can retire them.
+  const pending = hints.filter(h => !h.blocked);
   const ordered: string[] = [];
   const moved = new Set<string>();
   const aged = (h: RunHint) => !!h.deferred_since && now.getTime() - Date.parse(h.deferred_since) >= MAX_WAIT_MS;
-  while (pending.length) {
+  const overdue = (h: RunHint) => (h.seconds ?? 0) > 3600 && aged(h);
+  for (const slot of hints) {
+    if (slot.blocked) {
+      ordered.push(slot.id);
+      continue;
+    }
     let pick = 0;
     for (let i = 1; i < pending.length; i++) {
       const head = pending[pick], peer = pending[i];
       if (peer.priority !== head.priority || (head.seconds ?? 0) <= 3600 || aged(head)) break;
-      if (peer.jobs > head.jobs || (peer.jobs === head.jobs && (peer.seconds ?? 0) <= 3600)) {
+      if (overdue(peer) || peer.jobs > head.jobs ||
+          (peer.jobs === head.jobs && (peer.seconds ?? 0) < (head.seconds ?? 0))) {
         moved.add(head.id);
         pick = i;
       }

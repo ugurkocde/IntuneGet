@@ -1,3 +1,5 @@
+set local lock_timeout = '5s';
+
 alter table public.qa_candidates add column deferred_since timestamptz;
 
 create table public.qa_run_durations (
@@ -11,22 +13,33 @@ alter table public.qa_run_durations enable row level security;
 revoke all on public.qa_run_durations from public, anon, authenticated;
 grant select, insert, update, delete on public.qa_run_durations to service_role;
 
--- Capture the OLD lifecycle before publication/retry clears it. A dispatch
--- already cleared deferred_since, so a real retry starts a new wait.
+-- Running includes the pre-install VirusTotal check. Publication can also
+-- follow a setup failure. Only installation phases or a result prove execution.
 create function public.remember_qa_run_duration() returns trigger
 language plpgsql security definer set search_path = '' set lock_timeout = '100ms' as $$
 declare
   ended_at timestamptz;
   elapsed numeric;
 begin
-  ended_at := case when old.phase = 'publishing' then old.phase_started_at else now() end;
-  elapsed := extract(epoch from (ended_at - old.started_at));
-  if elapsed > 0 and elapsed <= 14400 then
-    insert into public.qa_run_durations as previous(winget_id,architecture,seconds,recorded_at)
-      values(old.winget_id,old.architecture,elapsed,ended_at)
-    on conflict (winget_id,architecture) do update
-      set seconds=excluded.seconds, recorded_at=excluded.recorded_at
-      where new.status in ('passed','failed') or excluded.seconds > previous.seconds;
+  if new.status in ('passed','failed') or
+     (new.status='running' and new.phase in ('installing','detecting_install','uninstalling','verifying_removal')) then
+    new.deferred_since := null;
+  end if;
+  if old.status='running' and new.status in ('passed','failed','error','queued') then
+    ended_at := case when old.phase = 'publishing' then old.phase_started_at else now() end;
+    elapsed := extract(epoch from (ended_at - old.started_at));
+    if elapsed > 0 and elapsed <= 14400 then
+      if new.status in ('passed','failed') then
+        insert into public.qa_run_durations(winget_id,architecture,seconds,recorded_at)
+          values(old.winget_id,old.architecture,elapsed,ended_at)
+        on conflict (winget_id,architecture) do update
+          set seconds=excluded.seconds, recorded_at=excluded.recorded_at;
+      else
+        update public.qa_run_durations set seconds=elapsed, recorded_at=ended_at
+          where winget_id=old.winget_id and architecture=old.architecture
+            and seconds > 3600 and seconds < elapsed;
+      end if;
+    end if;
   end if;
   return new;
 exception when others then
@@ -35,8 +48,8 @@ exception when others then
 end;
 $$;
 revoke all on function public.remember_qa_run_duration() from public, anon, authenticated;
-create trigger remember_qa_run_duration after update of status on public.qa_candidates
-  for each row when (old.status='running' and new.status <> 'running')
+create trigger remember_qa_run_duration before update of status, phase on public.qa_candidates
+  for each row when (old.status in ('running','dispatched') or new.status='running')
   execute function public.remember_qa_run_duration();
 
 insert into public.qa_run_durations(winget_id,architecture,seconds,recorded_at)
@@ -51,9 +64,9 @@ insert into public.qa_run_durations values ('Microsoft.VisualStudio.2022.Communi
   on conflict (winget_id,architecture) do update set seconds=excluded.seconds, recorded_at=excluded.recorded_at;
 
 -- Only the service can see demand. Use the same evidence for the advisory
--- queue read and the two-row recheck under the existing dispatch lock.
+-- queue read and the winner recheck under the existing dispatch lock.
 create function public.qa_queue_run_hints(p_ids uuid[] default null)
-returns table(id uuid, winget_id text, version text, priority integer, enqueued_at timestamptz, deferred_since timestamptz, seconds numeric, jobs integer)
+returns table(id uuid, winget_id text, version text, priority integer, enqueued_at timestamptz, deferred_since timestamptz, seconds numeric, jobs integer, blocked boolean)
 language sql stable set search_path = '' as $$
   with ready as materialized (
     select c.id, c.priority, c.enqueued_at, c.deferred_since, c.winget_id, c.architecture, c.version, c.installer_sha256
@@ -76,7 +89,12 @@ language sql stable set search_path = '' as $$
     where j.status = 'awaiting_qa' and j.archived_at is null
     group by 1,2,3,4
   )
-  select c.id, c.winget_id, c.version, c.priority, c.enqueued_at, c.deferred_since, last_run.seconds, coalesce(d.jobs,0)
+  select c.id, c.winget_id, c.version, c.priority, c.enqueued_at, c.deferred_since, last_run.seconds, coalesce(d.jobs,0),
+    (exists(select 1 from public.qa_package_blocks b
+       where (b.winget_id,b.version,b.architecture,b.installer_sha256)=
+             (c.winget_id,c.version,c.architecture,c.installer_sha256))
+     or exists(select 1 from public.qa_retest_grants g where g.candidate_id=c.id))
+     and not public.qa_retest_grant_eligible(c.id)
   from ready c
   left join public.qa_run_durations last_run using (winget_id,architecture)
   left join demand d on (d.app,d.version,d.architecture,d.sha) =
@@ -98,7 +116,8 @@ declare
   head record;
   claimed jsonb;
   ordinary_first boolean;
-  deferred_id uuid;
+  long_ids uuid[] := '{}';
+  deferred_ids uuid[] := '{}';
   curated jsonb;
   peer record;
   winner record;
@@ -139,45 +158,38 @@ begin
       when kind='curated' then 1 else 0 end else 0 end) desc,
     priority desc, enqueued_at, kind, id limit 1;
   if not found then return jsonb_build_object('reason', 'queue_empty'); end if;
-  if head.kind = 'ordinary' and (p_kind = 'curated' or head.id <> p_id) and exists (
+  if head.kind = 'ordinary' and head.boost_ok and (p_kind = 'curated' or head.id <> p_id) and exists (
     select 1 from public.qa_candidates c join public.qa_run_durations d using (winget_id,architecture)
     where c.id=head.id and d.seconds > 3600
       and (c.deferred_since is null or c.deferred_since > now()-interval '12 hours')
   ) then
-    -- The curated dispatcher tries first. Compare its head with the actual
-    -- ordinary winner, retaining the existing post-curated customer boost.
-    if not ordinary_first then
-      curated := public.next_qa_curated_security_eligible();
-    end if;
-    if (curated->>'priority')::int = head.priority then
-      for peer in select * from public.qa_queue_run_hints() h
-        where h.priority=head.priority order by h.enqueued_at,h.id
-      loop
-        if deferred_id is null then
-          exit when peer.id <> head.id;
-          winner := peer;
-          deferred_id := head.id;
-        elsif peer.jobs > winner.jobs or (peer.jobs = winner.jobs and coalesce(peer.seconds,0) <= 3600) then
-          winner := peer;
-        end if;
-        exit when coalesce(winner.seconds,0) <= 3600 or winner.deferred_since <= now()-interval '12 hours';
-      end loop;
-      if deferred_id is not null and winner.id <> head.id and
-         (curated->>'enqueued_at')::timestamptz <= winner.enqueued_at then
-        head.kind := 'curated';
-        head.id := (curated->>'id')::uuid;
-      else
-        deferred_id := null;
+    -- Mirror orderByRunHints. A short winner or the first overdue long
+    -- winner closes the scan. Track every long row crossed by the winner.
+    for peer in select * from public.qa_queue_run_hints() h
+      where h.priority=head.priority and not h.blocked order by h.enqueued_at,h.id
+    loop
+      if cardinality(long_ids)=0 then
+        exit when peer.id <> head.id;
+        winner := peer;
+      elsif (peer.seconds > 3600 and peer.deferred_since <= now()-interval '12 hours')
+         or peer.jobs > winner.jobs
+         or (peer.jobs = winner.jobs and coalesce(peer.seconds,0) < winner.seconds) then
+        winner := peer;
+        deferred_ids := long_ids;
       end if;
-    end if;
-    if head.kind='ordinary' and p_kind='ordinary' and exists (
-      with hints as materialized (select * from public.qa_queue_run_hints(array[head.id,p_id]))
-      select 1 from hints h join hints other on other.priority=h.priority
-      where h.id=head.id and other.id=p_id and h.priority=head.priority
-        and (other.jobs > h.jobs or (other.jobs = h.jobs and coalesce(other.seconds,0) <= 3600))
-    ) then
-      deferred_id := head.id;
-      head.id := p_id;
+      exit when coalesce(winner.seconds,0) <= 3600 or winner.deferred_since <= now()-interval '12 hours';
+      if peer.seconds > 3600 then long_ids := array_append(long_ids,peer.id); end if;
+    end loop;
+    if cardinality(deferred_ids)>0 then
+      head.id := winner.id;
+      if not ordinary_first then
+        curated := public.next_qa_curated_security_eligible();
+        if (curated->>'priority')::int = head.priority and
+           (curated->>'enqueued_at')::timestamptz <= winner.enqueued_at then
+          head.kind := 'curated';
+          head.id := (curated->>'id')::uuid;
+        end if;
+      end if;
     end if;
   end if;
   if head.kind <> p_kind or head.id <> p_id then
@@ -191,7 +203,7 @@ begin
       and not public.qa_retest_grant_eligible(p_id) then
       return jsonb_build_object('reason','package_compatibility_blocked');
     end if;
-    update public.qa_candidates set status = 'dispatched', deferred_since = null, attempts = attempts + 1,
+    update public.qa_candidates set status = 'dispatched', attempts = attempts + 1,
       dispatched_at = now(), phase = null, phase_started_at = null, phase_updated_at = null,
       failure_summary = null, updated_at = now()
       where id = p_id and status = 'queued' returning to_jsonb(qa_candidates.*) into claimed;
@@ -200,9 +212,10 @@ begin
       where id = p_id and status = 'queued' returning to_jsonb(curated_verification_queue.*) into claimed;
   end if;
   if claimed is not null then
-    if deferred_id is not null then
+    if cardinality(deferred_ids)>0 then
       update public.qa_candidates set deferred_since=now()
-        where id=deferred_id and status='queued' and deferred_since is null;
+        where id=any(deferred_ids) and status='queued' and priority=head.priority and deferred_since is null
+          and (p_kind='ordinary' or enqueued_at < (curated->>'enqueued_at')::timestamptz);
     end if;
     update public.qa_pipeline_control set last_dispatch_kind=p_kind where id='global';
   end if;

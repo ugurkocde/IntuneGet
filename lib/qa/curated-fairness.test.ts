@@ -2,8 +2,10 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFile } from 'node:fs/promises';
 import { afterEach, afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
+import { qaTimeoutRecoveryUpdate } from './recovery';
 import { orderByRunHints } from './queue-selection';
 let db: PGlite;
+let migrationTimeout: unknown;
 const pin = 'a'.repeat(40), ordinaryId = '10000000-0000-4000-8000-000000000001';
 const configId = '20000000-0000-4000-8000-000000000001';
 const hold = { schemaVersion: 2, holdType: 'failed_config_requires_classification', runId: '42', attempt: 1,
@@ -21,6 +23,8 @@ beforeAll(async () => {
     create table qa_candidates(id uuid primary key,status text,priority int,enqueued_at timestamptz,next_retry_at timestamptz,test_level text,demand_source text,
       attempts int default 0,dispatched_at timestamptz,phase text,phase_started_at timestamptz,phase_updated_at timestamptz,failure_summary text,updated_at timestamptz,
       winget_id text,version text,architecture text,installer_sha256 text,started_at timestamptz,finished_at timestamptz);
+    alter table qa_candidates add column github_run_id text, add column github_run_url text;
+    create function authenticate_qa_installer_recheck(text) returns void language sql as $$select null::void$$;
     create table curated_qa_runs(github_run_id text,github_run_attempt int,kind text,config_verification_id uuid,app_id text,tested_version text,candidate_id text,outcome text,package_profile_sha256 text,packager_commit text);
     create table packaging_jobs(status text,archived_at timestamptz,winget_id text,version text,architecture text,installer_sha256 text,qa_candidate_id uuid);
     create table qa_installer_security_holds(sha256 text,released_at timestamptz);
@@ -40,7 +44,12 @@ beforeAll(async () => {
       (gen_random_uuid(),'failed','Seed','x64',now()-interval '4 hours',now()-interval '2 hours'),
       (gen_random_uuid(),'passed','Seed','x64',now()-interval '20 days',now()),
       (gen_random_uuid(),'error','Seed','x64',now()-interval '1 minute',now())`);
+    for (const name of ['20261113053000_qa_dispatch_lease_release.sql','20261212213747_qa_vt_candidate_deferral.sql'])
+      await db.exec(await readFile(new URL(`../../supabase/migrations/${name}`,import.meta.url),'utf8'));
+    await db.exec('begin');
     await db.exec(await readFile(new URL('../../supabase/migrations/20261231140000_qa_long_run_order.sql',import.meta.url),'utf8'));
+    migrationTimeout = (await db.query('show lock_timeout')).rows[0];
+    await db.exec('commit');
   }
 },30000);
 beforeEach(async () => {
@@ -163,7 +172,7 @@ async function elapsed() {
 }
 async function run(minutes: number, status: string, publishing?: number) {
   await db.query(`update qa_candidates set status='running',started_at=now()-make_interval(mins=>$1),
-    phase=case when $2::int is null then 'testing' else 'publishing' end,
+    phase=case when $2::int is null then 'installing' else 'publishing' end,
     phase_started_at=now()-make_interval(mins=>$2) where id=$3`,[minutes,publishing??null,ordinaryId]);
   await db.query("update qa_candidates set status=$1,started_at=null,finished_at=null,phase=null,phase_started_at=null where id=$2",[status,ordinaryId]);
 }
@@ -204,7 +213,7 @@ it('lets Visual Studio yield after 28 hours in the queue and protects it after 1
   await db.exec(`update qa_candidates set status='queued' where id='${configId}';
     update qa_candidates set deferred_since=now()-interval '12 hours' where id='${ordinaryId}' and deferred_since is not null`);
   expect(await claim('ordinary',configId)).toMatchObject({reason:'higher_priority_work'});
-  expect(await claim('ordinary',ordinaryId)).toMatchObject({row:{id:ordinaryId,deferred_since:null}});
+  expect(await claim('ordinary',ordinaryId)).toMatchObject({row:{id:ordinaryId}});
 });
 it('lets an older curated row go before the promoted peer',async()=>{
   await pair(); const id=await queued(`config:${configId}`);
@@ -219,9 +228,117 @@ it('does not renew the deferral on another pass and clears it for a new run', as
   expect(await claim('ordinary', configId)).toMatchObject({row:{id:configId}});
   expect((await db.query("select deferred_since=now()-interval '10 hours' as preserved from qa_candidates where id=$1",[ordinaryId])).rows).toEqual([{preserved:true}]);
   await db.exec(`update qa_candidates set status='passed' where id='${configId}'`);
-  expect(await claim('ordinary',ordinaryId)).toMatchObject({row:{deferred_since:null}});
+  expect(await claim('ordinary',ordinaryId)).toMatchObject({row:{id:ordinaryId}});
   await run(150,'queued');
   expect((await db.query('select deferred_since from qa_queue_run_hints()')).rows).toEqual([{deferred_since:null}]);
+});
+
+it('limits migration locks to its transaction', async () => {
+  expect(migrationTimeout).toEqual({lock_timeout:'5s'});
+  expect((await db.query('show lock_timeout')).rows[0]).toEqual({lock_timeout:'0'});
+});
+
+async function readHints() {
+  // Match the RPC transport. Raw numeric columns in PGlite are strings.
+  return (await db.query<{ hint: Parameters<typeof orderByRunHints>[0][number] }>(
+    'select to_jsonb(h) hint from qa_queue_run_hints() h')).rows.map(row => row.hint);
+}
+async function planned() {
+  const hints = await readHints();
+  return orderByRunHints(hints,new Date()).ordered;
+}
+
+it.each([2,3])('starts all %i clocks on the first pass under continuous short arrivals', async count => {
+  await pair();
+  await db.query(`insert into qa_candidates(id,status,priority,enqueued_at,next_retry_at,test_level,winget_id,architecture,version,installer_sha256)
+    select gen_random_uuid(),'queued',1000,now()-make_interval(hours=>20-i),now(),'psadt-package',$1,'x64',i::text,'CC'
+    from generate_series(1,$2::int-1) i`,[vs,count]);
+  for (let hour=0;hour<12;hour++) {
+    expect((await planned())[0]).toBe(configId);
+    expect((await claim('ordinary',configId)).row?.id).toBe(configId);
+    await db.exec(`update qa_candidates set status='queued',enqueued_at=now() where id='${configId}';
+      update qa_candidates set deferred_since=deferred_since-interval '1 hour' where status='queued'`);
+  }
+  expect((await db.query("select id from qa_candidates where deferred_since=now()-interval '12 hours'")).rows).toHaveLength(count);
+  for (let i=0;i<count;i++) {
+    const [next] = await planned();
+    expect(next).not.toBe(configId);
+    expect((await claim('ordinary',configId)).reason).toBe('higher_priority_work');
+    expect((await claim('ordinary',next)).row?.id).toBe(next);
+    await db.query("update qa_candidates set status='passed' where id=$1",[next]);
+  }
+});
+
+it('chooses a shorter long run on equal demand and still accepts a legacy FIFO claim', async () => {
+  await pair();
+  await db.exec("insert into qa_run_durations values ('Other','x64',4800,now())");
+  expect((await planned())[0]).toBe(configId);
+  expect((await claim('ordinary',configId)).row?.id).toBe(configId);
+  await db.exec("update qa_candidates set status='queued'");
+  expect((await claim('ordinary',ordinaryId)).row?.id).toBe(ordinaryId);
+});
+
+it('protects an overdue run behind a newly eligible older long head', async () => {
+  await pair();
+  await db.exec(`insert into qa_candidates(id,status,priority,enqueued_at,next_retry_at,test_level,winget_id,architecture,deferred_since)
+    values(gen_random_uuid(),'queued',1000,now()-interval '20 hours',now(),'psadt-package','${vs}','x64',now()-interval '13 hours')`);
+  expect((await claim('ordinary',configId)).reason).toBe('higher_priority_work');
+  const [next] = await planned();
+  expect(next).toBe((await db.query('select id from qa_candidates where deferred_since is not null')).rows[0].id);
+  expect((await claim('ordinary',next)).row?.id).toBe(next);
+});
+
+it.each(['lease release','did not start','VirusTotal','temporary installer failure','execution'])('tracks deferral through %s', async mode => {
+  await pair();
+  await db.exec(`update qa_candidates set deferred_since=now()-interval '13 hours' where id='${ordinaryId}'`);
+  expect((await claim('ordinary',ordinaryId)).row?.id).toBe(ordinaryId);
+  if (mode === 'lease release') {
+    await db.query("select release_qa_candidate_dispatch_lease('', $1, '12', now())",[ordinaryId]);
+  } else if (mode === 'did not start') {
+    const row = (await db.query<Parameters<typeof qaTimeoutRecoveryUpdate>[0]>(
+      'select * from qa_candidates where id=$1',[ordinaryId])).rows[0];
+    const recovery = qaTimeoutRecoveryUpdate(row,new Date().toISOString(),2);
+    expect(recovery).not.toHaveProperty('deferred_since');
+    await db.query('update qa_candidates set status=$1,dispatched_at=$2,phase=$3 where id=$4',
+      [recovery.status,recovery.dispatched_at,recovery.phase,ordinaryId]);
+  } else if (mode === 'VirusTotal') {
+    await db.exec(`update qa_candidates set status='running',started_at=now(),github_run_id='12',phase='scanning_installer' where id='${ordinaryId}';
+      select report_qa_vt_candidate_deferral('','${ordinaryId}','12',now()+interval '1 hour')`);
+  } else {
+    if (mode === 'execution') {
+      await db.exec(`update qa_candidates set status='running',phase='preparing_package' where id='${ordinaryId}';
+        update qa_candidates set phase='restoring_vm' where id='${ordinaryId}'`);
+      expect((await db.query("select id from qa_candidates where deferred_since is not null")).rows).toEqual([{id:ordinaryId}]);
+      await db.exec(`update qa_candidates set phase='installing' where id='${ordinaryId}';
+        update qa_candidates set phase='publishing' where id='${ordinaryId}'`);
+    }
+    await db.query("update qa_candidates set status='queued',phase=null,dispatched_at=null,enqueued_at=now(),priority=2100 where id=$1",[ordinaryId]);
+  }
+  await db.query("update qa_candidates set priority=2050 where id=$1",[ordinaryId]);
+  await db.query("update qa_candidates set priority=2100 where id=$1",[ordinaryId]);
+  expect((await db.query("select status,deferred_since is null as cleared from qa_candidates where id=$1",[ordinaryId])).rows)
+    .toEqual([{status:'queued',cleared:mode==='execution'}]);
+});
+
+it.each(['error','queued'])('only raises already long durations on %s', async status => {
+  await pair();
+  await db.exec('delete from qa_run_durations');
+  await run(150,status);
+  expect((await db.query('select seconds from qa_run_durations')).rows).toEqual([]);
+  await run(60,'passed'); await run(150,status);
+  expect((await db.query('select seconds::int from qa_run_durations')).rows).toEqual([{seconds:3600}]);
+  await run(61,'failed'); await run(240,status); await run(241,status);
+  expect((await db.query('select seconds::int from qa_run_durations')).rows).toEqual([{seconds:14400}]);
+});
+
+it('keeps a blocked long head on page one for retirement with 120 peers', async () => {
+  await pair();
+  await db.exec(`insert into qa_package_blocks values ('${vs}','2','x64','AA');
+    insert into qa_candidates(id,status,priority,enqueued_at,next_retry_at,test_level,winget_id,architecture)
+      select gen_random_uuid(),'queued',1000,now()+make_interval(secs=>i),now(),'psadt-package','short','x64' from generate_series(1,119) i`);
+  expect((await planned())[0]).toBe(ordinaryId);
+  await db.query("update qa_candidates set status='superseded' where id=$1",[ordinaryId]);
+  expect((await claim('ordinary',configId)).row?.id).toBe(configId);
 });
 
 it('accepts the dispatcher selection across seeded random queues', async () => {
@@ -230,19 +347,25 @@ it('accepts the dispatcher selection across seeded random queues', async () => {
   const rejected: number[] = [];
   for (let trial = 0; trial < 60; trial++) {
     await db.exec(`delete from qa_candidates; delete from packaging_jobs; delete from curated_verification_queue;
-      delete from qa_run_durations;
+      delete from qa_run_durations; delete from qa_package_blocks; delete from qa_retest_grants;
       update qa_pipeline_control set last_dispatch_kind='${random(2) ? 'ordinary' : 'curated'}';`);
     const rows = Array.from({length: 8}, (_, i) =>
-      `('app${i}',${i < 6 ? 1000 : 500},${random(4)},${random(2) ? 8040 : 600},${random(15)},${i})`);
+      `('app${i}',${i < 6 ? 1000 : 500},${random(4)},${i < 2 ? 8040 : [600,4800,8040][random(3)]},${random(15)},${i})`);
     await db.exec(`with sample(app,priority,jobs,seconds,age,idx) as (values ${rows.join(',')}),
       history as (insert into qa_run_durations select app,'x64',seconds,now() from sample),
       work as (insert into qa_candidates(id,winget_id,version,architecture,installer_sha256,status,priority,enqueued_at,next_retry_at,test_level,deferred_since)
         select gen_random_uuid(),app,'1','x64',app,'queued',priority,now()-make_interval(hours=>10-idx),now(),'psadt-package',
         case when age>0 then now()-make_interval(hours=>age) end from sample returning id,winget_id)
       insert into packaging_jobs(status,qa_candidate_id)
-      select 'awaiting_qa',id from work join sample on app=winget_id cross join lateral generate_series(1,jobs)`);
-    const hints = (await db.query<Parameters<typeof orderByRunHints>[0][number]>('select * from qa_queue_run_hints()')).rows;
-    const next = orderByRunHints(hints,new Date()).ordered[0];
+      select 'awaiting_qa',id from work join sample on app=winget_id cross join lateral generate_series(1,jobs);
+      insert into qa_package_blocks select winget_id,version,architecture,installer_sha256 from qa_candidates
+        where winget_id in ('app${random(6)}','app${random(6)}');
+      insert into qa_retest_grants select id,${!!random(2)} from qa_candidates where winget_id='app${random(6)}'`);
+    const hints = await readHints();
+    const blocked = hints.filter(h => h.blocked).map(h => h.id);
+    const next = orderByRunHints(hints,new Date()).ordered.find(id => !blocked.includes(id))!;
+    // The dispatcher retires package blocks on the scanned page before claiming.
+    await db.query("update qa_candidates set status='superseded' where id=any($1::uuid[])",[blocked]);
     if (random(3)) {
       const id = await queued(`config:${configId}`);
       await db.exec(`update curated_verification_queue set priority=1000,enqueued_at=now()-make_interval(mins=>${random(720)})`);
