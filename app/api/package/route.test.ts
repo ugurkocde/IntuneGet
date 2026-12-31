@@ -3257,7 +3257,7 @@ describe('POST /api/package (workflow dispatch)', () => {
           '--quiet',
           '--norestart',
         ],
-        completionTimeoutMinutes: 15,
+        completionTimeoutMinutes: 40,
       },
     };
     expect(JSON.parse(ensureQaDemandMock.mock.calls[0][1].psadtConfig)).toMatchObject(

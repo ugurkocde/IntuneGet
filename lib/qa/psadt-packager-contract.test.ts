@@ -13,7 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { APPLICATION_PACKAGING_ADAPTERS, applyApplicationPackagingAdapter, resolveApplicationUninstallCommand } from '@/lib/packaging-adapters';
+import { APPLICATION_PACKAGING_ADAPTERS, VISUAL_STUDIO_MANAGED_INSTALL_PATHS, applyApplicationPackagingAdapter, resolveApplicationUninstallCommand } from '@/lib/packaging-adapters';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { generateUninstallCommand } from '@/lib/detection-rules';
 import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
@@ -541,12 +541,18 @@ describe('managed uninstall bounded diagnostics', () => {
       expect(`[Post-Uninstallation] :: ${worst}`.length).toBeLessThanOrEqual(179);
     }
   });
-  it('leaves five minutes below the dispatcher floor for every managed uninstall', () => {
+  it('leaves five minutes below the applicable QA limit for every managed uninstall', () => {
     const dispatch = readFileSync(resolve('lib/qa/dispatch.ts'), 'utf8');
     const floor = Number(dispatch.match(/DEFAULT_QA_COMMAND_TIMEOUT_MINUTES = (\d+)/)?.[1]);
     expect(floor).toBe(20);
+    // uninstallHardCapMinutes in IntuneGet-Workflows qa/host/Invoke-IntuneQATest.ps1.
+    const guestUninstallHardCapMinutes = 45;
     for (const adapter of APPLICATION_PACKAGING_ADAPTERS) {
-      if (adapter.reviewedManagedUninstall) expect(adapter.reviewedManagedUninstall.completionTimeoutMinutes).toBeLessThanOrEqual(floor - 5);
+      if (!adapter.reviewedManagedUninstall) continue;
+      const limit = Object.hasOwn(VISUAL_STUDIO_MANAGED_INSTALL_PATHS, adapter.wingetId)
+        ? guestUninstallHardCapMinutes
+        : floor;
+      expect(adapter.reviewedManagedUninstall.completionTimeoutMinutes).toBeLessThanOrEqual(limit - 5);
     }
   });
 });
@@ -3317,7 +3323,7 @@ ${merge}
               '--quiet',
               '--norestart',
             ],
-            completionTimeoutMinutes: 15,
+            completionTimeoutMinutes: 40,
           },
         },
         [],
@@ -3347,7 +3353,7 @@ ${merge}
         "$managedUninstallArguments = @('uninstall', '--installPath', '%ProgramFiles%\\Microsoft Visual Studio\\18\\BuildTools', '--quiet', '--norestart')"
       );
       expect(uninstallFunction).toContain(
-        '$managedUninstallDeadline = [DateTime]::UtcNow.AddMinutes(15)'
+        '$managedUninstallDeadline = [DateTime]::UtcNow.AddMinutes(40)'
       );
       expect(uninstallFunction).not.toContain(
         'Remove-Item -LiteralPath $managedInstallDirectory'
