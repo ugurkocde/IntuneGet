@@ -2745,6 +2745,10 @@ export interface Database {
         Args: { p_candidate: Json };
         Returns: Json;
       };
+      qa_queue_run_hints: {
+        Args: { p_ids?: string[] };
+        Returns: Array<{ id: string; winget_id: string; version: string; priority: number; enqueued_at: string; seconds: number | null; jobs: number }>;
+      };
       claim_qa_work: {
         Args: { p_kind: 'ordinary' | 'curated'; p_id: string; p_packager_commit: string };
         Returns: Json;

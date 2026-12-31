@@ -19,9 +19,9 @@ beforeAll(async () => {
     create table qa_pipeline_control(id text primary key,paused boolean,required_packager_commit text,scheduler_packager_commit text,scheduler_seen_at timestamptz);
     create table qa_candidates(id uuid primary key,status text,priority int,enqueued_at timestamptz,next_retry_at timestamptz,test_level text,demand_source text,
       attempts int default 0,dispatched_at timestamptz,phase text,phase_started_at timestamptz,phase_updated_at timestamptz,failure_summary text,updated_at timestamptz,
-      winget_id text,version text,architecture text,installer_sha256 text);
+      winget_id text,version text,architecture text,installer_sha256 text,started_at timestamptz,finished_at timestamptz);
     create table curated_qa_runs(github_run_id text,github_run_attempt int,kind text,config_verification_id uuid,app_id text,tested_version text,candidate_id text,outcome text,package_profile_sha256 text,packager_commit text);
-    create table packaging_jobs(status text,archived_at timestamptz);
+    create table packaging_jobs(status text,archived_at timestamptz,winget_id text,version text,architecture text,installer_sha256 text,qa_candidate_id uuid);
     create table qa_installer_security_holds(sha256 text,released_at timestamptz);
     create table qa_package_blocks(winget_id text,version text,architecture text,installer_sha256 text);
     create table qa_retest_grants(candidate_id uuid primary key,eligible boolean);
@@ -33,6 +33,9 @@ beforeAll(async () => {
   await db.exec(`create function next_qa_curated_security_eligible() returns jsonb language sql as $$select to_jsonb(q) from curated_verification_queue q where status='queued' and not qa_curated_installer_security_held(inputs) order by priority desc,enqueued_at,id limit 1$$;`);
   if (process.env.QA_FAIRNESS_BASELINE !== '1') await db.exec(await readFile(new URL(`../../supabase/migrations/${migration}`,import.meta.url),'utf8'));
   else await db.exec('alter table qa_pipeline_control add column last_dispatch_kind text');
+  if (process.env.QA_FAIRNESS_BASELINE !== '1') {
+    await db.exec(await readFile(new URL('../../supabase/migrations/20261231140000_qa_long_run_order.sql',import.meta.url),'utf8'));
+  }
 },30000);
 beforeEach(async () => {
   await db.exec('truncate curated_verification_queue,qa_candidates,curated_qa_runs,qa_pipeline_control,packaging_jobs,qa_installer_security_holds,qa_package_blocks,qa_retest_grants');
@@ -108,4 +111,39 @@ describe('curated classification and customer slot fairness', () => {
     await db.query("update curated_verification_queue set inputs='{\"securityHeld\":true}'where id=$1",[id]);
     expect(await claim('curated',id)).toMatchObject({reason:'queue_empty'});
   });
+});
+
+it('claims a shorter peer under the lock while ignoring supersession and unstarted errors', async () => {
+  await ordinary(1000);
+  await db.exec(`
+    update qa_candidates set winget_id='VS', architecture='x64',version='2',installer_sha256='AA',enqueued_at=now()-interval '1 hour';
+    insert into qa_candidates(id,status,priority,enqueued_at,next_retry_at,test_level,winget_id,architecture,version,installer_sha256)
+      values ('${configId}','queued',1000,now(),now(),'psadt-package','Other','x64','2','BB');
+    insert into qa_candidates(id,status,winget_id,architecture,started_at,finished_at) values
+      (gen_random_uuid(),'failed','VS','x64',now()-interval '4 hours',now()-interval '2 hours'),
+      (gen_random_uuid(),'superseded','VS','x64',now()-interval '30 days',now()),
+      (gen_random_uuid(),'error','VS','x64',null,now()),
+      (gen_random_uuid(),'passed','VS','x86',now()-interval '1 minute',now());
+    insert into packaging_jobs values ('awaiting_qa',null,'vs','2','x64','aa','${ordinaryId}'),('awaiting_qa',now(),'VS','2','x64','AA',null);
+  `);
+  expect((await db.query('select seconds::int, jobs from qa_queue_run_hints() where id=$1',[ordinaryId])).rows).toEqual([{seconds:7200,jobs:1}]);
+  expect(await claim('ordinary',configId)).toMatchObject({reason:'higher_priority_work'});
+  await db.exec(`insert into packaging_jobs(status,qa_candidate_id) values ('awaiting_qa','${configId}')`);
+  for (const [field, value, restore] of [['priority','999','1000'],['next_retry_at',"now()+interval '1 hour'",'now()']]) {
+    await db.exec(`update qa_candidates set ${field}=${value} where id='${configId}'`);
+    expect(await claim('ordinary',configId)).toMatchObject({reason:'higher_priority_work'});
+    await db.exec(`update qa_candidates set ${field}=${restore} where id='${configId}'`);
+  }
+  await db.exec("insert into qa_installer_security_holds values('bb',null)");
+  expect(await claim('ordinary',configId)).toMatchObject({reason:'higher_priority_work'});
+  await db.exec(`truncate qa_installer_security_holds;
+    insert into qa_candidates(id,status,winget_id,architecture,started_at,finished_at)
+      values (gen_random_uuid(),'error','VS','x64',now()-interval '1 minute',now())`);
+  expect(await claim('ordinary',configId)).toMatchObject({reason:'higher_priority_work'});
+  await db.exec(`delete from qa_candidates where status='error';
+    update qa_candidates set enqueued_at=now()-interval '12 hours' where id='${ordinaryId}'`);
+  expect(await claim('ordinary',configId)).toMatchObject({reason:'higher_priority_work'});
+  await db.exec(`update qa_candidates set enqueued_at=now()-interval '1 hour' where id='${ordinaryId}'`);
+  expect(await claim('ordinary',configId)).toMatchObject({row:{id:configId}});
+  expect(await claim('ordinary',ordinaryId)).toMatchObject({reason:'qa_active'});
 });
