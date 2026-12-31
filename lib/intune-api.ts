@@ -442,8 +442,10 @@ export async function getEntraIDGroups(
   url.searchParams.set('$select', 'id,displayName,description,securityEnabled');
   url.searchParams.set('$top', '50');
 
-  if (search) {
-    url.searchParams.set('$search', `"displayName:${search}"`);
+  const term = search?.trim();
+  if (term) {
+    const escaped = term.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    url.searchParams.set('$search', `"displayName:${escaped}"`);
   }
 
   const response = await fetch(url.toString(), {
@@ -454,7 +456,9 @@ export async function getEntraIDGroups(
   });
 
   if (!response.ok) {
-    throw new Error('Failed to get Entra ID groups');
+    const err = new Error('Failed to get Entra ID groups') as Error & { status: number };
+    err.status = response.status;
+    throw err;
   }
 
   const data: GraphApiResponse<EntraIDGroup> = await response.json();

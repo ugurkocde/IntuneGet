@@ -78,7 +78,12 @@ export async function GET(request: NextRequest) {
       groups,
       count: groups.length,
     });
-  } catch {
+  } catch (error) {
+    if (!request.signal.aborted) {
+      const status = (error as { status?: unknown } | null)?.status;
+      const name = error instanceof Error ? error.name : 'UnknownError';
+      console.error('Failed to fetch groups', typeof status === 'number' ? status : name);
+    }
     return NextResponse.json(
       { error: 'Failed to fetch groups' },
       { status: 500 }
