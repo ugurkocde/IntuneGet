@@ -165,6 +165,24 @@ describe('custom configuration verification lifecycle', () => {
     expect(calls.at(-1)?.body).toMatchObject({ status: 'requested', github_run_id: null, failure_detail: 'no evidence' });
   });
 
+  it.each([undefined, 'invalid', '2099-01-01T00:00:00Z', '2026-10-05T10:25:00Z'])(
+    'requeues unreadable evidence for an implausible completion time of %s', async updated_at => {
+      const config = row({ status: 'verifying' });
+      responses = { 'curated_config_verifications?select': [config] };
+      await store.processConfigVerifications({ ...base, runs: [run(50, `X [config:${config.id}]`, { updated_at })],
+        readEvidence: vi.fn().mockRejectedValue(new Error('log unavailable')), dispatch: vi.fn() });
+      expect(calls.at(-1)?.body).toMatchObject({ status: 'requested', github_run_id: null, failure_detail: 'no evidence' });
+    });
+
+  it.each(['2026-10-05T09:00:01Z', '2026-10-05T10:24:59Z'])('waits for evidence when a run finishes during planning at %s', async updated_at => {
+    const config = row({ status: 'verifying' });
+    responses = { 'curated_config_verifications?select': [config] };
+    const result = await store.processConfigVerifications({ ...base, runs: [run(50, `X [config:${config.id}]`, { updated_at })],
+      readEvidence: vi.fn().mockRejectedValue(new Error('log unavailable')), dispatch: vi.fn() });
+    expect(result.states).toEqual([expect.stringContaining('waiting for evidence')]);
+    expect(calls.some(call => call.method === 'PATCH')).toBe(false);
+  });
+
   it('records a pass only for the exact release and configuration', async () => {
     const title = `VS Code custom settings [config:11111111-2222-4333-8444-555555555555]`;
     responses = { 'curated_config_verifications?select': [row({ status: 'verifying' })] };

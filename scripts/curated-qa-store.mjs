@@ -16,6 +16,8 @@ const INFRASTRUCTURE_STEP = /^(guestIdentity|metadata|defenderUpdate|defenderSta
 const HISTORY_BATCH = 25;
 const CONFIG_RETRY_MS = 2 * 3_600_000;
 const CONFIG_EVIDENCE_RETRY_MS = 2 * 3_600_000;
+// The plan clock precedes run discovery by at most the plan job timeout in curated-catalog-automation.yml.
+const PLAN_TIMEOUT_MS = 85 * 60_000;
 const LOST_DISPATCH_MS = 3 * 3_600_000;
 
 export const supabaseConfigured = () => Boolean(SUPABASE_URL && SUPABASE_KEY);
@@ -200,7 +202,8 @@ export async function processConfigVerifications({ runs, releases, apps, readEvi
       }
       let report = null;
       try { report = (await readEvidence(run.id, run)).report; } catch {
-        if (run.conclusion === 'success' && now.getTime() - Date.parse(run.updated_at) < CONFIG_EVIDENCE_RETRY_MS) {
+        const age = now.getTime() - Date.parse(run.updated_at);
+        if (run.conclusion === 'success' && age > -PLAN_TIMEOUT_MS && age < CONFIG_EVIDENCE_RETRY_MS) {
           if (row.status === 'requested') await update(row.id, { status: 'verifying' });
           states.push(`${app.name} custom settings ${row.psadt_config_sha256.slice(0, 8)}: waiting for evidence`);
           continue;
