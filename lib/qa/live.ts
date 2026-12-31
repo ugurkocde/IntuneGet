@@ -1,6 +1,7 @@
 import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
 import 'server-only';
-import { loadStaleQaCatalogCandidateIds, orderQaQueue, planQaQueue, qaQueueCandidateReason } from './queue-selection';
+import { unstable_cache } from 'next/cache';
+import { loadStaleQaCatalogCandidateIds, orderQaQueue, planQaQueue, readRunHints, qaQueueCandidateReason } from './queue-selection';
 import { loadInstallerSecurityHolds } from './installer-security-holds';
 import { loadSecurityRecheckSchedule, publicSecurityRecheck } from './security-recheck-schedule';
 import { getPackageCompatibilityBlocks, packageCompatibilityKey } from '@/lib/package-eligibility';
@@ -13,6 +14,11 @@ import { projectQaLiveCurated, type QaCuratedLiveBinding, type QaCuratedLiveFram
 import { loadQaLiveCuratedSnapshot } from '@/lib/qa/live-session-data';
 import type { Json } from '@/types/database';
 import type { QaArchitecture, QaLiveActivity, QaLiveLog, QaLivePhase, QaLiveResponse, QaLiveUiConfiguration, QaOutcome, QaVirusTotalStatus } from '@/types/qa';
+
+// Share only the advisory ordering. Holds, eligibility and frames stay live.
+const publicRunHints = unstable_cache(
+  () => readRunHints(createServerClient(), 750), ['qa-run-hints-v1'], { revalidate: 5 },
+);
 
 const RUNNER_STALE_MS = 10 * 60 * 1000;
 const POLL_STALE_MS = 5 * 60 * 1000;
@@ -505,7 +511,7 @@ export async function getQaLiveSnapshot(): Promise<QaLiveResponse> {
 
   const current = (activeResult.data as CandidateRow | null) || null;
   const queueRows = (queueResult.data || []) as CandidateRow[];
-  const plan = queueRows.length > 1 ? await planQaQueue(supabase, now) : null;
+  const plan = queueRows.length > 1 ? await planQaQueue(supabase, now, publicRunHints) : null;
   const displayRows = plan?.apply(queueRows) ?? queueRows;
   const securityHolds = await loadInstallerSecurityHolds(supabase, queueRows.map(row => row.installer_sha256));
   const queued: CandidateRow[] = [];

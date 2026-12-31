@@ -1,7 +1,8 @@
 import { PGlite } from '@electric-sql/pglite';
 import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
+import { orderByRunHints } from './queue-selection';
 let db: PGlite;
 const pin = 'a'.repeat(40), ordinaryId = '10000000-0000-4000-8000-000000000001';
 const configId = '20000000-0000-4000-8000-000000000001';
@@ -34,13 +35,19 @@ beforeAll(async () => {
   if (process.env.QA_FAIRNESS_BASELINE !== '1') await db.exec(await readFile(new URL(`../../supabase/migrations/${migration}`,import.meta.url),'utf8'));
   else await db.exec('alter table qa_pipeline_control add column last_dispatch_kind text');
   if (process.env.QA_FAIRNESS_BASELINE !== '1') {
+    await db.exec(`insert into qa_candidates(id,status,winget_id,architecture,started_at,finished_at) values
+      (gen_random_uuid(),'passed','Seed','x64',now()-interval '6 hours',now()-interval '5 hours'),
+      (gen_random_uuid(),'failed','Seed','x64',now()-interval '4 hours',now()-interval '2 hours'),
+      (gen_random_uuid(),'passed','Seed','x64',now()-interval '20 days',now()),
+      (gen_random_uuid(),'error','Seed','x64',now()-interval '1 minute',now())`);
     await db.exec(await readFile(new URL('../../supabase/migrations/20261231140000_qa_long_run_order.sql',import.meta.url),'utf8'));
   }
 },30000);
 beforeEach(async () => {
-  await db.exec('truncate curated_verification_queue,qa_candidates,curated_qa_runs,qa_pipeline_control,packaging_jobs,qa_installer_security_holds,qa_package_blocks,qa_retest_grants');
+  await db.exec('begin; truncate curated_verification_queue,qa_candidates,curated_qa_runs,qa_pipeline_control,packaging_jobs,qa_installer_security_holds,qa_package_blocks,qa_retest_grants');
   await db.query("insert into qa_pipeline_control(id,paused,required_packager_commit,scheduler_packager_commit,scheduler_seen_at,last_dispatch_kind)values('global',false,$1,$1,now(),'curated')",[pin]);
 });
+afterEach(async () => { await db.exec('rollback'); });
 afterAll(async () => db?.close());
 describe('curated classification and customer slot fairness', () => {
   it('gives ordinary the slot after curated, then permits curated after ordinary', async () => {
@@ -120,10 +127,11 @@ it('claims a shorter peer under the lock while ignoring supersession and unstart
     insert into qa_candidates(id,status,priority,enqueued_at,next_retry_at,test_level,winget_id,architecture,version,installer_sha256)
       values ('${configId}','queued',1000,now(),now(),'psadt-package','Other','x64','2','BB');
     insert into qa_candidates(id,status,winget_id,architecture,started_at,finished_at) values
-      (gen_random_uuid(),'failed','VS','x64',now()-interval '4 hours',now()-interval '2 hours'),
+      (gen_random_uuid(),'running','VS','x64',now()-interval '2 hours',null),
       (gen_random_uuid(),'superseded','VS','x64',now()-interval '30 days',now()),
       (gen_random_uuid(),'error','VS','x64',null,now()),
       (gen_random_uuid(),'passed','VS','x86',now()-interval '1 minute',now());
+    update qa_candidates set status='failed',finished_at=now() where status='running';
     insert into packaging_jobs values ('awaiting_qa',null,'vs','2','x64','aa','${ordinaryId}'),('awaiting_qa',now(),'VS','2','x64','AA',null);
   `);
   expect((await db.query('select seconds::int, jobs from qa_queue_run_hints() where id=$1',[ordinaryId])).rows).toEqual([{seconds:7200,jobs:1}]);
@@ -136,14 +144,122 @@ it('claims a shorter peer under the lock while ignoring supersession and unstart
   }
   await db.exec("insert into qa_installer_security_holds values('bb',null)");
   expect(await claim('ordinary',configId)).toMatchObject({reason:'higher_priority_work'});
-  await db.exec(`truncate qa_installer_security_holds;
-    insert into qa_candidates(id,status,winget_id,architecture,started_at,finished_at)
-      values (gen_random_uuid(),'error','VS','x64',now()-interval '1 minute',now())`);
-  expect(await claim('ordinary',configId)).toMatchObject({reason:'higher_priority_work'});
-  await db.exec(`delete from qa_candidates where status='error';
-    update qa_candidates set enqueued_at=now()-interval '12 hours' where id='${ordinaryId}'`);
-  expect(await claim('ordinary',configId)).toMatchObject({reason:'higher_priority_work'});
-  await db.exec(`update qa_candidates set enqueued_at=now()-interval '1 hour' where id='${ordinaryId}'`);
+  await db.exec('truncate qa_installer_security_holds');
   expect(await claim('ordinary',configId)).toMatchObject({row:{id:configId}});
   expect(await claim('ordinary',ordinaryId)).toMatchObject({reason:'qa_active'});
+});
+
+const vs = 'Microsoft.VisualStudio.2022.Community';
+async function pair() {
+  await ordinary(1000);
+  await db.exec(`
+    update qa_candidates set winget_id='${vs}', architecture='x64',version='2',installer_sha256='AA',enqueued_at=now()-interval '28 hours';
+    insert into qa_candidates(id,status,priority,enqueued_at,next_retry_at,test_level,winget_id,architecture,version,installer_sha256)
+      values ('${configId}','queued',1000,now(),now(),'psadt-package','Other','x64','2','BB');
+  `);
+}
+async function elapsed() {
+  return (await db.query<{seconds:number}>('select seconds::int from qa_queue_run_hints() where id=$1',[ordinaryId])).rows[0].seconds;
+}
+async function run(minutes: number, status: string, publishing?: number) {
+  await db.query(`update qa_candidates set status='running',started_at=now()-make_interval(mins=>$1),
+    phase=case when $2::int is null then 'testing' else 'publishing' end,
+    phase_started_at=now()-make_interval(mins=>$2) where id=$3`,[minutes,publishing??null,ordinaryId]);
+  await db.query("update qa_candidates set status=$1,started_at=null,finished_at=null,phase=null,phase_started_at=null where id=$2",[status,ordinaryId]);
+}
+it('keeps elapsed time when a running candidate requeues in place',async()=>{
+  await pair(); await run(160,'queued');
+  expect(await elapsed()).toBe(9600);
+});
+it('stops at publication and ignores a 20 day outlier',async()=>{
+  await pair(); await run(600,'queued',450);
+  expect(await elapsed()).toBe(9000);
+  await run(28800,'queued');
+  expect(await elapsed()).toBe(9000);
+});
+it('ignores a short error after a long run but accepts a shorter completed test',async()=>{
+  await pair(); await run(150,'passed'); await run(1,'error');
+  await db.exec("update qa_candidates set status='queued'");
+  expect(await elapsed()).toBe(9000);
+  await run(5,'failed'); await db.exec("update qa_candidates set status='queued'");
+  expect(await elapsed()).toBe(300);
+});
+it('permits a result update when the duration write fails',async()=>{
+  await pair();
+  await db.exec("alter table qa_run_durations add constraint reject_duration check(false) not valid");
+  try {
+    await run(10,'passed');
+    expect((await db.query("select status from qa_candidates where id=$1",[ordinaryId])).rows).toEqual([{status:'passed'}]);
+  } finally { await db.exec('alter table qa_run_durations drop constraint reject_duration'); }
+});
+it('counts a linked job only for the linked installer',async()=>{
+  await pair();
+  await db.exec(`insert into packaging_jobs values ('awaiting_qa',null,'Other','2','x64','BB','${ordinaryId}')`);
+  expect((await db.query('select jobs from qa_queue_run_hints() order by enqueued_at')).rows).toEqual([{jobs:1},{jobs:0}]);
+});
+it('lets Visual Studio yield after 28 hours in the queue and protects it after 12 hours deferred',async()=>{
+  await pair();
+  expect(await elapsed()).toBe(8040);
+  expect(await claim('ordinary',configId)).toMatchObject({row:{id:configId}});
+  await db.exec(`update qa_candidates set status='queued' where id='${configId}';
+    update qa_candidates set deferred_since=now()-interval '12 hours' where id='${ordinaryId}' and deferred_since is not null`);
+  expect(await claim('ordinary',configId)).toMatchObject({reason:'higher_priority_work'});
+  expect(await claim('ordinary',ordinaryId)).toMatchObject({row:{id:ordinaryId,deferred_since:null}});
+});
+it('lets an older curated row go before the promoted peer',async()=>{
+  await pair(); const id=await queued(`config:${configId}`);
+  await db.exec("update curated_verification_queue set priority=1000,enqueued_at=now()-interval '2 hours'");
+  expect(await claim('curated',id)).toMatchObject({row:{id}});
+  expect((await db.query('select deferred_since is not null as deferred from qa_candidates where id=$1',[ordinaryId])).rows).toEqual([{deferred:true}]);
+});
+
+it('does not renew the deferral on another pass and clears it for a new run', async () => {
+  await pair();
+  await db.exec(`update qa_candidates set deferred_since=now()-interval '10 hours' where id='${ordinaryId}'`);
+  expect(await claim('ordinary', configId)).toMatchObject({row:{id:configId}});
+  expect((await db.query("select deferred_since=now()-interval '10 hours' as preserved from qa_candidates where id=$1",[ordinaryId])).rows).toEqual([{preserved:true}]);
+  await db.exec(`update qa_candidates set status='passed' where id='${configId}'`);
+  expect(await claim('ordinary',ordinaryId)).toMatchObject({row:{deferred_since:null}});
+  await run(150,'queued');
+  expect((await db.query('select deferred_since from qa_queue_run_hints()')).rows).toEqual([{deferred_since:null}]);
+});
+
+it('accepts the dispatcher selection across seeded random queues', async () => {
+  let seed = 3132;
+  const random = (n: number) => (seed = (seed * 16807) % 2147483647) % n;
+  const rejected: number[] = [];
+  for (let trial = 0; trial < 60; trial++) {
+    await db.exec(`delete from qa_candidates; delete from packaging_jobs; delete from curated_verification_queue;
+      delete from qa_run_durations;
+      update qa_pipeline_control set last_dispatch_kind='${random(2) ? 'ordinary' : 'curated'}';`);
+    const rows = Array.from({length: 8}, (_, i) =>
+      `('app${i}',${i < 6 ? 1000 : 500},${random(4)},${random(2) ? 8040 : 600},${random(15)},${i})`);
+    await db.exec(`with sample(app,priority,jobs,seconds,age,idx) as (values ${rows.join(',')}),
+      history as (insert into qa_run_durations select app,'x64',seconds,now() from sample),
+      work as (insert into qa_candidates(id,winget_id,version,architecture,installer_sha256,status,priority,enqueued_at,next_retry_at,test_level,deferred_since)
+        select gen_random_uuid(),app,'1','x64',app,'queued',priority,now()-make_interval(hours=>10-idx),now(),'psadt-package',
+        case when age>0 then now()-make_interval(hours=>age) end from sample returning id,winget_id)
+      insert into packaging_jobs(status,qa_candidate_id)
+      select 'awaiting_qa',id from work join sample on app=winget_id cross join lateral generate_series(1,jobs)`);
+    const hints = (await db.query<Parameters<typeof orderByRunHints>[0][number]>('select * from qa_queue_run_hints()')).rows;
+    const next = orderByRunHints(hints,new Date()).ordered[0];
+    if (random(3)) {
+      const id = await queued(`config:${configId}`);
+      await db.exec(`update curated_verification_queue set priority=1000,enqueued_at=now()-make_interval(mins=>${random(720)})`);
+      const result = await claim('curated',id);
+      if (result.row) continue;
+      expect(result).toMatchObject({reason:'higher_priority_work',queue:'ordinary'});
+    }
+    if ((await claim('ordinary',next)).row?.id !== next) rejected.push(trial);
+  }
+  expect(rejected).toEqual([]);
+},30000);
+
+it('backfills the last bounded result and restricts duration access to the service',async()=>{
+  expect((await db.query(`select seconds::int,relrowsecurity,
+    has_table_privilege('service_role','qa_run_durations','select') as service,
+    has_table_privilege('authenticated','qa_run_durations','select') as signed_in,
+    has_table_privilege('anon','qa_run_durations','select') as anon
+    from qa_run_durations,pg_class where oid='qa_run_durations'::regclass and winget_id='Seed'`)).rows)
+    .toEqual([{seconds:7200,relrowsecurity:true,service:true,signed_in:false,anon:false}]);
 });

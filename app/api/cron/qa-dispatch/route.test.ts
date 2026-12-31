@@ -1215,6 +1215,7 @@ describe('GET /api/cron/qa-dispatch', () => {
     'PREFLIGHT_IN_PROGRESS', 'UPSTREAM_UNAVAILABLE',
   ].map(code => ({ earlierAttempts, code }))))('keeps $code honest after $earlierAttempts earlier attempts and dispatches the next candidate', async ({ earlierAttempts, code }) => {
     const unavailable = candidate('catalog-default');
+    Object.assign(unavailable, { deferred_since: '2026-08-08T13:00:00.000Z' });
     unavailable.id = testUuid(50);
     unavailable.attempts = earlierAttempts;
     const valid = candidate('catalog-default');
@@ -1245,6 +1246,7 @@ describe('GET /api/cron/qa-dispatch', () => {
       failure_summary: 'Installer verification is blocked. The app was not tested. Automatic source rechecks remain scheduled.',
       next_retry_at: '2026-09-24T12:30:00.000Z',
       enqueued_at: expect.any(String),
+      deferred_since: '2026-08-08T13:00:00.000Z',
     }));
   });
 

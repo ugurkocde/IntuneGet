@@ -304,7 +304,7 @@ export async function GET(request: Request) {
     let queueQuery = orderQaQueue(supabase
       .from('qa_candidates')
       .select(
-        'id, winget_id, version, architecture, installer_url, installer_sha256, package_profile_sha256, test_config, priority, enqueued_at, attempts, next_retry_at, status, test_level, demand_source, catalog_version_at_enqueue'
+        'id, winget_id, version, architecture, installer_url, installer_sha256, package_profile_sha256, test_config, priority, enqueued_at, deferred_since, attempts, next_retry_at, status, test_level, demand_source, catalog_version_at_enqueue'
       )
       .eq('test_level', 'psadt-package')
       .eq('status', 'queued')
@@ -487,7 +487,7 @@ export async function GET(request: Request) {
 
       try {
         await dispatchQaCandidate(claimed);
-        plan.logDispatch(candidate);
+        try { plan.logDispatch(candidate); } catch { /* Logging cannot undo a successful dispatch. */ }
         // Dispatch has already succeeded; never roll back its claim if bookkeeping fails.
         try {
           const { error: clearError } = await supabase.from('qa_source_backoff')
@@ -552,6 +552,7 @@ export async function GET(request: Request) {
                   attempts,
                   next_retry_at: nextRetryAt,
                   enqueued_at: deferredAt,
+                  deferred_since: candidate.deferred_since,
                   dispatched_at: null,
                   phase: null,
                   phase_started_at: null,
@@ -591,6 +592,7 @@ export async function GET(request: Request) {
           .update({
             status: 'queued',
             attempts: candidate.attempts,
+            deferred_since: candidate.deferred_since,
             dispatched_at: null,
             phase: null,
             phase_started_at: null,

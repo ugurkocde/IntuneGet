@@ -101,7 +101,7 @@ type RunHint = Database['public']['Functions']['qa_queue_run_hints']['Returns'][
 
 const MAX_WAIT_MS = 12 * 60 * 60 * 1000;
 
-async function readRunHints(supabase: SupabaseClient): Promise<RunHint[]> {
+export async function readRunHints(supabase: SupabaseClient, timeoutMs: number): Promise<RunHint[]> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -109,12 +109,16 @@ async function readRunHints(supabase: SupabaseClient): Promise<RunHint[]> {
     const result = await Promise.race([
       'abortSignal' in lookup ? lookup.abortSignal(controller.signal) : lookup,
       new Promise<null>(resolve => {
-        timer = setTimeout(() => { resolve(null); controller.abort(); }, 750);
+        timer = setTimeout(() => { resolve(null); controller.abort(); }, timeoutMs);
       }),
     ]);
-    if (!result || result.error || !Array.isArray(result.data)) return [];
+    if (!result || result.error || !Array.isArray(result.data)) {
+      console.warn('[qa-queue] using FIFO', { reason: result ? 'lookup-error' : 'timeout', timeoutMs });
+      return [];
+    }
     return result.data;
   } catch {
+    console.warn('[qa-queue] using FIFO', { reason: 'lookup-failed', timeoutMs });
     return [];
   } finally {
     clearTimeout(timer);
@@ -123,13 +127,20 @@ async function readRunHints(supabase: SupabaseClient): Promise<RunHint[]> {
 
 // Start at the FIFO head. Only a long run can yield, and only to a peer
 // that serves more jobs or a shorter peer serving the same number.
-export async function planQaQueue(supabase: SupabaseClient, now: Date) {
-  const hints = await readRunHints(supabase);
+export async function planQaQueue(supabase: SupabaseClient, now: Date, cachedRead?: () => Promise<RunHint[]>) {
+  const hints = cachedRead ? await cachedRead().catch(() => {
+    console.warn('[qa-queue] using FIFO', { reason: 'cache-error' });
+    return [];
+  }) : await readRunHints(supabase, 2000);
+  return orderByRunHints(hints, now);
+}
+
+export function orderByRunHints(hints: RunHint[], now: Date) {
   const byId = new Map(hints.map(h => [h.id, h]));
   const pending = [...hints];
   const ordered: string[] = [];
   const moved = new Set<string>();
-  const aged = (h: RunHint) => now.getTime() - Date.parse(h.enqueued_at) >= MAX_WAIT_MS;
+  const aged = (h: RunHint) => !!h.deferred_since && now.getTime() - Date.parse(h.deferred_since) >= MAX_WAIT_MS;
   while (pending.length) {
     let pick = 0;
     for (let i = 1; i < pending.length; i++) {

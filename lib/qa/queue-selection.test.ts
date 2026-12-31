@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { COMPATIBILITY_BATCH_LIMIT } from '@/lib/package-eligibility';
 const mocks = vi.hoisted(() => ({ client: vi.fn(), dispatch: vi.fn() }));
+vi.mock('next/cache', () => ({ unstable_cache: (read: () => unknown) => read }));
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/supabase', () => ({ createServerClient: mocks.client }));
 vi.mock('@/lib/qa/dispatch', () => ({ dispatchQaCandidate: mocks.dispatch, dispatchReaderStaticScan: async () => false }));
@@ -320,8 +321,10 @@ describe('long-run scheduling', () => {
     ['Visual Studio 2022 and ten short tests', 8040, 2, 2, 0, 0, '', 2],
     ['second page competitor', 8040, 2, 2, 0, 0, 'page', 100],
     ['more jobs', 3601, 2, 3, 0, 0, '', 2],
+    ['logging error', 8040, 2, 1, 0, 0, 'logging', 0],
     ['fewer jobs', 8040, 2, 1, 0, 0, '', 0],
     ['different priority', 8040, 2, 3, 1, 0, '', 0],
+    ['queued 28 hours without a deferral', 8040, 2, 2, 0, 28, '', 2],
     ['maximum wait', 8040, 2, 3, 0, 12, '', 0],
     ['exactly one hour', 3600, 2, 3, 0, 0, '', 0],
     ['no history', null, 2, 3, 0, 0, '', 0],
@@ -334,6 +337,7 @@ describe('long-run scheduling', () => {
     const f = fixture();
     const rows = Array.from({ length: mode === 'page' ? 101 : 11 }, (_, i) => ({
       ...candidate(100 + i, 1000 + (i ? 0 : boost), '-infinity', i.toString(16).toUpperCase().padStart(64, '0')),
+      deferred_since: !i && age === 12 ? new Date(Date.now() - 12 * 3600000 - 1000).toISOString() : null,
       enqueued_at: new Date(Date.now() - (i ? 0 : age * 3600000) - 1000).toISOString(),
     }));
     f.rows.splice(0, f.rows.length, ...rows);
@@ -346,7 +350,7 @@ describe('long-run scheduling', () => {
     mocks.client.mockReturnValue(f.client);
     mocks.dispatch.mockResolvedValue(undefined);
     process.env.CRON_SECRET = 'test-secret';
-    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const info = vi.spyOn(console, 'info').mockImplementation(() => { if (mode === 'logging') throw new Error('log sink unavailable'); });
     const live = await getQaLiveSnapshot();
     const response = await GET(new Request('https://example.com/api/cron/qa-dispatch', { headers: { authorization: 'Bearer test-secret' } }));
     expect(await response.json()).toMatchObject({ dispatched: true, candidateId: rows[expected].id });

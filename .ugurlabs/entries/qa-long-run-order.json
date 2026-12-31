@@ -1,5 +1,5 @@
 {
   "title": "Shorter waits for installation tests",
-  "summary": "When equally important tests have as many or more deployments waiting, they can go ahead of a test that previously ran for over an hour. Long tests keep their place after 12 hours in the queue.",
+  "summary": "Tests that previously ran for over an hour can yield to equally important tests with more deployments waiting, or shorter tests with the same demand. Normal ordering resumes 12 hours after a test first gives up its place.",
   "type": "improved"
 }
