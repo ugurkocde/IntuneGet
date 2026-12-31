@@ -28,6 +28,7 @@ const DOTNET_ASPNETCORE_RUNTIME_PACKAGE_PATTERN =
   /^Microsoft\.DotNet\.AspNetCore\.\d+$/i;
 const EDGE_WEBVIEW2_RUNTIME_PACKAGE_PATTERN =
   /^Microsoft\.EdgeWebView2Runtime$/i;
+const WINDOWS_APP_RUNTIME_2 = /^Microsoft\.WindowsAppRuntime\.2$/i;
 const VCLIBS_PACKAGE_PATTERN = /^Microsoft\.VCLibs\.(?:Desktop\.)?14$/i;
 const REVIEWED_VCLIBS_14 = {
   version: '14.0.33519.0',
@@ -70,6 +71,10 @@ const REVIEWED_DEPENDENCY_POLICIES: readonly ReviewedDependencyPolicy[] = [
   {
     packagePattern: DOTNET_ASPNETCORE_RUNTIME_PACKAGE_PATTERN,
     installerTypes: new Set<WingetInstallerType>(['exe', 'burn']),
+  },
+  {
+    packagePattern: WINDOWS_APP_RUNTIME_2,
+    installerTypes: new Set<WingetInstallerType>(['portable']),
   },
   {
     packagePattern: EDGE_WEBVIEW2_RUNTIME_PACKAGE_PATTERN,
@@ -428,6 +433,19 @@ export async function resolveWingetPackageDependencies(
         throw new Error(
           `WinGet dependency ${packageIdentifier} is missing a trusted HTTPS URL or SHA-256.`
         );
+      }
+      if (WINDOWS_APP_RUNTIME_2.test(packageIdentifier)) {
+        const channel = selectedVersion.match(/^(2\.(?:0|[1-9]\d*))\.(?:0|[1-9]\d*)$/)?.[1];
+        const expectedUrl = 'https://aka.ms/windowsappsdk/' + channel + '/' + selectedVersion +
+          '/windowsappruntimeinstall-' + targetArchitecture + '.exe';
+        // Validate the original string before URL normalization or any redirect.
+        if (!channel || selectedInstaller.url !== expectedUrl ||
+            selectedInstaller.architecture !== targetArchitecture ||
+            selectedInstaller.packageFamilyName !== 'Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe' ||
+            selectedInstaller.nestedInstallerType || selectedInstaller.nestedInstallerPath ||
+            selectedInstaller.silentArgs !== '--quiet' || selectedInstaller.sha256.trim() !== selectedInstaller.sha256) {
+          throw new Error('Unreviewed Windows App Runtime metadata for ' + packageIdentifier);
+        }
       }
       if (VCLIBS_PACKAGE_PATTERN.test(packageIdentifier)) {
         const desktop = packageIdentifier.toLowerCase() === 'microsoft.vclibs.desktop.14';

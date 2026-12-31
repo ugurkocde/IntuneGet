@@ -3972,6 +3972,67 @@ describe('PSADT offline dependency contract', () => {
     30_000
   );
 
+  it.runIf(canRunWindowsPowerShellPackager).each(['x86', 'x64', 'arm64'])(
+    'runs Windows App Runtime %s only when staging is insufficient', architecture => {
+      const dependency = {
+        packageIdentifier: 'Microsoft.WindowsAppRuntime.2', version: '2.7.2', architecture,
+        packageFamilyName: 'Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe',
+        fileName: 'Microsoft.WindowsAppRuntime.2-windowsappruntimeinstall-' + architecture + '.exe',
+        installerUrl: 'https://aka.ms/windowsappsdk/2.7/2.7.2/windowsappruntimeinstall-' + architecture + '.exe',
+        installerSha256: createHash('sha256').update('dependency-fixture').digest('hex'),
+        installerType: 'portable', silentArgs: '--quiet', successCodes: [0], rebootCodes: [1641, 3010], order: 1,
+      };
+      const generated = generateRegistryUninstallPackage('inno', 'Runtime Contract App', [], {}, [dependency]);
+      const block = generated.slice(generated.indexOf('# Install offline WinGet dependency: Microsoft.WindowsAppRuntime.2'),
+        generated.indexOf('# Snapshot uninstall entries'));
+      expect(generated).toContain('RequireAdmin = $True');
+      expect(generated.slice(generated.indexOf('function Uninstall-ADTDeployment'))).not.toContain(dependency.packageIdentifier);
+      const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
+$ErrorActionPreference = 'Stop'
+$adtSession = @{ DirFiles = $PWD.Path }
+function Test-Path { $true }
+function Write-ADTLogEntry {}
+function Get-FileHash { @{ Hash = $hash } }
+function Get-AppxPackage {
+    param([switch]$AllUsers, $PackageTypeFilter, $Name, $ErrorAction)
+    if (!$AllUsers -or $PackageTypeFilter -ne 'Framework' -or $state -eq 'unreadable') { throw 'Unavailable' }
+    if ($state -eq 'missing') { return }
+    [pscustomobject]@{
+        PackageFamilyName = if ($state -eq 'wrong') { 'other' } else { 'Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe' }
+        Architecture = if ($state -eq 'partial') { 'Neutral' } else { '${architecture.toUpperCase()}' }
+        Version = if ($state -eq 'older') { '2.7.1.0' } elseif ($state -eq 'higher') { '2.8.0.0' } else { '2.7.2.0' }
+        Status = if ($state -eq 'bad') { 'Tampered' } else { 'Ok' }
+        PackageUserInformation = @(@{
+            UserSecurityId = if ($state -eq 'user') { 'S-1-5-21-1001' } else { 'S-1-5-18' }
+            InstallState = if ($state -eq 'user') { 'Installed' } else { 'Staged' }
+        })
+    }
+}
+function Start-ADTProcess {
+    param($FilePath, $ArgumentList, $WindowStyle, [switch]$WaitForMsiExec, $Timeout, $TimeoutAction,
+          $SuccessExitCodes, $RebootExitCodes, [switch]$PassThru)
+    if ($ArgumentList -cne '--quiet' -or $Timeout.TotalMinutes -le 0 -or $TimeoutAction -ne 'Stop' -or
+        ($SuccessExitCodes -join ',') -ne '0' -or ($RebootExitCodes -join ',') -ne '1641,3010') { throw 'Invalid options' }
+    $script:calls++
+    return @{ ExitCode = 3010 }
+}
+function Test-Runtime($state, $hash) {
+    $script:calls = 0
+    $script:DependencyRebootExitCode = $null
+    ${block}
+    "$script:calls/$script:DependencyRebootExitCode"
+}
+foreach ($state in 'equal','higher','partial','older','wrong','unreadable','user','missing','bad') { Test-Runtime $state '${dependency.installerSha256}' }
+try { Test-Runtime 'older' 'bad'; throw 'Hash mismatch ignored' } catch { if ($_.Exception.Message -notmatch 'SHA-256') { throw } }
+if ($script:calls) { throw 'Executed a tampered dependency' }
+# The last invocation intentionally threw. Report success only after checking the catch above.
+exit 0
+`], { encoding: 'utf8' });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim().split(/\r?\n/)).toEqual(['0/', '0/', ...Array(7).fill('1/3010')]);
+    }, 60_000
+  );
+
   it.runIf(canRunWindowsPowerShellPackager)(
     'installs the reviewed Microsoft Edge WebView2 Runtime exe dependency and rejects burn or msi',
     () => {

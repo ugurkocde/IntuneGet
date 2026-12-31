@@ -127,6 +127,53 @@ describe('resolveWingetPackageDependencies', () => {
     ]);
   });
 
+  describe('Windows App Runtime', () => {
+    const id = 'Microsoft.WindowsAppRuntime.2';
+    const url = 'https://aka.ms/windowsappsdk/2.7/2.7.2/windowsappruntimeinstall-x64.exe';
+    function resolve(overrides: Partial<NormalizedInstaller> = {}, packageIdentifier = id,
+      architecture: 'x64' | 'arm64' | 'x86' = 'x64', minimumVersion = '2.7.0', installScope = 'machine') {
+      return resolveWingetPackageDependencies({
+        wingetId: 'Example.App', version: '1', architecture, installerSha256: ROOT_SHA, installScope,
+      }, fixtureIo({
+        'Example.App@1': [installer({ architecture, packageDependencies: [{ packageIdentifier, minimumVersion }] })],
+        [packageIdentifier + '@2.7.2']: [installer({
+          architecture, type: 'portable', silentArgs: '--quiet', elevationRequirement: 'elevationRequired',
+          packageFamilyName: 'Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe',
+          url: url.replace('x64', architecture), ...overrides,
+        })],
+      }, { [packageIdentifier]: ['2.7.2'] }));
+    }
+
+    it.each(['x86', 'x64', 'arm64'] as const)('bundles %s as an installer', async architecture => {
+      await expect(resolve({}, id, architecture)).resolves.toMatchObject([{
+        packageIdentifier: id, version: '2.7.2', minimumVersion: '2.7.0', architecture,
+        installerType: 'portable', silentArgs: '--quiet', successCodes: [0], rebootCodes: [1641, 3010],
+        fileName: id + '-windowsappruntimeinstall-' + architecture + '.exe',
+      }]);
+    });
+    it.each(['2.0', '1.5', '1.7', '1.8', '2.Evil'])('rejects sibling %s', async suffix => {
+      await expect(resolve({}, 'Microsoft.WindowsAppRuntime.' + suffix)).rejects.toThrow();
+    });
+    it.each([
+      { type: 'exe' }, { type: 'burn' }, { type: 'msi' }, { architecture: 'neutral' },
+      { architecture: 'x86', url: url.replace('x64', 'x86') },
+      { sha256: '' }, { sha256: 'bad' }, { nestedInstallerType: 'exe' }, { nestedInstallerPath: 'nested' },
+      { packageFamilyName: 'wrong' }, { silentArgs: '--force' },
+      ...['?q', '#frag', '/'].map(extra => ({ url: url + extra })),
+      ...['user@aka.ms', 'aka.ms:443', 'download.microsoft.com', 'aka.ms/extra/..'].map(host => ({
+        url: url.replace('aka.ms', host),
+      })),
+      ...['2.8/2.7.2', '2.7/2.7.1'].map(path => ({ url: url.replace('2.7/2.7.2', path) })),
+      { url: url.replace('x64', 'arm64') }, { url: url.replace('https:', 'http:') },
+    ] satisfies Partial<NormalizedInstaller>[])('rejects %j', async change => {
+      await expect(resolve(change)).rejects.toThrow();
+    });
+    it('enforces minimum and machine scope', async () => {
+      await expect(resolve({}, id, 'x64', '2.7.3')).rejects.toThrow(/No compatible/);
+      await expect(resolve({}, id, 'x64', '2.7.0', 'user')).rejects.toThrow(/user scope/);
+    });
+  });
+
   describe('Microsoft Edge WebView2 Runtime', () => {
     const packageIdentifier = 'Microsoft.EdgeWebView2Runtime';
     const version = '159.0.4402.55';

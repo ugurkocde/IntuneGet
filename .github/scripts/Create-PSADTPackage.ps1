@@ -240,11 +240,12 @@ foreach ($dependency in $PackageDependencies) {
     $isVCRedistributable = $dependencyIdentifier -match '^Microsoft\.VCRedist\.[A-Za-z0-9+.-]+\.(x86|x64|arm64)$'
     $isDotNetDesktopRuntime = $dependencyIdentifier -match '^Microsoft\.DotNet\.DesktopRuntime\.\d+$'
     $isDotNetAspNetCoreRuntime = $dependencyIdentifier -match '^Microsoft\.DotNet\.AspNetCore\.\d+$'
+    $isWindowsAppRuntime = [string]::Equals($dependencyIdentifier, 'Microsoft.WindowsAppRuntime.2', [StringComparison]::OrdinalIgnoreCase)
     $isEdgeWebView2Runtime = $dependencyIdentifier -eq 'Microsoft.EdgeWebView2Runtime'
     $isPowerShell = $dependencyIdentifier -eq 'Microsoft.PowerShell'
     $isVCLibsDesktop = $dependencyIdentifier -eq 'Microsoft.VCLibs.Desktop.14'
     $isVCLibs = $isVCLibsDesktop -or ($dependencyIdentifier -eq 'Microsoft.VCLibs.14')
-    if (-not ($isVCRedistributable -or $isDotNetDesktopRuntime -or $isDotNetAspNetCoreRuntime -or $isEdgeWebView2Runtime -or $isPowerShell -or $isVCLibs)) {
+    if (-not ($isVCRedistributable -or $isDotNetDesktopRuntime -or $isDotNetAspNetCoreRuntime -or $isWindowsAppRuntime -or $isEdgeWebView2Runtime -or $isPowerShell -or $isVCLibs)) {
         throw "Package dependency is not in the reviewed redistribution allowlist: $(ConvertTo-LogSafeText $dependency.packageIdentifier)"
     }
     $reviewedInstallerTypes = if ($isPowerShell) {
@@ -252,6 +253,9 @@ foreach ($dependency in $PackageDependencies) {
     }
     elseif ($isVCLibs) {
         @('zip')
+    }
+    elseif ($isWindowsAppRuntime) {
+        @('portable')
     }
     elseif ($isEdgeWebView2Runtime) {
         @('exe')
@@ -262,7 +266,28 @@ foreach ($dependency in $PackageDependencies) {
     if ($dependencyInstallerType -notin $reviewedInstallerTypes) {
         throw "Package dependency uses an unreviewed installer type: $(ConvertTo-LogSafeText $dependency.installerType)"
     }
-    if ($isVCLibs) {
+    if ($isWindowsAppRuntime) {
+        $runtimeVersion = [string]$dependency.version
+        $runtimeMinimum = [string]$dependency.minimumVersion
+        $runtimeSha = [string]$dependency.installerSha256
+        $runtimeArgs = [string]$dependency.silentArgs
+        $runtimeArch = [string]$dependency.architecture
+        if ($IsUserScope -or [string]$dependency.fileName -notmatch '\.exe\z' -or
+            $runtimeVersion -notmatch '\A2\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z' -or
+            ($runtimeMinimum -and [version]"$runtimeVersion.0" -lt [version]$runtimeMinimum) -or
+            $runtimeArch -cnotin @('x86', 'x64', 'arm64') -or
+            $runtimeSha -notmatch '\A[a-f0-9]{64}\z' -or $runtimeArgs -cne '--quiet' -or
+            $dependency.nestedInstallerType -or $dependency.nestedInstallerPath -or $dependency.nestedInstallerFiles -or
+            [string]$dependency.packageFamilyName -cne 'Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe') {
+            throw "Package dependency Windows App Runtime metadata is invalid: $dependencyIdentifier"
+        }
+        # Compare the original string, including any explicit port, escapes or dot segments.
+        $expectedUrl = "https://aka.ms/windowsappsdk/$($runtimeVersion.Substring(0, $runtimeVersion.LastIndexOf('.')))/$runtimeVersion/windowsappruntimeinstall-$runtimeArch.exe"
+        if (-not [string]::Equals([string]$dependency.installerUrl, $expectedUrl, [StringComparison]::Ordinal)) {
+            throw "Package dependency Windows App Runtime URL is outside the reviewed release path: $dependencyIdentifier"
+        }
+    }
+    elseif ($isVCLibs) {
         $vcArchitecture = [string]$dependency.architecture
         $vcVersion = [string]$dependency.version
         $vcInstallerUrl = [string]$dependency.installerUrl
@@ -2571,6 +2596,7 @@ foreach ($dependency in @($PackageDependencies | Sort-Object order)) {
         '    }'
     )
     $isWebView2Dependency = $dependency.packageIdentifier -eq 'Microsoft.EdgeWebView2Runtime'
+    $isRuntimeDependency = $dependency.packageIdentifier -eq 'Microsoft.WindowsAppRuntime.2'
     $installIndent = '    '
     if ($isWebView2Dependency -and -not $IsUserScope) {
         $dependencyInstallLines += @(
@@ -2590,6 +2616,31 @@ foreach ($dependency in @($PackageDependencies | Sort-Object order)) {
             '    if ($webView2Satisfied) {'
             "        Write-ADTLogEntry -Message 'Bundled dependency [$dependencyIdEscaped] version [$dependencyVersionEscaped] is already satisfied.' -Severity 'Success' -Source 'Install-ADTDeployment'"
             '    } else {'
+        )
+        $installIndent = '        '
+    }
+    if ($isRuntimeDependency) {
+        # LocalSystem stages frameworks. ProvisionPackageForAllUsersAsync excludes frameworks.
+        # Require the SYSTEM staging record, never another user's registration alone.
+        $dependencyInstallLines += @(
+            '    $runtimeSatisfied = $false'
+            '    try {'
+            '        $frameworks = Get-AppxPackage -AllUsers -PackageTypeFilter Framework -Name Microsoft.WindowsAppRuntime.2 -ErrorAction Stop'
+            '        foreach ($framework in $frameworks) {'
+            "            if (`$framework.PackageFamilyName -ne 'Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe' -or"
+            "                `$framework.Architecture -ne '$($dependency.architecture)' -or"
+            "                `$framework.Status -ne 'Ok' -or [version]`$framework.Version -lt [version]'$dependencyVersionEscaped') { continue }"
+            '            foreach ($registration in $framework.PackageUserInformation) {'
+            '                if ([string]$registration.UserSecurityId -eq ''S-1-5-18'' -and $registration.InstallState -eq ''Staged'') {'
+            '                    $runtimeSatisfied = $true'
+            '                }'
+            '            }'
+            '        }'
+            '    } catch { $runtimeSatisfied = $false }'
+            '    if (-not $runtimeSatisfied) {'
+            "        if ((Get-FileHash -LiteralPath `$dependencyPath -Algorithm SHA256 -ErrorAction Stop).Hash -ne '$($dependency.installerSha256)') {"
+            "            throw 'Windows App Runtime SHA-256 mismatch.'"
+            '        }'
         )
         $installIndent = '        '
     }
@@ -2681,7 +2732,7 @@ foreach ($dependency in @($PackageDependencies | Sort-Object order)) {
             "${installIndent}}"
         )
     }
-    if ($isWebView2Dependency -and -not $IsUserScope) {
+    if ($isRuntimeDependency -or ($isWebView2Dependency -and -not $IsUserScope)) {
         $dependencyInstallLines += '    }'
     }
 }
