@@ -1,4 +1,5 @@
-import { PGlite } from '@electric-sql/pglite';
+import { createFairnessDatabase } from './__tests__/curated-fairness-fixture';
+import type { PGlite } from '@electric-sql/pglite';
 import { readFile } from 'node:fs/promises';
 import { afterEach, afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -11,54 +12,13 @@ const configId = '20000000-0000-4000-8000-000000000001';
 const hold = { schemaVersion: 2, holdType: 'failed_config_requires_classification', runId: '42', attempt: 1,
   configVerificationId: configId, conclusion: 'failure', reason: 'GitHub run concluded failure; classification required.' };
 const blockedHash = 'b'.repeat(64), blockedInputs = { candidate: JSON.stringify({ vendorSha256: blockedHash }) };
-const migration = '20261113201947_qa_curated_customer_fairness.sql';
 const claim = async (kind: string, id: string) => (await db.query<{ result: { row?: { id: string }; reason?: string; queue?: string } }>(
   'select claim_qa_work($1,$2,$3) result', [kind, id, pin])).rows[0].result;
 const queued = async (key: string, app = 'chrome', version = '1') => (await db.query<{ id: string }>(
   "insert into curated_verification_queue(verification_key,app_id,version,kind,inputs) values($1,$2,$3,'config','{}') returning id", [key,app,version])).rows[0].id;
 const ordinary = async (priority = 0) => db.query("insert into qa_candidates(id,status,priority,enqueued_at,next_retry_at,test_level,demand_source) values($1,'queued',$2,now()-interval '1 day',now(),'psadt-package','customer')", [ordinaryId,priority]);
 beforeAll(async () => {
-  db = new PGlite();
-  await db.exec(`create role anon;create role authenticated;create role service_role bypassrls;
-    create table qa_pipeline_control(id text primary key,paused boolean,required_packager_commit text,scheduler_packager_commit text,scheduler_seen_at timestamptz);
-    create table qa_candidates(id uuid primary key,status text,priority int,enqueued_at timestamptz,next_retry_at timestamptz,test_level text,demand_source text,
-      attempts int default 0,dispatched_at timestamptz,phase text,phase_started_at timestamptz,phase_updated_at timestamptz,failure_summary text,updated_at timestamptz,
-      winget_id text,version text,architecture text,installer_sha256 text,started_at timestamptz,finished_at timestamptz);
-    alter table qa_candidates add column github_run_id text, add column github_run_url text;
-    create function authenticate_qa_installer_recheck(text) returns void language sql as $$select null::void$$;
-    create table qa_live_sessions(github_run_id bigint,github_run_attempt int);
-    grant select on qa_live_sessions to service_role;
-    create table curated_qa_runs(github_run_id text,github_run_attempt int,kind text,config_verification_id uuid,app_id text,tested_version text,candidate_id text,outcome text,package_profile_sha256 text,packager_commit text);
-    create table curated_config_verifications(id uuid primary key,status text,github_run_id text,verified_at timestamptz,failure_detail text);
-    create table catalog_file_reputation(id int);
-    create table packaging_jobs(status text,archived_at timestamptz,winget_id text,version text,architecture text,installer_sha256 text,qa_candidate_id uuid);
-    create table qa_installer_security_holds(sha256 text,released_at timestamptz);
-    create table qa_package_blocks(winget_id text,version text,architecture text,installer_sha256 text);
-    create table qa_retest_grants(candidate_id uuid primary key,eligible boolean);
-    create function qa_retest_grant_eligible(p uuid) returns boolean language sql as $$select coalesce((select eligible from public.qa_retest_grants where candidate_id=p),false)$$;
-    grant all on qa_pipeline_control,qa_candidates,curated_qa_runs,curated_config_verifications,qa_installer_security_holds to service_role;`);
-  for (const name of ['20261005193149_curated_priority_queue.sql','20261016010507_curated_reviewed_tuple_hold.sql'])
-    await db.exec(await readFile(new URL(`../../supabase/migrations/${name}`, import.meta.url),'utf8'));
-  const security = await readFile(new URL('../../supabase/migrations/20261012153307_qa_installer_security_holds.sql', import.meta.url), 'utf8');
-  await db.exec(security.slice(security.indexOf('create function public.lock_qa_installer_security'),
-    security.indexOf('create function public.next_qa_curated_security_eligible')));
-  await db.exec(`create function next_qa_curated_security_eligible() returns jsonb language sql as $$select to_jsonb(q) from curated_verification_queue q where status='queued' and not qa_curated_installer_security_held(inputs) order by priority desc,enqueued_at,id limit 1$$;`);
-  if (process.env.QA_FAIRNESS_BASELINE !== '1') await db.exec(await readFile(new URL(`../../supabase/migrations/${migration}`,import.meta.url),'utf8'));
-  else await db.exec('alter table qa_pipeline_control add column last_dispatch_kind text');
-  if (process.env.QA_FAIRNESS_BASELINE !== '1') {
-    await db.exec(`insert into qa_candidates(id,status,winget_id,architecture,started_at,finished_at) values
-      (gen_random_uuid(),'passed','Seed','x64',now()-interval '6 hours',now()-interval '5 hours'),
-      (gen_random_uuid(),'failed','Seed','x64',now()-interval '4 hours',now()-interval '2 hours'),
-      (gen_random_uuid(),'passed','Seed','x64',now()-interval '20 days',now()),
-      (gen_random_uuid(),'error','Seed','x64',now()-interval '1 minute',now())`);
-    for (const name of ['20261113053000_qa_dispatch_lease_release.sql','20261212213747_qa_vt_candidate_deferral.sql'])
-      await db.exec(await readFile(new URL(`../../supabase/migrations/${name}`,import.meta.url),'utf8'));
-    await db.exec('begin');
-    await db.exec(await readFile(new URL('../../supabase/migrations/20261231140000_qa_long_run_order.sql',import.meta.url),'utf8'));
-    await db.exec(await readFile(new URL('../../supabase/migrations/20261231160000_qa_curated_turn.sql',import.meta.url),'utf8'));
-    migrationTimeout = (await db.query('show lock_timeout')).rows[0];
-    await db.exec('commit');
-  }
+  ({ db, migrationTimeout } = await createFairnessDatabase());
 },30000);
 beforeEach(async () => {
   await db.exec('begin; truncate qa_live_sessions,curated_config_verifications,curated_verification_queue,qa_candidates,curated_qa_runs,qa_pipeline_control,packaging_jobs,qa_installer_security_holds,qa_package_blocks,qa_retest_grants');
@@ -480,7 +440,7 @@ it('protects an overdue run behind a newly eligible older long head', async () =
     values(gen_random_uuid(),'queued',1000,now()-interval '20 hours',now(),'psadt-package','${vs}','x64',now()-interval '13 hours')`);
   expect((await claim('ordinary',configId)).reason).toBe('higher_priority_work');
   const [next] = await planned();
-  expect(next).toBe((await db.query('select id from qa_candidates where deferred_since is not null')).rows[0].id);
+  expect(next).toBe((await db.query<{ id: string }>('select id from qa_candidates where deferred_since is not null')).rows[0].id);
   expect((await claim('ordinary',next)).row?.id).toBe(next);
 });
 

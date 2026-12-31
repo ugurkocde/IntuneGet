@@ -130,19 +130,37 @@ export async function readRunHints(supabase: SupabaseClient, timeoutMs: number):
 // Compare against the first eligible ordinary row after applying the shared
 // run plan. Keep the cooldown and priority comparison inside the claim's RPC.
 export async function readCuratedQueueLeader(supabase: SupabaseClient, ordinaryId: string | null) {
-  const { data, error } = await supabase.rpc('qa_curated_before', { p_ordinary_id: ordinaryId });
-  if (error) throw new Error('Could not inspect curated QA order');
-  if (!data) return null;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    curatedQueueInputs(data);
+    const lookup = supabase.rpc('qa_curated_before', { p_ordinary_id: ordinaryId });
+    const result = await Promise.race([
+      'abortSignal' in lookup ? lookup.abortSignal(controller.signal) : lookup,
+      new Promise<null>(resolve => {
+        timer = setTimeout(() => { resolve(null); controller.abort(); }, 750);
+      }),
+    ]);
+    if (!result || result.error || result.data === undefined) throw new Error();
+    const row = result.data;
+    if (row === null) return { status: 'ordinary' } as const;
+
+    // Retirement can expose another curated winner in the same dispatch.
+    // Count this row, but withhold predictions until the next snapshot.
+    const app = resolveCuratedAppForLive(row.app_id);
+    if (!app) return { status: 'invalid' } as const;
+    try {
+      curatedQueueInputs(row);
+    } catch {
+      return { status: 'invalid' } as const;
+    }
+    return { status: 'curated', item: { wingetId: app.packageId, displayName: app.name, version: row.version,
+      architecture: app.architecture, enqueuedAt: row.enqueued_at } } as const;
   } catch {
-    // Dispatch retires malformed requests before trying the ordinary queue.
-    return null;
+    console.warn('[qa-live] curated queue order unavailable');
+    return { status: 'unknown' } as const;
+  } finally {
+    clearTimeout(timer);
   }
-  const app = resolveCuratedAppForLive(data.app_id);
-  if (!app) return null;
-  return { wingetId: app.packageId, displayName: app.name, version: data.version,
-    architecture: app.architecture, enqueuedAt: data.enqueued_at };
 }
 
 // Within a priority, an overdue long run takes precedence over a deferrable

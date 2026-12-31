@@ -607,12 +607,16 @@ export async function getQaLiveSnapshot(): Promise<QaLiveResponse> {
     apps = (appResult.data || []) as AppRow[];
   }
 
-  const leader = await readCuratedQueueLeader(supabase, queued[0]?.id ?? null);
+  // A null RPC argument asserts that there is no eligible ordinary work.
+  // An incomplete scan cannot establish that, even if it found no rows.
+  const unknownHead = !queued.length && (lookupsClosed || (countResult.count ?? 0) > queueRows.length);
+  const leader = unknownHead ? { status: 'unknown' } as const
+    : await readCuratedQueueLeader(supabase, queued[0]?.id ?? null);
   const response = buildQaLiveResponse({
     now: new Date(),
     current,
-    queuedCount: countResult.count || 0,
-    queued,
+    queuedCount: (countResult.count || 0) + (leader.status === 'curated' || leader.status === 'invalid' ? 1 : 0),
+    queued: leader.status === 'unknown' || leader.status === 'invalid' ? [] : queued,
     waiting,
     poll: polls[0] || null,
     consecutivePollFailures,
@@ -622,9 +626,9 @@ export async function getQaLiveSnapshot(): Promise<QaLiveResponse> {
     control,
     curated,
   });
-  if (leader) {
-    response.queue.next = [{ ...leader, architecture: architecture(leader.architecture) }, ...response.queue.next].slice(0, 10);
-    response.queue.count++;
+  if (leader.status === 'curated') {
+    const item = { ...leader.item, architecture: architecture(leader.item.architecture) };
+    response.queue.next = [item, ...response.queue.next].slice(0, 10);
   }
   return response;
 }
