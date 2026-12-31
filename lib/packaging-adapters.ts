@@ -975,6 +975,14 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
     reviewedUninstallArguments: ['/Silent=True'],
   },
   {
+    // Epson's setup.exe /R opens a window. The winget manifest uses /NODISP
+    // for silent installation. A published deployment pairs it with -sms:
+    // https://forum.tranquil.it/en/viewtopic.php?t=4337
+    // Epson does not document this combination. Verify it in the QA lifecycle.
+    wingetId: 'EPSON.EpsonScan2',
+    reviewedUninstallArguments: ['-sms', '/NODISP'],
+  },
+  {
     // JetBrains Toolbox registers its per-user Uninstall.exe without a quiet
     // argument. JetBrains documents /headless as the completely background
     // Windows uninstall mode; append it to the exact captured Toolbox ARP
