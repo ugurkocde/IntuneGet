@@ -974,7 +974,7 @@ jobs:
                     $visible['allowedArchitectures'] = $architectures
                     $visible['minimumSupportedWindowsRelease'] = '^[0-9]{2}([0-9]{2}|H[12])\z'
                     $visible['ruleType'] = '^(detection|requirement)\z'
-                    $visible['operationType'] = '^(exists|notExists|version|modifiedDate|createdDate|string|sizeInMB|integer)\z'
+                    $visible['operationType'] = '^(exists|notExists|doesNotExist|notConfigured|boolean|sizeInBytes|appVersion|dateTime|float|version|modifiedDate|createdDate|string|sizeInMB|integer)\z'
                     $visible['operator'] = '^(notConfigured|equal|notEqual|greaterThan|greaterThanOrEqual|lessThan|lessThanOrEqual)\z'
                     $deferred = [Collections.Generic.List[object]]::new()
                     function Add-BodyField($node, $path, $depth, $field) {
@@ -2285,7 +2285,8 @@ jobs:
                       check32BitOn64System = if ($rule.check32BitOn64System) { $true } else { $false }
                       operationType = switch ($rule.detectionType) {
                         'exists' { 'exists' }
-                        'notExists' { 'notExists' }
+                        'notExists' { 'doesNotExist' }
+                        'doesNotExist' { 'doesNotExist' }
                         'version' { 'version' }
                         'dateModified' { 'modifiedDate' }
                         'dateCreated' { 'createdDate' }
@@ -2306,7 +2307,8 @@ jobs:
                       check32BitOn64System = if ($rule.check32BitOn64System) { $true } else { $false }
                       operationType = switch ($rule.detectionType) {
                         'exists' { 'exists' }
-                        'notExists' { 'notExists' }
+                        'notExists' { 'doesNotExist' }
+                        'doesNotExist' { 'doesNotExist' }
                         'string' { 'string' }
                         'integer' { 'integer' }
                         'version' { 'version' }
