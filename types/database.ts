@@ -527,6 +527,20 @@ export interface Database {
         >;
         Relationships: GenericRelationship[];
       };
+      curated_infrastructure_hold_releases: {
+        Row: {
+          id: string; queue_id: string; verification_key: string; app_id: string; version: string;
+          hold: Json; github_run_id: string; dispatched_at: string | null; finished_at: string | null;
+          released_at: string; evidence: string;
+        };
+        Insert: {
+          id?: string; queue_id: string; verification_key: string; app_id: string; version: string;
+          hold: Json; github_run_id: string; dispatched_at?: string | null; finished_at?: string | null;
+          released_at?: string; evidence: string;
+        };
+        Update: never;
+        Relationships: [];
+      };
       curated_verification_queue: {
         Row: {
           id: string; verification_key: string; app_id: string; version: string;
@@ -2762,7 +2776,7 @@ export interface Database {
         Returns: Json;
       };
       release_curated_infrastructure_hold: {
-        Args: { p_key: string; p_expected_updated_at: string; p_run_id: string; p_attempt: number };
+        Args: { p_key: string; p_expected_updated_at: string; p_run_id: string; p_attempt: number; p_evidence: string };
         Returns: undefined;
       };
       qa_retest_grant_eligible: {

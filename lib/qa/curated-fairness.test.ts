@@ -139,21 +139,63 @@ describe('curated classification and customer slot fairness', () => {
 
 describe('manual curated infrastructure release', () => {
   beforeAll(async () => {
+    await db.exec('alter default privileges grant all on tables to public, anon, authenticated, service_role');
     await db.exec(await readFile(new URL('../../supabase/migrations/20261231150000_release_curated_infrastructure_hold.sql', import.meta.url), 'utf8'));
+    await db.exec('alter default privileges revoke all on tables from public, anon, authenticated, service_role');
   });
   const key = `config:${configId}`;
   const stamp = '2026-12-19T12:00:00.123456Z';
-  const release = (args: (string | number | null)[] = [key, stamp, '42', 1]) =>
-    db.query('select release_curated_infrastructure_hold($1,$2,$3,$4)', args);
-  const snapshot = async () => (await db.query<{ row: { id: string; updated_at: string } }>(
+  const evidence = 'Run 42, attempt 1 verify skipped, attempt 2 verify skipped';
+  const release = (args: (string | number | null)[] = [key, stamp, '42', 1, evidence]) =>
+    db.query('select release_curated_infrastructure_hold($1,$2,$3,$4,$5)', args);
+  const audit = async () => (await db.query('select to_jsonb(r) as row from curated_infrastructure_hold_releases r')).rows;
+  const snapshot = async () => (await db.query<{ row: { id: string; updated_at: string; dispatched_at: string; finished_at: string } }>(
     'select to_jsonb(q) as row from curated_verification_queue q where verification_key=$1', [key])).rows;
   const next = async () => (await db.query<{ id: string | null }>("select next_qa_curated_security_eligible()->>'id' as id")).rows[0].id;
 
   beforeEach(async () => {
     await queued(key);
     await db.query(`update curated_verification_queue set status='held', hold=$1, github_run_id='42',
-      enqueued_at=$2::timestamptz - interval '1 day', dispatched_at=$2, finished_at=$2, updated_at=$2`, [hold, stamp]);
+      enqueued_at=$2::timestamptz - interval '1 day', dispatched_at=$2::timestamptz - interval '1 minute', finished_at=$2, updated_at=$2`, [hold, stamp]);
     await db.query("insert into curated_config_verifications(id,status,failure_detail) values($1,'requested','no evidence')", [configId]);
+  });
+
+  it('enables RLS and limits audit access despite permissive default grants', async () => {
+    expect((await db.query(`select relrowsecurity from pg_class
+      where oid='public.curated_infrastructure_hold_releases'::regclass`)).rows).toEqual([{ relrowsecurity: true }]);
+    expect((await db.query(`select grantee, privilege_type from information_schema.table_privileges
+      where table_schema='public' and table_name='curated_infrastructure_hold_releases'
+        and grantee in ('PUBLIC','anon','authenticated','service_role') order by privilege_type`)).rows).toEqual([
+      { grantee: 'service_role', privilege_type: 'INSERT' },
+      { grantee: 'service_role', privilege_type: 'SELECT' },
+    ]);
+  });
+
+  it('records the original hold exactly once and refuses a second release', async () => {
+    const [{ row }] = await snapshot();
+    await db.exec('set role service_role');
+    await release();
+    const records = await audit();
+    expect(records).toEqual([{ row: {
+      id: expect.any(String), queue_id: row.id, verification_key: key, app_id: 'chrome', version: '1',
+      hold, github_run_id: '42', dispatched_at: row.dispatched_at, finished_at: row.finished_at,
+      released_at: expect.any(String), evidence,
+    } }]);
+    const released = await snapshot();
+    await db.exec('savepoint already_released');
+    await expect(release()).rejects.toThrow(/Cannot release/);
+    await db.exec('rollback to already_released');
+    expect(await snapshot()).toEqual(released);
+    expect(await audit()).toEqual(records);
+  });
+
+  it('aborts the release if the audit insert fails', async () => {
+    const before = await snapshot();
+    await db.exec('revoke insert on curated_infrastructure_hold_releases from service_role; set role service_role; savepoint denied_insert');
+    await expect(release()).rejects.toThrow(/permission denied for table curated_infrastructure_hold_releases/);
+    await db.exec('rollback to denied_insert');
+    expect(await snapshot()).toEqual(before);
+    expect(await audit()).toEqual([]);
   });
 
   it('restores the original queue position and unblocks the sibling', async () => {
@@ -211,24 +253,47 @@ describe('manual curated infrastructure release', () => {
     await expect(release()).rejects.toThrow(/Cannot release/);
     await db.exec('rollback to invalid_hold');
     expect(await snapshot()).toEqual(before);
+    expect(await audit()).toEqual([]);
   });
 
   it.each([
-    ['key', [null, stamp, '42', 1]],
-    ['timestamp', [key, null, '42', 1]],
-    ['run id', [key, stamp, null, 1]],
-    ['attempt', [key, stamp, '42', null]],
+    ['key', [null, stamp, '42', 1, evidence]],
+    ['timestamp', [key, null, '42', 1, evidence]],
+    ['run id', [key, stamp, null, 1, evidence]],
+    ['attempt', [key, stamp, '42', null, evidence]],
+    ['evidence', [key, stamp, '42', 1, null]],
   ] as const)('refuses a null %s without changing the queue', async (_, args) => {
     const before = await snapshot();
     await db.exec('savepoint invalid_hold');
     await expect(release([...args])).rejects.toThrow(/Cannot release/);
     await db.exec('rollback to invalid_hold');
     expect(await snapshot()).toEqual(before);
+    expect(await audit()).toEqual([]);
+  });
+
+  it('requires the evidence argument', async () => {
+    const before = await snapshot();
+    await db.exec('savepoint omitted_evidence');
+    await expect(db.query('select release_curated_infrastructure_hold($1,$2,$3,$4)', [key, stamp, '42', 1]))
+      .rejects.toThrow(/does not exist/);
+    await db.exec('rollback to omitted_evidence');
+    expect(await snapshot()).toEqual(before);
+    expect(await audit()).toEqual([]);
+  });
+
+  it.each(['', ' \t\n ', 'x'.repeat(4001)])('refuses blank or oversized evidence (case %#)', async value => {
+    const before = await snapshot();
+    await db.exec('savepoint bad_evidence');
+    await expect(release([key, stamp, '42', 1, value])).rejects.toThrow(/Cannot release.*evidence/);
+    await db.exec('rollback to bad_evidence');
+    expect(await snapshot()).toEqual(before);
+    expect(await audit()).toEqual([]);
   });
 
   // Exercise the function independently of the queue constraint that also rejects these combinations.
   it.each([
     "kind='release'",
+    `hold=hold || '{"schemaVersion":3}'`,
     `hold=hold || '{"holdType":"other"}'`,
   ])('refuses inconsistent metadata (%s)', async change => {
     await db.exec(`alter table curated_verification_queue drop constraint curated_verification_queue_hold_check;
@@ -237,6 +302,7 @@ describe('manual curated infrastructure release', () => {
     await expect(release()).rejects.toThrow(/Cannot release/);
     await db.exec('rollback to invalid_hold');
     expect(await snapshot()).toEqual(before);
+    expect(await audit()).toEqual([]);
   });
 
   it.each(['anon', 'authenticated'])('denies execution to %s', async role => {
@@ -245,6 +311,7 @@ describe('manual curated infrastructure release', () => {
     try { await expect(release()).rejects.toThrow(/permission denied for function release_curated_infrastructure_hold/); }
     finally { await db.exec('rollback to denied_role'); }
     expect(await snapshot()).toEqual(before);
+    expect(await audit()).toEqual([]);
   });
 });
 
