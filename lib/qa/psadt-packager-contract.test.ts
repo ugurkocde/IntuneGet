@@ -3996,6 +3996,7 @@ describe('PSADT offline dependency contract', () => {
       expect(generated.slice(generated.indexOf('function Uninstall-ADTDeployment'))).not.toContain(dependency.packageIdentifier);
       const fixture = String.raw`
 $ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Utility
 $adtSession = @{ DirFiles = $PWD.Path }
 $env:PROCESSOR_ARCHITEW6432 = ''
 $env:PROCESSOR_ARCHITECTURE = @{ x86='x86'; x64='AMD64'; arm64='ARM64' }['${architecture}']
@@ -4006,6 +4007,8 @@ function Start-Sleep { $script:sleeps++ }
 function Get-AppxProvisionedPackage {
     if ($state -ne 'unprovisioned') {
         foreach ($pkg in Get-AppxPackage -AllUsers -PackageTypeFilter Main) {
+            if ($state -eq 'noMain' -and $pkg.Name -like '*.Main.2') { continue }
+            if ($state -eq 'noSingleton' -and $pkg.Name -like '*.Singleton') { continue }
             [pscustomobject]@{ PackageName = $pkg.PackageFullName }
         }
     }
@@ -4014,6 +4017,7 @@ function Get-AppxPackage {
     param([switch]$AllUsers, $PackageTypeFilter, $Name, $ErrorAction)
     if (!$AllUsers -or $state -eq 'unreadable') { throw 'Unavailable' }
     if ($state -eq 'missing' -or ($state -eq 'lag' -and !$script:sleeps)) { return }
+    if ($state -eq 'afterInstall' -and !$script:calls) { return }
     $version = switch ($state) { higher {'2.8.1.0'} older {'2.7.1.0'} default {'2.7.2.0'} }
     foreach ($arch in 'x86','x64','arm64') {
         if ($state -eq 'partial' -and $arch -eq 'x86') { continue }
@@ -4028,21 +4032,31 @@ function Get-AppxPackage {
                 DDLM { "Microsoft.WinAppRuntime.DDLM.$version-$suffix" }
             }
             $v = if ($kind -eq 'Singleton') { "800$version" } else { $version }
+            $framework = $kind -eq 'Framework'
+            $user = $framework -and $state -in 'user','afterInstall','mixed','paused','noMain','noSingleton'
+            $registrations = @(
+                if ($framework -and $state -in 'mixed','paused','oddOnly') {
+                    [pscustomobject]@{
+                        UserSecurityId = [pscustomobject]@{ Sid = 'S-1-5-21-456' }
+                        InstallState = if ($state -eq 'paused') { 'Paused' } else { 'PendingRemoval' }
+                    }
+                }
+                if (!$framework -or $state -notin 'oddOnly','noRecords') {
+                    [pscustomobject]@{
+                        UserSecurityId = [pscustomobject]@{ Sid = if ($user) { 'S-1-5-21-123' } else { 'S-1-5-18' } }
+                        InstallState = if ($user) { 'Installed' } else { 'Staged' }
+                    }
+                }
+            )
             [pscustomobject]@{
                 Name = $id
                 PackageFullName = "$($id)_$($v)_$($arch)__8wekyb3d8bbwe"
                 PackageFamilyName = if ($state -eq 'wrong') { 'other' } else { "$($id)_8wekyb3d8bbwe" }
-                Architecture = $arch
+                Architecture = if ($framework -and $state -eq 'wrongArch') { 'neutral' } else { $arch }
                 Version = $v
-                InstallLocation = if ($state -eq 'empty') { '' } else { $PWD.Path }
-                Status = if ($state -eq 'bad') { 'Error' } else { 'Ok' }
-                PackageUserInformation = @([pscustomobject]@{
-                    UserSecurityId = [pscustomobject]@{
-                        Sid = if ($state -eq 'user') { 'S-1-5-21-123' } else { 'S-1-5-18' }
-                        Username = if ($state -eq 'user') { 'User' } else { 'NT AUTHORITY\SYSTEM' }
-                    }
-                    InstallState = if ($state -eq 'paused') { 'Paused' } else { 'Staged' }
-                })
+                InstallLocation = if ($framework -and $state -eq 'empty') { '' } else { $PWD.Path }
+                Status = if ($framework -and $state -eq 'bad') { 'Error' } else { 'Ok' }
+                PackageUserInformation = $registrations
             }
         }
     }
@@ -4070,7 +4084,10 @@ function Test-Runtime($state, $code, $hash = '${dependency.installerSha256}') {
         "$state/$code/$script:calls/failed"
     }
 }
-foreach ($state in 'equal','higher','partial','older','wrong','unreadable','user','missing','bad','paused','empty','absent','Main','Singleton','DDLM','unprovisioned','lag') { Test-Runtime $state 0 }
+# A sign-in replaces the SYSTEM staging record with a user registration.
+Test-Runtime 'equal' 0
+Test-Runtime 'user' 0
+foreach ($state in 'afterInstall','mixed','higher','partial','older','wrong','unreadable','wrongArch','oddOnly','noRecords','noMain','noSingleton','missing','bad','paused','empty','absent','Main','Singleton','DDLM','unprovisioned','lag') { Test-Runtime $state 0 }
 Test-Runtime 'missing' 3010
 Test-Runtime 'missing' 1641
 Test-Runtime 'older' 0 'bad'
@@ -4083,9 +4100,10 @@ Test-Runtime 'DDLM' 0
           .replace('$supportsX64 = [RuntimePlatform]::SupportsX64()', '$supportsX64 = $true')],
           { encoding: 'utf8' });
         expect(result.status, shell + result.stderr).toBe(0);
-        expect(result.stdout.trim().split(/\r?\n/), shell).toEqual([
-          'equal/0/0/', 'higher/0/0/',
-          ...['partial', 'older', 'wrong', 'unreadable', 'user', 'missing', 'bad', 'paused', 'empty', 'absent',
+        expect.soft(result.stdout.trim().split(/\r?\n/), shell).toEqual([
+          'equal/0/0/', 'user/0/0/', 'afterInstall/0/1/', 'mixed/0/0/', 'higher/0/0/',
+          ...['partial', 'older', 'wrong', 'unreadable', 'wrongArch', 'oddOnly', 'noRecords',
+            'noMain', 'noSingleton', 'missing', 'bad', 'paused', 'empty', 'absent',
             'Main', 'Singleton', 'DDLM', 'unprovisioned'].map(state => state + '/0/1/failed'),
           'lag/0/1/', 'missing/3010/1/3010', 'missing/1641/1/3010', 'hash', 'DDLM/0/0/',
         ]);

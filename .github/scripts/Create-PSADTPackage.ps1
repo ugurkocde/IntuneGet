@@ -2680,21 +2680,15 @@ public static class RuntimePlatform {
                     "Microsoft.WinAppRuntime.DDLM.$version-$($suffix)_8wekyb3d8bbwe" { 'DDLM' }
                 }
                 if (!$kind) { continue }
-                $system = $false
-                $failed = $false
-                $states = foreach ($reg in $pkg.PackageUserInformation) {
-                    if ($reg.InstallState -notin 'Staged','Installed') { $failed = $true }
-                    if ($reg.UserSecurityId.Sid -eq 'S-1-5-18') { $system = $true }
-                    [string]$reg.InstallState
-                }
+                # Windows can replace SYSTEM staging with user registrations after sign-in.
+                $states = @(foreach ($reg in $pkg.PackageUserInformation) { [string]$reg.InstallState })
                 $available = $provisioned -contains $pkg.PackageFullName
                 $location = [string]$pkg.InstallLocation
                 $exists = $location -and (Test-Path -LiteralPath $location -PathType Container -ErrorAction Stop)
-                Write-ADTLogEntry -Message "Runtime $($pkg.PackageFullName) status=$($pkg.Status) states=$($states -join ',') SYSTEM=$system provisioned=$available location=[$location] exists=$exists"
-                if ($failed -or !$exists -or $pkg.Status -ne 'Ok') { continue }
-                if ($kind -eq 'Framework') {
-                    if (!$system) { continue }
-                } elseif (!$available) { continue }
+                Write-ADTLogEntry -Message "Runtime $($pkg.PackageFullName) status=$($pkg.Status) states=$($states -join ',') provisioned=$available location=[$location] exists=$exists"
+                if (!$exists -or $pkg.Status -ne 'Ok' -or $states -contains 'Paused') { continue }
+                if ($states -notcontains 'Installed' -and $states -notcontains 'Staged') { continue }
+                if ($kind -ne 'Framework' -and !$available) { continue }
                 if ($kind -eq 'Singleton') {
                     if ($version -lt $singletonMinimum) { continue }
                 } elseif ($version.Major -ne 2 -or $version -lt $minimum) { continue }
