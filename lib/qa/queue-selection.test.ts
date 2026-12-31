@@ -1,3 +1,4 @@
+import { createFairnessDatabase } from './__tests__/curated-fairness-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { COMPATIBILITY_BATCH_LIMIT } from '@/lib/package-eligibility';
 const mocks = vi.hoisted(() => ({ client: vi.fn(), dispatch: vi.fn() }));
@@ -5,7 +6,9 @@ vi.mock('next/cache', () => ({ unstable_cache: (read: () => unknown) => read }))
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/supabase', () => ({ createServerClient: mocks.client }));
 vi.mock('@/lib/qa/dispatch', () => ({ dispatchQaCandidate: mocks.dispatch, dispatchReaderStaticScan: async () => false }));
-vi.mock('@/lib/qa/curated-queue', () => ({ dispatchCuratedQueue: async () => ({ handled: false }) }));
+vi.mock('@/lib/github-actions', () => ({ getGitHubActionsConfig: () => ({ owner: 'owner', workflowsRepo: 'qa', token: 'test-token', ref: 'main' }) }));
+import { releaseFixture } from '@/lib/curated-catalog/test-fixtures';
+import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
 vi.mock('@/lib/qa/live-session-data', () => ({ loadQaLiveCuratedSnapshot: async () => null }));
 vi.mock('@/lib/qa/github-actions-health', () => ({ getGitHubActionsHealth: async () => ({ operational: true }) }));
 vi.mock('@/lib/qa/github-actions-waiting-runs', () => ({ cancelStaleWaitingQaRuns: async () => [] }));
@@ -32,7 +35,7 @@ function fixture() {
   const repairRows: Array<Record<string, unknown>> = [];
   const grantRows: Array<Record<string, unknown>> = [];
   const superseded: string[] = [];
-  const control: { beforeUpdate?: () => void; claimReason?: string } = {};
+  const control: { curated?: Record<string, unknown>; beforeUpdate?: () => void; claimReason?: string } = {};
   let compatibilityReads = 0, sourceReads = 0;
   const errors = new Set<string>();
   const securityHolds: Array<Record<string, unknown>> = [];
@@ -43,6 +46,11 @@ function fixture() {
   const hints: Array<{id: string; seconds: number | null; jobs: number}> = [];
   const client = {
     rpc: vi.fn(async (name: string, args: { p_id?: string; p_candidate_id?: string; p_sha256?: string }) => {
+      if (name === 'qa_curated_before') {
+        if (errors.has('curated-timeout')) return new Promise<never>(() => {});
+        if (errors.has(name)) return { data: null, error: { message: 'private database error' } };
+      }
+      if (name === 'qa_curated_before' || name === 'next_qa_curated_security_eligible') return { data: control.curated ?? null, error: null };
       if (name === 'qa_queue_run_hints') {
         if (errors.has('timeout')) return new Promise<never>(() => {});
         return { data: hints.map(h => ({ ...rows.find(r => r.id === h.id), ...h })), error: errors.has(name) ? { message: 'unavailable' } : null };
@@ -54,7 +62,7 @@ function fixture() {
       if (name === 'qa_vt_candidate_lookup_retry_at') return { data: vtRetryAtByHash.get(args.p_sha256!) ?? null, error: null };
       if (name !== 'claim_qa_work') throw new Error('Unexpected RPC');
       if (control.claimReason) return { data: { reason: control.claimReason, queue: 'ordinary' }, error: null };
-      claimed.push(args.p_id!); return { data: { row: rows.find(r => r.id === args.p_id) }, error: null };
+      claimed.push(args.p_id!); return { data: { row: rows.find(r => r.id === args.p_id) ?? control.curated }, error: null };
     }),
     from(table: string) {
       if (table === 'qa_package_blocks') compatibilityReads++;
@@ -208,7 +216,7 @@ for (const unavailable of [false, true]) it(`withholds quarantined Passed recent
   mocks.client.mockReturnValue(f.client); const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   expect((await getQaLiveSnapshot()).recent.map(r => r.outcome)).toEqual(['Failed']); warn.mockRestore();
 });
-afterEach(() => { delete process.env.CRON_SECRET; vi.clearAllMocks(); });
+afterEach(() => { delete process.env.CRON_SECRET; vi.unstubAllGlobals(); vi.clearAllMocks(); });
 it('makes the first public ordinary next row equal the actual dispatch claim with both retry sources and exact compatibility blocks', async () => {
   const f = fixture(); mocks.client.mockReturnValue(f.client); mocks.dispatch.mockResolvedValue(undefined); process.env.CRON_SECRET = 'test-secret';
   const live = await getQaLiveSnapshot();
@@ -283,6 +291,7 @@ it('bounds blocked queue lookups and does not advertise beyond the verified pref
   const f = fixture(); f.rows.splice(0, f.rows.length, ...Array.from({ length: 1000 }, (_, i) => candidate(i + 100, 1)));
   f.blocks.splice(0, f.blocks.length, ...f.rows.slice(0, 120).map(x => ({ winget_id: x.winget_id, version: x.version, architecture: x.architecture, installer_sha256: x.installer_sha256 })));
   mocks.client.mockReturnValue(f.client); const live = await getQaLiveSnapshot();
+  expect(f.client.rpc).not.toHaveBeenCalledWith('qa_curated_before', expect.anything());
   expect(live.queue.next).toEqual([]); expect(live.queue.count).toBe(1000); expect(f.compatibilityReads()).toBe(4); expect(f.sourceReads()).toBe(4);
 });
 it('fails closed when the compatibility superset might be truncated', async () => {
@@ -364,3 +373,97 @@ describe('long-run scheduling', () => {
     info.mockRestore();
   });
 });
+
+it('shows the curated turn first and dispatches that request ahead of a customer', async () => {
+  const f = fixture();
+  f.rows.splice(0, f.rows.length, candidate(19,2050));
+  const next = curatedRelease(f.first.id);
+  f.control.curated = next;
+  mocks.client.mockReturnValue(f.client);
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, {status:204})));
+  process.env.CRON_SECRET = 'test-secret';
+  const live = await getQaLiveSnapshot();
+  const response = await GET(new Request('https://example.com/api/cron/qa-dispatch', { headers: { authorization: 'Bearer test-secret' } }));
+  expect(await response.json()).toMatchObject({ dispatched: true, candidateId: next.id });
+  expect(f.client.rpc).toHaveBeenCalledWith('qa_curated_before', { p_ordinary_id: f.rows[0].id });
+  expect(f.claimed).toEqual([next.id]);
+  expect(JSON.stringify(live.queue)).not.toMatch(/inputs|turn_due|app_label/);
+  expect(live.queue.next[0]).toMatchObject({wingetId:'IntuneGet.Curated.Chrome', version:next.version});
+  expect(live.queue.next[1].wingetId).toBe(f.rows[0].winget_id);
+});
+
+function curatedRelease(id: string) {
+  const release = releaseFixture(CURATED_APPS[0]).candidate;
+  return { id, app_id: release.appId, version: release.version, enqueued_at: '2026-10-01T00:00:00Z',
+    kind: 'release', verification_key: `release:${release.id}`, priority: 2000, turn_due: true,
+    inputs: { candidate: JSON.stringify(release), previous: '', app_label: `Chrome [${release.id}]` } };
+}
+
+it.each(['qa_curated_before', 'curated-timeout'])('keeps the snapshot but hides next on %s', async failure => {
+  const f = fixture();
+  f.errors.add(failure);
+  mocks.client.mockReturnValue(f.client);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const live = await getQaLiveSnapshot();
+    expect(live.queue.next).toEqual([]);
+    expect(live.queue.count).toBe(f.rows.length);
+    expect(live.queue.waiting.length).toBeGreaterThan(0);
+    expect(warn.mock.calls).toEqual([['[qa-live] curated queue order unavailable']]);
+  } finally { warn.mockRestore(); }
+}, 2500);
+
+it('does not assume the ordinary queue is empty after a failed eligibility read', async () => {
+  const f = fixture();
+  f.rows.splice(0, f.rows.length, candidate(19, 2050));
+  f.errors.add('qa_package_blocks');
+  f.control.curated = { ...curatedRelease(f.first.id), turn_due: false };
+  mocks.client.mockReturnValue(f.client);
+  const live = await getQaLiveSnapshot();
+  expect(live.queue.next).toEqual([]);
+  expect(f.client.rpc).not.toHaveBeenCalledWith('qa_curated_before', expect.anything());
+  expect(live.queue.count).toBe(1);
+});
+
+it.each([{inputs: {}}, {app_id: 'unknown'}])('withholds the ordinary head behind an invalid due request %j', async patch => {
+  const f = fixture();
+  f.rows.splice(0, f.rows.length, candidate(19, 2050));
+  f.control.curated = { ...curatedRelease(f.first.id), ...patch };
+  mocks.client.mockReturnValue(f.client);
+  const live = await getQaLiveSnapshot();
+  expect(live.queue.next).toEqual([]);
+  expect(live.queue.count).toBe(2);
+});
+
+it('matches the live first item to the real claim with and without a due turn', async () => {
+  const { db } = await createFairnessDatabase();
+  try {
+    const pin = 'a'.repeat(40);
+    const f = fixture();
+    const customer = candidate(19, 2050);
+    const release = curatedRelease(f.first.id);
+    f.rows.splice(0, f.rows.length, customer);
+    const rpc = f.client.rpc.getMockImplementation()!;
+    mocks.client.mockReturnValue({ ...f.client, rpc: async (name: string, args: { p_ordinary_id?: string; p_candidate_id?: string }) => {
+      if (name !== 'qa_curated_before') return rpc(name, args);
+      const { rows } = await db.query<{ data: unknown }>('select qa_curated_before($1) as data', [args.p_ordinary_id]);
+      return { data: rows[0].data, error: null };
+    } });
+    await db.query(`insert into qa_pipeline_control(id,paused,required_packager_commit,scheduler_packager_commit,
+      scheduler_seen_at,last_curated_dispatch_at) values('global',false,$1,$1,now(),now()-interval '7 hours')`, [pin]);
+    await db.query(`insert into qa_candidates(id,winget_id,version,status,priority,enqueued_at,next_retry_at,test_level)
+      values($1,$2,$3,'queued',2050,now(),now(),'psadt-package')`, [customer.id, customer.winget_id, customer.version]);
+    await db.query(`insert into curated_verification_queue(id,verification_key,app_id,version,kind,inputs,enqueued_at)
+      values($1,$2,$3,$4,'release',$5,now()-interval '25 hours')`,
+      [release.id, release.verification_key, release.app_id, release.version, release.inputs]);
+    for (const due of [true, false]) {
+      const live = await getQaLiveSnapshot();
+      const claim = async (kind: string, id: string) => (await db.query<{ result: { row?: { id: string } } }>(
+        'select claim_qa_work($1,$2,$3) result', [kind, id, pin])).rows[0].result.row;
+      const winner = await claim('curated', release.id) ?? await claim('ordinary', customer.id);
+      expect(winner?.id).toBe(due ? release.id : customer.id);
+      expect(live.queue.next[0].wingetId).toBe(winner?.id === release.id ? CURATED_APPS[0].packageId : customer.winget_id);
+      await db.exec("update curated_verification_queue set status='queued',dispatched_at=null");
+    }
+  } finally { await db.close(); }
+}, 30000);

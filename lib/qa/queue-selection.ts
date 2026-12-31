@@ -1,3 +1,5 @@
+import { curatedQueueInputs } from './curated-queue';
+import { resolveCuratedAppForLive } from './live-curated';
 import { isQaRunnerArchitectureSupported } from './candidate';
 import { validateCurrentQaPackageProfile } from './package-profile';
 import type { Database, Json } from '@/types/database';
@@ -125,8 +127,44 @@ export async function readRunHints(supabase: SupabaseClient, timeoutMs: number):
   }
 }
 
-// Start at the FIFO head. Only a long run can yield, and only to a peer
-// that serves more jobs or a shorter peer serving the same number.
+// Compare against the first eligible ordinary row after applying the shared
+// run plan. Keep the cooldown and priority comparison inside the claim's RPC.
+export async function readCuratedQueueLeader(supabase: SupabaseClient, ordinaryId: string | null) {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const lookup = supabase.rpc('qa_curated_before', { p_ordinary_id: ordinaryId });
+    const result = await Promise.race([
+      'abortSignal' in lookup ? lookup.abortSignal(controller.signal) : lookup,
+      new Promise<null>(resolve => {
+        timer = setTimeout(() => { resolve(null); controller.abort(); }, 750);
+      }),
+    ]);
+    if (!result || result.error || result.data === undefined) throw new Error();
+    const row = result.data;
+    if (row === null) return { status: 'ordinary' } as const;
+
+    // Retirement can expose another curated winner in the same dispatch.
+    // Count this row, but withhold predictions until the next snapshot.
+    const app = resolveCuratedAppForLive(row.app_id);
+    if (!app) return { status: 'invalid' } as const;
+    try {
+      curatedQueueInputs(row);
+    } catch {
+      return { status: 'invalid' } as const;
+    }
+    return { status: 'curated', item: { wingetId: app.packageId, displayName: app.name, version: row.version,
+      architecture: app.architecture, enqueuedAt: row.enqueued_at } } as const;
+  } catch {
+    console.warn('[qa-live] curated queue order unavailable');
+    return { status: 'unknown' } as const;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Within a priority, an overdue long run takes precedence over a deferrable
+// long head. Otherwise prefer greater demand, then shorter runs on ties.
 export async function planQaQueue(supabase: SupabaseClient, now: Date, cachedRead?: () => Promise<RunHint[]>) {
   const hints = cachedRead ? await cachedRead().catch(() => {
     console.warn('[qa-queue] using FIFO', { reason: 'cache-error' });

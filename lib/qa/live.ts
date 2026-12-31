@@ -1,7 +1,7 @@
 import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
 import 'server-only';
 import { unstable_cache } from 'next/cache';
-import { loadStaleQaCatalogCandidateIds, orderQaQueue, planQaQueue, readRunHints, qaQueueCandidateReason } from './queue-selection';
+import { loadStaleQaCatalogCandidateIds, orderQaQueue, planQaQueue, readCuratedQueueLeader, readRunHints, qaQueueCandidateReason } from './queue-selection';
 import { loadInstallerSecurityHolds } from './installer-security-holds';
 import { loadSecurityRecheckSchedule, publicSecurityRecheck } from './security-recheck-schedule';
 import { getPackageCompatibilityBlocks, packageCompatibilityKey } from '@/lib/package-eligibility';
@@ -607,11 +607,16 @@ export async function getQaLiveSnapshot(): Promise<QaLiveResponse> {
     apps = (appResult.data || []) as AppRow[];
   }
 
-  return buildQaLiveResponse({
+  // A null RPC argument asserts that there is no eligible ordinary work.
+  // An incomplete scan cannot establish that, even if it found no rows.
+  const unknownHead = !queued.length && (lookupsClosed || (countResult.count ?? 0) > queueRows.length);
+  const leader = unknownHead ? { status: 'unknown' } as const
+    : await readCuratedQueueLeader(supabase, queued[0]?.id ?? null);
+  const response = buildQaLiveResponse({
     now: new Date(),
     current,
-    queuedCount: countResult.count || 0,
-    queued,
+    queuedCount: (countResult.count || 0) + (leader.status === 'curated' || leader.status === 'invalid' ? 1 : 0),
+    queued: leader.status === 'unknown' || leader.status === 'invalid' ? [] : queued,
     waiting,
     poll: polls[0] || null,
     consecutivePollFailures,
@@ -621,4 +626,9 @@ export async function getQaLiveSnapshot(): Promise<QaLiveResponse> {
     control,
     curated,
   });
+  if (leader.status === 'curated') {
+    const item = { ...leader.item, architecture: architecture(leader.item.architecture) };
+    response.queue.next = [item, ...response.queue.next].slice(0, 10);
+  }
+  return response;
 }

@@ -1,4 +1,5 @@
-import { PGlite } from '@electric-sql/pglite';
+import { createFairnessDatabase } from './__tests__/curated-fairness-fixture';
+import type { PGlite } from '@electric-sql/pglite';
 import { readFile } from 'node:fs/promises';
 import { afterEach, afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -11,53 +12,13 @@ const configId = '20000000-0000-4000-8000-000000000001';
 const hold = { schemaVersion: 2, holdType: 'failed_config_requires_classification', runId: '42', attempt: 1,
   configVerificationId: configId, conclusion: 'failure', reason: 'GitHub run concluded failure; classification required.' };
 const blockedHash = 'b'.repeat(64), blockedInputs = { candidate: JSON.stringify({ vendorSha256: blockedHash }) };
-const migration = '20261113201947_qa_curated_customer_fairness.sql';
 const claim = async (kind: string, id: string) => (await db.query<{ result: { row?: { id: string }; reason?: string; queue?: string } }>(
   'select claim_qa_work($1,$2,$3) result', [kind, id, pin])).rows[0].result;
 const queued = async (key: string, app = 'chrome', version = '1') => (await db.query<{ id: string }>(
   "insert into curated_verification_queue(verification_key,app_id,version,kind,inputs) values($1,$2,$3,'config','{}') returning id", [key,app,version])).rows[0].id;
 const ordinary = async (priority = 0) => db.query("insert into qa_candidates(id,status,priority,enqueued_at,next_retry_at,test_level,demand_source) values($1,'queued',$2,now()-interval '1 day',now(),'psadt-package','customer')", [ordinaryId,priority]);
 beforeAll(async () => {
-  db = new PGlite();
-  await db.exec(`create role anon;create role authenticated;create role service_role bypassrls;
-    create table qa_pipeline_control(id text primary key,paused boolean,required_packager_commit text,scheduler_packager_commit text,scheduler_seen_at timestamptz);
-    create table qa_candidates(id uuid primary key,status text,priority int,enqueued_at timestamptz,next_retry_at timestamptz,test_level text,demand_source text,
-      attempts int default 0,dispatched_at timestamptz,phase text,phase_started_at timestamptz,phase_updated_at timestamptz,failure_summary text,updated_at timestamptz,
-      winget_id text,version text,architecture text,installer_sha256 text,started_at timestamptz,finished_at timestamptz);
-    alter table qa_candidates add column github_run_id text, add column github_run_url text;
-    create function authenticate_qa_installer_recheck(text) returns void language sql as $$select null::void$$;
-    create table qa_live_sessions(github_run_id bigint,github_run_attempt int);
-    grant select on qa_live_sessions to service_role;
-    create table curated_qa_runs(github_run_id text,github_run_attempt int,kind text,config_verification_id uuid,app_id text,tested_version text,candidate_id text,outcome text,package_profile_sha256 text,packager_commit text);
-    create table curated_config_verifications(id uuid primary key,status text,github_run_id text,verified_at timestamptz,failure_detail text);
-    create table catalog_file_reputation(id int);
-    create table packaging_jobs(status text,archived_at timestamptz,winget_id text,version text,architecture text,installer_sha256 text,qa_candidate_id uuid);
-    create table qa_installer_security_holds(sha256 text,released_at timestamptz);
-    create table qa_package_blocks(winget_id text,version text,architecture text,installer_sha256 text);
-    create table qa_retest_grants(candidate_id uuid primary key,eligible boolean);
-    create function qa_retest_grant_eligible(p uuid) returns boolean language sql as $$select coalesce((select eligible from public.qa_retest_grants where candidate_id=p),false)$$;
-    grant all on qa_pipeline_control,qa_candidates,curated_qa_runs,curated_config_verifications,qa_installer_security_holds to service_role;`);
-  for (const name of ['20261005193149_curated_priority_queue.sql','20261016010507_curated_reviewed_tuple_hold.sql'])
-    await db.exec(await readFile(new URL(`../../supabase/migrations/${name}`, import.meta.url),'utf8'));
-  const security = await readFile(new URL('../../supabase/migrations/20261012153307_qa_installer_security_holds.sql', import.meta.url), 'utf8');
-  await db.exec(security.slice(security.indexOf('create function public.lock_qa_installer_security'),
-    security.indexOf('create function public.next_qa_curated_security_eligible')));
-  await db.exec(`create function next_qa_curated_security_eligible() returns jsonb language sql as $$select to_jsonb(q) from curated_verification_queue q where status='queued' and not qa_curated_installer_security_held(inputs) order by priority desc,enqueued_at,id limit 1$$;`);
-  if (process.env.QA_FAIRNESS_BASELINE !== '1') await db.exec(await readFile(new URL(`../../supabase/migrations/${migration}`,import.meta.url),'utf8'));
-  else await db.exec('alter table qa_pipeline_control add column last_dispatch_kind text');
-  if (process.env.QA_FAIRNESS_BASELINE !== '1') {
-    await db.exec(`insert into qa_candidates(id,status,winget_id,architecture,started_at,finished_at) values
-      (gen_random_uuid(),'passed','Seed','x64',now()-interval '6 hours',now()-interval '5 hours'),
-      (gen_random_uuid(),'failed','Seed','x64',now()-interval '4 hours',now()-interval '2 hours'),
-      (gen_random_uuid(),'passed','Seed','x64',now()-interval '20 days',now()),
-      (gen_random_uuid(),'error','Seed','x64',now()-interval '1 minute',now())`);
-    for (const name of ['20261113053000_qa_dispatch_lease_release.sql','20261212213747_qa_vt_candidate_deferral.sql'])
-      await db.exec(await readFile(new URL(`../../supabase/migrations/${name}`,import.meta.url),'utf8'));
-    await db.exec('begin');
-    await db.exec(await readFile(new URL('../../supabase/migrations/20261231140000_qa_long_run_order.sql',import.meta.url),'utf8'));
-    migrationTimeout = (await db.query('show lock_timeout')).rows[0];
-    await db.exec('commit');
-  }
+  ({ db, migrationTimeout } = await createFairnessDatabase());
 },30000);
 beforeEach(async () => {
   await db.exec('begin; truncate qa_live_sessions,curated_config_verifications,curated_verification_queue,qa_candidates,curated_qa_runs,qa_pipeline_control,packaging_jobs,qa_installer_security_holds,qa_package_blocks,qa_retest_grants');
@@ -143,6 +104,15 @@ describe('manual curated infrastructure release', () => {
     await db.exec(await readFile(new URL('../../supabase/migrations/20261231150000_release_curated_infrastructure_hold.sql', import.meta.url), 'utf8'));
     await db.exec('alter default privileges revoke all on tables from public, anon, authenticated, service_role');
   });
+  it.each(['release_curated_infrastructure_hold', 'claim_qa_work'])('locks dispatch before rows in %s', async name => {
+    const { rows } = await db.query<{ body: string }>(
+      "select lower(prosrc) body from pg_proc where proname=$1 and pronamespace='public'::regnamespace", [name]);
+    expect(rows).toHaveLength(1);
+    const lock = rows[0].body.indexOf("pg_advisory_xact_lock(hashtextextended('intuneget-qa-dispatch', 0))");
+    expect(lock).toBeGreaterThanOrEqual(0);
+    expect(rows[0].body.search(/\bfor (?:no key )?update\b|\bupdate public\./)).toBeGreaterThan(lock);
+  });
+
   const key = `config:${configId}`;
   const stamp = '2026-12-19T12:00:00.123456Z';
   const evidence = 'Run 42, attempt 1 verify skipped, attempt 2 verify skipped';
@@ -470,7 +440,7 @@ it('protects an overdue run behind a newly eligible older long head', async () =
     values(gen_random_uuid(),'queued',1000,now()-interval '20 hours',now(),'psadt-package','${vs}','x64',now()-interval '13 hours')`);
   expect((await claim('ordinary',configId)).reason).toBe('higher_priority_work');
   const [next] = await planned();
-  expect(next).toBe((await db.query('select id from qa_candidates where deferred_since is not null')).rows[0].id);
+  expect(next).toBe((await db.query<{ id: string }>('select id from qa_candidates where deferred_since is not null')).rows[0].id);
   expect((await claim('ordinary',next)).row?.id).toBe(next);
 });
 
@@ -571,4 +541,90 @@ it('backfills the last bounded result and restricts duration access to the servi
     has_table_privilege('anon','qa_run_durations','select') as anon
     from qa_run_durations,pg_class where oid='qa_run_durations'::regclass and winget_id='Seed'`)).rows)
     .toEqual([{seconds:7200,relrowsecurity:true,service:true,signed_in:false,anon:false}]);
+});
+
+describe('bounded curated turns', () => {
+  beforeEach(async () => {
+    await db.exec("update qa_pipeline_control set last_curated_dispatch_at=now()-interval '7 hours'");
+  });
+  const ageQueue = () => db.exec("update curated_verification_queue set enqueued_at=now()-interval '25 hours'");
+  it('starts unknown history in cooldown and keeps the preview service-only', async () => {
+    await ordinary(2050);
+    const id = await queued(`config:${configId}`);
+    await ageQueue();
+    await db.exec('update qa_pipeline_control set last_curated_dispatch_at=default');
+    expect(await claim('curated',id)).toMatchObject({queue:'ordinary'});
+    expect((await db.query(`select has_function_privilege('anon','qa_curated_before(uuid)','execute') as anon,
+      has_function_privilege('authenticated','qa_curated_before(uuid)','execute') as signed_in,
+      has_function_privilege('service_role','qa_curated_before(uuid)','execute') as service`)).rows)
+      .toEqual([{anon:false,signed_in:false,service:true}]);
+    await expect(db.exec('update qa_pipeline_control set last_curated_dispatch_at=null')).rejects.toThrow(/not-null/);
+  });
+
+  it('requires strictly more than 24 hours and chooses the oldest eligible request', async () => {
+    await ordinary(2050);
+    const older = await queued(`config:${configId}`);
+    const newer = await queued(`config:${ordinaryId}`, 'other');
+    await db.exec("update curated_verification_queue set enqueued_at=now()-interval '24 hours'");
+    expect(await claim('curated', older)).toMatchObject({queue:'ordinary'});
+    await ageQueue();
+    await db.query("update curated_verification_queue set priority=1900,enqueued_at=now()-interval '26 hours' where id=$1",[older]);
+    expect((await db.query("select next_qa_curated_security_eligible()->>'id' id")).rows).toEqual([{id:older}]);
+    expect((await db.query("select qa_curated_before($1)->>'id' id",[ordinaryId])).rows).toEqual([{id:older}]);
+    expect(await claim('curated', newer)).toMatchObject({queue:'curated'});
+    expect(await claim('ordinary', ordinaryId)).toMatchObject({queue:'curated'});
+    expect(await claim('curated', older)).toMatchObject({row:{id:older}});
+  });
+
+  it('keeps the cooldown after a normal claim loses its queue timestamp and ordinary work runs', async () => {
+    const id = await queued(`config:${configId}`);
+    expect(await claim('curated',id)).toMatchObject({row:{id}});
+    await db.exec("update curated_verification_queue set status='queued',dispatched_at=null");
+    await ageQueue();
+    await ordinary(2050);
+    expect(await claim('ordinary',ordinaryId)).toMatchObject({row:{id:ordinaryId}});
+    await db.exec("update qa_candidates set status='queued'");
+    expect(await claim('curated',id)).toMatchObject({queue:'ordinary'});
+    await db.exec("update qa_pipeline_control set last_curated_dispatch_at=now()-interval '6 hours'+interval '1 second'");
+    expect((await db.query('select qa_curated_before($1) winner',[ordinaryId])).rows).toEqual([{winner:null}]);
+    expect(await claim('curated',id)).toMatchObject({queue:'ordinary'});
+    await db.exec("update qa_pipeline_control set last_curated_dispatch_at=now()-interval '6 hours'");
+    expect(await claim('curated',id)).toMatchObject({row:{id}});
+  });
+
+  it.each([false,true])('preserves long run clocks during a turn, overdue=%s', async overdue => {
+    await pair();
+    await db.exec("update qa_candidates set priority=2050; insert into packaging_jobs values('awaiting_qa',null)");
+    if (overdue) await db.query("update qa_candidates set deferred_since=now()-interval '12 hours' where id=$1",[ordinaryId]);
+    const id = await queued(`config:${configId}`);
+    await ageQueue();
+    expect(await claim('curated',id)).toMatchObject({row:{id}});
+    expect((await db.query("select id from qa_candidates where deferred_since=now()-interval '12 hours'")).rows)
+      .toEqual(overdue ? [{id:ordinaryId}] : []);
+    if (!overdue) expect((await db.query('select id from qa_candidates where deferred_since is not null')).rows).toEqual([]);
+    await db.exec("update curated_verification_queue set status='queued',dispatched_at=null");
+    expect(await claim('curated',id)).toMatchObject({queue:'ordinary'});
+    const next = overdue ? ordinaryId : configId;
+    expect(await claim('ordinary',next)).toMatchObject({row:{id:next}});
+  });
+
+  it('keeps all gates and skips held tuples and security holds even when overdue', async () => {
+    await ordinary(2050);
+    const held = await queued(`config:${configId}`);
+    await db.query("update curated_verification_queue set status='held',hold=$1 where id=$2",[hold,held]);
+    const sibling = await queued(`config:${ordinaryId}`);
+    const blocked = await queued('release:blocked','other');
+    await db.query('update curated_verification_queue set inputs=$1 where id=$2',[blockedInputs,blocked]);
+    await db.query('insert into qa_installer_security_holds values($1,null)',[blockedHash]);
+    await ageQueue();
+    for (const id of [held,sibling,blocked]) expect(await claim('curated',id)).toMatchObject({queue:'ordinary'});
+    const ready = await queued('release:ready','ready');
+    await ageQueue();
+    await db.exec('update qa_pipeline_control set paused=true');
+    expect(await claim('curated',ready)).toMatchObject({reason:'maintenance_paused'});
+    await db.exec("update qa_pipeline_control set paused=false; update qa_candidates set status='running'");
+    expect(await claim('curated',ready)).toMatchObject({reason:'qa_active'});
+    await db.exec("update qa_candidates set status='queued'");
+    expect(await claim('curated',ready)).toMatchObject({row:{id:ready}});
+  });
 });
