@@ -180,7 +180,7 @@ function ServiceHealth({ data }: { data: QaLiveResponse }) {
           <div>
             <p className="text-[11px] uppercase tracking-wide text-text-muted"><T>Queue</T></p>
             <p className="mt-1 text-sm font-medium text-text-primary">
-              {data.queue.state === 'unknown' ? <T>Checking queue</T> : <T><Var>{data.queue.count}</Var> waiting</T>}
+              {data.queue.state === 'unknown' && data.queue.count === 0 ? <T>Checking queue</T> : <T><Var>{data.queue.count}</Var> waiting</T>}
             </p>
           </div>
         </div>

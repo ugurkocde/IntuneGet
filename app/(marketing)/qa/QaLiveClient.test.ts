@@ -42,7 +42,9 @@ describe('Next in queue', () => {
   });
 
   it('shows a dispatch check when tests are waiting but their order is unknown', () => {
-    const html = renderQueue({ count: 2, next: [] });
+    const html = renderQueue({ count: 536, next: [], state: 'unknown' });
+    expect(html).toContain('536 waiting');
+    expect(html).not.toContain('Checking queue');
     expect(html.match(/Waiting for the next dispatch check\./g)).toHaveLength(2);
     expect(html).not.toContain('The queue is clear.');
   });

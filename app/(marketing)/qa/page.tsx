@@ -41,7 +41,7 @@ export default async function QaPage() {
           {!maintenance && <p className="text-lg text-text-secondary"><T>Every update is installed, detected, uninstalled, and verified inside a clean Windows VM before it can be released through IntuneGet.</T></p>}
         </div>
         {maintenance ? (
-          <p className="rounded-2xl border border-overlay/10 bg-bg-elevated p-6 sm:p-8"><T>Waiting for the next dispatch check.</T></p>
+          <p className="rounded-2xl border border-overlay/10 bg-bg-elevated p-6 sm:p-8"><T>Waiting for the next dispatch check. Customer uploads are available.</T></p>
         ) : <QaLiveClient />}
       </main>
       <Footer />

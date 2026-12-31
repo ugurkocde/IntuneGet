@@ -461,7 +461,7 @@ export function LivePipelinePanel() {
       {/* Footer */}
       <div className="flex items-center justify-between gap-3 border-t border-overlay/[0.06] bg-overlay/[0.02] px-4 py-2.5 text-xs text-text-muted md:px-5 xl:px-6 xl:py-3 xl:text-[13px]">
         <span className="tabular-nums">
-          {snapshot && snapshot.queue.state !== 'unknown' ? (
+          {snapshot && (snapshot.queue.state !== 'unknown' || snapshot.queue.count > 0) ? (
             <T id="hero.pipeline.queue">
               Public QA · <Var>{snapshot.queue.count.toLocaleString(localeTag)}</Var> in queue
             </T>
