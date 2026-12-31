@@ -180,7 +180,7 @@ function ServiceHealth({ data }: { data: QaLiveResponse }) {
           <div>
             <p className="text-[11px] uppercase tracking-wide text-text-muted"><T>Queue</T></p>
             <p className="mt-1 text-sm font-medium text-text-primary">
-              <T><Var>{data.queue.count}</Var> waiting</T>
+              {data.queue.state === 'unknown' && data.queue.count === 0 ? <T>Checking queue</T> : <T><Var>{data.queue.count}</Var> waiting</T>}
             </p>
           </div>
         </div>
@@ -329,7 +329,7 @@ function CurrentTest({ data }: { data: QaLiveResponse }) {
           <div>
             <h2 id="current-test-heading" className="font-semibold text-text-primary"><T>Runner is ready</T></h2>
             <p className="text-sm text-text-secondary">
-              <T>{data.queue.count > 0 ? 'Waiting for the next dispatch check.' : 'No application is waiting to be tested.'}</T>
+              {data.queue.state === 'unknown' || data.queue.count > 0 ? <T>Waiting for the next dispatch check.</T> : <T>No application is waiting to be tested.</T>}
             </p>
           </div>
         </div>
@@ -509,7 +509,7 @@ function DashboardContent() {
             </>
           ) : (
             <p className="text-sm text-text-muted">
-              {data.queue.count === 0 ? <T>The queue is clear.</T> : <T>Waiting for the next dispatch check.</T>}
+              {data.queue.state !== 'unknown' && data.queue.count === 0 ? <T>The queue is clear.</T> : <T>Waiting for the next dispatch check.</T>}
             </p>
           )}
         </section>

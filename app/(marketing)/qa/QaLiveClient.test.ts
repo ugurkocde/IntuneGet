@@ -21,26 +21,37 @@ const snapshot = {
   queue: { count: 0, next: [], waiting: [] } as QaLiveResponse['queue'],
 };
 
-function renderQueue(queue: Pick<QaLiveResponse['queue'], 'count' | 'next'>) {
+function renderQueue(queue: Pick<QaLiveResponse['queue'], 'count' | 'next' | 'state'>) {
   snapshot.queue = { ...queue, waiting: [] };
-  const html = renderToStaticMarkup(createElement(QaLiveClient));
-  return html.split('aria-labelledby="queue-heading">')[1].split('</section>')[0];
+  return renderToStaticMarkup(createElement(QaLiveClient));
 }
 
 describe('Next in queue', () => {
-  it('shows a clear queue when no tests are waiting', () => {
-    expect(renderQueue({ count: 0, next: [] })).toContain('The queue is clear.');
+  it.each([{ state: 'known' as const }, {}])('keeps known and legacy empty snapshots clear with %j', state => {
+    const html = renderQueue({ count: 0, next: [], ...state });
+    expect(html).toContain('The queue is clear.');
+    expect(html).toContain('No application is waiting to be tested.');
+  });
+
+  it('shows a dispatch check in both empty sections when the count is unknown', () => {
+    const html = renderQueue({ count: 0, next: [], state: 'unknown' });
+    expect(html.match(/Waiting for the next dispatch check\./g)).toHaveLength(2);
+    expect(html).not.toContain('The queue is clear.');
+    expect(html).not.toContain('No application is waiting to be tested.');
+    expect(html).not.toContain('0 waiting');
   });
 
   it('shows a dispatch check when tests are waiting but their order is unknown', () => {
-    const html = renderQueue({ count: 2, next: [] });
-    expect(html).toContain('Waiting for the next dispatch check.');
+    const html = renderQueue({ count: 536, next: [], state: 'unknown' });
+    expect(html).toContain('536 waiting');
+    expect(html).not.toContain('Checking queue');
+    expect(html.match(/Waiting for the next dispatch check\./g)).toHaveLength(2);
     expect(html).not.toContain('The queue is clear.');
   });
 
   it('lists the next test when its order is known', () => {
     const next: QaLiveResponse['queue']['next'] = [{ wingetId: 'Example.App', displayName: 'Example App', version: '1.2', architecture: 'x64', enqueuedAt: snapshot.serverTime }];
-    const html = renderQueue({ count: 1, next });
+    const html = renderQueue({ count: 1, next }).split('aria-labelledby="queue-heading">')[1].split('</section>')[0];
     expect(html).toContain('Example App');
     expect(html).toContain('1.2 · x64');
     expect(html).not.toContain('The queue is clear.');

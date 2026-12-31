@@ -1,0 +1,5 @@
+{
+  "title": "Live QA shows when the queue is still being checked",
+  "summary": "When the next test cannot be confirmed, the QA dashboard waits for the next dispatch check instead of reporting an empty queue.",
+  "type": "fixed"
+}

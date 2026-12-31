@@ -277,6 +277,7 @@ for (const table of ['qa_package_blocks', 'qa_source_backoff']) it(`stops advert
   const f = fixture(); f.errors.add(table); mocks.client.mockReturnValue(f.client);
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const live = await getQaLiveSnapshot();
+  expect(live.queue.state).toBe('unknown');
   expect(live.queue.next).toEqual([]); expect(live.queue.waiting.map(x => x.wingetId)).toEqual([f.deferred.winget_id]);
   expect(warn).toHaveBeenCalledWith('[qa-live] eligibility lookup failed', expect.objectContaining({ candidateIds: expect.any(Array) }));
   expect(JSON.stringify(warn.mock.calls)).not.toContain(f.first.winget_id); expect(JSON.stringify(warn.mock.calls)).not.toContain('https://');
@@ -291,6 +292,7 @@ it('bounds blocked queue lookups and does not advertise beyond the verified pref
   const f = fixture(); f.rows.splice(0, f.rows.length, ...Array.from({ length: 1000 }, (_, i) => candidate(i + 100, 1)));
   f.blocks.splice(0, f.blocks.length, ...f.rows.slice(0, 120).map(x => ({ winget_id: x.winget_id, version: x.version, architecture: x.architecture, installer_sha256: x.installer_sha256 })));
   mocks.client.mockReturnValue(f.client); const live = await getQaLiveSnapshot();
+  expect(live.queue.state).toBe('unknown');
   expect(f.client.rpc).not.toHaveBeenCalledWith('qa_curated_before', expect.anything());
   expect(live.queue.next).toEqual([]); expect(live.queue.count).toBe(1000); expect(f.compatibilityReads()).toBe(4); expect(f.sourceReads()).toBe(4);
 });
@@ -383,6 +385,7 @@ it('shows the curated turn first and dispatches that request ahead of a customer
   vi.stubGlobal('fetch', vi.fn(async () => new Response(null, {status:204})));
   process.env.CRON_SECRET = 'test-secret';
   const live = await getQaLiveSnapshot();
+  expect(live.queue.state).toBe('known');
   const response = await GET(new Request('https://example.com/api/cron/qa-dispatch', { headers: { authorization: 'Bearer test-secret' } }));
   expect(await response.json()).toMatchObject({ dispatched: true, candidateId: next.id });
   expect(f.client.rpc).toHaveBeenCalledWith('qa_curated_before', { p_ordinary_id: f.rows[0].id });
@@ -399,6 +402,25 @@ function curatedRelease(id: string) {
     inputs: { candidate: JSON.stringify(release), previous: '', app_label: `Chrome [${release.id}]` } };
 }
 
+it.each(['qa_curated_before', 'curated-timeout'])('reports an unknown queue when only curated work awaits %s', async failure => {
+  const f = fixture();
+  f.rows.length = 0;
+  f.control.curated = curatedRelease(f.first.id);
+  f.errors.add(failure);
+  mocks.client.mockReturnValue(f.client);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect((await getQaLiveSnapshot()).queue).toEqual({ state: 'unknown', count: 0, next: [], waiting: [] });
+  } finally { warn.mockRestore(); }
+}, 2500);
+
+it('reports a known empty queue after a successful lookup', async () => {
+  const f = fixture();
+  f.rows.length = 0;
+  mocks.client.mockReturnValue(f.client);
+  expect((await getQaLiveSnapshot()).queue).toEqual({ state: 'known', count: 0, next: [], waiting: [] });
+});
+
 it.each(['qa_curated_before', 'curated-timeout'])('keeps the snapshot but hides next on %s', async failure => {
   const f = fixture();
   f.errors.add(failure);
@@ -406,6 +428,7 @@ it.each(['qa_curated_before', 'curated-timeout'])('keeps the snapshot but hides 
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   try {
     const live = await getQaLiveSnapshot();
+    expect(live.queue.state).toBe('unknown');
     expect(live.queue.next).toEqual([]);
     expect(live.queue.count).toBe(f.rows.length);
     expect(live.queue.waiting.length).toBeGreaterThan(0);
@@ -420,6 +443,7 @@ it('does not assume the ordinary queue is empty after a failed eligibility read'
   f.control.curated = { ...curatedRelease(f.first.id), turn_due: false };
   mocks.client.mockReturnValue(f.client);
   const live = await getQaLiveSnapshot();
+  expect(live.queue.state).toBe('unknown');
   expect(live.queue.next).toEqual([]);
   expect(f.client.rpc).not.toHaveBeenCalledWith('qa_curated_before', expect.anything());
   expect(live.queue.count).toBe(1);
@@ -431,6 +455,7 @@ it.each([{inputs: {}}, {app_id: 'unknown'}])('withholds the ordinary head behind
   f.control.curated = { ...curatedRelease(f.first.id), ...patch };
   mocks.client.mockReturnValue(f.client);
   const live = await getQaLiveSnapshot();
+  expect(live.queue.state).toBe('known');
   expect(live.queue.next).toEqual([]);
   expect(live.queue.count).toBe(2);
 });

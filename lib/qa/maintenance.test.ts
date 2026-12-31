@@ -16,6 +16,6 @@ it('requires the explicit server setting and can be switched off', () => {
 it('returns no current, queued, historical, or frame data during maintenance', async () => {
   vi.stubEnv('QA_MAINTENANCE_MODE', 'true');
   const snapshot = await getQaLiveSnapshot();
-  expect(snapshot).toMatchObject({ active: false, current: null, activity: null, log: null, queue: { count: 0, next: [] }, recent: [], viewer: { available: false, candidateId: null } });
+  expect(snapshot).toMatchObject({ active: false, current: null, activity: null, log: null, queue: { state: 'unknown', count: 0, next: [], waiting: [] }, recent: [], viewer: { available: false, candidateId: null } });
   expect(client).not.toHaveBeenCalled();
 });
