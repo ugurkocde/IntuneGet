@@ -1,0 +1,5 @@
+{
+  "title": "Shorter waits for installation tests",
+  "summary": "Tests that previously ran for over an hour can yield to equally important tests with more deployments waiting, or shorter tests with the same demand. This rule stops applying 12 hours after a test first gives up its place.",
+  "type": "improved"
+}

@@ -313,6 +313,7 @@ export interface Database {
           status: string;
           priority: number;
           attempts: number;
+          deferred_since: string | null;
           enqueued_at: string;
           dispatched_at: string | null;
           started_at: string | null;
@@ -350,6 +351,7 @@ export interface Database {
           status?: string;
           priority?: number;
           attempts?: number;
+          deferred_since?: string | null;
           enqueued_at?: string;
           dispatched_at?: string | null;
           started_at?: string | null;
@@ -368,6 +370,12 @@ export interface Database {
           updated_at?: string;
         };
         Update: Partial<Database['public']['Tables']['qa_candidates']['Insert']>;
+        Relationships: GenericRelationship[];
+      };
+      qa_run_durations: {
+        Row: { winget_id: string; architecture: string; seconds: number; recorded_at: string };
+        Insert: Database['public']['Tables']['qa_run_durations']['Row'];
+        Update: Partial<Database['public']['Tables']['qa_run_durations']['Row']>;
         Relationships: GenericRelationship[];
       };
       qa_package_results: {
@@ -2744,6 +2752,10 @@ export interface Database {
       insert_qa_candidate_if_absent: {
         Args: { p_candidate: Json };
         Returns: Json;
+      };
+      qa_queue_run_hints: {
+        Args: { p_ids?: string[] };
+        Returns: Array<{ id: string; winget_id: string; version: string; priority: number; enqueued_at: string; deferred_since: string | null; blocked: boolean; seconds: number | null; jobs: number }>;
       };
       claim_qa_work: {
         Args: { p_kind: 'ordinary' | 'curated'; p_id: string; p_packager_commit: string };

@@ -1,6 +1,7 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { COMPATIBILITY_BATCH_LIMIT } from '@/lib/package-eligibility';
 const mocks = vi.hoisted(() => ({ client: vi.fn(), dispatch: vi.fn() }));
+vi.mock('next/cache', () => ({ unstable_cache: (read: () => unknown) => read }));
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/supabase', () => ({ createServerClient: mocks.client }));
 vi.mock('@/lib/qa/dispatch', () => ({ dispatchQaCandidate: mocks.dispatch, dispatchReaderStaticScan: async () => false }));
@@ -39,8 +40,13 @@ function fixture() {
   const securitySchedule: Array<Record<string, unknown>> = [];
   const blocks: Array<Record<string, unknown>> = [{ winget_id: held.winget_id, version: held.version, architecture: held.architecture, installer_sha256: held.installer_sha256, block_code: 'failed_managed_lifecycle', detail: 'reviewed tuple' }];
   const retries = [{ source_key: qaSourceKey(source), next_retry_at: '2099-01-02T00:00:00Z' }];
+  const hints: Array<{id: string; seconds: number | null; jobs: number}> = [];
   const client = {
     rpc: vi.fn(async (name: string, args: { p_id?: string; p_candidate_id?: string; p_sha256?: string }) => {
+      if (name === 'qa_queue_run_hints') {
+        if (errors.has('timeout')) return new Promise<never>(() => {});
+        return { data: hints.map(h => ({ ...rows.find(r => r.id === h.id), ...h })), error: errors.has(name) ? { message: 'unavailable' } : null };
+      }
       if (name === 'qa_retest_grant_eligible') return { data: grants.has(args.p_candidate_id!), error: errors.has(name) ? { message: 'grant unavailable' } : null };
       if (name === 'refresh_qa_installer_security_holds') return { data: 0, error: null };
       if (name === 'qa_installer_security_recheck_schedule') return { data: securitySchedule.length ? securitySchedule : securityHolds.map(h => ({ sha256: h.sha256, demand: true, malicious: h.malicious_verdicts, eligible_at: h.next_check_at })), error: errors.has(name) ? { message: 'schedule unavailable' } : null };
@@ -86,7 +92,7 @@ function fixture() {
       return builder;
     },
   };
-  return { client, claimed, first, deferred, source, held, rows, errors, blocks, retries, grants, recentRows, securityHolds, heldErrors, securitySchedule, catalogRows, customerJobs, repairRows, grantRows, superseded, control, vtRetryAtByHash, compatibilityReads: () => compatibilityReads, sourceReads: () => sourceReads };
+  return { hints, client, claimed, first, deferred, source, held, rows, errors, blocks, retries, grants, recentRows, securityHolds, heldErrors, securitySchedule, catalogRows, customerJobs, repairRows, grantRows, superseded, control, vtRetryAtByHash, compatibilityReads: () => compatibilityReads, sourceReads: () => sourceReads };
 }
 
 function staleBackground(f: ReturnType<typeof fixture>) {
@@ -308,4 +314,53 @@ it('fails closed when held display scheduling is unavailable', async () => {
   f.securityHolds.push({ sha256: 'a'.repeat(64), malicious_verdicts: 1, next_check_at: '2099-01-01T00:00:00Z', released_at: null });
   f.errors.add('qa_installer_security_recheck_schedule'); mocks.client.mockReturnValue(f.client);
   await expect(getQaLiveSnapshot()).rejects.toThrow('Installer security schedule is unavailable');
+});
+
+describe('long-run scheduling', () => {
+  it.each([
+    ['Visual Studio 2022 and ten short tests', 8040, 2, 2, 0, 0, '', 2],
+    ['second page competitor', 8040, 2, 2, 0, 0, 'page', 100],
+    ['more jobs', 3601, 2, 3, 0, 0, '', 2],
+    ['logging error', 8040, 2, 1, 0, 0, 'logging', 0],
+    ['fewer jobs', 8040, 2, 1, 0, 0, '', 0],
+    ['different priority', 8040, 2, 3, 1, 0, '', 0],
+    ['queued 28 hours without a deferral', 8040, 2, 2, 0, 28, '', 2],
+    ['maximum wait', 8040, 2, 3, 0, 12, '', 0],
+    ['exactly one hour', 3600, 2, 3, 0, 0, '', 0],
+    ['no history', null, 2, 3, 0, 0, '', 0],
+    ['only long ties', 8040, 2, 2, 0, 0, 'long', 0],
+    ['only long with more jobs', 8040, 2, 3, 0, 0, 'long', 2],
+    ['lookup error', 8040, 2, 3, 0, 0, 'qa_queue_run_hints', 0],
+    ['lookup timeout', 8040, 2, 3, 0, 0, 'timeout', 0],
+    ['held and future competitors', 8040, 2, 3, 0, 0, 'blocked', 0],
+  ] as const)('agrees on public and dispatched order for %s', async (_, seconds, jobs, other, boost, age, mode, expected) => {
+    const f = fixture();
+    const rows = Array.from({ length: mode === 'page' ? 101 : 11 }, (_, i) => ({
+      ...candidate(100 + i, 1000 + (i ? 0 : boost), '-infinity', i.toString(16).toUpperCase().padStart(64, '0')),
+      deferred_since: !i && age === 12 ? new Date(Date.now() - 12 * 3600000 - 1000).toISOString() : null,
+      enqueued_at: new Date(Date.now() - (i ? 0 : age * 3600000) - 1000).toISOString(),
+    }));
+    f.rows.splice(0, f.rows.length, ...rows);
+    rows.forEach((row, i) => f.hints.push({ id: row.id, seconds: i && mode !== 'long' ? 100 : seconds, jobs: i ? (mode === 'page' ? i < 100 : i % 2) ? 1 : other : jobs }));
+    if (mode === 'blocked') {
+      rows[2].next_retry_at = '2099-01-01T00:00:00Z';
+      for (const row of rows.slice(4)) f.securityHolds.push({ sha256: row.installer_sha256.toLowerCase(), malicious_verdicts: 1, next_check_at: '2099-01-01T00:00:00Z', released_at: null });
+    }
+    f.errors.add(mode);
+    mocks.client.mockReturnValue(f.client);
+    mocks.dispatch.mockResolvedValue(undefined);
+    process.env.CRON_SECRET = 'test-secret';
+    const info = vi.spyOn(console, 'info').mockImplementation(() => { if (mode === 'logging') throw new Error('log sink unavailable'); });
+    const live = await getQaLiveSnapshot();
+    const response = await GET(new Request('https://example.com/api/cron/qa-dispatch', { headers: { authorization: 'Bearer test-secret' } }));
+    expect(await response.json()).toMatchObject({ dispatched: true, candidateId: rows[expected].id });
+    expect(live.queue.next[0].wingetId).toBe(rows[expected].winget_id);
+    expect(f.claimed).toEqual([rows[expected].id]);
+    expect(JSON.stringify(live.queue)).not.toMatch(/seconds|jobs/i);
+    if (mode === 'page') expect(info).toHaveBeenCalledWith('[qa-dispatch] long run', {
+      app: rows[0].winget_id, version: rows[0].version, expectedMinutes: 134, waitingJobs: 2, reason: 'deferred-for-demand',
+    });
+    if (age === 12) expect(info).toHaveBeenCalledWith('[qa-dispatch] long run', expect.objectContaining({ reason: 'started-max-wait' }));
+    info.mockRestore();
+  });
 });
