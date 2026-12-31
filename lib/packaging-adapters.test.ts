@@ -3,6 +3,7 @@ import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { selectTrustedCatalogInstaller } from './catalog-installer-reconciliation';
 import { generateInstallCommand, generateUninstallCommand } from '@/lib/detection-rules';
 import {
+  VISUAL_STUDIO_MANAGED_INSTALL_PATHS,
   applyApplicationPackagingAdapter,
   stripCallerReviewedInstallFields,
   hasReviewedApplicationInstallContract,
@@ -1532,7 +1533,7 @@ describe('application packaging adapters', () => {
           '--quiet',
           '--norestart',
         ],
-        completionTimeoutMinutes: 15,
+        completionTimeoutMinutes: 40,
       },
     });
     expect(
@@ -1592,7 +1593,7 @@ describe('application packaging adapters', () => {
           '--quiet',
           '--norestart',
         ],
-        completionTimeoutMinutes: 15,
+        completionTimeoutMinutes: 40,
       },
     });
     expect(
@@ -1613,7 +1614,7 @@ describe('application packaging adapters', () => {
           '--quiet',
           '--norestart',
         ],
-        completionTimeoutMinutes: 15,
+        completionTimeoutMinutes: 40,
       },
     });
     expect(
@@ -1634,7 +1635,7 @@ describe('application packaging adapters', () => {
           '--quiet',
           '--norestart',
         ],
-        completionTimeoutMinutes: 15,
+        completionTimeoutMinutes: 40,
       },
     });
     expect(
@@ -1653,7 +1654,7 @@ describe('application packaging adapters', () => {
           '--quiet',
           '--norestart',
         ],
-        completionTimeoutMinutes: 15,
+        completionTimeoutMinutes: 40,
       },
     });
     expect(
@@ -2203,6 +2204,14 @@ describe('application packaging adapters', () => {
       { name: 'Playnite.FullscreenApp', description: 'Playnite Fullscreen' },
     ]);
   });
+
+  it.each(Object.keys(VISUAL_STUDIO_MANAGED_INSTALL_PATHS))(
+    'allows 40 minutes for managed uninstall of %s',
+    (wingetId) => {
+      const adapted = applyApplicationPackagingAdapter(wingetId, DEFAULT_PSADT_CONFIG);
+      expect(adapted.reviewedManagedUninstall?.completionTimeoutMinutes).toBe(40);
+    }
+  );
 
   it.each([
     'Microsoft.SQLServerManagementStudio.21',

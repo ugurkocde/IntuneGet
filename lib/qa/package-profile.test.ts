@@ -2865,7 +2865,7 @@ describe('PSADT QA package identity', () => {
           '--quiet',
           '--norestart',
         ],
-        completionTimeoutMinutes: 15,
+        completionTimeoutMinutes: 40,
       },
     };
     const profile = normalized.identity.profile as {
@@ -2910,7 +2910,7 @@ describe('PSADT QA package identity', () => {
           '--quiet',
           '--norestart',
         ],
-        completionTimeoutMinutes: 15,
+        completionTimeoutMinutes: 40,
       },
     };
     const profile = normalized.identity.profile as {
@@ -3094,7 +3094,7 @@ describe('PSADT QA package identity', () => {
           '--quiet',
           '--norestart',
         ],
-        completionTimeoutMinutes: 15,
+        completionTimeoutMinutes: 40,
       },
     };
     const profile = normalized.identity.profile as {
