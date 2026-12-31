@@ -91,6 +91,7 @@ interface AppRow {
 export interface QaLiveSnapshotInput {
   now: Date;
   current: CandidateRow | null;
+  queueState?: QaLiveResponse['queue']['state'];
   queuedCount: number;
   queued: CandidateRow[];
   waiting?: Array<{ candidate: CandidateRow; nextCheckAt: string | null; sourceRetry: boolean; securityHold?: boolean; securityReason?: string }>;
@@ -401,6 +402,7 @@ export function buildQaLiveResponse(input: QaLiveSnapshotInput): QaLiveResponse 
     activity: currentActivity,
     log: currentLog,
     queue: {
+      state: input.queueState ?? 'known',
       count: input.queuedCount,
       waiting: (input.waiting || []).slice(0, 10).map(({ candidate, nextCheckAt, sourceRetry, securityHold, securityReason }) => ({
         wingetId: candidate.winget_id, displayName: appById.get(candidate.winget_id)?.name || candidate.winget_id,
@@ -461,7 +463,7 @@ export async function getQaLiveSnapshot(): Promise<QaLiveResponse> {
   const now = new Date();
   if (isQaMaintenanceMode()) {
     return buildQaLiveResponse({
-      now, current: null, queuedCount: 0, queued: [], poll: null,
+      now, current: null, queueState: 'unknown', queuedCount: 0, queued: [], poll: null,
       consecutivePollFailures: 0, recent: [], apps: [], frame: null,
     });
   }
@@ -615,6 +617,7 @@ export async function getQaLiveSnapshot(): Promise<QaLiveResponse> {
   const response = buildQaLiveResponse({
     now: new Date(),
     current,
+    queueState: leader.status === 'unknown' ? 'unknown' : 'known',
     queuedCount: (countResult.count || 0) + (leader.status === 'curated' || leader.status === 'invalid' ? 1 : 0),
     queued: leader.status === 'unknown' || leader.status === 'invalid' ? [] : queued,
     waiting,

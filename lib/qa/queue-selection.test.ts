@@ -399,6 +399,25 @@ function curatedRelease(id: string) {
     inputs: { candidate: JSON.stringify(release), previous: '', app_label: `Chrome [${release.id}]` } };
 }
 
+it.each(['qa_curated_before', 'curated-timeout'])('reports an unknown queue when only curated work awaits %s', async failure => {
+  const f = fixture();
+  f.rows.length = 0;
+  f.control.curated = curatedRelease(f.first.id);
+  f.errors.add(failure);
+  mocks.client.mockReturnValue(f.client);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect((await getQaLiveSnapshot()).queue).toEqual({ state: 'unknown', count: 0, next: [], waiting: [] });
+  } finally { warn.mockRestore(); }
+}, 2500);
+
+it('reports a known empty queue after a successful lookup', async () => {
+  const f = fixture();
+  f.rows.length = 0;
+  mocks.client.mockReturnValue(f.client);
+  expect((await getQaLiveSnapshot()).queue).toEqual({ state: 'known', count: 0, next: [], waiting: [] });
+});
+
 it.each(['qa_curated_before', 'curated-timeout'])('keeps the snapshot but hides next on %s', async failure => {
   const f = fixture();
   f.errors.add(failure);
