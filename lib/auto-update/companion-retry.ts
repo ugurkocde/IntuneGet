@@ -1,12 +1,18 @@
 import { SOURCE_CHECK_ERROR } from './source-check';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { compareVersions } from '@/lib/version-compare';
+import { splitUploadUncertain } from '@/lib/split-app';
 import { ACTIVE_DEPLOYMENT_STATUSES, FAILED_DEPLOYMENT_STATUSES } from '@/lib/deployment-status-groups';
 import { DEFAULT_SAFETY_CONFIG, type AppUpdatePolicy } from '@/types/update-policies';
 import type { PackagingJob } from '@/lib/db/types';
 
 type Scope = Pick<AppUpdatePolicy, 'user_id' | 'tenant_id' | 'winget_id'>;
-type Attempt = Pick<PackagingJob, 'auto_update_policy_id' | 'cancelled_by' | 'archived_at' | 'status' | 'cancelled_at' | 'error_code' | 'error_details' | 'github_run_id' | 'callback_run_id'> & {
+type Attempt = Pick<PackagingJob, 'id' | 'auto_update_policy_id' | 'cancelled_by' | 'archived_at' | 'status' | 'cancelled_at' |
+  'error_code' | 'error_details' | 'github_run_id' | 'callback_run_id' | 'upload_started_at' | 'progress_percent' |
+  'intune_app_id' | 'intune_app_url' | 'error_message'> & {
+  package_config?: PackagingJob['package_config'];
+  updateMode?: string | null;
+  localConfigurationRepair?: unknown;
   pendingPackagerPolicy?: string | null;
   packager_id?: string | null;
   directPolicy?: { job_id: string } | { job_id: string }[] | null;
@@ -22,8 +28,7 @@ export function companionRetryVersion(policy: AppUpdatePolicy, version: string) 
   return child.deployedVersion;
 }
 
-function unresolved(row: Attempt) {
-  if (row.error_code === 'WORKFLOW_RESULT_UNKNOWN') return true;
+function unresolvedDispatch(row: Attempt) {
   if (row.github_run_id || row.callback_run_id) return false;
   const details = row.error_details;
   return row.error_code === 'WORKFLOW_DISPATCH_UNCONFIRMED' || row.error_code === 'WORKFLOW_DISPATCH_UNRECONCILED' ||
@@ -39,7 +44,7 @@ export async function companionAttempts(client: SupabaseClient | null, scope: Sc
   let total: number | undefined;
   for (;;) {
     const query = client.from('packaging_jobs')
-      .select('id,status,archived_at,cancelled_at,cancelled_by,auto_update_policy_id,error_code,error_details,github_run_id,callback_run_id,packager_id,pendingPackagerPolicy:package_config->>pendingPackagerPolicy,directPolicy:direct_packager_policies(job_id)', { count: 'exact' })
+      .select('id,status,archived_at,cancelled_at,cancelled_by,auto_update_policy_id,error_code,error_details,error_message,github_run_id,callback_run_id,packager_id,upload_started_at,progress_percent,intune_app_id,intune_app_url,updateMode:package_config->>updateMode,localConfigurationRepair:package_config->localConfigurationRepair,pendingPackagerPolicy:package_config->>pendingPackagerPolicy,directPolicy:direct_packager_policies(job_id)', { count: 'exact' })
       .eq('user_id', scope.user_id).eq('tenant_id', scope.tenant_id).eq('winget_id', scope.winget_id)
       .eq('version', version).eq('package_config->>updateOnlyCompanion', 'true').order('id').limit(500);
     if (after) query.gt('id', after);
@@ -68,11 +73,24 @@ function attemptStatus(row: Attempt) {
   return row.status;
 }
 
+export function companionUploadUncertain(row: Attempt) {
+  const status = attemptStatus(row);
+  if (status !== 'cancelled' && !FAILED_DEPLOYMENT_STATUSES.includes(status)) return false;
+  // SQLite returns the original job. PostgREST reads only the needed fields
+  // so large detection scripts and package settings stay out of the scan.
+  return splitUploadUncertain({
+    ...row, status, package_config: row.package_config ?? {
+      updateMode: row.updateMode, pendingPackagerPolicy: row.pendingPackagerPolicy,
+      localConfigurationRepair: row.localConfigurationRepair,
+    },
+  });
+}
+
 export function companionInProgress(rows: Attempt[]) {
   // A new standard attempt would invalidate an interrupted companion's
   // checkpoint and could force another upload of the very same version.
   return rows.some(row => {
-    if (ACTIVE_DEPLOYMENT_STATUSES.includes(attemptStatus(row))) return true;
+    if (ACTIVE_DEPLOYMENT_STATUSES.includes(attemptStatus(row)) || companionUploadUncertain(row)) return true;
     // The primary-key relationship is one-to-one. Older PostgREST schemas
     // can expose a reverse relationship as an array instead.
     const direct = Array.isArray(row.directPolicy) ? row.directPolicy.length > 0 : !!row.directPolicy;
@@ -83,7 +101,8 @@ export function companionInProgress(rows: Attempt[]) {
 export async function companionRetryDue(client: SupabaseClient | null, policy: AppUpdatePolicy, version: string) {
   if (!companionRetryVersion(policy, version)) return false;
   const rows = await companionAttempts(client, policy, version);
-  if (companionInProgress(rows) || rows.some(row => unresolved(row) || row.status === 'completed' || row.status === 'deployed')) return false;
+  if (companionInProgress(rows) || rows.some(row => unresolvedDispatch(row) || row.error_code === 'WORKFLOW_RESULT_UNKNOWN' ||
+      row.status === 'completed' || row.status === 'deployed')) return false;
   // The cancel route's fallback writes only the status. System cancellations have a timestamp but no actor.
   if (rows.some(row => row.cancelled_by || (row.status === 'cancelled' && !row.cancelled_at))) return false;
   const attempts = rows.filter(row => row.auto_update_policy_id === policy.id &&

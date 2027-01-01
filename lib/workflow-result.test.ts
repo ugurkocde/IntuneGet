@@ -24,3 +24,20 @@ it('prefers final warnings over the earlier publication checkpoint regardless of
   expect(workflowResult(records, jobId, 43)?.warnings).toEqual(['Review assignments']);
   expect(workflowResult(records.reverse(), jobId, 43)?.warnings).toEqual(['Review assignments']);
 });
+
+it.each(['create_refused', 'deleted_uncommitted_app', 'create_not_attempted', 'retained_committed_app'])(
+  'preserves signed %s evidence across generic fallback receipts', intuneResourceState => {
+    vi.stubEnv('CALLBACK_SECRET', 'fixture');
+    const failed = { status: 'failed', intuneAppId: undefined };
+    const specific = signed({ ...failed, errorDetails: { intuneResourceState } });
+    const fallback = signed(failed);
+    for (const pair of [[specific, fallback], [fallback, specific]]) {
+      expect(workflowResult(pair, jobId, 43)?.errorDetails).toEqual({ intuneResourceState });
+    }
+    const unknown = signed({ ...failed, errorCode: 'WORKFLOW_RESULT_UNKNOWN' });
+    for (const pair of [[specific, unknown], [unknown, specific]]) {
+      expect(workflowResult(pair, jobId, 43)?.errorCode).toBe('WORKFLOW_RESULT_UNKNOWN');
+    }
+    expect(() => workflowResult([specific, signed({ ...failed, errorDetails: { intuneResourceState: 'activation_unconfirmed' } })],
+      jobId, 43)).toThrow('Conflicting');
+  });

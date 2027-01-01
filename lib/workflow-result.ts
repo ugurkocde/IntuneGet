@@ -25,6 +25,15 @@ export function workflowResult(
     if (result && (result.status !== data.status || result.intuneAppId !== data.intuneAppId)) {
       throw new Error('Conflicting workflow results');
     }
+    if (result && data.status === 'failed') {
+      // Check annotations can arrive out of order. A generic fallback cannot
+      // establish or revoke the outcome of an earlier app cleanup.
+      const previous = result.errorDetails?.intuneResourceState;
+      const next = data.errorDetails?.intuneResourceState;
+      if (previous && next && previous !== next) throw new Error('Conflicting workflow results');
+      if (result.errorCode === 'WORKFLOW_RESULT_UNKNOWN' ||
+          (previous && !next && data.errorCode !== 'WORKFLOW_RESULT_UNKNOWN')) continue;
+    }
     if (!result || data.phase !== 'checkpoint') result = data;
   }
   return result;

@@ -1261,11 +1261,27 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       expect((await runCron()).autoUpdates.triggered).toBe(1);
     });
 
-    it('rechecks unknown results after claiming a companion retry', async () => {
+    it.each([
+      ['retained_reconciliation_failed', false], ['retained_committed_app', false], ['not_applicable', false],
+      ['create_refused', true], ['deleted_uncommitted_app', true], ['create_not_attempted', true],
+    ] as const)('checks the prior companion upload before retrying %s', async (intuneResourceState, safe) => {
+      failedSplit();
+      const jobs = state.tables.packaging_jobs;
+      Object.assign(jobs[0], { callback_run_id: '123', github_run_id: '123', upload_started_at: recent(),
+        error_details: { intuneResourceState } });
+      expect((await runCron()).autoUpdates.triggered).toBe(safe ? 1 : 0);
+      expect(jobs).toHaveLength(safe ? 2 : 1);
+      if (!safe) expect(state.demand).not.toHaveBeenCalled();
+    });
+
+    it.each([{ error_code: 'WORKFLOW_RESULT_UNKNOWN' }, { upload_started_at: recent() },
+      { error_details: { intuneResourceState: 'retained_committed_app' } }, { progress_percent: 70 },
+      { intune_app_id: 'app' }, { intune_app_url: 'https://intune.microsoft.com/app' },
+    ])('rechecks publication evidence after claiming a companion retry %j', async evidence => {
       const policy = failedSplit();
       state.afterSelect = table => {
         if (table === 'app_update_policies' && policy.last_auto_update_at) {
-          Object.assign(state.tables.packaging_jobs[0], { error_code: 'WORKFLOW_RESULT_UNKNOWN', callback_run_id: '123' });
+          Object.assign(state.tables.packaging_jobs[0], evidence, { callback_run_id: '123' });
         }
       };
       expect((await runCron()).autoUpdates.triggered).toBe(0);

@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/types/database';
 import { isUpdateOnlyCompanion } from './update-only-companion';
+import { companionAttempts, companionUploadUncertain } from './companion-retry';
 
 type Job = Database['public']['Tables']['packaging_jobs']['Row'];
 const waiting = ['awaiting_qa', 'blocked_upstream'];
@@ -76,6 +77,16 @@ export function automaticUpdateGuard(client: SupabaseClient<Database>, jobs: Job
         if (!await hasMatchingUnknownResult(client, job, job.version, true)) return false;
         await retire([job.id], job, 'unknown');
         return false;
+      }
+      if (isUpdateOnlyCompanion(job.package_config)) {
+        // A previous attempt can settle after admission, while this copy waits
+        // for QA. Check manual and archived attempts in the same version too.
+        if (!job.tenant_id) return false;
+        const attempts = await companionAttempts(client, { ...job, tenant_id: job.tenant_id }, job.version);
+        if (attempts.some(companionUploadUncertain)) {
+          await retire([job.id], job, 'unknown');
+          return false;
+        }
       }
     } catch {
       return false;

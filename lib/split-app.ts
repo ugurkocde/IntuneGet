@@ -17,7 +17,7 @@ export function splitAppRole(config: unknown) {
   return null;
 }
 
-export function splitResultUncertain(job: {
+type SplitAttempt = {
   status: string;
   progress_percent?: number | null;
   intune_app_id?: string | null;
@@ -28,7 +28,11 @@ export function splitResultUncertain(job: {
   error_message?: string | null;
   error_details?: unknown;
   package_config?: unknown;
-}) {
+};
+
+// A linked run settles dispatch, but says nothing about a partially completed
+// upload. Both scheduled and manual retries need the same publication evidence.
+export function splitUploadUncertain(job: SplitAttempt) {
   const details = job.error_details as Record<string, unknown> | null;
   const config = job.package_config as Record<string, unknown> | null;
   // Older hosted callbacks recorded progress without an upload timestamp.
@@ -38,18 +42,28 @@ export function splitResultUncertain(job: {
   // Only an authenticated failure with an explicit outcome settles a hosted
   // upload. A generic HTTP error can follow an earlier lost create response.
   const state = details?.intuneResourceState;
-  const confirmedNoApp = job.status === 'failed' && job.callback_run_id &&
-    (state === 'create_refused' || state === 'deleted_uncommitted_app');
-  const retainedApp = typeof state === 'string' && (state.startsWith('retained_') ||
+  const signedFailure = job.status === 'failed' && !!job.callback_run_id;
+  const confirmedNoApp = signedFailure &&
+    (state === 'create_refused' || state === 'deleted_uncommitted_app' || state === 'create_not_attempted');
+  // An existing app is the expected target of a content update. The retry
+  // endpoint verifies that target again. Never exempt an uncertain activation.
+  const unchangedTarget = signedFailure && config?.updateMode === 'sameApp' && state === 'retained_existing_app';
+  const retainedApp = typeof state === 'string' && ((state.startsWith('retained_') && !unchangedTarget) ||
     ['activated_new_content', 'activation_unconfirmed', 'content_commit_unconfirmed', 'reconciliation_failed'].includes(state));
   return !!(job.intune_app_id || job.intune_app_url || retainedApp ||
-    ((job.upload_started_at || legacyUpload) && !confirmedNoApp) ||
-    ['WORKFLOW_RESULT_UNKNOWN', 'WORKFLOW_DISPATCH_UNCONFIRMED', 'WORKFLOW_DISPATCH_UNRECONCILED',
+    ((job.upload_started_at || legacyUpload || state === 'not_applicable') && !confirmedNoApp && !unchangedTarget) ||
+    ['WORKFLOW_RESULT_UNKNOWN',
       'WORKFLOW_START_UNCONFIRMED', 'WORKFLOW_INITIAL_CALLBACK_TIMEOUT', 'WORKFLOW_PACKAGING_CALLBACK_TIMEOUT',
       'WORKFLOW_UPLOAD_CALLBACK_TIMEOUT'].includes(job.error_code ?? '') ||
-    details?.[UNCONFIRMED_AT_KEY] != null || details?.intuneAppId || details?.intune_app_id ||
+    details?.intuneAppId || details?.intune_app_id ||
     config?.pendingPackagerPolicy != null || config?.localConfigurationRepair === true ||
     job.error_message?.match(/^Job dismissed by user \(was (completed|deployed|duplicate_skipped)\)/));
+}
+
+export function splitResultUncertain(job: SplitAttempt) {
+  const details = job.error_details as Record<string, unknown> | null;
+  return splitUploadUncertain(job) || details?.[UNCONFIRMED_AT_KEY] != null ||
+    job.error_code === 'WORKFLOW_DISPATCH_UNCONFIRMED' || job.error_code === 'WORKFLOW_DISPATCH_UNRECONCILED';
 }
 
 export function mixesUpdateOnly(assignments: PackageAssignment[]) {

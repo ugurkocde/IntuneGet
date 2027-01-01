@@ -106,6 +106,10 @@ import { QA_PRIORITY_CUSTOMER } from '@/lib/qa/constants';
 import { packageCompatibilityKey, PACKAGE_VERSION_UNAVAILABLE_MESSAGE } from '@/lib/package-eligibility';
 import { QaGateNotPassedError, QaGateError, QaSecurityGateError, QaCompatibilityGateError } from '@/lib/qa/gate';
 
+// Load the real implementation before any test installs a fake clock or
+// queues one-shot mocks. A cold import must not outlive the test that uses it.
+const { ensureQaDemand } = await vi.importActual<typeof import('@/lib/qa/demand')>('@/lib/qa/demand');
+
 function chain(result: { data: unknown; error: unknown; count?: number }) {
   const builder: Record<string, unknown> = {};
   for (const method of ['select', 'eq', 'is', 'or', 'not', 'filter', 'order', 'limit', 'range', 'update', 'lte', 'in']) {
@@ -996,7 +1000,10 @@ describe('GET /api/cron/qa-resume', () => {
           return builder;
         };
         builder.update = (value: Row) => { patch = value; return builder; };
-        builder.eq = (column: string, value: unknown) => { eqs.push([column, value]); return builder; };
+        builder.eq = (column: string, value: unknown) => {
+          eqs.push([column, column === 'package_config->>updateOnlyCompanion' ? value === 'true' : value]);
+          return builder;
+        };
         builder.not = (column: string, operator: string, values: string) => {
           if (column !== 'status' || operator !== 'in') throw new Error('Unsupported exclusion');
           excludedStatuses = values.slice(1, -1).split(',');
@@ -1005,7 +1012,7 @@ describe('GET /api/cron/qa-resume', () => {
         builder.is = (column: string, value: unknown) => { eqs.push([column, value]); return builder; };
         builder.lte = (column: string, value: string) => { lte = [column, value]; return builder; };
         builder.in = (column: string, values: unknown[]) => { inFilters.push([column, values]); return builder; };
-        builder.order = (column: string, options: { ascending: boolean }) => { orders.push([column, options.ascending]); return builder; };
+        builder.order = (column: string, options = { ascending: true }) => { orders.push([column, options.ascending]); return builder; };
         builder.limit = (value: number) => { limit = value; return builder; };
         builder.abortSignal = () => Promise.resolve(read());
         builder.maybeSingle = async () => (patch ? write() : read());
@@ -1232,6 +1239,21 @@ describe('GET /api/cron/qa-resume', () => {
           expect(job.status_message).toBe('Skipped because the earlier deployment result was unknown. Check Intune before redeploying.');
         }
         expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['retained_committed_app', 'duplicate_skipped'], ['not_applicable', 'duplicate_skipped'],
+        ['create_refused', 'queued'], ['deleted_uncommitted_app', 'queued'],
+      ])('checks prior companion uploads at QA resume after %s', async (intuneResourceState, expected) => {
+        const { jobs, run } = repeats();
+        jobs.splice(1, 1);
+        for (const job of jobs) (job.package_config as Row).updateOnlyCompanion = true;
+        Object.assign(jobs[0], { status: 'failed', archived_at: 'earlier', auto_update_policy_id: null,
+          is_auto_update: false, callback_run_id: '123', github_run_id: '123', upload_started_at: 'earlier',
+          error_details: { intuneResourceState } });
+        await run();
+        expect(jobs[1].status).toBe(expected);
+        if (expected === 'duplicate_skipped') expect(jobs[1].status_message).toContain('result was unknown');
       });
 
       it('resumes a lost update runner once and keeps its history open', async () => {
@@ -1626,7 +1648,6 @@ describe('GET /api/cron/qa-resume', () => {
     });
 
     it('persists a passed demand link on a slow tick and dispatches through the linked candidate on the next tick', async () => {
-      const { ensureQaDemand } = await vi.importActual<typeof import('@/lib/qa/demand')>('@/lib/qa/demand');
       const job = {
         ...passedJob('unlinked-pass', 'tenant-customer', 'Vendor.Customer'),
         qa_candidate_id: null,
@@ -2168,8 +2189,7 @@ describe('GET /api/cron/qa-resume', () => {
         throw new Error('Unexpected table ' + table);
       },
     });
-    const actual = await vi.importActual<typeof import('@/lib/qa/demand')>('@/lib/qa/demand');
-    ensureQaDemandMock.mockImplementation(actual.ensureQaDemand);
+    ensureQaDemandMock.mockImplementation(ensureQaDemand);
     if (kind === 'passed result') ensureQaDemandMock.mockResolvedValue({ state: 'passed', candidateId: null, identity });
     if (kind === 'queue busy') ensureQaDemandMock.mockResolvedValueOnce({ state: 'waiting', candidateId: null, identity });
     if (kind === 'read error') ensureQaDemandMock.mockRejectedValueOnce(new Error('private data'));
@@ -2303,7 +2323,6 @@ describe('GET /api/cron/qa-resume', () => {
         package_profile_sha256: 'D'.repeat(64), outcome: 'Passed' }]);
       throw new Error('Unexpected table ' + table);
     } });
-    const { ensureQaDemand } = await vi.importActual<typeof import('@/lib/qa/demand')>('@/lib/qa/demand');
     ensureQaDemandMock.mockImplementation(async (client, input) => {
       if (kind === 'same waiting test') return { identity, candidateId: stopped.id, state: 'waiting' };
       if (kind === 'same stopped test') return { identity, candidateId: stopped.id, state: 'failed', failureSummary: stopped.failure_summary };
@@ -3486,7 +3505,6 @@ describe('GET /api/cron/qa-resume', () => {
   });
 
   it('links unlinked customer jobs to one exact QA candidate when only an older profile passed', async () => {
-    const { ensureQaDemand } = await vi.importActual<typeof import('@/lib/qa/demand')>('@/lib/qa/demand');
     ensureQaDemandMock.mockImplementationOnce(ensureQaDemand).mockImplementationOnce(ensureQaDemand);
     const dependencies: PackagedWingetDependency[] = [{
       packageIdentifier: 'Vendor.Prerequisite', version: '1.0', architecture: 'x64',
@@ -4105,11 +4123,22 @@ describe('GET /api/cron/qa-resume', () => {
       expect(store.row).toEqual(held);
       expect(store.row.error_details).toMatchObject({ workflow_dispatch_rate_limit_attempts: 1 });
     });
+    it.each([true, false])('does not send an unrelated rule as an Update Only check, pinned: %s', async pinned => {
+      const { store, run } = setup();
+      store.row.package_config = { ...store.row.package_config as object,
+        assignments: [{ type: 'allUsers', intent: 'updateOnly' }],
+        requirementRules: [{ ruleType: 'registry', keyPath: 'HKEY_LOCAL_MACHINE\\Software\\Fixture' }] };
+      if (pinned) store.row.error_details = { workflow_dispatch_unconfirmed_identity: 'A'.repeat(64) };
+      await run();
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      expect(store.row.status).not.toBe('packaging');
+    });
     it.each([true, false])('uses admission assignment sanitization only for pinned retries: %s', async pinned => {
       const { store, run } = setup();
-      const assignments = [{ type: 'allUsers', intent: 'updateOnly' }];
-      store.row.package_config = { ...store.row.package_config as object, assignments,
-        requirementRules: [{ ruleType: 'registry', keyPath: 'HKEY_LOCAL_MACHINE\\Software\\Fixture' }] };
+      const assignments = [{ type: 'allUsers', intent: 'updateOnly' } as const];
+      const { buildCartItemRequirementRules } = await import('@/lib/requirement-rules');
+      store.row.package_config = { ...store.row.package_config as object, displayName: 'Fixture', assignments,
+        requirementRules: buildCartItemRequirementRules('Fixture', 'exe', undefined, assignments, '2.0') };
       if (pinned) store.row.error_details = { workflow_dispatch_unconfirmed_identity: 'A'.repeat(64) };
       triggerPackagingWorkflowMock.mockImplementation(async (input, _config, options) => {
         expect(JSON.parse(input.assignments)).toEqual([{ ...assignments[0], intent: pinned ? 'required' : 'updateOnly' }]);

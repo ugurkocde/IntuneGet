@@ -152,6 +152,15 @@ jobs:
               throw 'Callback destination refused'
             }
 
+            # Only first-run, pre-upload failures prove a new create was never reached.
+            if ($Body.status -eq 'failed' -and $env:GITHUB_RUN_ATTEMPT -ceq '1' -and
+                [string]$env:UPDATE_MODE -cin @('', 'create') -and -not $env:TARGET_INTUNE_APP_ID -and
+                ($Body.errorStage -in @('download','package','authenticate') -or $env:UPLOAD_OUTCOME -ceq 'skipped')) {
+              if ($null -eq $Body.errorDetails) { $Body.errorDetails = @{} }
+              if (-not $Body.errorDetails.ContainsKey('intuneResourceState')) {
+                $Body.errorDetails.intuneResourceState = 'create_not_attempted'
+              }
+            }
             if (-not $Body.ContainsKey("schemaVersion")) { $Body.schemaVersion = 2 }
             if (-not $Body.ContainsKey("eventId")) { $Body.eventId = [guid]::NewGuid().ToString() }
             if (-not $Body.ContainsKey("attemptId")) { $Body.attemptId = "$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" }
@@ -171,6 +180,17 @@ jobs:
                 if ($env:RESULT_RECORDED -eq 'true') { throw 'A deployment result is already recorded' }
                 foreach ($field in @('errorCode','errorCategory','errorStage','retryable')) {
                   if ($Body.ContainsKey($field)) { $receipt[$field] = $Body[$field] }
+                }
+                # Never copy raw errorDetails to the public annotation.
+                $state = $Body.errorDetails.intuneResourceState
+                $knownStates = @(
+                  'create_not_attempted', 'create_refused', 'deleted_uncommitted_app', 'retained_existing_app',
+                  'retained_pending_approval', 'retained_commit_outcome_uncertain', 'retained_committed_app',
+                  'retained_reconciliation_failed', 'activated_new_content', 'committed_not_activated',
+                  'reconciliation_failed', 'content_commit_unconfirmed', 'activation_unconfirmed', 'not_applicable'
+                )
+                if ($state -is [string] -and [Array]::IndexOf($knownStates, $state) -ge 0) {
+                  $receipt.errorDetails = @{ intuneResourceState = $state }
                 }
                 $receipt.message = 'Packaging failed. Review the workflow for details.'
               } else {
@@ -915,6 +935,10 @@ jobs:
                 # Auth and rate-limit text can trigger retries even without a status.
                 $only401 = $only401 -and $statusCode -eq 401
                 $onlyRefusals = $onlyRefusals -and $statusCode -in @(400, 401, 403, 429)
+                if ($normalizedMethod -eq 'POST' -and $Uri -match '/mobileApps$' -and -not $onlyRefusals) {
+                  # A later POST can succeed without resolving the first one's outcome.
+                  $script:priorCreateUncertain = $true
+                }
                 $isSafeMethod = @("GET", "PUT", "PATCH", "DELETE") -contains $normalizedMethod
 
                 # Multi Admin Approval returns the request id an admin needs in the
@@ -2238,6 +2262,7 @@ jobs:
           }
 
       - name: Upload to Intune
+        id: upload
         shell: pwsh
         if: env.DUPLICATE_FOUND != 'true'
         env:
@@ -2250,6 +2275,23 @@ jobs:
           . "$env:GITHUB_WORKSPACE\Invoke-GraphRequest.ps1"
           . "$env:GITHUB_WORKSPACE\Resolve-ContentFile.ps1"
 
+          function New-UploadFailure {
+            param($Stage, $Category, $Code, $Message, [hashtable]$Details)
+            return @{ Stage = $Stage; Category = $Category; Code = $Code; Message = $Message; Details = $Details }
+          }
+
+          function Assert-AppReadBack($App, $ExpectedId) {
+            $hasVersion = if ($App -is [Collections.IDictionary]) { $App.Contains('committedContentVersion') }
+                          else { $null -ne $App.PSObject.Properties['committedContentVersion'] }
+            if (-not $ExpectedId -or $App.id -isnot [string] -or $App.id -cne $ExpectedId -or -not $hasVersion -or
+                ($null -ne $App.committedContentVersion -and $App.committedContentVersion -isnot [string])) {
+              throw 'Incomplete Intune app read-back'
+            }
+          }
+
+          $uploadFailure = $null
+          $script:priorCreateUncertain = $env:GITHUB_RUN_ATTEMPT -cne '1'
+          $beforeCreate = $env:GITHUB_RUN_ATTEMPT -ceq '1' -and [string]$env:UPDATE_MODE -cin @('', 'create') -and -not $env:TARGET_INTUNE_APP_ID
           $retainUncertainCommit = $false
           $sameApp = $env:UPDATE_MODE -ceq 'sameApp'
           $appId = $null
@@ -2319,7 +2361,7 @@ jobs:
               if (-not $isCanonicalX64) {
                 $message = 'This app is already limited to x64 devices, so a content update must use the x64 installer. Choose the x64 installer or create a new app.'
                 Send-ErrorCallback -Stage 'upload' -Category 'validation' -Code 'X64_ONLY_ARCHITECTURE_MISMATCH' `
-                  -Message $message
+                  -Message $message -Details @{ intuneResourceState = 'retained_existing_app' }
                 throw $message
               }
               $x64OnlyRequested = $true
@@ -2653,6 +2695,7 @@ jobs:
                   break
                 } catch {
                   $createError = $_
+                  if (-not $createError.Exception.Data['GraphOnlyRefusals']) { $script:priorCreateUncertain = $true }
                   # An earlier create pass may still have succeeded despite empty lookups.
                   if ($createAttempt -eq 1 -and $createError.Exception.Data['GraphOnlyRefusals']) {
                     $createError.Exception.Data['CreateRefused'] = $true
@@ -2697,9 +2740,14 @@ jobs:
                 }
               }
             }
+            if ($app.id -isnot [string] -or [string]::IsNullOrWhiteSpace($app.id)) {
+              throw 'Missing app ID after Intune creation or reconciliation'
+            }
             return $app
           }
           if (-not $sameApp) {
+            # From the first marker lookup onward, an existing or partially created app is possible.
+            $beforeCreate = $false
             $app = New-IntuneAppForJob
           }
           $appId = $app.id
@@ -2766,6 +2814,7 @@ jobs:
             try {
               $failedAppUri = "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId"
               $failedApp = Invoke-GraphRequest -Uri $failedAppUri -MaxRetries 2
+              Assert-AppReadBack $failedApp $appId
               if (-not [string]::IsNullOrWhiteSpace([string]$failedApp.committedContentVersion)) {
                 break
               }
@@ -2786,7 +2835,7 @@ jobs:
           }
 
           if (-not $uriReady) {
-            Send-ErrorCallback -Stage 'upload' -Category 'intune_api' -Code 'AZURE_STORAGE_URI_FAILED' `
+            $uploadFailure = New-UploadFailure -Stage 'upload' -Category 'intune_api' -Code 'AZURE_STORAGE_URI_FAILED' `
               -Message "Failed to get Azure Storage URI after $contentRetry attempts" `
               -Details @{ uploadState = $fileStatus.uploadState; appId = $appId; retries = $contentRetry }
             throw "Failed to get Azure Storage URI after $contentRetry attempts. State: $($fileStatus.uploadState)"
@@ -3083,7 +3132,7 @@ jobs:
                   }
                 } else {
                   # Preserve the authorization outcome through the outer handler.
-                  Send-ErrorCallback -Stage 'upload' -Category 'permission' -Code 'AZURE_AUTH_FAILED' `
+                  $uploadFailure = New-UploadFailure -Stage 'upload' -Category 'permission' -Code 'AZURE_AUTH_FAILED' `
                     -Message "Azure Storage authentication failed after $maxUploadRetries retries" `
                     -Details @{ statusCode = 403; retries = $maxUploadRetries }
                   throw "Azure Storage authentication failed after $maxUploadRetries attempts"
@@ -3101,11 +3150,9 @@ jobs:
 
           if (-not $uploadSuccess) {
             $uploadMessage = "The connection to Azure Storage was interrupted or timed out. Please retry the deployment."
-            if ($env:ERROR_SENT -ne "true") {
-              Send-ErrorCallback -Stage 'upload' -Category 'intune_api' -Code 'AZURE_UPLOAD_FAILED' `
-                -Message $uploadMessage `
-                -Details @{ retries = $uploadRetry }
-            }
+            $uploadFailure = New-UploadFailure -Stage 'upload' -Category 'intune_api' -Code 'AZURE_UPLOAD_FAILED' `
+              -Message $uploadMessage `
+              -Details @{ retries = $uploadRetry }
             throw $uploadMessage
           }
 
@@ -3231,8 +3278,7 @@ jobs:
           if (-not $commitSuccess) {
             $finalCommitState = if ($fileStatus) { $fileStatus.uploadState } else { "unknown" }
             $commitFailureDetails = @{ commitState = $finalCommitState; appId = $appId; contentUploadAttempts = $contentUploadAttempt; commitAttempts = $maxCommitAttempts }
-            if ($retainUncertainCommit) { $commitFailureDetails.intuneResourceState = 'retained_commit_outcome_uncertain' }
-            Send-ErrorCallback -Stage 'upload' -Category 'intune_api' -Code 'INTUNE_COMMIT_FAILED' `
+            $uploadFailure = New-UploadFailure -Stage 'upload' -Category 'intune_api' -Code 'INTUNE_COMMIT_FAILED' `
               -Message "Failed to commit the uploaded file to Intune" `
               -Details $commitFailureDetails
             throw "File commit failed after $contentUploadAttempt content upload attempt(s). State: $finalCommitState"
@@ -3338,10 +3384,13 @@ jobs:
             $orphanCleanupState = if ($sameApp) { "retained_existing_app" } elseif ($isApprovalRequired) { "retained_pending_approval" } elseif ($retainUncertainCommit) { "retained_commit_outcome_uncertain" } else { "not_applicable" }
             if ($orphanCleanupState -eq 'not_applicable' -and -not $appId -and $_.Exception.Data['CreateRefused']) {
               $orphanCleanupState = 'create_refused'
+            } elseif ($beforeCreate -and -not $appId -and $orphanCleanupState -eq 'not_applicable') {
+              $orphanCleanupState = 'create_not_attempted'
             }
             if ($sameApp -and $appId -and $commitSuccess) {
               try {
                 $retainedApp = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId" -MaxRetries 2
+                Assert-AppReadBack $retainedApp $appId
                 $orphanCleanupState = if ([string]$retainedApp.committedContentVersion -eq [string]$contentVersionId) { 'activated_new_content' } else { 'committed_not_activated' }
               } catch {
                 $orphanCleanupState = 'reconciliation_failed'
@@ -3352,6 +3401,7 @@ jobs:
             if (-not $sameApp -and $appId -and -not $isApprovalRequired -and -not $retainUncertainCommit) {
               try {
                 $failedApp = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId" -MaxRetries 2
+                Assert-AppReadBack $failedApp $appId
                 if ([string]::IsNullOrWhiteSpace([string]$failedApp.committedContentVersion)) {
                   Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId" -Method DELETE -MaxRetries 2 | Out-Null
                   $orphanCleanupState = "deleted_uncommitted_app"
@@ -3363,6 +3413,11 @@ jobs:
                 $orphanCleanupState = "retained_reconciliation_failed"
                 Write-Warning "Could not safely reconcile or remove failed Intune app ${appId}: $($_.Exception.Message)"
               }
+            }
+
+            # Deleting one known app or refusing a later request cannot settle an earlier create.
+            if ($script:priorCreateUncertain -and $orphanCleanupState -in @('create_refused','deleted_uncommitted_app')) {
+              $orphanCleanupState = 'not_applicable'
             }
 
             # Only send error callback if not already sent
@@ -3380,6 +3435,9 @@ jobs:
                   -Message $approvalMessage `
                   -Retryable $false `
                   -Details @{ statusCode = $statusCode; approvalRequestId = $approvalRequestId; intuneAppId = $appId; protectedMethod = $script:_intuneApprovalMethod; protectedResourcePath = $script:_intuneApprovalResourcePath; error = $errorMsg; errorDetail = $errorDetail; intuneResourceState = $orphanCleanupState }
+              } elseif ($uploadFailure) {
+                $uploadFailure.Details.intuneResourceState = $orphanCleanupState
+                Send-ErrorCallback @uploadFailure
               } elseif ($statusCode -eq 403 -or $errorMsg -match '403|Forbidden|Authorization_RequestDenied') {
                 Send-ErrorCallback -Stage 'upload' -Category 'permission' -Code 'INTUNE_FORBIDDEN' `
                   -Message "Access denied (403) - check that DeviceManagementApps.ReadWrite.All permission is granted" `
@@ -4105,6 +4163,7 @@ jobs:
       - name: Send failure callback (fallback)
         if: failure()
         env:
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
           PUBLIC_CHECKOUT_OUTCOME: ${{ steps.public_checkout.outcome }}
           PRIVATE_CHECKOUT_OUTCOME: ${{ steps.private_checkout.outcome }}
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}

@@ -6,6 +6,7 @@ import { withEspLease } from './esp-profile-lease.js';
 import { activationCheckpoint, pendingActivation, unknownResult, validContentVersion } from './activation-checkpoint.js';
 import { skippedAssignments, storedRepairSteps } from './configuration-repair.js';
 import { assertAssignmentFilters } from './assignment-filter.js';
+import { hasUpdateOnlyRequirement } from './update-only-requirement.js';
 import { isDeepStrictEqual } from 'node:util';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -539,10 +540,7 @@ export class IntuneUploader {
       warnings.push(skippedAssignments);
     } else if (!assigned) {
       assigned = await attempt('Assignments', async () => {
-        // A previously successful Update Only rule may have been removed
-        // between attempts. Verify it without restoring an administrator's edit.
-        if (!pending('requirements')) await this.addRequirementRules(graph, id, job, true);
-        await this.applyAssignments(graph, id, job);
+        await this.applyAssignments(graph, id, job, !pending('requirements'));
       });
     }
     for (const category of this.extractCategories(job)) {
@@ -1405,9 +1403,15 @@ export class IntuneUploader {
     });
   }
 
-  /**
-   * Append requirement rules to the detection rules supplied at creation time
-   */
+  private requiresInstalledApp(job: PackagingJob): boolean {
+    const config = this.asRecord(job.package_config);
+    if (config?.updateOnlyCompanion === true) return true;
+    return Array.isArray(config?.assignments)
+      ? config.assignments.some(item => item?.intent === 'updateOnly')
+      : Array.isArray(config?.assignedGroups) && config.assignedGroups.some(item => item?.assignmentType === 'updateOnly');
+  }
+
+  /** Append requirements at publication, or verify them without restoring an administrator's edits. */
   private async addRequirementRules(
     graphClient: GraphClient,
     appId: string,
@@ -1415,6 +1419,16 @@ export class IntuneUploader {
     verifyOnly = false
   ): Promise<void> {
     const requirementRules = this.extractRequirementRules(job);
+    if ((requirementRules.length || verifyOnly) && this.requiresInstalledApp(job)) {
+      const msi = job.detection_rules?.map(item => this.asRecord(item)).find(rule => rule?.type === 'msi');
+      if (!hasUpdateOnlyRequirement(requirementRules, {
+        displayName: job.display_name,
+        intuneDisplayName: this.getIntuneDisplayName(job),
+        productCode: typeof msi?.productCode === 'string' ? msi.productCode :
+          /\bmsiexec(?:\.exe)?"?\s+\/[xi]\s*"?(\{[a-f0-9-]{36}\})/i.exec(job.uninstall_command)?.[1],
+        msixName: /^MSIX_UNINSTALL:([A-Za-z0-9.-]{3,50})$/.exec(job.uninstall_command)?.[1],
+      })) throw new Error('Update Only requires a managed app installation check');
+    }
 
     if (requirementRules.length > 0) {
       const app = await graphClient.get<{ rules?: unknown[] }>(
@@ -1453,7 +1467,8 @@ export class IntuneUploader {
   private async applyAssignments(
     graphClient: GraphClient,
     newAppId: string,
-    job: PackagingJob
+    job: PackagingJob,
+    verifyRequirements = false
   ): Promise<boolean> {
     const migration = this.extractAssignmentMigrationConfig(job);
     const source = migration.sourceIntuneAppId;
@@ -1482,6 +1497,11 @@ export class IntuneUploader {
       return this.hasRequired(desired);
     }
 
+    // A successful PATCH alone is insufficient. Confirm the gate on the live
+    // app before assigning it or removing assignments from the previous app.
+    if (verifyRequirements || this.requiresInstalledApp(job)) {
+      await this.addRequirementRules(graphClient, newAppId, job, true);
+    }
     const current = job.intune_app_id ? await this.getGraphAssignmentsForApp(graphClient, newAppId) : [];
     if (!sameAssignments(desired, current)) {
       if (current.length) throw new Error('The published app already has different assignments');

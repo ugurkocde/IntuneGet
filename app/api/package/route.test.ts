@@ -1256,6 +1256,8 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(mixesUpdateOnly(assignments)).toBe(false);
     expect(createMock).toHaveBeenCalledOnce();
     expect(createMock.mock.calls[0][0].package_config.assignments).toEqual(assignments);
+    const { hasUpdateOnlyRequirement } = await import('@/packager/src/update-only-requirement');
+    expect(hasUpdateOnlyRequirement(createMock.mock.calls[0][0].package_config.requirementRules)).toBe(true);
   });
 
   const customMsix = { sourceType: 'custom', wingetId: 'Custom.Vendor.App', installerType: 'msix',
@@ -2021,7 +2023,9 @@ describe('POST /api/package (workflow dispatch)', () => {
         expect(createMock.mock.calls[0][0].package_config).toMatchObject(link);
       });
 
-      it.each(['failed', 'qa_failed', 'active', 'archived', 'cancelled'])('checks the target and active jobs on a %s companion content retry', async status => {
+      it.each(['failed', 'qa_failed', 'active', 'archived', 'cancelled', 'activation_unconfirmed',
+        'content_commit_unconfirmed', 'retained_commit_outcome_uncertain', 'activated_new_content', 'reconciliation_failed',
+      ])('checks the target and active jobs on a %s companion content retry', async status => {
         const retries = await import('@/lib/auto-update/companion-retry');
         const read = vi.spyOn(retries, 'companionAttempts').mockResolvedValue(['active', 'archived', 'cancelled'].includes(status)
           ? [{ status: 'uploading', auto_update_policy_id: 'policy',
@@ -2037,12 +2041,16 @@ describe('POST /api/package (workflow dispatch)', () => {
           publisher: item.publisher, installer_url: item.installerUrl, installer_sha256: item.installerSha256,
           architecture: item.architecture, installer_type: item.installerType, install_scope: item.installScope,
           package_config: item,
+          ...(!['qa_failed', 'active', 'archived', 'cancelled'].includes(status) && {
+            callback_run_id: '123', upload_started_at: 'earlier', progress_percent: 70,
+            error_details: { intuneResourceState: status === 'failed' ? 'retained_existing_app' : status },
+          }),
         }));
         const response = await POST(new NextRequest('http://localhost/api/package', {
           method: 'POST', headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
           body: JSON.stringify({ items: [item], retryCompanionJobId: 'failed' }),
         }));
-        if (status === 'active') {
+        if (!['failed', 'qa_failed', 'archived', 'cancelled'].includes(status)) {
           expect(response.status).toBe(409);
           expect(createMock).not.toHaveBeenCalled();
           return;

@@ -7,6 +7,8 @@ import { extractSilentSwitches, isExplicitInstallCommandOverride } from '@/lib/m
 import { withoutTenantCompanyMarker } from '@/lib/package-defaults';
 import { resolveApplicationInstallScope } from '@/lib/packaging-adapters';
 import { parseX64OnlyFromRecord } from '@/lib/x64-only';
+import { msixPackageFromMarker } from '@/lib/custom-msix';
+import { hasUpdateOnlyRequirement } from '@/packager/src/update-only-requirement';
 
 type StoredPackagingJob = Database['public']['Tables']['packaging_jobs']['Row'];
 
@@ -85,6 +87,18 @@ export function buildStoredJobWorkflowInputs(
     }
   } else if (item.updateMode === 'sameApp') {
     throw new Error('Same app update binding is absent from the stored job.');
+  }
+  // Unlike a new cart, a queued deployment is bound to the saved payload.
+  // Never turn a legacy Update Only target into an unrestricted assignment.
+  if (!sameApp && item.assignments?.length &&
+      (item.assignments.some(a => a.intent === 'updateOnly') ||
+        ('updateOnlyCompanion' in stored && stored.updateOnlyCompanion === true)) &&
+      !hasUpdateOnlyRequirement(item.requirementRules, {
+        displayName: item.displayName || job.display_name, intuneDisplayName: stored.intuneDisplayName,
+        productCode: item.detectionRules?.find(rule => rule.type === 'msi')?.productCode,
+        msixName: msixPackageFromMarker(item.uninstallCommand || job.uninstall_command),
+      })) {
+    throw new Error('Update Only requires an app installation check. Review the saved deployment before retrying.');
   }
   const selectedHash = item.installerSha256 || job.installer_sha256 || '';
   const installerSha256 = item.sourceType === 'custom' ? selectedHash.trim() : selectedHash;

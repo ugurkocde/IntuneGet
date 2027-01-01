@@ -354,7 +354,9 @@ export async function POST(request: NextRequest) {
       if ((job.package_config as Partial<Win32CartItem> & { updateOnlyCompanion?: boolean }).updateOnlyCompanion === true) {
         const attempts = await companionAttempts(supabaseServerConfigured ? createServerClient() : null,
           { user_id: userId, tenant_id: tenantId, winget_id: job.winget_id }, job.version);
-        if (companionInProgress(attempts)) {
+        // This path resumes the exact checkpoint under a status and revision
+        // guard. Only another attempt can conflict with that recovery.
+        if (companionInProgress(attempts.filter(attempt => attempt.id !== job.id))) {
           return NextResponse.json({ error: companionActive.skipReason }, { status: 409 });
         }
       }
@@ -1451,8 +1453,9 @@ export async function POST(request: NextRequest) {
               continue;
             }
 
-            if (item.installerType === 'msix' && isCustomPackage(item) &&
-                item.assignments?.some(assignment => assignment.intent === 'updateOnly')) {
+            // Regenerate the installation check before either worker can map
+            // Update Only to a required assignment, even for an older cart.
+            if (item.updateMode !== 'sameApp' && item.assignments?.some(assignment => assignment.intent === 'updateOnly')) {
               item.requirementRules = refreshUpdateOnlyRequirementRules(
                 item.displayName, item.installerType, item.version, true, item.requirementRules, productCode, item,
               );

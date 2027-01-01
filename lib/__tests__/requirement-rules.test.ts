@@ -1,4 +1,7 @@
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import { removeUpdateOnlyRequirementRules, buildCartItemRequirementRules, refreshUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
@@ -89,7 +92,7 @@ describe('version-aware Update Only requirements', () => {
     }
   );
 
-  it.runIf(pwshAvailable).each([
+  const cases = [
     { label: 'lower', entries: [{ DisplayName: 'Contoso App', DisplayVersion: 'v2.9' }], expected: 'True' },
     { label: 'equal', entries: [{ DisplayName: 'Contoso App', DisplayVersion: '2.10' }], expected: 'False' },
     { label: 'missing installed build and revision', target: '1.2.0', entries: [
@@ -118,22 +121,52 @@ describe('version-aware Update Only requirements', () => {
     { label: 'older MSI with a different product code', code: '{PRODUCT-CODE}', entries: [
       { PSChildName: '{OLDER-PRODUCT-CODE}', DisplayName: 'Contoso App', DisplayVersion: '2.9' },
     ], expected: 'True' },
-  ])('evaluates $label with PowerShell', ({ entries, expected, code, target = '2.10' }) => {
-    const encoded = Buffer.from(JSON.stringify(entries)).toString('base64');
+  ];
+
+  // Cold-start PowerShell once. Each script file still runs in its own scope
+  // and its exit code and output are checked separately.
+  function evaluateCases() {
+    const directory = mkdtempSync(join(tmpdir(), 'intuneget-update-only-'));
     const fixture = [
-      `$entries = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')) | ConvertFrom-Json`,
+      'param($entries)',
       'function Get-ItemProperty($path) {',
       '    if ($path -like "*WOW6432Node*") { @($entries)[1] }',
       '    elseif ($path -like "HKLM:*") { @($entries)[0] }',
       '}',
     ].join('\n');
-    const result = spawnSync('pwsh', [
-      '-NoProfile', '-NonInteractive', '-Command', `${fixture}\n${versionScript(target, code)}`,
-    ], { encoding: 'utf8', timeout: 10_000 });
-    expect(result.stderr).toBe('');
-    expect(result.status).toBe(0);
-    expect(result.stdout.trim()).toBe(expected);
-  }, 15_000);
+    const files: string[] = [];
+    try {
+      const inputs = cases.map(({ entries, code, target = '2.10' }, index) => {
+        const path = join(directory, index + '.ps1');
+        writeFileSync(path, fixture + '\n' + versionScript(target, code));
+        files.push(path);
+        return { path, entries };
+      });
+      const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', `
+        $ErrorActionPreference = 'Stop'
+        $cases = [Console]::In.ReadToEnd() | ConvertFrom-Json
+        $rows = foreach ($case in $cases) {
+          $output = & $case.path $case.entries
+          [pscustomobject]@{ status = $LASTEXITCODE; output = $output }
+        }
+        ConvertTo-Json -InputObject @($rows) -Compress
+      `], { encoding: 'utf8', input: JSON.stringify(inputs), timeout: 30_000 });
+      if (result.error) throw result.error;
+      expect(result.stderr).toBe('');
+      expect(result.status).toBe(0);
+      return JSON.parse(result.stdout) as Array<{ status: number; output: string }>;
+    } finally {
+      for (const file of files) unlinkSync(file);
+      rmdirSync(directory);
+    }
+  }
+  let results: ReturnType<typeof evaluateCases>;
+  it.runIf(pwshAvailable).each(cases.map((row, index) => ({ ...row, index })))(
+    'evaluates $label with PowerShell', ({ index, expected }) => {
+      results ??= evaluateCases();
+      expect(results).toHaveLength(cases.length);
+      expect(results[index]).toEqual({ status: 0, output: expected });
+    }, 35_000);
 });
 
 describe('refreshing managed requirements', () => {

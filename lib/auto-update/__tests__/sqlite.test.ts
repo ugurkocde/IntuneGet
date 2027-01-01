@@ -1096,6 +1096,15 @@ describe('sqlite auto-update trigger safety', () => {
       expect((await run()).triggered).toBe(0);
     });
 
+  it.each([{ upload_started_at: '2026-01-01' }, { intune_app_id: 'checkpoint' },
+    { intune_app_url: 'https://intune.microsoft.com/app' }, { error_details: { intuneResourceState: 'retained_committed_app' } },
+  ])('does not replace a failed companion with upload evidence %j', async evidence => {
+    const { db, child, run } = await failedSplit();
+    await db.jobs.update(child.id, { ...evidence, archived_at: new Date().toISOString() });
+    expect((await run()).triggered).toBe(0);
+    expect(await db.jobs.getByStatus('queued')).toHaveLength(0);
+  });
+
   it('counts archived companion failures only for the target version', async () => {
     const { db, child, run } = await failedSplit();
     for (let i = 0; i < 2; i++) {
