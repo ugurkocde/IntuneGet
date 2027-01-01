@@ -2344,9 +2344,10 @@ describe('GET /api/cron/qa-resume', () => {
     return { job, inputs };
   }
 
-  it.each(['failed candidate', 'failed result', 'blocked app', 'passed result', 'queue busy', 'read error',
+  it.each(['failed candidate', 'failed result', 'blocked app', 'blocked app with dependency error', 'passed result', 'queue busy', 'read error',
     'stale failure', 'changed profile', 'missing profile', 'invalid profile', 'reactivation',
-    'compatibility', 'completion error', 'renewed hold', 'hold read error', 'held replacement', 'ordinary pass'])('handles demand after release: %s', async kind => {
+    'compatibility', 'unreviewed_dependency', 'machine required', 'machine required lookup error',
+    'completion error', 'renewed hold', 'hold read error', 'held replacement', 'ordinary pass'])('handles demand after release: %s', async kind => {
     const packageDependencies: PackagedWingetDependency[] = kind === 'blocked app' ? [{
       packageIdentifier: 'Vendor.Prerequisite', version: '1.0', architecture: 'x64',
       installerUrl: 'https://example.test/dependency.exe', installerSha256: 'D'.repeat(64),
@@ -2367,10 +2368,25 @@ describe('GET /api/cron/qa-resume', () => {
       blocks.push(row);
       return { error: null };
     });
-    if (kind === 'compatibility') {
+    if (kind === 'blocked app with dependency error') {
+      dependencyResolverMock.mockRejectedValueOnce(
+        new WingetDependencyCompatibilityError('withdrawn', 'trusted_installer_tuple_unavailable')
+      );
+    }
+    if (kind === 'machine required' || kind === 'machine required lookup error') {
+      const error = new WingetDependencyCompatibilityError('private detail', 'user_scope_machine_dependencies', true);
+      dependencyResolverMock.mockRejectedValueOnce(error).mockRejectedValueOnce(
+        kind === 'machine required' ? error : new Error('lookup unavailable')
+      );
+    }
+    if (kind === 'compatibility' || kind === 'unreviewed_dependency') {
       const eligibility = await vi.importActual<typeof import('@/lib/package-eligibility')>('@/lib/package-eligibility');
       getPackageCompatibilityBlockMock.mockImplementation(eligibility.getPackageCompatibilityBlock);
-      const error = new WingetDependencyCompatibilityError('withdrawn', 'trusted_installer_tuple_unavailable');
+      const error = kind === 'compatibility'
+        ? new WingetDependencyCompatibilityError('withdrawn', 'trusted_installer_tuple_unavailable')
+        : new WingetDependencyCompatibilityError(
+          'WinGet dependency Vendor.Runtime is not in the reviewed redistribution allowlist.', 'unreviewed_dependency'
+        );
       dependencyResolverMock.mockRejectedValueOnce(error).mockRejectedValueOnce(error);
     }
     if (kind === 'completion error') handleAutoUpdateJobCompletionMock.mockRejectedValueOnce(new Error('offline'));
@@ -2423,7 +2439,8 @@ describe('GET /api/cron/qa-resume', () => {
         if (table === 'qa_installer_security_holds') return chain({ data: {
           sha256: job.installer_sha256.toLowerCase(), released_at: '2026-11-21T00:00:00Z',
         }, error: null });
-        if (table === 'package_eligibility_blocks') return chain({ data: kind === 'blocked app' ? [{ winget_id: job.winget_id }] : [], error: null });
+        if (table === 'package_eligibility_blocks') return chain({ data: kind === 'blocked app' || kind === 'blocked app with dependency error'
+          ? [{ winget_id: job.winget_id, block_code: 'upstream_removed' }] : [], error: null });
         if (table === 'qa_package_results') return candidateQuery(kind === 'failed result' || kind === 'completion error'
           ? [{ ...other, tested_version: job.version, outcome: 'Failed' }] : []);
         throw new Error('Unexpected table ' + table);
@@ -2469,11 +2486,42 @@ describe('GET /api/cron/qa-resume', () => {
       expect(triggerPackagingWorkflowMock).toHaveBeenCalledOnce();
       return;
     }
-    if (kind === 'compatibility') {
-      expect(block).toHaveBeenCalledWith(expect.objectContaining({ block_code: 'trusted_installer_tuple_unavailable' }), expect.anything());
+    if (kind === 'compatibility' || kind === 'unreviewed_dependency') {
+      const code = kind === 'compatibility' ? 'trusted_installer_tuple_unavailable' : 'unreviewed_dependency';
+      expect(block).toHaveBeenCalledWith(expect.objectContaining({ block_code: code }), expect.anything());
       expect(store.row.status).toBe('awaiting_qa');
       await tick();
-      expect(store.row.error_code).toBe('QA_PACKAGE_COMPATIBILITY_BLOCKED');
+      if (kind === 'compatibility') {
+        expect(store.row).toMatchObject({
+          error_code: 'QA_PACKAGE_COMPATIBILITY_BLOCKED', error_message: PACKAGE_VERSION_UNAVAILABLE_MESSAGE,
+        });
+      } else {
+        expect(store.row).toMatchObject({
+          status: 'failed', error_code: 'DEPENDENCY_NOT_SUPPORTED',
+          error_message: 'This app requires Vendor.Runtime, which is not supported yet. Automated deployment is blocked.',
+        });
+      }
+      expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledOnce();
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      return;
+    }
+    if (kind === 'machine required lookup error') {
+      expect(dependencyResolverMock).toHaveBeenCalledTimes(2);
+      expect(block).not.toHaveBeenCalled();
+      expect(store.row.status).toBe('awaiting_qa');
+      expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      return;
+    }
+    if (kind === 'machine required' || kind === 'blocked app with dependency error') {
+      expect(block).not.toHaveBeenCalled();
+      const message = kind === 'blocked app with dependency error'
+        ? 'This app is not available for automated deployment.'
+        : 'This app requires machine-wide dependencies. Select a machine install instead of a user install.';
+      expect(result).toMatchObject({ failed: 1, waiting: 0 });
+      expect(store.row).toMatchObject({
+        status: 'qa_failed', qa_candidate_id: null, status_message: message, error_message: message,
+      });
       expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledOnce();
       expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
       return;
@@ -3672,6 +3720,7 @@ describe('GET /api/cron/qa-resume', () => {
   it.each(['missing', 'superseded'].flatMap((prior) =>
     ['publishing', 'queued', 'missing'].map((current) => ({ prior, current }))))(
     'checks actual candidate after relinking during continuity: %j', async ({ prior, current }) => {
+    triggerPackagingWorkflowMock.mockResolvedValue({ runId: 4242 });
     process.env.QA_DEFERRED_CUSTOMER_UPLOADS_UNTIL = new Date(Date.now() + 60_000).toISOString();
     getFeatureFlagsMock.mockReturnValue({ localPackager: false });
     const job = {

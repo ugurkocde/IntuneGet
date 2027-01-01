@@ -193,6 +193,7 @@ describe('ensureQaDemand app-version evidence reuse', () => {
     });
 
     expect(result).toMatchObject({
+      noStoredBlock: true,
       state: 'failed',
       candidateId: null,
       failureSummary: 'This app is not currently available for deployment.',
@@ -1661,6 +1662,16 @@ describe('ensureQaDemand app-version evidence reuse', () => {
     await expect(ensureQaDemand(withCandidateRpc(client), demandInput())).rejects.toThrow(
       'Unreviewed package dependency'
     );
+    expect(client.from).not.toHaveBeenCalled();
+  });
+
+  it('keeps a shared machine installer available after a user dependency failure', async () => {
+    const client = { from: vi.fn() };
+    resolveWingetPackageDependenciesMock.mockRejectedValue(
+      new WingetDependencyCompatibilityError('internal detail', 'user_scope_machine_dependencies', true)
+    );
+    await expect(ensureQaDemand(withCandidateRpc(client), { ...demandInput(), installScope: 'user' }))
+      .resolves.toMatchObject({ state: 'failed', candidateId: null, failureSummary: expect.stringContaining('Select a machine install') });
     expect(client.from).not.toHaveBeenCalled();
   });
 

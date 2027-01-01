@@ -54,6 +54,8 @@ export interface QaDemandResult {
   candidateId: string | null;
   state: QaDemandState;
   failureSummary?: string;
+  /** Terminal validation failure with no compatibility block to read on the next tick. */
+  noStoredBlock?: true;
 }
 
 const MANIFEST_CHANGED_QUARANTINE_PREFIX =
@@ -104,6 +106,7 @@ export async function ensureQaDemand(
       identity: normalizeQaWorkflowPackageInput(baseResolvedInput).identity,
       candidateId: null,
       state: 'failed',
+      noStoredBlock: true,
       failureSummary: QA_ARCHITECTURE_UNAVAILABLE_MESSAGE,
     };
   }
@@ -113,6 +116,7 @@ export async function ensureQaDemand(
       identity: normalizeQaWorkflowPackageInput(baseResolvedInput).identity,
       candidateId: null,
       state: 'failed',
+      noStoredBlock: true,
       failureSummary: PACKAGE_UNAVAILABLE_MESSAGE,
     };
   }
@@ -145,6 +149,17 @@ export async function ensureQaDemand(
   } catch (error) {
     if (!isWingetDependencyCompatibilityError(error)) throw error;
     const identity = normalizeQaWorkflowPackageInput(baseResolvedInput).identity;
+    // The compatibility key has no scope. A user request must not quarantine
+    // the same installer bytes for an available machine installation.
+    if (error.blockCode === 'user_scope_machine_dependencies' && error.hasMachineInstaller) {
+      return {
+        identity,
+        candidateId: null,
+        state: 'failed',
+        noStoredBlock: true,
+        failureSummary: 'This app requires machine-wide dependencies. Select a machine install instead of a user install.',
+      };
+    }
     const { error: blockError } = await supabase
       .from('qa_package_blocks')
       .upsert({
