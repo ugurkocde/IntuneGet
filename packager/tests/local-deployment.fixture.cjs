@@ -75,6 +75,25 @@ test('local activation must be checkpointed before PATCH and verified before con
   assert.deepEqual(calls, ['create', '9']);
 });
 
+test('assignment transfer refuses an incomplete source filter before writing either app', async () => {
+  const uploader = new IntuneUploader({ azure: { useManagedIdentity: true } });
+  const job = { package_config: {
+    sourceIntuneAppId: 'old', carryOverAssignments: true, removeAssignmentsFromPreviousApp: true,
+  } };
+  for (const [id, type] of [[undefined, 'exclude'], [' ', 'include'], [42, 'exclude'], ['filter', 'none'],
+    ['filter', undefined], [null, 'unknownFutureValue'], [null, ['none']], [null, false]]) {
+    const target = { '@odata.type': '#microsoft.graph.allDevicesAssignmentTarget',
+      deviceAndAppManagementAssignmentFilterId: id, deviceAndAppManagementAssignmentFilterType: type };
+    const writes = [];
+    const graph = {
+      get: async () => ({ value: [{ intent: 'required', target }] }),
+      post: async path => writes.push(path),
+    };
+    await assert.rejects(uploader.applyAssignments(graph, 'new', job), /assignment filter/);
+    assert.deepEqual(writes, []);
+  }
+});
+
 test('checkpoint, interrupted commits, paged move, throttling, warning and configuration-only resume', async t => {
   const calls = [];
   const reports = [];

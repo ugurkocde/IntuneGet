@@ -42,6 +42,11 @@ CREATE TRIGGER defer_packager_backfill BEFORE UPDATE OF scheduler_backfill ON pu
 -- A cleanup lease, worker clock or configuration repair can change timestamp
 -- order. Number completions once across all deployment transports.
 ALTER TABLE public.packaging_jobs ADD COLUMN IF NOT EXISTS packager_policy_order bigint;
+-- Hosted callbacks and HTTP workers drain pending policy writes oldest first.
+-- Avoid reading every deployed job's configuration on an empty recovery poll.
+CREATE INDEX IF NOT EXISTS packaging_jobs_pending_packager_policy
+  ON public.packaging_jobs (updated_at, id)
+  WHERE status = 'deployed' AND package_config->>'pendingPackagerPolicy' IS NOT NULL;
 CREATE SEQUENCE IF NOT EXISTS public.packager_policy_order_seq;
 GRANT USAGE ON SEQUENCE public.packager_policy_order_seq TO service_role;
 

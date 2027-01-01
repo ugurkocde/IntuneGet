@@ -3465,10 +3465,15 @@ jobs:
             } elseif ($type -notin @('#microsoft.graph.allLicensedUsersAssignmentTarget', '#microsoft.graph.allDevicesAssignmentTarget')) {
               throw 'Unsupported assignment target'
             }
-            if ($Item.target.deviceAndAppManagementAssignmentFilterId) {
-              $target.deviceAndAppManagementAssignmentFilterId = $Item.target.deviceAndAppManagementAssignmentFilterId
-              $target.deviceAndAppManagementAssignmentFilterType = $Item.target.deviceAndAppManagementAssignmentFilterType
-              if (-not $target.deviceAndAppManagementAssignmentFilterType) { throw 'Missing assignment filter type' }
+            # Dropping an incomplete source filter would expand the deployment.
+            $filterId = $Item.target.deviceAndAppManagementAssignmentFilterId
+            $filterType = $Item.target.deviceAndAppManagementAssignmentFilterType
+            if ($filterType -is [string] -and $filterType -cin @('include', 'exclude')) {
+              if ($filterId -isnot [string] -or [string]::IsNullOrWhiteSpace($filterId)) { throw 'Missing assignment filter ID' }
+              $target.deviceAndAppManagementAssignmentFilterId = $filterId
+              $target.deviceAndAppManagementAssignmentFilterType = $filterType
+            } elseif ($null -ne $filterId -or ($null -ne $filterType -and ($filterType -isnot [string] -or $filterType -cne 'none'))) {
+              throw 'Invalid assignment filter'
             }
             $copy = @{ '@odata.type' = '#microsoft.graph.mobileAppAssignment'; target = $target; intent = $Item.intent }
             if ($type -notmatch 'exclusionGroupAssignmentTarget$' -and $Item.settings) {

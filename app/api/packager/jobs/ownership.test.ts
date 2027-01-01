@@ -25,7 +25,7 @@ const unclaimed = {
   status: 'queued', packager_id: null, packager_heartbeat_at: null, claimed_at: null, packaging_started_at: null,
 };
 const queued = {
-  ...unclaimed, archived_at: null, cancelled_at: null, id: 'job', user_id: 'user', winget_id: 'Fixture.App', version: '1', display_name: 'Fixture',
+  ...unclaimed, app_source: 'win32', github_run_id: null, callback_run_id: null, archived_at: null, cancelled_at: null, id: 'job', user_id: 'user', winget_id: 'Fixture.App', version: '1', display_name: 'Fixture',
   package_config: null, updated_at: '2024-01-01', error_message: null, error_details: null, error_code: null, error_category: null, error_stage: null,
   packaging_completed_at: null, upload_started_at: null, status_message: null, progress_percent: 0, completed_at: null, intune_app_id: null, intune_app_url: null,
 };
@@ -65,6 +65,8 @@ function from(table: string) {
   if (table !== 'packaging_jobs') throw new Error('Unexpected table ' + table);
   const filters: Array<() => boolean> = [];
   let deployedOnly = false;
+  const ordering: string[] = [];
+  let staleOnly = false;
   let patch: Record<string, unknown> = {};
   function execute() {
     if (!filters.every(matches => matches())) return [];
@@ -91,14 +93,23 @@ function from(table: string) {
         ? (row.package_config as Record<string, unknown>)?.pendingPackagerPolicy != null : row[key] != null);
       return query;
     },
-    order: () => query,
+    order(key: string, { ascending }: { ascending: boolean }) {
+      ordering.push(key + (ascending ? '.asc' : '.desc'));
+      return query;
+    },
     or(expression: string) {
-      expect(expression).toBe('status.eq.packaging,and(status.eq.uploading,intune_app_id.not.is.null,packager_id.not.is.null,github_run_id.is.null,callback_run_id.is.null)');
-      filters.push(() => row.status === 'packaging' || (row.status === 'uploading' && row.intune_app_id != null &&
-        row.packager_id != null && row.github_run_id == null && row.callback_run_id == null));
+      expect(expression).toBe('and(status.eq.packaging,or(intune_app_id.is.null,intune_app_id.neq."")),and(status.eq.uploading,intune_app_id.neq."",packager_id.neq."")');
+      staleOnly = true;
+      filters.push(() => (row.status === 'packaging' && row.intune_app_id !== '') ||
+        (row.status === 'uploading' && !!row.intune_app_id && !!row.packager_id));
       return query;
     },
     async limit(count: number) {
+      if (staleOnly) {
+        expect(ordering).toEqual(['packager_heartbeat_at.asc', 'id.asc']);
+        expect(count).toBe(5);
+        return { data: execute().slice(0, count), error: null };
+      }
       if (deployedOnly) return { data: execute().slice(0, count), error: null };
       return { data: [...execute(), { ...queued, id: 'next' }].slice(0, count), error: null };
     },
@@ -192,6 +203,16 @@ it.each([new Date().toISOString(), null])('skips long-running jobs with heartbea
   Object.assign(row, stale, { packager_heartbeat_at: heartbeat });
   expect(await supabaseDb.jobs.getStaleJobs(cutoff)).toEqual([]);
 });
+
+it.each([{ app_source: 'store' }, { github_run_id: 'hosted' }, { callback_run_id: 'hosted' }])(
+  'filters non-local jobs before limiting and rechecks the source on release %o', async change => {
+    Object.assign(row, stale);
+    const [job] = await supabaseDb.jobs.getStaleJobs(cutoff);
+    Object.assign(row, change);
+    expect(await supabaseDb.jobs.getStaleJobs(cutoff)).toEqual([]);
+    expect(await supabaseDb.jobs.forceRelease(job.id, job)).toBeNull();
+  },
+);
 
 it('clears the claim when recovering a stale job', async () => {
   Object.assign(row, stale, { status_message: 'Working', progress_percent: 60 });

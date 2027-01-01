@@ -1,3 +1,4 @@
+import { STALE_JOB_BATCH_SIZE } from './recover-stale-jobs';
 import { claimJob, localUpload, ordinaryQueue, recoveryOwner, waitingForRecovery } from '@/packager/src/job-claim';
 import { SOURCE_CHECK_CANCELLED } from '@/lib/auto-update/source-check';
 import { compareVersions } from '@/lib/version-compare';
@@ -735,7 +736,7 @@ export const sqliteDb: DatabaseAdapter = {
       return this.update(jobId, { ...released, progress_message: null }, {
         status: observed.status, archived_at: null, cancelled_at: null,
         intune_app_id: observed.intune_app_id ?? null,
-        ...(observed.intune_app_id && localUpload),
+        ...localUpload,
         packager_id: observed.packager_id,
         packager_heartbeat_at: observed.packager_heartbeat_at,
       });
@@ -744,16 +745,19 @@ export const sqliteDb: DatabaseAdapter = {
     /**
      * An interrupted upload can be reclaimed only with its original app checkpoint.
      */
-    async getStaleJobs(staleThreshold: Date): Promise<PackagingJob[]> {
+    async getStaleJobs(staleThreshold: Date, limit = STALE_JOB_BATCH_SIZE): Promise<PackagingJob[]> {
       const database = getDb();
       const stmt = database.prepare(`
         SELECT * FROM packaging_jobs
-        WHERE (status = 'packaging' OR (status = 'uploading' AND intune_app_id IS NOT NULL
-          AND packager_id IS NOT NULL AND github_run_id IS NULL AND callback_run_id IS NULL))
-        AND archived_at IS NULL AND cancelled_at IS NULL
-        AND packager_heartbeat_at < ?
+        WHERE app_source = 'win32' AND github_run_id IS NULL AND callback_run_id IS NULL
+          AND (status = 'packaging' OR (status = 'uploading' AND intune_app_id <> '' AND packager_id <> ''))
+          AND (intune_app_id IS NULL OR intune_app_id <> '')
+          AND archived_at IS NULL AND cancelled_at IS NULL
+          AND packager_heartbeat_at < ?
+        ORDER BY packager_heartbeat_at, id
+        LIMIT ?
       `);
-      const rows = stmt.all(staleThreshold.toISOString()) as Record<string, unknown>[];
+      const rows = stmt.all(staleThreshold.toISOString(), limit) as Record<string, unknown>[];
       return rows.map(parseJobRow);
     },
 
@@ -768,10 +772,11 @@ export const sqliteDb: DatabaseAdapter = {
       failed: number;
       cancelled: number;
       activePackagers: number;
+      waitingForRecovery: number;
     }> {
       const database = getDb();
       const stmt = database.prepare(`
-        SELECT CASE WHEN status = 'uploading' AND packager_id = ? THEN 'queued'
+        SELECT CASE WHEN status = 'uploading' AND packager_id = ? THEN 'waitingForRecovery'
           ELSE status END AS status, COUNT(*) as count
         FROM packaging_jobs
         WHERE archived_at IS NULL
@@ -786,6 +791,7 @@ export const sqliteDb: DatabaseAdapter = {
         deployed: 0,
         failed: 0,
         cancelled: 0,
+        waitingForRecovery: 0,
         // Recent job heartbeats measure observed workers, including just-finished jobs.
         activePackagers: (database.prepare(`SELECT COUNT(DISTINCT packager_id) AS count
           FROM packaging_jobs WHERE packager_id IS NOT NULL
@@ -798,6 +804,7 @@ export const sqliteDb: DatabaseAdapter = {
         }
       }
 
+      stats.queued += stats.waitingForRecovery;
       return stats;
     },
 

@@ -195,6 +195,8 @@ export type AppDependencyRewire = Database['public']['Tables']['app_dependency_r
 export interface JobStats {
   /** Distinct workers observed through recent job heartbeats, when supported. */
   activePackagers?: number;
+  /** Subset of queued jobs requiring a checkpoint-capable worker. */
+  waitingForRecovery?: number;
   queued: number;
   packaging: number;
   uploading: number;
@@ -298,7 +300,7 @@ export interface DatabaseAdapter {
     /**
      * Get stale packaging jobs and recoverable local uploads with an app checkpoint.
      */
-    getStaleJobs(staleThreshold: Date): Promise<PackagingJob[]>;
+    getStaleJobs(staleThreshold: Date, limit?: number): Promise<PackagingJob[]>;
 
     /**
      * Get job statistics

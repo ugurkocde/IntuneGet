@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { sameAppScopeChangeMessage } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { companionActive, companionAttempts, companionInProgress } from '@/lib/auto-update/companion-retry';
 import { mixesUpdateOnly, splitAssignments, splitAppRole } from '@/lib/split-app';
@@ -109,6 +111,32 @@ interface PackageRequestBody {
   resumeLocal?: { jobId: string; status: string; updatedAt: string };
   retryCompanionJobId?: string;
   retrySplitStandardJobId?: string;
+}
+
+// A cart item survives partial acknowledgements and whole-request retries.
+// Derive UUIDv8 keys server-side so even a late commit races on the same PK.
+function splitJobId(...scope: string[]) {
+  const bytes = createHash('sha256').update(JSON.stringify(['split-job-v1', ...scope])).digest();
+  bytes[6] = (bytes[6] & 15) | 128;
+  bytes[8] = (bytes[8] & 63) | 128;
+  return [bytes.subarray(0, 4), bytes.subarray(4, 6), bytes.subarray(6, 8),
+    bytes.subarray(8, 10), bytes.subarray(10, 16)].map(part => part.toString('hex')).join('-');
+}
+
+const splitDispatchPending = 'Waiting to start split deployment';
+
+function matchesSplitInsert(row: PackagingJob, expected: Partial<PackagingJob>) {
+  if (row.id !== expected.id || row.user_id !== expected.user_id || row.tenant_id !== expected.tenant_id ||
+      row.winget_id !== expected.winget_id || row.version !== expected.version ||
+      splitAppRole(row.package_config) !== splitAppRole(expected.package_config)) return false;
+  // JSON columns omit undefined keys and may reorder properties. A standard
+  // recreated from its sibling can explicitly reference its own original ID.
+  const payload = (value: PackagingJob['package_config'] | undefined) => {
+    const config = JSON.parse(JSON.stringify(value ?? null));
+    if (splitAppRole(config) === 'standard' && config.splitStandardJobId === row.id) delete config.splitStandardJobId;
+    return config;
+  };
+  return isDeepStrictEqual(payload(row.package_config), payload(expected.package_config));
 }
 
 interface PackagingJobRecord {
@@ -1218,7 +1246,6 @@ export async function POST(request: NextRequest) {
               const description = catalogDescriptions.get(item.wingetId);
               if (description !== undefined) item.description = description;
             }
-            const jobId = crypto.randomUUID();
             const installerSha256 = item.installerSha256?.trim() || '';
             const qaDemand = isQaMaintenanceMode() || item.sourceType === 'custom' || !supabaseServerConfigured
               ? null
@@ -1267,7 +1294,6 @@ export async function POST(request: NextRequest) {
             const now = new Date().toISOString();
 
             const jobData: Parameters<typeof db.jobs.create>[0] = {
-              id: jobId,
               user_id: userId,
               user_email: userEmail,
               tenant_id: tenantId,
@@ -1310,17 +1336,24 @@ export async function POST(request: NextRequest) {
               Array.isArray(item.assignments) ? item.assignments : [];
             const { standard: standardAssignments, companion: updateAssignments } = splitAssignments(candidates);
             const split = mixesUpdateOnly(candidates);
+            // A new pair must be addressable even when both insert responses are lost.
+            if ((split || item.splitSiblingJobId !== undefined) && (typeof item.id !== 'string' || !item.id.trim())) {
+              errors.push({ wingetId: item.wingetId, error: 'Split deployments require a cart item ID.' });
+              continue;
+            }
             let siblingStandardId: string | undefined;
             let siblingCompanionOf: string | undefined;
             if (item.splitSiblingJobId !== undefined) {
               const sibling = typeof item.splitSiblingJobId === 'string'
                 ? await db.jobs.getById(item.splitSiblingJobId) : null;
-              const config = sibling?.package_config as (Partial<Win32CartItem> & { updateOnlyCompanionOf?: string }) | null;
+              const config = sibling?.package_config as (Partial<Win32CartItem> & { updateOnlyCompanionOf?: string; splitStandardJobId?: string }) | null;
               const role = splitAppRole(config);
-              if (!split && sibling && sibling.user_id === userId && sibling.tenant_id === tenantId &&
+              if (!split && sibling && sibling.id === item.splitSiblingJobId && sibling.user_id === userId && sibling.tenant_id === tenantId &&
                   sibling.winget_id === item.wingetId && sibling.version === item.version &&
                   config?.id === item.id && config?.separateUpdateOnlyApp && !companionRetry && !retrySplitStandardJobId) {
-                if (role === 'standard' && updateAssignments.length) siblingStandardId = sibling.id;
+                if (role === 'standard' && updateAssignments.length) {
+                  siblingStandardId = config.splitStandardJobId ?? sibling.id;
+                }
                 if (role === 'companion' && standardAssignments.some(a => a.type !== 'exclusionGroup')) {
                   siblingCompanionOf = config.updateOnlyCompanionOf;
                 }
@@ -1351,10 +1384,14 @@ export async function POST(request: NextRequest) {
               );
             }
 
+            const retryId = retrySplitStandardJobId ?? retryCompanionJobId;
+            const splitScope = [userId, tenantId, item.wingetId, item.version, retryId ? 'retry' : 'cart', retryId ?? item.id];
+            const jobId = item.separateUpdateOnlyApp || companionRetry
+              ? splitJobId(...splitScope, companionRetry ? 'companion' : 'standard') : crypto.randomUUID();
             const variants = split || siblingStandardId || siblingCompanionOf ? [
               { id: jobId, item: { ...item, ...(siblingCompanionOf ? { splitStandardJobId: siblingCompanionOf } : {}), assignments: standardAssignments,
                 requirementRules: removeUpdateOnlyRequirementRules(item.requirementRules, productCode) } },
-              { id: crypto.randomUUID(), item: { ...item, assignments: updateAssignments,
+              { id: splitJobId(...splitScope, 'companion'), item: { ...item, assignments: updateAssignments,
                 intuneDisplayName: companionName, updateOnlyCompanion: true, updateOnlyCompanionOf: siblingStandardId ?? jobId,
                 requirementRules: refreshUpdateOnlyRequirementRules(
                   item.displayName, item.installerType, item.version, true, item.requirementRules, productCode, item,
@@ -1367,24 +1404,68 @@ export async function POST(request: NextRequest) {
               ...(retryingSplitStandard && splitStandardJobId ? { splitStandardJobId } : {}),
             } }];
 
-            for (const { id: jobId, item } of variants) {
-              let jobRecord;
+            for (const variantJob of variants) {
+              let { id: jobId, item } = variantJob;
+              const variant = splitAppRole(item);
+              const claimDispatch = variant && !isLocalPackagerMode && initialStatus === 'queued';
+              let jobRecord: PackagingJob | null = null;
+              let recovered = false;
               try {
-                jobRecord = await db.jobs.create({
-                  ...jobData, id: jobId, package_config: item as unknown as import('@/types/database').Json,
-                });
+                for (let attempt = 0; ; attempt++) {
+                  const insert = {
+                    ...jobData, id: jobId, package_config: item as unknown as import('@/types/database').Json,
+                    ...(claimDispatch ? { status_message: splitDispatchPending } : {}),
+                  };
+                  try {
+                    jobRecord = await db.jobs.create(insert);
+                    if (jobRecord || !variant) break;
+                    throw new Error('Failed to create job record');
+                  } catch (error) {
+                    if (!variant) throw error;
+                    const saved = await db.jobs.getById(jobId);
+                    if (!saved || !matchesSplitInsert(saved, insert)) throw error;
+                    // Advance only past a confirmed dispatch failure. Replays walk
+                    // the same chain, including when a replacement commits late.
+                    if (saved.status === 'failed' && saved.error_code === 'WORKFLOW_DISPATCH_FAILED' &&
+                        !saved.github_run_id && !saved.callback_run_id && !saved.intune_app_id && !saved.packager_id &&
+                        !saved.cancelled_at && !saved.archived_at) {
+                      if (attempt >= 20) throw error;
+                      if (variant === 'standard') item = { ...item, splitStandardJobId: splitStandardJobId ?? variantJob.id };
+                      jobId = splitJobId(jobId, 'retry');
+                      continue;
+                    }
+                    jobRecord = saved;
+                    recovered = true;
+                    break;
+                  }
+                }
+
+                if (!jobRecord) {
+                  errors.push({ wingetId: item.wingetId, itemId: item.id, error: 'Failed to create job record' });
+                  continue;
+                }
+
+                // Both the inserter and a concurrent replay may see a queued
+                // row without run IDs. Only one can consume the pending marker.
+                const dispatchOwned = claimDispatch && (!recovered ||
+                  (jobRecord.status === 'queued' && jobRecord.status_message === splitDispatchPending &&
+                    !jobRecord.github_run_id && !jobRecord.callback_run_id && !jobRecord.packager_id)) &&
+                  await db.jobs.update(jobId, { status_message: jobData.status_message ?? null }, {
+                    status: 'queued', status_message: splitDispatchPending, github_run_id: null,
+                    callback_run_id: null, cancelled_at: null, archived_at: null, packager_id: null, intune_app_id: null,
+                  });
+                if (variant && (claimDispatch ? !dispatchOwned : recovered)) {
+                  jobs.push({ id: jobId, user_id: userId, tenant_id: tenantId, winget_id: item.wingetId,
+                    version: item.version, display_name: item.displayName, publisher: item.publisher,
+                    status: jobRecord.status, package_config: item, created_at: jobRecord.created_at });
+                  continue;
+                }
               } catch (error) {
-                const variant = splitAppRole(item);
                 if (!variant) throw error;
                 const failure: typeof errors[number] = { wingetId: item.wingetId, itemId: item.id, variant, error: 'Failed to create job record' };
                 const text = databaseErrorText(error);
                 if (text) databaseFailures.set(failure, text);
                 errors.push(failure);
-                continue;
-              }
-              if (!jobRecord) {
-                errors.push({ wingetId: item.wingetId, itemId: item.id, variant: splitAppRole(item) ?? undefined,
-                  error: 'Failed to create job record' });
                 continue;
               }
 

@@ -1247,7 +1247,7 @@ describe('POST /api/package (workflow dispatch)', () => {
     const update = { type: 'allUsers', intent: 'updateOnly' } as const;
     const forged = buildCartItemRequirementRules('Wrong', 'exe', undefined, [update], '9.9')!;
     const other = { ruleType: 'requirement', keyPath: 'other' };
-    const item = makeWin32Item({ ...customMsix, separateUpdateOnlyApp: split,
+    const item = makeWin32Item({ ...customMsix, id: 'msix', separateUpdateOnlyApp: split,
       assignments: split ? [update, { type: 'allDevices', intent: 'required' }] : [update],
       requirementRules: [other, ...forged] });
     const response = await POST(new NextRequest('http://localhost/api/package', {
@@ -1262,7 +1262,7 @@ describe('POST /api/package (workflow dispatch)', () => {
   });
 
   it.each([false, true])('stores start over and forces creation on every job (split %s)', async split => {
-    const item = makeWin32Item({ startOver: true, separateUpdateOnlyApp: split,
+    const item = makeWin32Item({ id: 'start-over', startOver: true, separateUpdateOnlyApp: split,
       assignments: [{ type: 'allUsers', intent: 'updateOnly' }, { type: 'allDevices', intent: 'required' }] });
     const response = await POST(new NextRequest('http://localhost/api/package', {
       method: 'POST', headers: { Authorization: 'Bearer test-token' }, body: JSON.stringify({ items: [item] }),
@@ -1298,6 +1298,102 @@ describe('POST /api/package (workflow dispatch)', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  describe('split insert acknowledgements', () => {
+    const standard = { type: 'allDevices', intent: 'required' };
+    const companion = { type: 'allUsers', intent: 'updateOnly' };
+    const item = { ...makeWin32Item({ startOver: true, separateUpdateOnlyApp: true,
+      assignments: [standard, companion] }), id: 'cart-ack' };
+    const submit = async (value: unknown = item) => (await POST(new NextRequest('http://localhost/api/package', {
+      method: 'POST', headers: { Authorization: 'Bearer test-token' }, body: JSON.stringify({ items: [value] }),
+    }))).json();
+
+    async function setup() {
+      vi.stubEnv('DATABASE_PATH', ':memory:');
+      const { sqliteDb, closeSqliteDb } = await import('@/lib/db/sqlite');
+      onTestFinished(() => { closeSqliteDb(); vi.unstubAllEnvs(); });
+      isSupabaseServerConfiguredMock.mockReturnValue(false);
+      const create = vi.fn(sqliteDb.jobs.create.bind(sqliteDb.jobs));
+      const read = vi.fn(sqliteDb.jobs.getById.bind(sqliteDb.jobs));
+      getDatabaseMock.mockReturnValue({ ...sqliteDb, jobs: { ...sqliteDb.jobs, create, getById: read } });
+      return { db: sqliteDb.jobs, create, read };
+    }
+
+    it.each(['standard', 'companion'])('reports both jobs when the %s insert commits then throws', async half => {
+      const { db, create } = await setup();
+      getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: true });
+      if (half === 'companion') create.mockImplementationOnce(db.create.bind(db));
+      create.mockImplementationOnce(async data => { await db.create(data); throw new Error('response lost'); });
+      const result = await submit();
+      expect(result.errors).toBeUndefined();
+      expect(result.jobs).toMatchObject([{ variant: 'standard' }, { variant: 'companion',
+        package_config: { updateOnlyCompanionOf: result.jobs[0].id } }]);
+      expect(await db.getByUserId('user-1')).toHaveLength(2);
+    });
+
+    it.each(['standard', 'companion'])('reuses a late %s commit after a partial response', async half => {
+      const { db, create, read } = await setup();
+      getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: true });
+      const missing = half === 'standard' ? 0 : 1;
+      if (missing) create.mockImplementationOnce(db.create.bind(db));
+      create.mockRejectedValueOnce(new Error('timeout'));
+      read.mockResolvedValueOnce(null);
+      const first = await submit();
+      expect(first.jobs).toHaveLength(1);
+      const late = await db.create(create.mock.calls[missing][0]);
+      await db.update(late.id, { status: 'packaging', packager_id: 'active' });
+      const retry = await submit({ ...item, splitSiblingJobId: first.jobs[0].id,
+        assignments: [missing ? companion : standard] });
+      expect(retry.jobs).toMatchObject([{ id: late.id, status: 'packaging', variant: half }]);
+      expect(await db.getByUserId('user-1')).toHaveLength(2);
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    });
+
+    it('recovers both lost responses after reads fail and dispatches each job only once', async () => {
+      const { db, create, read } = await setup();
+      create.mockImplementationOnce(async data => { await db.create(data); throw new Error('timeout'); })
+        .mockImplementationOnce(async data => { await db.create(data); return null as unknown as PackagingJob; });
+      read.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));
+      expect((await submit()).jobs).toHaveLength(0);
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      const saved = await db.getByUserId('user-1');
+      expect(saved).toHaveLength(2);
+      const [a, b] = await Promise.all([submit(), submit()]);
+      for (const result of [a, b]) {
+        expect(result.jobs.map((job: PackagingJob) => job.id).sort()).toEqual(saved.map(job => job.id).sort());
+      }
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(2);
+      expect(await db.getByUserId('user-1')).toHaveLength(2);
+    });
+
+    it('replaces a confirmed failed dispatch once while retaining the original standard binding', async () => {
+      const { db } = await setup();
+      triggerPackagingWorkflowMock.mockRejectedValueOnce(new Error('dispatch failed'));
+      const first = await submit();
+      expect(first.jobs).toMatchObject([{ variant: 'companion' }]);
+      const retry = { ...item, splitSiblingJobId: first.jobs[0].id, assignments: [standard] };
+      const replacement = await submit(retry);
+      expect(replacement.jobs).toMatchObject([{ variant: 'standard',
+        package_config: { splitStandardJobId: first.jobs[0].package_config.updateOnlyCompanionOf } }]);
+      expect((await submit(retry)).jobs[0].id).toBe(replacement.jobs[0].id);
+      expect(await db.getByUserId('user-1')).toHaveLength(3);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(3);
+    });
+
+    it.each(['id', 'user_id', 'tenant_id', 'winget_id', 'version', 'config.id', 'config.updateOnlyCompanion',
+      'config.updateOnlyCompanionOf', 'config.assignments'])('rejects a mismatched readback for %s', async field => {
+      const { db, read } = await setup();
+      const first = await submit();
+      const saved = (await db.getById(first.jobs[1].id))!;
+      if (field.startsWith('config.')) Object.assign(saved.package_config as object, { [field.slice(7)]: 'foreign' });
+      else Object.assign(saved, { [field]: 'foreign' });
+      read.mockResolvedValueOnce(first.jobs[0]).mockResolvedValueOnce(saved);
+      const retry = await submit({ ...item, splitSiblingJobId: first.jobs[0].id, assignments: [companion] });
+      expect(retry.jobs).toHaveLength(0);
+      expect(retry.errors).toMatchObject([{ variant: 'companion' }]);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it.each(['create standard', 'create companion', 'dispatch standard', 'dispatch companion'])(
     'retries only the missing split job after a failure at %s', async scenario => {
       const standard = { type: 'allDevices', intent: 'required' };
@@ -1327,6 +1423,18 @@ describe('POST /api/package (workflow dispatch)', () => {
         : { updateOnlyCompanionOf: sibling.id, intuneDisplayName: 'Test App (Update Only)', assignments: [companion] });
     });
 
+  it.each([undefined, ' ', 1])('rejects split orders without a stable cart item ID (%j)', async id => {
+    const item = makeWin32Item({ id, separateUpdateOnlyApp: true, assignments: [
+      { type: 'allUsers', intent: 'updateOnly' }, { type: 'allDevices', intent: 'required' },
+    ] });
+    const response = await POST(new NextRequest('http://localhost/api/package', {
+      method: 'POST', headers: { Authorization: 'Bearer test-token' }, body: JSON.stringify({ items: [item] }),
+    }));
+    expect(await response.json()).toMatchObject({ jobs: [], errors: [{ error: 'Split deployments require a cart item ID.' }] });
+    expect(createMock).not.toHaveBeenCalled();
+    expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])('publishes the Update Only app separately when selected (%s)', async separateUpdateOnlyApp => {
     const required = { type: 'allDevices', intent: 'required' } as const;
     const updateOnly = { type: 'allUsers', intent: 'updateOnly' } as const;
@@ -1336,7 +1444,7 @@ describe('POST /api/package (workflow dispatch)', () => {
       method: 'POST',
       headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
       body: JSON.stringify({ items: [makeWin32Item({
-        assignments: [required, updateOnly, excluded], assignmentsSource: 'settings', requirementRules, separateUpdateOnlyApp,
+        id: 'selection', assignments: [required, updateOnly, excluded], assignmentsSource: 'settings', requirementRules, separateUpdateOnlyApp,
       })] }),
     }));
 
@@ -1409,7 +1517,7 @@ describe('POST /api/package (workflow dispatch)', () => {
   });
 
   it.each([false, true])('strips a forged split retry binding from all new jobs (split %s)', async split => {
-    const item = makeWin32Item({ startOver: true, splitStandardJobId: 'forged', separateUpdateOnlyApp: split,
+    const item = makeWin32Item({ id: 'forged-binding', startOver: true, splitStandardJobId: 'forged', separateUpdateOnlyApp: split,
       assignments: [{ type: 'allDevices', intent: 'required' }, { type: 'allUsers', intent: 'updateOnly' }] });
     const response = await POST(new NextRequest('http://localhost/api/package', {
       method: 'POST', headers: { Authorization: 'Bearer test-token' }, body: JSON.stringify({ items: [item] }),

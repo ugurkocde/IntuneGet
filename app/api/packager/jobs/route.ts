@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { finishDeployment, reconcileDeployments, POLICY_LEASE_MS, safeErrorCode } from '@/lib/auto-update/finish-deployment';
 import { logValue } from '@/lib/server-log';
 import { getDatabase, isSqliteMode, verifyPackagerApiKey } from '@/lib/db';
+import { recoverStaleJobs } from '@/lib/db/recover-stale-jobs';
 import { databaseErrorText } from '@/lib/db/error-log';
 import { isSupabaseServerConfigured } from '@/lib/supabase';
 import { enforceQaGate, describeQaGateError, isQaGateError } from '@/lib/qa/gate';
@@ -61,8 +62,10 @@ export async function GET(request: NextRequest) {
     const limit = Math.min(parseInt(searchParams.get('limit') || '10'), 50);
     const status = searchParams.get('status') || 'queued';
 
+    const recoverUploads = status === 'queued' && searchParams.get('recoverUploads') === '1';
+    if (recoverUploads) await recoverStaleJobs(db);
     if (status === 'queued') await reconcileDeployments(db);
-    const jobs = await db.jobs.getByStatus(status, limit, true, searchParams.get('recoverUploads') === '1');
+    const jobs = await db.jobs.getByStatus(status, limit, true, recoverUploads);
 
     return NextResponse.json({ jobs: (jobs || []).map(withoutTenantCompanyMarkerInJob) });
   } catch (error) {

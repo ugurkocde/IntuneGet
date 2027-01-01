@@ -299,7 +299,7 @@ interface GraphAssignmentTarget {
   '@odata.type': string;
   groupId?: string;
   deviceAndAppManagementAssignmentFilterId?: string;
-  deviceAndAppManagementAssignmentFilterType?: 'include' | 'exclude';
+  deviceAndAppManagementAssignmentFilterType?: 'include' | 'exclude' | 'none';
 }
 
 interface GraphMobileAppAssignment {
@@ -1862,12 +1862,13 @@ export class IntuneUploader {
       };
       if (target.groupId) mapped.target.groupId = target.groupId;
       const filter = target.deviceAndAppManagementAssignmentFilterType;
-      if (target.deviceAndAppManagementAssignmentFilterId) {
-        if (filter !== 'include' && filter !== 'exclude') throw new Error('Invalid assignment filter');
-        mapped.target.deviceAndAppManagementAssignmentFilterId = target.deviceAndAppManagementAssignmentFilterId;
+      const filterId = target.deviceAndAppManagementAssignmentFilterId;
+      if (filter === 'include' || filter === 'exclude') {
+        if (typeof filterId !== 'string' || !filterId.trim()) throw new Error('Missing assignment filter ID');
+        mapped.target.deviceAndAppManagementAssignmentFilterId = filterId;
         mapped.target.deviceAndAppManagementAssignmentFilterType = filter;
-      } else if (filter === 'include' || filter === 'exclude') {
-        throw new Error('Missing assignment filter ID');
+      } else if (filterId != null || (filter != null && filter !== 'none')) {
+        throw new Error('Invalid assignment filter');
       }
       if (type !== '#microsoft.graph.exclusionGroupAssignmentTarget' && settings != null) {
         if (settings?.['@odata.type'] && settings['@odata.type'] !== '#microsoft.graph.win32LobAppAssignmentSettings') {

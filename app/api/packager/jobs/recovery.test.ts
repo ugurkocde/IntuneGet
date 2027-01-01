@@ -4,6 +4,8 @@ import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as database from '@/lib/db';
 import { sqliteDb as db, closeSqliteDb } from '@/lib/db/sqlite';
+import { STALE_JOB_BATCH_SIZE } from '@/lib/db/recover-stale-jobs';
+import { GET as health } from '../health/route';
 import { staleJobFailurePatch } from '@/lib/stale-jobs';
 import { ApiClient } from '@/packager/src/api-client';
 import { JobPoller } from '@/packager/src/job-poller';
@@ -78,15 +80,96 @@ it('keeps the exact activation across a lost HTTP worker and clears it on confir
   await client.updateStatus(id, 'uploading');
   await client.updateStatus(id, 'uploading', { intuneAppId: 'app' });
   await client.updateStatus(id, 'uploading', { intuneAppId: 'app', activationVersion: '9' });
-  const interrupted = (await db.jobs.getById(id))!;
-  await db.jobs.forceRelease(id, interrupted);
-  expect((await client.claimJob(id, 'app')).job).toMatchObject({
-    intune_app_id: 'app', error_code: 'WORKFLOW_RESULT_UNKNOWN',
+  const stale = await db.jobs.update(id, { packager_heartbeat_at: '2020-01-01T00:00:00Z' });
+  for (const [params, key, status] of [
+    ['status=queued', 'fixture', 200], ['status=uploading&recoverUploads=1', 'fixture', 200],
+    ['status=queued&recoverUploads=1', 'wrong', 401],
+  ] as const) {
+    const response = await fetch(baseUrl + '/api/packager/jobs?' + params, { headers: { Authorization: 'Bearer ' + key } });
+    expect(response.status).toBe(status);
+    await response.text();
+    expect(await db.jobs.getById(id)).toEqual(stale);
+  }
+  const replacement = new JobPoller({
+    mode: 'api', api: { url: baseUrl, key: 'fixture' }, packagerId: 'replacement',
+    polling: { interval: 60_000, staleJobTimeout: 300_000 },
+  } as ConstructorParameters<typeof JobPoller>[0]);
+  const handler = vi.fn(async () => {});
+  try {
+    await replacement.start(handler);
+  } finally {
+    replacement.stop();
+  }
+  expect(handler).toHaveBeenCalledWith(expect.objectContaining({
+    id, packager_id: 'replacement', status: 'uploading', intune_app_id: 'app', error_code: 'WORKFLOW_RESULT_UNKNOWN',
     error_details: { localActivationAppId: 'app', localActivationVersion: '9' },
-  });
-  expect((await deploy(id)).updated).toBe(true);
+  }));
+  expect((await deploy(id)).updated).toBe(false);
+  const resumed = new ApiClient({
+    api: { url: baseUrl, key: 'fixture' }, packagerId: 'replacement',
+  } as ConstructorParameters<typeof ApiClient>[0]);
+  expect((await resumed.updateJob(id, { status: 'deployed', intuneAppId: 'app' })).updated).toBe(true);
   expect(await db.jobs.getById(id)).toMatchObject({ status: 'deployed', error_code: null, error_details: null });
   expect(await db.uploadHistory.listAll()).toHaveLength(1);
+});
+
+async function interruptedUpload(change = {}) {
+  const { id } = await db.jobs.create(app);
+  await db.jobs.update(id, {
+    status: 'uploading', packager_id: 'lost', intune_app_id: 'app',
+    packager_heartbeat_at: '2020-01-01T00:00:00Z', ...change,
+  });
+  return id;
+}
+
+it('filters before the stale batch limit, breaks heartbeat ties by ID and drains successive polls', async () => {
+  for (const change of [
+    { app_source: 'store' }, { status: 'packaging', github_run_id: 'hosted' }, { callback_run_id: 'hosted' },
+    { archived_at: '2019' }, { cancelled_at: '2019' }, { packager_id: null }, { intune_app_id: null },
+  ]) await interruptedUpload({ ...change, packager_heartbeat_at: '2019-01-01T00:00:00Z' });
+  const ids = [];
+  for (let i = 0; i <= STALE_JOB_BATCH_SIZE; i++) ids.push(await interruptedUpload());
+  ids.sort();
+  const first = await client.getQueuedJobs(50);
+  expect(first.map(job => job.id).sort()).toEqual(ids.slice(0, STALE_JOB_BATCH_SIZE));
+  expect((await client.getQueuedJobs(50)).map(job => job.id).sort()).toEqual(ids);
+});
+
+it('keeps a renewed claim when a heartbeat arrives between polling and release', async () => {
+  const id = await interruptedUpload();
+  const scan = db.jobs.getStaleJobs.bind(db.jobs);
+  const heartbeat = new Date().toISOString();
+  vi.spyOn(db.jobs, 'getStaleJobs').mockImplementationOnce(async (...args) => {
+    const rows = await scan(...args);
+    await db.jobs.update(id, { packager_heartbeat_at: heartbeat });
+    return rows;
+  });
+  expect(await client.getQueuedJobs()).toEqual([]);
+  expect(await db.jobs.getById(id)).toMatchObject({ packager_id: 'lost', packager_heartbeat_at: heartbeat });
+  expect(await client.getQueuedJobs()).toEqual([]);
+});
+
+it('serves ordinary jobs through scan and release failures and continues the rest of the batch', async () => {
+  const ordinary = await db.jobs.create(app);
+  const failed = await interruptedUpload({ packager_heartbeat_at: '2019-01-01T00:00:00Z' });
+  const next = await interruptedUpload({ status: 'packaging', intune_app_id: null });
+  vi.spyOn(db.jobs, 'getStaleJobs').mockRejectedValueOnce(new Error('scan failed'));
+  expect(await client.getQueuedJobs()).toMatchObject([{ id: ordinary.id }]);
+  vi.spyOn(db.jobs, 'forceRelease').mockRejectedValueOnce(new Error('release failed'));
+  expect((await client.getQueuedJobs(10)).map(job => job.id).sort()).toEqual([ordinary.id, next].sort());
+  expect(await db.jobs.getById(failed)).toMatchObject({ packager_id: 'lost' });
+  expect(await db.jobs.getById(next)).toMatchObject({ status: 'queued', packager_id: null });
+});
+
+it('reports a waiting checkpoint even when a legacy packager is busy', async () => {
+  await interruptedUpload();
+  const ordinary = await db.jobs.create(app);
+  await client.claimJob(ordinary.id);
+  const result = await (await health()).json();
+  expect(result).toMatchObject({
+    status: 'degraded', stats: { queuedJobs: 1, processingJobs: 1, staleJobsRecovered: 1 },
+    issues: [expect.stringContaining('compatible packager')],
+  });
 });
 
 it.each([false, true])('isolates checkpoint recovery from legacy HTTP workers (repair=%s)', async repair => {

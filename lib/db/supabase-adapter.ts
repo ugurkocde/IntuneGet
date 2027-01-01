@@ -3,6 +3,7 @@
  * Wraps the existing Supabase client to conform to the DatabaseAdapter interface
  */
 
+import { STALE_JOB_BATCH_SIZE } from './recover-stale-jobs';
 import { availableJobs, claimJob, localUpload, ordinaryQueue, recoveryOwner, waitingForRecovery } from '@/packager/src/job-claim';
 import { removalCutoff, isRemoved } from './stop-tracking';
 import { PACKAGER_TIMEOUT_MS } from '@/lib/config';
@@ -520,10 +521,9 @@ export const supabaseDb: DatabaseAdapter = {
       if (uploading ? !observed.packager_id || !observed.intune_app_id : observed.status !== 'packaging') return null;
       const claim = query.update(observed.intune_app_id ? waitingForRecovery : ordinaryQueue)
         .eq('packager_heartbeat_at', observed.packager_heartbeat_at);
-      if (observed.intune_app_id) {
-        claim.eq('intune_app_id', observed.intune_app_id).eq('app_source', localUpload.app_source)
-          .is('github_run_id', null).is('callback_run_id', null);
-      } else claim.is('intune_app_id', null);
+      claim.eq('app_source', localUpload.app_source).is('github_run_id', null).is('callback_run_id', null);
+      if (observed.intune_app_id) claim.eq('intune_app_id', observed.intune_app_id);
+      else claim.is('intune_app_id', null);
       const owned = observed.packager_id === null
         ? claim.is('packager_id', null)
         : claim.eq('packager_id', observed.packager_id);
@@ -550,16 +550,22 @@ export const supabaseDb: DatabaseAdapter = {
     /**
      * An interrupted upload can be reclaimed only with its original app checkpoint.
      */
-    async getStaleJobs(staleThreshold: Date): Promise<PackagingJob[]> {
+    async getStaleJobs(staleThreshold: Date, limit = STALE_JOB_BATCH_SIZE): Promise<PackagingJob[]> {
       const supabase = createServerClient();
       const query = getPackagingJobsQuery(supabase);
 
       const { data, error } = await query
         .select('*')
-        .or('status.eq.packaging,and(status.eq.uploading,intune_app_id.not.is.null,packager_id.not.is.null,github_run_id.is.null,callback_run_id.is.null)')
+        .eq('app_source', localUpload.app_source)
+        .is('github_run_id', null)
+        .is('callback_run_id', null)
+        .or('and(status.eq.packaging,or(intune_app_id.is.null,intune_app_id.neq."")),and(status.eq.uploading,intune_app_id.neq."",packager_id.neq."")')
         .is('archived_at', null)
         .is('cancelled_at', null)
-        .lt('packager_heartbeat_at', staleThreshold.toISOString());
+        .lt('packager_heartbeat_at', staleThreshold.toISOString())
+        .order('packager_heartbeat_at', { ascending: true })
+        .order('id', { ascending: true })
+        .limit(limit);
 
       if (isError(error)) {
         logDatabaseError('Error fetching stale jobs', error);
@@ -575,6 +581,7 @@ export const supabaseDb: DatabaseAdapter = {
     async getStats(): Promise<JobStats> {
       const supabase = createServerClient();
       const stats: JobStats = {
+        waitingForRecovery: 0,
         queued: 0,
         packaging: 0,
         uploading: 0,
@@ -586,6 +593,7 @@ export const supabaseDb: DatabaseAdapter = {
       // Waiting for a compatible worker is queued work, not an active upload.
       const countStatus = (status: string) => {
         const query = getPackagingJobsQuery(supabase).select('*', { count: 'exact', head: true });
+        if (status === 'waitingForRecovery') return query.eq('status', 'uploading').eq('packager_id', recoveryOwner);
         if (status === 'queued') return query.or(`status.eq.queued,and(status.eq.uploading,packager_id.eq.${recoveryOwner})`);
         if (status === 'uploading') return query.eq('status', status).or(`packager_id.is.null,packager_id.neq.${recoveryOwner}`);
         return query.eq('status', status);
