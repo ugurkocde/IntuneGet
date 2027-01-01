@@ -12,7 +12,8 @@ const securityHoldsMock = vi.hoisted(() => vi.fn().mockResolvedValue(new Map()))
 vi.mock('@/lib/qa/installer-security-holds', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/qa/installer-security-holds')>()), loadInstallerSecurityHolds: securityHoldsMock }));
 vi.mock('@/lib/customer-upstream-recovery', () => ({ holdCustomerUpstreamJob: vi.fn(async () => false), reopenCustomerUpstreamJobs: vi.fn(async () => 0) }));
 const decidedLaneMock = vi.hoisted(() => vi.fn(async () => ({ rows: [] as Array<{ id: string }>, deferred: false })));
-vi.mock('@/lib/qa/resume-lanes', async original => ({ ...(await original<typeof import('@/lib/qa/resume-lanes')>()), loadDecidedResumeJobs: decidedLaneMock }));
+const relinkLaneMock = vi.hoisted(() => vi.fn(async () => ({ rows: [] as Array<{ id: string }>, deferred: false })));
+vi.mock('@/lib/qa/resume-lanes', async original => ({ ...(await original<typeof import('@/lib/qa/resume-lanes')>()), loadDecidedResumeJobs: decidedLaneMock, loadRelinkResumeJobs: relinkLaneMock }));
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -959,9 +960,11 @@ describe('GET /api/cron/qa-resume', () => {
         const orders: Array<[string, boolean]> = []; let limit = Infinity; let inner = false; let patch: Row | undefined;
         let returnIds = false;
         const builder: Record<string, unknown> = {};
+        let relink = false;
         let revisions: Map<string, string> | undefined;
         const matching = () => jobs.filter(job => (!revisions || revisions.get(String(job.id)) === job.updated_at) && eqs.every(([column, value]) => valueOf(job, column) === value)
           && (!lte || (job[lte[0]] != null && String(job[lte[0]]) <= lte[1]))
+          && (!relink || job.qa_candidate_id === null || candidateStatus(job) === 'superseded')
           && inFilters.every(([key, values]) => values.includes(key === 'qa_candidates.status' ? candidateStatus(job) : job[key])));
         const read = () => {
           const picked = matching().sort((a, b) => {
@@ -990,11 +993,15 @@ describe('GET /api/cron/qa-resume', () => {
           return builder;
         };
         builder.or = (condition: string) => {
+          if (condition === 'qa_candidate_id.is.null,qa_candidates.not.is.null') { relink = true; return builder; }
           revisions = new Map(Array.from(condition.matchAll(/and\(id\.eq\.([^,]+),updated_at\.eq\.([^)]+)\)/g), match => [match[1], match[2]]));
           return builder;
         };
         builder.update = (value: Row) => { patch = value; return builder; };
-        builder.eq = (column: string, value: unknown) => { eqs.push([column, value]); return builder; };
+        builder.eq = (column: string, value: unknown) => {
+          if (column !== 'qa_candidates.status' || value !== 'superseded') eqs.push([column, value]);
+          return builder;
+        };
         builder.is = (column: string, value: unknown) => { eqs.push([column, value]); return builder; };
         builder.lte = (column: string, value: string) => { lte = [column, value]; return builder; };
         builder.in = (column: string, values: unknown[]) => { inFilters.push([column, values]); return builder; };
@@ -1662,6 +1669,62 @@ describe('GET /api/cron/qa-resume', () => {
       triggerPackagingWorkflowMock.mockResolvedValue({ success: true, runId: 42 });
       expect(await (await GET(request())).json()).toMatchObject({ resumed: 2 });
       expect(triggerPackagingWorkflowMock.mock.calls.map(([input]) => input.jobId).sort()).toEqual(['companion', 'standard']);
+    });
+
+    it.each(['backlog', 'cutoff', 'error', 'timeout'])('handles the relink lane under %s', async mode => {
+      vi.setSystemTime(BASE);
+      const make = (id: string, offset: number): Row => ({
+        ...passedJob(id, id, id), qa_resume_due_at: new Date(BASE + offset).toISOString(),
+      });
+      const older = Array.from({ length: 30 }, (_, i) => make('old-' + i, -1000 + i));
+      const first: Row = { ...make('first', -30), qa_candidate_id: null };
+      const stale = make('stale', -20);
+      const third = { ...make('third', -10), qa_candidate_id: null };
+      const passed = make('ready', -40);
+      const candidates = [{ id: stale.qa_candidate_id, status: 'superseded' }, { id: passed.qa_candidate_id, status: 'passed' }];
+      const { jobsQuery } = liveJobs([...older, third, stale, first, passed], candidates);
+      const lanes = await vi.importActual<typeof import('@/lib/qa/resume-lanes')>('@/lib/qa/resume-lanes');
+      createServerClientMock.mockReturnValue({ from: jobsQuery });
+      const tick = async (limit: number) => {
+        const seen: string[] = [];
+        decidedLaneMock.mockImplementationOnce(lanes.loadDecidedResumeJobs as never);
+        relinkLaneMock.mockImplementationOnce((async (db: never, before: string) => {
+          if (mode !== 'error' && mode !== 'timeout') return lanes.loadRelinkResumeJobs(db, before);
+          const query = jobsQuery();
+          query.abortSignal = (signal: AbortSignal) => mode === 'error'
+            ? Promise.resolve({ error: { message: 'read failed' } })
+            : new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+          return lanes.loadRelinkResumeJobs({ from: () => query } as never, before, 10);
+        }) as never);
+        vi.mocked(holdCustomerUpstreamJob).mockImplementation(async (_, job) => {
+          seen.push(job.id);
+          if (seen.length === limit) vi.setSystemTime(Date.now() + 46_000);
+          return true;
+        });
+        try {
+          const body = await (await GET(request())).json();
+          expect(body).toMatchObject({ scanned: 25, visited: limit, decidedSelected: 1, cutoffSeconds: 45 });
+          return { seen, body };
+        } finally {
+          vi.mocked(holdCustomerUpstreamJob).mockResolvedValue(false);
+        }
+      };
+      const original = stale.qa_resume_due_at;
+      const { seen, body } = await tick(mode === 'cutoff' ? 3 : 4);
+      if (mode === 'error' || mode === 'timeout') {
+        expect(body.relinkLaneDeferred).toBe(true);
+        expect(seen).toEqual(['old-0', 'ready', 'old-1', 'old-2']);
+        return;
+      }
+      expect(seen).toEqual(['old-0', 'ready', 'first', 'stale'].slice(0, seen.length));
+      expect(body.relinkSelected).toBe(2);
+      expect(Date.parse(String(first.qa_resume_due_at))).toBeGreaterThan(BASE);
+      if (mode === 'cutoff') {
+        expect(stale.qa_resume_due_at).toBe(original);
+        expect(body.rotationsMatched).toBe(24);
+        vi.setSystemTime(BASE + 300_000);
+        expect((await tick(4)).seen.slice(2)).toEqual(['stale', 'third']);
+      }
     });
 
     it('advances a ready receipt behind 30 older unresolved jobs using the real lane loader and filtering reads', async () => {
