@@ -5,7 +5,10 @@ import { historicalFixture } from './installer-security-fixture';
 
 const fixtures = JSON.parse(fs.readFileSync(new URL('./fixtures/corrected-profile-prerequisite.json', import.meta.url), 'utf8')) as Array<{repairId:string;oldCandidateId:string;app:string;version:string;architecture:string;hash:string;url:string;oldProfile:string;newProfile:string;oldCanonicalJson:string}>;
 
-it.each(fixtures)('prepares only the approved corrected profile without seeding a block: $architecture', async (f) => {
+it.each([
+  ...fixtures.map(f => ({ f, state: 'repository' })),
+  { f: fixtures[0], state: 'production' },
+])('preserves $state retest prerequisites and security guards: $f.architecture', async ({ f, state }) => {
   const { pg } = await historicalFixture();
   const read = (name: string) => fs.readFileSync(new URL('../../supabase/migrations/' + name, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   try {
@@ -23,8 +26,8 @@ it.each(fixtures)('prepares only the approved corrected profile without seeding 
     await pg.exec(read('20261103104500_curated_hold_candidate_only.sql'));
     const claimBefore = (await pg.query<{ definition: string }>("select pg_get_functiondef('public.claim_qa_work(text,uuid,text)'::regprocedure) as definition")).rows[0].definition;
     const migrations = fs.readdirSync(new URL('../../supabase/migrations/', import.meta.url)).filter(n => n.endsWith('_qa_scoped_corrected_profile_retests.sql'));
-    expect(migrations.length).toBeLessThanOrEqual(1);
-    if (migrations.length) {
+    if (state === 'repository') {
+      expect(migrations).toHaveLength(1);
       // historicalFixture substitutes its test-only sync secret. Keep an exact
       // fixture pin while the shipped migration retains the deployed source pin.
       const migration = read(migrations[0]);
@@ -63,9 +66,59 @@ it.each(fixtures)('prepares only the approved corrected profile without seeding 
     const attributes = async () => (await pg.query(`select oid,proowner,proacl,prosecdef,proconfig,provolatile
       from pg_proc where proname in ('qa_retest_grant_eligible','adopt_qa_repair_current_candidate',
         'adopt_qa_repair_corrected_candidate') order by oid`)).rows;
+    const bodies = async () => (await pg.query<{ name: string; body: string; hash: string }>(
+      `select proname as name, prosrc as body, md5(prosrc) as hash from pg_proc
+       where pronamespace='public'::regnamespace and proname in ('qa_retest_grant_eligible',
+         'adopt_qa_repair_current_candidate','adopt_qa_repair_corrected_candidate') order by proname`
+    )).rows;
+    const originals = await bodies();
+    if (state === 'production') {
+      expect(Object.fromEntries(originals.map(row => [row.name, row.hash]))).toEqual({
+        qa_retest_grant_eligible: '5911d6bd65614466233164ca6e21c29c',
+        adopt_qa_repair_current_candidate: 'a51e216b0e008ad32f46dc55d3ff8296',
+        adopt_qa_repair_corrected_candidate: 'd46443665ae1a25feefa77d2cd724e06',
+      });
+    }
     const before = await attributes();
-    await pg.exec(read('20270101010000_qa_resolved_security_retests.sql'));
+    const patch = read('20270101010000_qa_resolved_security_retests.sql');
+    const fragments = (tag: string) => patch.split('$' + tag + '$').filter((_, i) => i % 2 === 1);
+    const old = fragments('old');
+    const replacements = fragments('new');
+    expect(old).toHaveLength(2);
+    expect(replacements).toHaveLength(2);
+    if (state === 'production') {
+      for (const [signature, needle] of [
+        ['qa_retest_grant_eligible(uuid)', fragments('eligible')[0]],
+        ['adopt_qa_repair_current_candidate(uuid,uuid)', fragments('adoption')[0]],
+        ...[fragments('adoption')[0], ...old].map(needle =>
+          ['adopt_qa_repair_corrected_candidate(uuid,jsonb,text,text,text)', needle]),
+      ]) {
+        const source = (await pg.query<{ def: string }>(
+          'select pg_get_functiondef($1::regprocedure) as def', ['public.' + signature]
+        )).rows[0].def;
+        expect(source.split(needle)).toHaveLength(2);
+        for (const changed of [needle.replace(/(\S) /, '$1  '), needle + ' /* ' + needle + ' */']) {
+          await pg.exec('begin');
+          await pg.exec(source.replace(needle, changed));
+          await expect(pg.exec(patch), signature).rejects.toThrow(/anchors? changed/);
+          await pg.exec('rollback');
+        }
+      }
+    }
+    await pg.exec(patch);
     expect(await attributes()).toEqual(before);
+
+    // Reverse only the reviewed fragments. All other bytes must survive both histories.
+    for (const { name, body } of await bodies()) {
+      const original = originals.find(row => row.name === name)!;
+      const predicate = fragments(name === 'qa_retest_grant_eligible' ? 'eligible' : 'adoption')[0];
+      let restored = body.replace(fragments('security')[0], predicate);
+      if (name === 'adopt_qa_repair_corrected_candidate') {
+        replacements.forEach((replacement, i) => { restored = restored.replace(replacement, old[i]); });
+      }
+      expect(crypto.createHash('md5').update(restored).digest('hex'), name).toBe(original.hash);
+      expect(restored).toBe(original.body);
+    }
     await pg.exec(fs.readFileSync(new URL('../../supabase/tests/qa_reviewed_install_timeout_repair.sql', import.meta.url), 'utf8'));
     await pg.exec(fs.readFileSync(new URL('../../supabase/tests/qa_resolved_security_retests.sql', import.meta.url), 'utf8'));
     const oldCanonical = f.oldCanonicalJson;
@@ -84,6 +137,18 @@ it.each(fixtures)('prepares only the approved corrected profile without seeding 
     await pg.query("insert into public.catalog_file_reputation(sha256,status,malicious,suspicious,total_engines,engine_count_version,checked_at,analyzed_at,retry_after) values(lower($1),'found',0,0,70,2,now(),now(),now()+interval '1 day')", [f.hash]);
     const candidate = { winget_id: f.app, version: f.version, architecture: f.architecture, installer_url: f.url, installer_sha256: f.hash, installer_type: 'exe', installer_file_name: 'vcredist.exe', test_level: 'psadt-package', package_profile_sha256: f.newProfile, test_config: config(newCanonical) };
     const adopt = (repair = f.repairId, input = candidate, oldProfile = f.oldProfile, newProfile = f.newProfile) => pg.query<{ id: string }>('select public.adopt_qa_repair_corrected_candidate($1,$2,$3,$4,$5) as id', [repair, input, oldProfile, newProfile, 'exe-embedded-msi-target@1779']);
+    if (state === 'production') {
+      // This exact tuple qualifies for the repository-only exception.
+      await pg.exec('set role service_role');
+      await expect(adopt()).rejects.toThrow(/owned or active/);
+      await pg.query(`insert into public.qa_package_blocks(winget_id,version,architecture,installer_sha256,block_code)
+        values($1,$2,$3,$4,'failed_managed_lifecycle')`, [f.app, f.version, f.architecture, f.hash]);
+      const adopted = (await adopt()).rows[0].id;
+      await pg.query("select public.create_qa_retest_grant($1,now()+interval '1 hour','production fixture')", [adopted]);
+      await pg.exec('delete from public.qa_package_blocks');
+      expect((await pg.query('select public.qa_retest_grant_eligible($1) as allowed', [adopted])).rows[0]).toEqual({ allowed: false });
+      return;
+    }
     const deniedAdoption = [
       ["budget", "update public.qa_repair_requests set prior_requeues=3"],
       ["pause", "update public.qa_pipeline_control set paused=true"],
