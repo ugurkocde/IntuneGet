@@ -62,6 +62,87 @@ describe('retired customer run callback fences', () => {
       return row;
     });
   });
+  describe('checkout failure', () => {
+    beforeEach(() => {
+      Object.assign(state.job, { infrastructure_retry_count: 0, infrastructure_retry_run_id: null,
+        progress_percent: 5, qa_candidate_id: 'candidate', execution_profile_sha256: 'a'.repeat(64) });
+    });
+    const checkoutFailure = (extra = {}) => send('43', undefined, 'failed', { progress: 0, errorCode: 'CHECKOUT_FAILED',
+      errorStage: 'package', errorCategory: 'system', ...extra });
+    const fail = (extra = {}) => checkoutFailure(extra).then(response => response.json());
+
+    it('requeues once without failure effects and ignores a retired duplicate', async () => {
+      Object.assign(state.job, { github_run_id: null, callback_run_id: null });
+      const error = vi.spyOn(console, 'error');
+      try {
+        const result = await fail();
+        expect(result).toMatchObject({ success: true, job: { status: 'awaiting_qa', infrastructure_retry_count: 1,
+          infrastructure_retry_run_id: '43', github_run_id: null, github_run_url: null, callback_run_id: null,
+          packaging_started_at: null, progress_percent: 0, error_code: null, error_details: null, completed_at: null } });
+        expect(state.update.mock.calls[0][2]).toMatchObject({ status: 'packaging', updated_at: state.job.updated_at,
+          callback_run_id: null, infrastructure_retry_count: 0 });
+        state.job = { ...result.job, status: 'packaging' };
+        expect(await fail()).toMatchObject({ ignored: true, success: false });
+        expect(state.update).toHaveBeenCalledOnce();
+        expect(state.completed).not.toHaveBeenCalled();
+        expect(state.cleanup).not.toHaveBeenCalled();
+        expect(state.history).not.toHaveBeenCalled();
+        expect(error).not.toHaveBeenCalled();
+      } finally { error.mockRestore(); }
+    });
+
+    it.each([
+      [{ infrastructure_retry_count: 1, infrastructure_retry_run_id: '42' }, {}],
+      [{ upload_started_at: 'then' }, {}], [{ qa_candidate_id: null }, {}], [{ execution_profile_sha256: null }, {}],
+      [{}, { errorCode: 'OTHER' }], [{}, { errorStage: 'upload' }], [{}, { errorCategory: 'network' }],
+      [{}, { progress: 6 }],
+    ])('keeps terminal handling for %j %j', async (job, extra) => {
+      Object.assign(state.job, job);
+      expect(await fail(extra)).toMatchObject({ success: true, job: { status: 'failed' } });
+      expect(state.completed).toHaveBeenCalledOnce();
+      expect(state.cleanup).toHaveBeenCalledOnce();
+    });
+
+    it.each(['packaging', 'cancelled', 'uploading'])('rechecks a lost fence against %s', async status => {
+      Object.assign(state.job, { github_run_id: null, callback_run_id: null });
+      const updated_at = '2026-11-10T10:00:02Z';
+      state.update.mockResolvedValueOnce(null);
+      state.get.mockResolvedValueOnce(state.job).mockResolvedValueOnce({ ...state.job, status, github_run_id: '43', updated_at });
+      const result = await fail({ heartbeatAt: '2026-11-10T10:00:01Z' });
+      if (status === 'packaging') {
+        expect(result).toMatchObject({ success: true, job: { status: 'awaiting_qa' } });
+        expect(state.update.mock.calls[1][2]).toMatchObject({ updated_at, infrastructure_retry_count: 0 });
+      } else {
+        expect(result.ignored).toBe(true);
+        expect(state.update).toHaveBeenCalledOnce();
+      }
+      expect(state.completed).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [{}, 409], [{ callback_run_id: null, github_run_id: null }, 409],
+      [{ status: 'cancelled' }, 200], [{ status: 'failed' }, 200],
+      [{ infrastructure_retry_run_id: '43' }, 200], [{ callback_run_id: '44' }, 200],
+      [{ upload_started_at: '2026-11-10T10:00:02Z' }, 200],
+    ] as const)('after two lost writes with %j responds with %i', async (change, status) => {
+      const latest = { ...state.job, updated_at: '2026-11-10T10:00:01Z' };
+      state.get.mockResolvedValueOnce(state.job).mockResolvedValueOnce(latest)
+        .mockResolvedValueOnce({ ...latest, updated_at: '2026-11-10T10:00:02Z', ...change });
+      state.update.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+      const response = await checkoutFailure();
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject({ success: false, ignored: true });
+      expect(state.update).toHaveBeenCalledTimes(2);
+      expect(state.completed).not.toHaveBeenCalled();
+    });
+
+    it('leaves a cancelled job alone', async () => {
+      state.job.status = 'cancelled';
+      expect(await fail()).toMatchObject({ ignored: true });
+      expect(state.update).not.toHaveBeenCalled();
+    });
+  });
+
   const oldUpload = (run = '43') => send(run, undefined, 'uploading', {
     heartbeatAt: '2026-11-10T09:59:00Z', progress: 70,
   });

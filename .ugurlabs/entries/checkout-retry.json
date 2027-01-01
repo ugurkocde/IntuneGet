@@ -1,0 +1,5 @@
+{
+  "title": "Deployments retry once when packaging files cannot be downloaded",
+  "summary": "If the build runner cannot download the packaging files before any changes reach Intune, IntuneGet automatically retries eligible deployments once.",
+  "type": "fixed"
+}

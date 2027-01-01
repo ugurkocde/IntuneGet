@@ -1,3 +1,4 @@
+import { checkoutRetryPatch } from '@/lib/checkout-retry';
 import { NextResponse } from 'next/server';
 import { getDatabase } from '@/lib/db';
 import { errorForLog } from '@/lib/db/error-log';
@@ -55,6 +56,31 @@ export async function applyPackageCallback(data: PackageCallback, recovery?: { u
     return JSON.stringify([job.user_id, job.tenant_id, job.winget_id,
       config?.updateMode, config?.targetIntuneAppId]);
   };
+  let retry = checkoutRetryPatch(currentJob, data, incomingRun, new Date().toISOString());
+  if (retry) {
+    // A lost retry claim must never fall through to a terminal failure write.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const job = await db.jobs.update(data.jobId, retry, { status: currentJob.status,
+        updated_at: currentJob.updated_at, callback_run_id: currentJob.callback_run_id ?? null, infrastructure_retry_count: 0 });
+      if (job) {
+        console.warn('[Callback] Packaging checkout failed. Scheduled one automatic retry.');
+        return NextResponse.json({ success: true, job });
+      }
+      const latest = await db.jobs.getById(data.jobId);
+      if (!latest || binding(latest) !== binding(currentJob)
+        || latest.infrastructure_retry_run_id !== currentJob.infrastructure_retry_run_id
+        || !shouldApplyCallback(latest.status, data.status, latest.updated_at)) break;
+      retry = checkoutRetryPatch(latest, data, incomingRun, new Date().toISOString());
+      if (!retry) break;
+      // Receipts are bound to one revision. HTTP callbacks can retry one write locally.
+      if (attempt || recovery) {
+        return NextResponse.json({ success: false, ignored: true, reason: 'job_changed_during_callback' }, { status: 409 });
+      }
+      currentJob = latest;
+    }
+    return NextResponse.json({ success: false, ignored: true, reason: 'job_changed_during_callback' });
+  }
+
   const config = currentJob.package_config as { updateMode?: unknown; targetIntuneAppId?: unknown } | null;
   const sameApp = config?.updateMode === 'sameApp';
   if (sameApp) {
