@@ -3923,7 +3923,7 @@ describe('PSADT offline dependency contract', () => {
         'Install offline WinGet dependency: Microsoft.VCRedist.2015+.x64 14.51.36210.0'
       );
       expect(generated).not.toContain('F3017226-FE2A-4295-8BDF-00C3A9A7E4C5');
-      expect(generated).toContain(
+      expect(generated.split('\n').find(line => line.includes('Start-ADTProcess -FilePath $dependencyPath'))).toContain(
         "-Timeout (New-TimeSpan -Minutes 10) -TimeoutAction Stop -SuccessExitCodes @(-2147023258, 0, 1638) -RebootExitCodes @(1641, 3010)"
       );
       expect(generated.indexOf('Install offline WinGet dependency')).toBeLessThan(
@@ -4178,7 +4178,7 @@ function Get-AppxPackage {
 function Start-ADTProcess {
     param($FilePath, $ArgumentList, $WindowStyle, [switch]$WaitForMsiExec, $Timeout, $TimeoutAction,
           $SuccessExitCodes, $RebootExitCodes, [switch]$PassThru)
-    if ($ArgumentList -cne '--quiet' -or $Timeout.TotalMinutes -le 0 -or $TimeoutAction -ne 'Stop' -or
+    if ($ArgumentList -cne '--quiet' -or $Timeout.TotalMinutes -ne 30 -or $TimeoutAction -ne 'Stop' -or
         ($SuccessExitCodes -join ',') -ne '0' -or ($RebootExitCodes -join ',') -ne '1641,3010') { throw 'Invalid options' }
     $script:calls++
     return @{ ExitCode = $code }

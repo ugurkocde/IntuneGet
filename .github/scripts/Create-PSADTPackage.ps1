@@ -2858,7 +2858,7 @@ public static class RuntimePlatform {
         } else {
             " -ArgumentList '$dependencyArgumentsEscaped'"
         }
-        $dependencyTimeout = if ($isRDependency) { 30 } elseif ($isWebView2Dependency) { $MainInstallerTimeoutMinutes } else { 10 }
+        $dependencyTimeout = if ($isRDependency -or $isRuntimeDependency) { 30 } elseif ($isWebView2Dependency) { $MainInstallerTimeoutMinutes } else { 10 }
         $dependencyInstallLines += "${installIndent}`$dependencyResult = Start-ADTProcess -FilePath `$dependencyPath$dependencyArgumentListFragment -WindowStyle Hidden -WaitForMsiExec -Timeout (New-TimeSpan -Minutes $dependencyTimeout) -TimeoutAction Stop -SuccessExitCodes @($dependencySuccessLiteral) -RebootExitCodes @($dependencyRebootLiteral) -PassThru"
     }
     $dependencyInstallLines += @(
