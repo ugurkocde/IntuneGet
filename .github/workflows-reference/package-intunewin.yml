@@ -949,6 +949,9 @@ jobs:
                   }
                   $params.MaximumRedirection = 0
                 }
+                if ($normalizedMethod -eq 'DELETE' -or ($normalizedMethod -eq 'POST' -and $MaxRetries -eq 0)) {
+                  $params.MaximumRedirection = 0
+                }
                 return (Invoke-RestMethod @params)
               } catch {
                 $statusCode = $null
@@ -964,7 +967,7 @@ jobs:
                 # Auth and rate-limit text can trigger retries even without a status.
                 $only401 = $only401 -and $statusCode -eq 401
                 $onlyRefusals = $onlyRefusals -and $statusCode -in @(400, 401, 403, 429)
-                $isSafeMethod = @("GET", "PUT", "PATCH", "DELETE") -contains $normalizedMethod
+                $isSafeMethod = @("GET", "PUT", "PATCH") -contains $normalizedMethod
 
                 # Approval can accompany any status, including a throttle or an
                 # auth failure. Stop before refreshing credentials or replaying a write.
@@ -997,9 +1000,8 @@ jobs:
                   }
                 }
 
-                # A replay can overwrite a newer content version. Let the caller
-                # reconcile by GET or report a definite refusal after one PATCH.
-                if ($Activation) { throw }
+                # A replay can overwrite newer content or delete a newly published app.
+                if ($Activation -or $normalizedMethod -eq 'DELETE') { throw }
 
                 # The Intune backend sometimes returns HTTP 401 with an internal
                 # Forbidden response. Cached tokens may predate new permissions.
@@ -1165,6 +1167,37 @@ jobs:
                 throw
               }
             }
+          }
+
+          # A rejected configuration write may be retried only on the fresh
+          # app we activated. The caller must also recheck the collection.
+          function Wait-ConfigurationRetry {
+            param($Failure, [int]$Attempt, [switch]$Assignment)
+            if ($Attempt -ge 3 -or $Failure.Exception.Data['IntuneApprovalRequired'] -or
+                $env:UPDATE_MODE -eq 'sameApp' -or -not $env:JOB_ID -or -not $env:INTUNE_APP_ID -or
+                $env:INTUNE_ACTIVATED_VERSION -notmatch '^[0-9]+\z') { return $false }
+            $response = $Failure.Exception.Response
+            $code = [int]$response.StatusCode
+            $detail = "$($Failure.ErrorDetails.Message) $($Failure.Exception.Message)"
+            $refused = $code -in @(404, 409, 429) -or
+              ($code -eq 412 -and $detail -match '\bConditionNotMet\b') -or
+              ($Assignment -and ($code -eq 401 -or ($code -eq 400 -and $detail -match '\bnot\s+published\b')))
+            if (-not $refused) { return $false }
+
+            $retryAfter = $response.Headers.RetryAfter
+            $seconds = if ($null -ne $retryAfter.Date) {
+              ($retryAfter.Date - [DateTimeOffset]::UtcNow).TotalSeconds
+            } else {
+              $retryAfter.Delta.TotalSeconds
+            }
+            if ($seconds -gt 60) { return $false }
+            if ($code -eq 401) { Get-GraphToken -Force | Out-Null }
+            Start-Sleep -Seconds ([Math]::Max(15 * $Attempt, [int][Math]::Ceiling([double]$seconds)))
+            $app = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$env:INTUNE_APP_ID" -MaxRetries 0
+            return ($app -isnot [array] -and -not $app.error -and
+              [object]::Equals($app.id, $env:INTUNE_APP_ID) -and
+              [object]::Equals($app.notes, "IntuneGet deployment job: $env:JOB_ID") -and
+              [object]::Equals($app.committedContentVersion, $env:INTUNE_ACTIVATED_VERSION))
           }
           '@
 
@@ -2339,12 +2372,29 @@ jobs:
           function Assert-AppReadBack($App, $ExpectedId) {
             $hasVersion = if ($App -is [Collections.IDictionary]) { $App.Contains('committedContentVersion') }
                           else { $null -ne $App.PSObject.Properties['committedContentVersion'] }
-            if (-not $ExpectedId -or $App.id -isnot [string] -or $App.id -cne $ExpectedId -or -not $hasVersion -or
+            if (-not $ExpectedId -or $App.id -isnot [string] -or -not [string]::Equals($App.id, $ExpectedId, [StringComparison]::Ordinal) -or -not $hasVersion -or
                 ($null -ne $App.committedContentVersion -and $App.committedContentVersion -isnot [string])) {
               throw 'Incomplete Intune app read-back'
             }
           }
 
+          function Remove-UncommittedJobApp($ExpectedId) {
+            $uri = "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$ExpectedId"
+            $current = Invoke-GraphRequest -Uri $uri -MaxRetries 2
+            Assert-AppReadBack $current $ExpectedId
+            if ([string]::IsNullOrWhiteSpace($env:JOB_ID) -or $current.notes -isnot [string] -or
+                -not [string]::Equals($current.notes, "IntuneGet deployment job: $env:JOB_ID", [StringComparison]::Ordinal)) {
+              throw 'Deployment marker mismatch during cleanup'
+            }
+            if (-not [string]::IsNullOrEmpty($current.committedContentVersion)) {
+              return 'retained_committed_app'
+            }
+            # Ownership and content can change immediately after this read. Never replay a DELETE.
+            Invoke-GraphRequest -Uri $uri -Method DELETE -MaxRetries 0 | Out-Null
+            return 'deleted_uncommitted_app'
+          }
+
+          $contentCleanupState = $null
           $uploadFailure = $null
           $script:priorCreateUncertain = $false
           $beforeCreate = $env:GITHUB_RUN_ATTEMPT -ceq '1' -and [string]$env:UPDATE_MODE -cin @('', 'create') -and -not $env:TARGET_INTUNE_APP_ID
@@ -2840,20 +2890,18 @@ jobs:
               break
             }
 
+            # A failed check or an uncertain DELETE is terminal for this app, including in the outer catch.
+            $contentCleanupState = 'retained_reconciliation_failed'
             try {
-              $failedAppUri = "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId"
-              $failedApp = Invoke-GraphRequest -Uri $failedAppUri -MaxRetries 2
-              Assert-AppReadBack $failedApp $appId
-              if (-not [string]::IsNullOrWhiteSpace([string]$failedApp.committedContentVersion)) {
-                break
-              }
-              Invoke-GraphRequest -Uri $failedAppUri -Method DELETE -MaxRetries 2 | Out-Null
+              $contentCleanupState = Remove-UncommittedJobApp $appId
+              if ($contentCleanupState -ne 'deleted_uncommitted_app') { break }
             } catch {
               if ($_.Exception.Data['IntuneApprovalRequired']) { throw }
               Write-Warning "Could not safely reconcile or remove failed Intune app ${appId}: $($_.Exception.Message)"
               break
             }
 
+            $contentCleanupState = $null
             $deletedAppId = $appId
             $appId = $null
             Write-Host "Removed uncommitted Intune app $deletedAppId after $($fileStatus.uploadState). Retrying with a fresh app in 15s."
@@ -3335,7 +3383,6 @@ jobs:
           "INTUNE_ACTIVATION_PENDING=true" >> $env:GITHUB_ENV
           $activationPending = $true
           $activationRefused = $false
-          $longActivationThrottle = $false
           $script:activationUncertain = $false
           $activationUri = "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId"
           foreach ($activationAttempt in 1, 2) {
@@ -3361,7 +3408,6 @@ jobs:
                   if ($seconds -gt 60) {
                     $activationPending = $false
                     $activationRefused = $true
-                    $longActivationThrottle = $true
                     throw
                   }
                   Start-Sleep -Seconds ([Math]::Max(15, [int][Math]::Ceiling([double]$seconds)))
@@ -3394,6 +3440,9 @@ jobs:
 
           $intuneUrl = "https://intune.microsoft.com/#view/Microsoft_Intune_Apps/SettingsMenu/~/0/appId/$appId"
           echo "INTUNE_APP_URL=$intuneUrl" >> $env:GITHUB_ENV
+          if (-not $sameApp -and [string]$contentVersionId -match '^[0-9]+\z') {
+            echo "INTUNE_ACTIVATED_VERSION=$contentVersionId" >> $env:GITHUB_ENV
+          }
           # Later configuration stages can stop if the app is unreachable.
           Send-Callback -CheckpointOnly -Body @{
             jobId = $env:JOB_ID; status = 'deployed'; intuneAppId = $appId; intuneAppUrl = $intuneUrl
@@ -3476,23 +3525,24 @@ jobs:
               $orphanCleanupState = 'content_commit_unconfirmed'
             }
             if (-not $sameApp -and $appId -and -not $isApprovalRequired -and -not $retainUncertainCommit) {
-              try {
-                $failedApp = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId" -MaxRetries 2
-                Assert-AppReadBack $failedApp $appId
-                # A long throttle skips the ownership check before replay.
-                if ($longActivationThrottle -and ($failedApp.notes -isnot [string] -or $failedApp.notes -cne "IntuneGet deployment job: $env:JOB_ID")) {
-                  throw 'Deployment marker mismatch during activation cleanup'
+              if ($contentCleanupState) {
+                $orphanCleanupState = $contentCleanupState
+              } else {
+                try {
+                  $orphanCleanupState = Remove-UncommittedJobApp $appId
+                } catch {
+                  if ($_.Exception.Data['IntuneApprovalRequired']) {
+                    $isApprovalRequired = $true
+                    $approvalRequestId = $script:_intuneApprovalCode
+                    $statusCode = [int]$_.Exception.Response.StatusCode
+                    $errorMsg = $_.Exception.Message
+                    $errorDetail = $_.ErrorDetails.Message
+                    $orphanCleanupState = 'retained_pending_approval'
+                  } else {
+                    $orphanCleanupState = 'retained_reconciliation_failed'
+                    Write-Warning "Could not safely reconcile or remove failed Intune app ${appId}: $($_.Exception.Message)"
+                  }
                 }
-                if ([string]::IsNullOrWhiteSpace([string]$failedApp.committedContentVersion)) {
-                  Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId" -Method DELETE -MaxRetries 2 | Out-Null
-                  $orphanCleanupState = "deleted_uncommitted_app"
-                  Write-Host "Removed uncommitted Intune app $appId after upload failure"
-                } else {
-                  $orphanCleanupState = "retained_committed_app"
-                }
-              } catch {
-                $orphanCleanupState = "retained_reconciliation_failed"
-                Write-Warning "Could not safely reconcile or remove failed Intune app ${appId}: $($_.Exception.Message)"
               }
             }
 
@@ -3874,21 +3924,7 @@ jobs:
               } catch {
                 $status = [int]$_.Exception.Response.StatusCode
                 if ($_.Exception.Data['IntuneApprovalRequired']) { throw }
-                if ($status -in @(401, 429)) {
-                  if ($assignAttempt -eq 3) { throw }
-                  $retryAfter = $_.Exception.Response.Headers.RetryAfter
-                  $seconds = if ($null -ne $retryAfter.Date) {
-                    ($retryAfter.Date - [DateTimeOffset]::UtcNow).TotalSeconds
-                  } else {
-                    $retryAfter.Delta.TotalSeconds
-                  }
-                  # Abort instead of retrying earlier than Graph permits or delaying the final callback.
-                  if ($seconds -gt 60) { throw }
-                  $delay = [Math]::Max(15 * $assignAttempt, [int][Math]::Ceiling([double]$seconds))
-                  if ($status -eq 401) { Get-GraphToken -Force | Out-Null }
-                  Start-Sleep -Seconds $delay
-                  continue
-                }
+                if (Wait-ConfigurationRetry -Failure $_ -Attempt $assignAttempt -Assignment) { continue }
                 if ($status -ge 400 -and $status -lt 500 -and $status -ne 408) { throw }
                 # A timeout or server failure can hide a committed write. Only read from here.
                 Write-Host "Assignment response uncertain. Checking live assignments."
@@ -4286,8 +4322,21 @@ jobs:
             relationships = $graphRelationships
           } | ConvertTo-Json -Depth 10
 
+          # Retry relationship propagation only after a definite refusal.
           try {
-            Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$env:INTUNE_APP_ID/updateRelationships" -Method POST -Body $body -MaxRetries 0
+            for ($relationAttempt = 1; $relationAttempt -le 3; $relationAttempt++) {
+              try {
+                Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$env:INTUNE_APP_ID/updateRelationships" -Method POST -Body $body -MaxRetries 0
+                break
+              } catch {
+                if ($sameAppRelationships -or !(Wait-ConfigurationRetry -Failure $_ -Attempt $relationAttempt)) { throw }
+                $page = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$env:INTUNE_APP_ID/relationships" -MaxRetries 0
+                if ($page -is [array] -or $page.error -or $page.value -isnot [array] -or
+                    $page.value.Count -or $null -ne $page.'@odata.nextLink') {
+                  throw 'Cannot confirm an empty relationship set'
+                }
+              }
+            }
             Write-Host "Applied $($graphRelationships.Count) app relationship(s) to app"
           } catch {
             # The app itself is already deployed at this point. Failing the run here

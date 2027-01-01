@@ -1546,9 +1546,11 @@ export async function POST(request: NextRequest) {
               jobId = retryJobKey(userId, tenantId, item.wingetId, item.version, retryJobId, 'ordinary');
             } else if (contentReplacementId) {
               jobId = contentReplacementId;
-            } else if (item.updateMode === 'sameApp' && splitAppRole(item) === 'companion' &&
-                typeof item.id === 'string' && item.id.trim()) {
-              jobId = splitJobId(userId, tenantId, item.wingetId, item.version, 'content', item.targetIntuneAppId!, item.id);
+            } else if (item.updateMode === 'sameApp') {
+              // Content updates bypass duplicate detection in Intune. Older
+              // callers without cart IDs share one key per target and version.
+              const cartId = typeof item.id === 'string' && item.id.trim() ? item.id : '';
+              jobId = splitJobId(userId, tenantId, item.wingetId, item.version, 'content', item.targetIntuneAppId!, cartId);
             } else {
               jobId = item.separateUpdateOnlyApp || companionRetry
                 ? splitId(companionRetry ? 'companion' : 'standard') : crypto.randomUUID();
@@ -1572,7 +1574,7 @@ export async function POST(request: NextRequest) {
             for (const variantJob of variants) {
               let { id: jobId, item } = variantJob;
               const variant = splitAppRole(item);
-              const recoverable = !!variant || !!retryJobId;
+              const recoverable = !!variant || !!retryJobId || item.updateMode === 'sameApp';
               const pending = variant ? splitDispatchPending : retryDispatchPending;
               const claimDispatch = recoverable && !isLocalPackagerMode && initialStatus === 'queued';
               let jobRecord: PackagingJob | null = null;
@@ -1660,8 +1662,8 @@ export async function POST(request: NextRequest) {
                     : 'Could not verify this retry. Refresh Deployments before trying again.';
                   return NextResponse.json({ error: message }, { status: error instanceof DeploymentRecoveryError ? 409 : 503 });
                 }
-                if (!variant) throw error;
-                const failure: typeof errors[number] = { wingetId: item.wingetId, itemId: item.id, variant,
+                if (!recoverable) throw error;
+                const failure: typeof errors[number] = { wingetId: item.wingetId, itemId: item.id, variant: variant ?? undefined,
                   error: error instanceof DeploymentRecoveryError ? error.message : 'Failed to create job record' };
                 const text = databaseErrorText(error);
                 if (text) databaseFailures.set(failure, text);

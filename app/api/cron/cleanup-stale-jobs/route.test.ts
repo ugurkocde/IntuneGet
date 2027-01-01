@@ -114,9 +114,16 @@ const call = () => GET(new Request('http://localhost/api/cron/cleanup-stale-jobs
 const runnerLookups = () => state.queries.filter(q =>
   q.kind === 'select' && q.filters.some(([op, column]) => op === 'not' && column === 'callback_run_id'));
 
+beforeEach(() => {
+  state.waitingNotices.mockReset().mockResolvedValue({ inserted: 0, errors: [], truncated: false });
+  state.missingJobs = [];
+  state.findPackagingWorkflowRun.mockReset().mockResolvedValue(null);
+  state.runnerJobs = [];
+  state.runnerError = null;
+});
+
 describe('cleanup stale jobs cron', () => {
   beforeEach(() => {
-    state.waitingNotices.mockReset().mockResolvedValue({ inserted: 0, errors: [], truncated: false });
     state.queries = [];
     state.localPackager = false;
     state.changedRows = true;
@@ -124,12 +131,8 @@ describe('cleanup stale jobs cron', () => {
     state.callbackOwnerAtWrite = undefined;
     state.cleanup.mockReset();
     state.recentJobs = [];
-    state.missingJobs = [];
-    state.findPackagingWorkflowRun.mockReset().mockResolvedValue(null);
     state.getWorkflowRunAttemptJobs.mockReset();
     state.getCheckRunAnnotations.mockReset();
-    state.runnerJobs = [];
-    state.runnerError = null;
     state.executingJobs = [];
     state.getWorkflowRun.mockReset();
     state.cancelWorkflowRun.mockReset();

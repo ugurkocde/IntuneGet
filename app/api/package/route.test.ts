@@ -1559,6 +1559,53 @@ describe('POST /api/package (workflow dispatch)', () => {
       expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(1);
     });
 
+    it.each(['concurrent', 'insert', 'claim', 'read', 'legacy'])('deduplicates ordinary content cart submissions (%s)', async mode => {
+      const { config, db, create, read, target } = await contentRetry();
+      await db.update('base', { package_config: {} });
+      const value = mode === 'legacy' ? { ...config, id: undefined } : config;
+      if (mode === 'claim') {
+        getDatabaseMock().jobs.update = vi.fn(async (...args: Parameters<typeof db.update>) => {
+          const saved = await db.update(...args);
+          if (saved && args[1].error_details) throw new Error('lost claim response');
+          return saved;
+        });
+      } else if (mode === 'insert' || mode === 'read') {
+        create.mockImplementationOnce(async data => { await db.create(data); throw new Error('lost insert response'); });
+        if (mode === 'read') read.mockResolvedValueOnce(null);
+      }
+      const [first, second] = mode === 'concurrent'
+        ? await Promise.all([submit(value), submit(value)]) : [await submit(value), await submit(value)];
+      const id = create.mock.calls[0][0].id!;
+      if (mode === 'read') expect(first.success).toBe(false);
+      else expect(first.jobs).toMatchObject([{ id }]);
+      expect(second.jobs).toMatchObject([{ id }]);
+      expect((await db.getById(id))?.package_config).not.toHaveProperty('updateOnlyCompanion');
+      await db.update(id, { status: 'deployed', intune_app_id: target, completed_at: new Date().toISOString() });
+      expect((await submit(value)).jobs).toMatchObject([{ id, status: 'deployed' }]);
+      expect(await db.getByUserId('user-1')).toHaveLength(3);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledOnce();
+    });
+
+    it('requires an explicit ordinary content retry for a failed cart job', async () => {
+      const { config, db } = await contentRetry();
+      await db.update('base', { package_config: {} });
+      const { id } = (await submit(config)).jobs[0];
+      await db.update(id, { status: 'failed', callback_run_id: '123',
+        error_details: { intuneResourceState: 'activation_refused' } });
+      expect((await submit(config)).jobs).toEqual([]);
+      const retry = () => POST(new NextRequest('http://localhost/api/package', {
+        method: 'POST', headers: { Authorization: 'Bearer test-token' },
+        body: JSON.stringify({ retryJobId: id, items: [config] }),
+      }));
+      const [a, b] = await Promise.all([retry(), retry()]);
+      const next = (await a.json()).jobs[0];
+      expect(next.id).not.toBe(id);
+      expect((await b.json()).jobs).toMatchObject([{ id: next.id }]);
+      expect((await submit(config)).jobs).toEqual([]);
+      expect(await db.getByUserId('user-1')).toHaveLength(4);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(2);
+    });
+
     async function ordinaryRetry(localPackager: boolean) {
       const fixture = await setup();
       getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager });

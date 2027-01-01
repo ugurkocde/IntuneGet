@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
 const { once } = require('node:events');
 const { GraphClient, GraphError } = require('../dist/graph-client.js');
-const { IntuneUploader } = require('../dist/intune-uploader.js');
+const { IntuneUploader, ActivationRejected } = require('../dist/intune-uploader.js');
 const { JobProcessor } = require('../dist/job-processor.js');
 const { JobPoller } = require('../dist/job-poller.js');
 const { repairStepsFromWarnings, skippedAssignments } = require('../dist/configuration-repair.js');
@@ -18,45 +18,56 @@ function checkpointResponse(job, body) {
 
 test('activation retries only an unchanged unpublished app after a definite throttle', async t => {
   t.mock.method(GraphClient.prototype, 'getAccessToken', async () => 'fixture');
-  for (const outcome of ['newer', 'wrong marker', 'incomplete', 'missing', 'already active', 'unchanged', 'limit', 'approval']) {
-    const calls = [];
-    const app = { id: 'app', notes: 'IntuneGet job job', publishingState: 'notPublished', committedContentVersion: null };
-    const uploader = new IntuneUploader({ azure: { useManagedIdentity: true }, proxy: { fetch: async (url, init) => {
-      assert.ok(url.endsWith('/mobileApps/app'));
-      calls.push(init.method);
-      if (init.method === 'GET') {
-        return outcome === 'missing' ? new Response('', { status: 404 }) : Response.json(app);
+  for (const delay of ['0', '31']) {
+    for (const outcome of ['newer', 'wrong marker', 'wrong id', 'incomplete', 'missing', 'missing state',
+      'processing', 'already active', 'unchanged', 'approval', 'read approval', 'retry throttled']) {
+      const calls = [];
+      const app = { id: 'app', notes: 'IntuneGet job job', publishingState: 'notPublished', committedContentVersion: null };
+      const uploader = new IntuneUploader({ azure: { useManagedIdentity: true }, proxy: { fetch: async (url, init) => {
+        assert.ok(url.endsWith('/mobileApps/app'));
+        calls.push(init.method);
+        if (init.method === 'GET') {
+          if (outcome === 'read approval') return new Response('', { status: 403, headers: { 'x-msft-approval-code': 'private' } });
+          return outcome === 'missing' ? new Response('', { status: 404 }) : Response.json(app);
+        }
+        assert.equal(init.method, 'PATCH');
+        if (calls.length === 1 || outcome === 'retry throttled') {
+          if (outcome === 'newer') app.committedContentVersion = '2';
+          if (outcome === 'already active') app.committedContentVersion = '1';
+          if (outcome === 'wrong marker') app.notes = 'another job';
+          if (outcome === 'wrong id') app.id = 'other';
+          if (outcome === 'incomplete') delete app.committedContentVersion;
+          if (outcome === 'processing') app.publishingState = 'processing';
+          if (outcome === 'missing state') delete app.publishingState;
+          return new Response('', { status: 429, headers: { 'Retry-After': calls.length === 1 ? delay : '31',
+            ...(outcome === 'approval' && { 'x-msft-approval-code': 'private' }) } });
+        }
+        app.committedContentVersion = JSON.parse(init.body).committedContentVersion;
+        return new Response(null, { status: 204 });
+      } } });
+      for (const method of ['createWin32App', 'createContentVersion', 'createContentFile', 'waitForAzureStorageUri',
+        'uploadFileChunks', 'commitFile', 'waitForFileProcessing']) {
+        t.mock.method(uploader, method, async () => ({ id: method === 'createWin32App' ? 'app' : '1' }));
       }
-      assert.equal(init.method, 'PATCH');
-      if (calls.length === 1) {
-        if (outcome === 'newer') app.committedContentVersion = '2';
-        if (outcome === 'already active') app.committedContentVersion = '1';
-        if (outcome === 'wrong marker') app.notes = 'another job';
-        if (outcome === 'incomplete') delete app.committedContentVersion;
-        return new Response('', { status: 429, headers: { 'Retry-After': outcome === 'limit' ? '31' : '0',
-          ...(outcome === 'approval' && { 'x-msft-approval-code': 'private' }) } });
+      const sleep = t.mock.method(uploader, 'sleep', async () => {});
+      const configure = t.mock.fn(async () => {});
+      const run = uploader.uploadToIntune({ id: 'job', tenant_id: 'tenant', package_config: { forceCreate: true } },
+        'file', 'inert', {}, { encryptedSize: 1, unencryptedSize: 1 }, undefined, undefined, configure);
+      const retry = delay === '0' && ['unchanged', 'retry throttled'].includes(outcome);
+      if ((retry && outcome === 'unchanged') || outcome === 'already active') {
+        assert.equal((await run).id, 'app');
+        assert.equal(app.committedContentVersion, '1');
+        assert.equal(configure.mock.callCount(), 1);
+      } else {
+        await assert.rejects(run, ['unchanged', 'retry throttled'].includes(outcome) ? ActivationRejected
+          : outcome.includes('approval') ? /approval is required/ : /Verify the saved version/);
+        assert.equal(configure.mock.callCount(), 0);
       }
-      app.committedContentVersion = JSON.parse(init.body).committedContentVersion;
-      return new Response(null, { status: 204 });
-    } } });
-    for (const method of ['createWin32App', 'createContentVersion', 'createContentFile', 'waitForAzureStorageUri',
-      'uploadFileChunks', 'commitFile', 'waitForFileProcessing']) {
-      t.mock.method(uploader, method, async () => ({ id: method === 'createWin32App' ? 'app' : '1' }));
+      if (outcome === 'newer') assert.equal(app.committedContentVersion, '2');
+      assert.deepEqual(sleep.mock.calls.map(call => call.arguments), delay === '0' && outcome !== 'approval' ? [[0]] : []);
+      assert.deepEqual(calls, ['PATCH', ...(outcome === 'approval' ? [] : ['GET']),
+        ...(retry ? ['PATCH'] : []), ...(retry && outcome === 'retry throttled' ? ['GET'] : [])], outcome);
     }
-    const configure = t.mock.fn(async () => {});
-    const run = uploader.uploadToIntune({ id: 'job', tenant_id: 'tenant', package_config: { forceCreate: true } },
-      'file', 'inert', {}, { encryptedSize: 1, unencryptedSize: 1 }, undefined, undefined, configure);
-    if (outcome === 'unchanged' || outcome === 'already active') {
-      assert.equal((await run).id, 'app');
-      assert.equal(app.committedContentVersion, '1');
-      assert.equal(configure.mock.callCount(), 1);
-    } else {
-      await assert.rejects(run, outcome === 'approval' ? /approval is required/ : /Verify the saved version/);
-      assert.equal(configure.mock.callCount(), 0);
-    }
-    if (outcome === 'newer') assert.equal(app.committedContentVersion, '2');
-    assert.deepEqual(calls, ['PATCH', ...(['limit', 'approval'].includes(outcome) ? [] : ['GET']),
-      ...(outcome === 'unchanged' ? ['PATCH'] : [])], outcome);
   }
 });
 
@@ -414,6 +425,12 @@ for (const mode of ['api', 'supabase']) {
         },
         fetch: async (_url, init) => {
           graph.push(init.method);
+          if (outcome === 'long throttle' || outcome === 'long conflict') {
+            if (init.method === 'POST') return Response.json({ id });
+            if (init.method === 'PATCH') return new Response('', { status: 429, headers: { 'Retry-After': '31' } });
+            return Response.json({ id, notes: 'IntuneGet job job', publishingState: 'notPublished',
+              committedContentVersion: outcome === 'long throttle' ? '' : '10' });
+          }
           if (outcome === 'activation' && init.method === 'POST') return Response.json({ id });
           if (['header', 'activation', 'retained'].includes(outcome)) return approval();
           if (outcome === 'detail') return Response.json({ error: {
@@ -449,7 +466,7 @@ for (const mode of ['api', 'supabase']) {
       t.mock.method(processor.uploader, method, async () => ({ id: '9' }));
     }
     for (outcome of ['token', 'duplicate', 403, 408, 503, 'timeout', 201, 'empty',
-      'header', 'detail', 'echo', 'activation', 'retained', 'prior']) {
+      'header', 'detail', 'echo', 'activation', 'retained', 'prior', 'long throttle', 'long conflict']) {
       writes.length = graph.length = 0;
       job = { id: 'job', display_name: 'fixture', tenant_id: 'tenant', installer_type: 'exe', claimed_at: new Date().toISOString(),
         installer_url: 'https://fixture.invalid/setup.exe', detection_rules: [],
@@ -461,6 +478,29 @@ for (const mode of ['api', 'supabase']) {
       if (outcome === 'prior') job.error_code = 'INTUNE_APPROVAL_REQUIRED';
       await poller.poll(claim => processor.processJob({ ...claim }));
       assert.doesNotMatch(JSON.stringify(writes), /private/);
+      if (outcome === 'long throttle' || outcome === 'long conflict') {
+        const rejected = outcome === 'long throttle';
+        assert.deepEqual(graph, ['POST', 'PATCH', 'GET']);
+        assert.deepEqual(writes.map(write => write.body.status), ['uploading', 'uploading', 'uploading', 'failed']);
+        const { body, filters } = writes.at(-1);
+        assert.equal(body.intuneAppId ?? body.intune_app_id, id);
+        assert.equal(body.noAppCreated, undefined);
+        assert.equal(body.upload_started_at, undefined);
+        if (mode === 'api') {
+          assert.equal(body.rejectedActivationVersion, rejected ? '9' : undefined);
+          assert.equal(body.errorCode, undefined);
+          assert.equal(body.errorDetails, undefined);
+        } else {
+          assert.equal(body.error_code, rejected ? null : undefined);
+          assert.equal(body.error_details, rejected ? null : undefined);
+          if (rejected) {
+            assert.equal(filters.get('intune_app_id'), 'eq.' + id);
+            assert.equal(filters.get('error_code'), 'eq.WORKFLOW_RESULT_UNKNOWN');
+            assert.equal(filters.get('error_details->>localActivationVersion'), 'eq.9');
+          }
+        }
+        continue;
+      }
       if (outcome === 'prior') {
         assert.deepEqual(graph, []);
         assert.equal(writes.length, 1);

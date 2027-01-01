@@ -1468,25 +1468,29 @@ export class IntuneUploader {
       '@odata.type': '#microsoft.graph.win32LobApp',
       committedContentVersion: contentVersionId,
     });
-    try {
-      await activate();
-    } catch (error) {
-      if (!(error instanceof GraphError) || error.status !== 429) throw error;
-      // Only a new, still unpublished app owned by this job is safe to retry.
-      // Keep the activation checkpoint on any inconclusive or conflicting read.
-      const delay = error.retryAfterMs ?? 1000;
-      const unconfirmed = new ActivationUnconfirmed('Activation was throttled. Verify the saved version in Intune.');
-      if (delay > 30000) throw unconfirmed;
-      await this.sleep(delay);
-      const current = await graphClient.get<Record<string, unknown>>(path).catch(cause => {
-        if (cause instanceof ApprovalRequired) throw cause;
-        throw unconfirmed;
-      });
-      if (current.id !== appId || current.notes !== `IntuneGet job ${jobId}`) throw unconfirmed;
-      if (current.committedContentVersion === contentVersionId) return;
-      if (current.publishingState !== 'notPublished' ||
-          (current.committedContentVersion !== null && current.committedContentVersion !== '')) throw unconfirmed;
-      await activate();
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await activate();
+        return;
+      } catch (error) {
+        if (!(error instanceof GraphError) || error.status !== 429) throw error;
+        const delay = error.retryAfterMs ?? 1000;
+        const retry = attempt === 0 && delay <= 30000;
+        if (retry) await this.sleep(delay);
+
+        // Even when we cannot retry, verify ownership and publication before
+        // allowing the caller to clear this version's activation checkpoint.
+        const unconfirmed = new ActivationUnconfirmed('Activation was throttled. Verify the saved version in Intune.');
+        const current = await graphClient.get<Record<string, unknown>>(path).catch(cause => {
+          if (cause instanceof ApprovalRequired) throw cause;
+          throw unconfirmed;
+        });
+        if (current?.id !== appId || current.notes !== `IntuneGet job ${jobId}`) throw unconfirmed;
+        if (current.committedContentVersion === contentVersionId) return;
+        if (current.publishingState !== 'notPublished' ||
+            (current.committedContentVersion !== null && current.committedContentVersion !== '')) throw unconfirmed;
+        if (!retry) throw error;
+      }
     }
   }
 
