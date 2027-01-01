@@ -10,17 +10,24 @@ vi.mock('./dependency-reputation',()=>({arePackageDependenciesCovered:vi.fn(asyn
 vi.mock('@/lib/winget-dependencies',async original=>({...await original<typeof import('@/lib/winget-dependencies')>(),resolveWingetPackageDependencies:vi.fn(async()=>[])}));
 const rid='22222222-2222-4222-8222-222222222222',cid='33333333-3333-4333-8333-333333333333';
 beforeEach(()=>vi.clearAllMocks());
-function fixture(office = false){
-  const app=office ? {winget_id:'Microsoft.Office',name:'Microsoft Office',publisher:'Microsoft'} : {winget_id:'Example.App',name:'Example',publisher:'Example'};
-  const version=office ? '16.0.20527.20150' : '1';
+function fixture(office = false, timeoutApp?: 'Microsoft.PowerToys' | 'Amazon.Music', previous?: number){
+  const scope = timeoutApp ? 'user' : 'machine';
+  const app=timeoutApp === 'Amazon.Music' ? {winget_id:timeoutApp,name:'Amazon Music',publisher:'Amazon'} :
+    timeoutApp ? {winget_id:'Microsoft.PowerToys',name:'PowerToys',publisher:'Microsoft'} : office ? {winget_id:'Microsoft.Office',name:'Microsoft Office',publisher:'Microsoft'} : {winget_id:'Example.App',name:'Example',publisher:'Example'};
+  const version=timeoutApp === 'Amazon.Music' ? '1' : timeoutApp ? '0.103.3622' : office ? '16.0.20527.20150' : '1';
   const architecture=office ? 'x86' : 'x64';
-  const installer={Architecture:architecture,InstallerType:'exe',InstallerUrl:'https://example.test/setup.exe',InstallerSha256:'A'.repeat(64),Scope:'machine',ProductCode:'{AD8A2FA1-06E7-4B0D-927D-6E54B3D31028}'};
-  const manifest={PackageIdentifier:app.winget_id,PackageVersion:version,InstallerType:'exe',Scope:'machine',InstallerSwitches:{Silent:office ? '/configure configuration.xml' : '/Q /C:"msiexec /i ""vcredist.msi"" /quiet /norestart"'},Installers:[installer]};
+  const installer={Architecture:architecture,InstallerType:'exe',InstallerUrl:'https://example.test/setup.exe',InstallerSha256:'A'.repeat(64),Scope:scope,ProductCode:'{AD8A2FA1-06E7-4B0D-927D-6E54B3D31028}'};
+  const manifest={PackageIdentifier:app.winget_id,PackageVersion:version,InstallerType:'exe',Scope:scope,InstallerSwitches:{Silent:timeoutApp ? '/silent' : office ? '/configure configuration.xml' : '/Q /C:"msiexec /i ""vcredist.msi"" /quiet /norestart"'},Installers:[installer]};
   const trusted=buildQaCatalogTestConfig({app:{...app,wingetId:app.winget_id,version},manifest,installer});
   const normalized=normalizeQaWorkflowPackageInput({wingetId:app.winget_id,displayName:app.name,publisher:app.publisher,version,architecture,installerSha256:installer.InstallerSha256,installerType:trusted.sourceInstallerType,silentSwitches:trusted.silentArgs,installerSuccessCodes:trusted.successCodes,uninstallCommand:trusted.uninstallCommand,installScope:trusted.scope,nestedInstallerType:trusted.nestedInstallerType,nestedInstallerPath:'',psadtConfig:JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG),detectionRules:'[]',packageDependencies:[]});
   const current=buildQaDeploymentTestConfig(normalized,[]),canonical=JSON.parse(current.packageProfileCanonicalJson);
   const oldPsadtConfig = { ...normalized.psadtConfig };
-  if (office) {
+  if (timeoutApp) {
+    canonical.toolchain.packagerCommit = '25849ac512c211e616c135149ef1e059db367ebc';
+    oldPsadtConfig.uninstallCompletionTimeoutMinutes = previous;
+    canonical.psadtConfig.uninstallCompletionTimeoutMinutes = previous;
+    canonical.psadtConfigSha256 = qaSha256(canonicalQaJson(canonical.psadtConfig));
+  } else if (office) {
     delete oldPsadtConfig.reviewedInstallCompletionTimeoutMinutes;
     delete canonical.psadtConfig.reviewedInstallCompletionTimeoutMinutes;
     canonical.psadtConfigSha256 = qaSha256(canonicalQaJson(canonical.psadtConfig));
@@ -41,6 +48,42 @@ it('accepts exactly the four operator fields and rejects executable inputs',()=>
   for(const key of ['silentArgs','candidate','psadtConfig','force','id'])expect(()=>parseRepairCorrectionRequest({...f.request,[key]:'unexpected'})).toThrow();
   for(const value of [null,[],{}, {...f.request,repairId:'not-a-uuid'}, {...f.request,expectedNewProfile:'a'.repeat(64)}, {...f.request,contract:'other'}])expect(()=>parseRepairCorrectionRequest(value)).toThrow();
 });
+it.each([undefined, 5])('adopts the reviewed PowerToys uninstall timeout from %s with a new pin', async previous => {
+  const f = fixture(false, 'Microsoft.PowerToys', previous);
+  const request = parseRepairCorrectionRequest({ ...f.request, contract: 'reviewed-uninstall-timeout@2770' });
+  expect(await adoptRepairCorrectedCandidate(f.db, f.client, request)).toEqual({ outcome: 'adopted', candidateId: cid });
+  expect(f.rpc).toHaveBeenCalledWith('adopt_qa_repair_corrected_candidate', expect.objectContaining({
+    p_contract: request.contract,
+    p_candidate: expect.objectContaining({ test_config: expect.objectContaining({
+      psadtConfig: expect.objectContaining({ uninstallCompletionTimeoutMinutes: 15 }),
+    }) }),
+  }));
+});
+
+it('rejects Amazon Music even though its adapter also sets a 15 minute uninstall timeout', async () => {
+  const f = fixture(false, 'Amazon.Music', 5);
+  const request = parseRepairCorrectionRequest({ ...f.request, contract: 'reviewed-uninstall-timeout@2770' });
+  expect(await adoptRepairCorrectedCandidate(f.db, f.client, request)).toEqual({
+    outcome: 'denied', reason: 'correction_lineage_unproven',
+  });
+  expect(f.rpc).not.toHaveBeenCalled();
+});
+
+it.each([4, 10, 15, 20])('rejects a previous uninstall timeout of %s', async previous => {
+  const f = fixture(false, 'Microsoft.PowerToys', previous);
+  const request = parseRepairCorrectionRequest({ ...f.request, contract: 'reviewed-uninstall-timeout@2770' });
+  expect(await adoptRepairCorrectedCandidate(f.db, f.client, request)).toMatchObject({ reason: 'correction_lineage_unproven' });
+  expect(f.rpc).not.toHaveBeenCalled();
+});
+
+it('rejects unrelated workflow changes alongside the uninstall timeout', async () => {
+  const f = fixture(false, 'Microsoft.PowerToys');
+  Object.assign(f.old.test_config, { packageDependencies: [{ installerUrl: 'https://other.test/setup.exe' }] });
+  const request = parseRepairCorrectionRequest({ ...f.request, contract: 'reviewed-uninstall-timeout@2770' });
+  expect(await adoptRepairCorrectedCandidate(f.db, f.client, request)).toMatchObject({ reason: 'unrelated_execution_change' });
+  expect(f.rpc).not.toHaveBeenCalled();
+});
+
 it('derives and adopts the reviewed timeout for the exact Office installer', async () => {
   const f = fixture(true);
   const request = parseRepairCorrectionRequest({ ...f.request, contract: 'reviewed-install-timeout@2362' });

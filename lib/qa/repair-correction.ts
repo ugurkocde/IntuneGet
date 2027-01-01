@@ -10,13 +10,13 @@ import { buildQaCatalogTestConfig } from './test-config';
 import { buildQaDeploymentTestConfig, QA_DEPLOYMENT_TEST_PSADT_CONFIG } from './deployment-test-config';
 import { normalizeQaWorkflowPackageInput, QA_PSADT_TOOLCHAIN } from './package-profile';
 import { arePackageDependenciesCovered } from './dependency-reputation';
-import { proveRepairProfileCorrection, REVIEWED_INSTALL_TIMEOUT_CORRECTION } from './repair-correction-lineage';
+import { proveRepairProfileCorrection, REVIEWED_INSTALL_TIMEOUT_CORRECTION, REVIEWED_UNINSTALL_TIMEOUT_CORRECTION } from './repair-correction-lineage';
 
 export interface RepairCorrectionRequest {
   repairId: string;
   expectedOldProfile: string;
   expectedNewProfile: string;
-  contract: 'exe-embedded-msi-target@1779' | typeof REVIEWED_INSTALL_TIMEOUT_CORRECTION;
+  contract: 'exe-embedded-msi-target@1779' | typeof REVIEWED_INSTALL_TIMEOUT_CORRECTION | typeof REVIEWED_UNINSTALL_TIMEOUT_CORRECTION;
 }
 type ManifestClient = {fetchInstallerManifest: (id: string, version: string) => Promise<Record<string, unknown> | null>};
 type Result = {outcome: 'adopted'; candidateId: string} | {outcome: 'denied'; reason: string};
@@ -30,7 +30,8 @@ export function parseRepairCorrectionRequest(value: unknown): RepairCorrectionRe
     typeof body.repairId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.repairId) ||
     typeof body.expectedOldProfile !== 'string' || !/^[A-F0-9]{64}$/.test(body.expectedOldProfile) ||
     typeof body.expectedNewProfile !== 'string' || !/^[A-F0-9]{64}$/.test(body.expectedNewProfile) ||
-    (body.contract !== 'exe-embedded-msi-target@1779' && body.contract !== REVIEWED_INSTALL_TIMEOUT_CORRECTION)) throw new Error('Invalid correction request');
+    (body.contract !== 'exe-embedded-msi-target@1779' && body.contract !== REVIEWED_INSTALL_TIMEOUT_CORRECTION &&
+      body.contract !== REVIEWED_UNINSTALL_TIMEOUT_CORRECTION)) throw new Error('Invalid correction request');
   return body as unknown as RepairCorrectionRequest;
 }
 
@@ -95,7 +96,8 @@ export async function adoptRepairCorrectedCandidate(
   // Reuse the current covered, clean reputation contract for primary and all
   // dependencies. This never scans, releases a hold or widens admission.
   if(!await arePackageDependenciesCovered(supabase,[{installerSha256:hash},...dependencies]))return denied('security_or_dependency_coverage_missing');
-  const timeoutCorrection = request.contract === REVIEWED_INSTALL_TIMEOUT_CORRECTION;
+  const timeoutCorrection = request.contract === REVIEWED_INSTALL_TIMEOUT_CORRECTION ||
+    request.contract === REVIEWED_UNINSTALL_TIMEOUT_CORRECTION;
   const candidate={winget_id:repair.winget_id,definition_path:timeoutCorrection ? old.definition_path : pr.data?.definition_path??null,version:repair.version,architecture:old.architecture,
     installer_url:old.installer_url,installer_sha256:hash,installer_type:normalizeQaInstallerType(trusted.sourceInstallerType),installer_file_name:qaInstallerFileName(old.installer_url,trusted.sourceInstallerType),
     test_level:'psadt-package',package_profile_sha256:proof.newProfile,test_config:config as unknown as Json,catalog_version_at_enqueue:repair.version};
