@@ -1,0 +1,149 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "workflowCommit": "9c683e60227e4d4611beb511bbc1e83ffce8e9b6",
+    "runId": "53198691877",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+    "runAttempt": "1",
+    "websiteCommit": "e35421329a65a58b7755a751df0839a971fcb986"
+  },
+  "candidate": {
+    "appId": "dbeaver",
+    "version": "26.3.1",
+    "installerUrl": "https://github.com/dbeaver/dbeaver/releases/download/26.3.1/dbeaver-ce-26.3.1-windows-x86_64.exe",
+    "vendorSha256": "2a637e912596569340cacdc53d03bb1812e4b1265f4f33a5119d733fa204d4d2",
+    "releaseNotesUrl": "https://github.com/dbeaver/dbeaver/releases/tag/26.3.1",
+    "discoveredAt": "2026-12-25T19:11:47.087Z",
+    "id": "021577d0c243d1f2590f7866"
+  },
+  "previous": {
+    "appId": "dbeaver",
+    "version": "26.3.0",
+    "installerUrl": "https://github.com/dbeaver/dbeaver/releases/download/26.3.0/dbeaver-ce-26.3.0-windows-x86_64.exe",
+    "vendorSha256": "f424af7d2b86857f7ad5b10c070ca5260f8f6ef0d53196ed6433b1104630868d",
+    "releaseNotesUrl": "https://github.com/dbeaver/dbeaver/releases/tag/26.3.0",
+    "discoveredAt": "2026-11-30T10:17:10.176Z",
+    "id": "9e17603edabf00eb5bed5ae1"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "021577d0c243d1f2590f7866",
+      "installerSha256": "2a637e912596569340cacdc53d03bb1812e4b1265f4f33a5119d733fa204d4d2",
+      "sourceUrl": "https://github.com/dbeaver/dbeaver/releases/download/26.3.1/dbeaver-ce-26.3.1-windows-x86_64.exe",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "publisher": "DBeaver Corp",
+        "status": "valid"
+      },
+      "security": {
+        "suspicious": 0,
+        "installerSha256": "2a637e912596569340cacdc53d03bb1812e4b1265f4f33a5119d733fa204d4d2",
+        "status": "clean",
+        "scanner": "defender",
+        "malicious": 0,
+        "scannedAt": "2027-01-01T21:15:03.4811521Z",
+        "signatureVersion": "1.469.75.0",
+        "engineVersion": "1.1.26110.12"
+      }
+    },
+    "previous": {
+      "candidateId": "9e17603edabf00eb5bed5ae1",
+      "installerSha256": "f424af7d2b86857f7ad5b10c070ca5260f8f6ef0d53196ed6433b1104630868d",
+      "sourceUrl": "https://github.com/dbeaver/dbeaver/releases/download/26.3.0/dbeaver-ce-26.3.0-windows-x86_64.exe",
+      "finalOrigin": "https://release-assets.githubusercontent.com",
+      "signature": {
+        "publisher": "DBeaver Corp",
+        "status": "valid"
+      },
+      "security": {
+        "suspicious": 0,
+        "installerSha256": "f424af7d2b86857f7ad5b10c070ca5260f8f6ef0d53196ed6433b1104630868d",
+        "status": "clean",
+        "scanner": "defender",
+        "malicious": 0,
+        "scannedAt": "2027-01-01T21:15:16.1530046Z",
+        "signatureVersion": "1.469.75.0",
+        "engineVersion": "1.1.26110.12"
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "021577d0c243d1f2590f7866",
+    "packageId": "IntuneGet.Curated.DBeaver",
+    "installerUrl": "https://github.com/dbeaver/dbeaver/releases/download/26.3.1/dbeaver-ce-26.3.1-windows-x86_64.exe",
+    "installerSha256": "2a637e912596569340cacdc53d03bb1812e4b1265f4f33a5119d733fa204d4d2",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.DBeaver",
+      "displayName": "DBeaver Community",
+      "publisher": "DBeaver Corp",
+      "version": "26.3.1",
+      "architecture": "x64",
+      "installerSha256": "2a637e912596569340cacdc53d03bb1812e4b1265f4f33a5119d733fa204d4d2",
+      "installerType": "nullsoft",
+      "installScope": "machine",
+      "silentSwitches": "/S /allusers",
+      "uninstallCommand": "REGISTRY_UNINSTALL_KEY:DBeaver:DBeaver",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_DBeaver\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"26.3.1\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_DBeaver\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"26.3.1\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "5D371C0FD79A0A82272F7CA975D080632F6957773489EE70E9E56FCACA16A14E",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.DBeaver\",\"publisher\":\"IntuneGet QA\",\"version\":\"26.3.1\",\"wingetId\":\"IntuneGet.Curated.DBeaver\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"26.3.1\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_DBeaver\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"B21CE53991800EBAD59A2E6003831D1704EFFADA628ABDB2343B20575CFD5B63\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"2A637E912596569340CACDC53D03BB1812E4B1265F4F33A5119D733FA204D4D2\",\"silentArgs\":\"/S /allusers\",\"sourceType\":\"nullsoft\",\"uninstallCommand\":\"REGISTRY_UNINSTALL_KEY:DBeaver:DBeaver\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"26.3.1\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_DBeaver\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"17BE144197EAE7820520F9F19419ED213C33CDF363B469AD8F4871DAC6B914E2\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"86349804c98d0410cd7e49d4a83b2cbb7599d64d\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "17be144197eae7820520f9f19419ed213c33cdf363b469ad8f4871dac6b914e2",
+    "packagerCommit": "86349804c98d0410cd7e49d4a83b2cbb7599d64d",
+    "approvalRequired": true
+  },
+  "qa": {
+    "executionProfileSha256": "5D371C0FD79A0A82272F7CA975D080632F6957773489EE70E9E56FCACA16A14E",
+    "installerVersion": "26.3.1",
+    "candidateId": "021577d0c243d1f2590f7866",
+    "testLevel": "psadt-package",
+    "testedAt": "2027-01-01T21:42:01.5270135Z",
+    "upgradeFromVersion": "26.3.0",
+    "installerSha256": "2a637e912596569340cacdc53d03bb1812e4b1265f4f33a5119d733fa204d4d2",
+    "packagerCommit": "86349804c98d0410cd7e49d4a83b2cbb7599d64d",
+    "previousInstallerSha256": "f424af7d2b86857f7ad5b10c070ca5260f8f6ef0d53196ed6433b1104630868d",
+    "phases": {
+      "upgrade": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "install": {
+        "passed": true,
+        "exitCode": 0
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "uninstall": {
+        "passed": true,
+        "finalUninstallExitCode": 0,
+        "cleanUninstallExitCode": 0
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "executionContext": "LocalSystem",
+    "architecture": "x64"
+  },
+  "verifiedAt": "2027-01-01T21:42:10.4428943Z",
+  "authenticatedArtifact": {
+    "id": 164757317601,
+    "sha256": "e76bef68bb87c500f773c81eff1666597433752f479ea3996211b693c34d6993",
+    "source": "job-log"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2027-01-01T22:14:46.035Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}
