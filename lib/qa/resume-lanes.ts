@@ -6,6 +6,7 @@ export const RESUME_BATCH_SIZE = 25;
 // probe and time budgets. Other decided states keep the due-order path until
 // their retry and relink paths are isolated per job.
 export const DECIDED_LANE_SIZE = 10;
+export const RELINK_LANE_SIZE = 2;
 export const DECIDED_CANDIDATE_STATUSES = ['passed'];
 export const RESUME_PROBE_LIMIT = 20;
 // Each lane keeps a reserved minimum of the shared approval probes while it
@@ -45,16 +46,38 @@ export async function loadDecidedResumeJobs(
   dueBefore: string,
   timeoutMs = DECIDED_READ_TIMEOUT_MS,
 ): Promise<{ rows: Array<Row & Record<string, unknown>>; deferred: boolean }> {
+  return loadResumeJobs(supabase, dueBefore, timeoutMs, 'passed');
+}
+
+export async function loadRelinkResumeJobs(
+  supabase: ReturnType<typeof createServerClient>,
+  dueBefore: string,
+  timeoutMs = DECIDED_READ_TIMEOUT_MS,
+) {
+  return loadResumeJobs(supabase, dueBefore, timeoutMs, 'relink');
+}
+
+async function loadResumeJobs(
+  supabase: ReturnType<typeof createServerClient>,
+  dueBefore: string,
+  timeoutMs: number,
+  lane: 'passed' | 'relink',
+): Promise<{ rows: Array<Row & Record<string, unknown>>; deferred: boolean }> {
   try {
-    const { data, error } = await supabase
+    const query = supabase
       .from('packaging_jobs')
-      .select('*, qa_candidates!inner(status)')
+      .select(lane === 'passed' ? '*, qa_candidates!inner(status)' : '*, qa_candidates(status)')
       .eq('status', 'awaiting_qa')
-      .lte('qa_resume_due_at', dueBefore)
-      .in('qa_candidates.status', DECIDED_CANDIDATE_STATUSES)
+      .lte('qa_resume_due_at', dueBefore);
+    // A left embed preserves unlinked jobs. Only superseded candidates survive
+    // the embedded filter, so both cases share one ordered, limited read.
+    const filtered = lane === 'passed'
+      ? query.in('qa_candidates.status', DECIDED_CANDIDATE_STATUSES)
+      : query.eq('qa_candidates.status', 'superseded').or('qa_candidate_id.is.null,qa_candidates.not.is.null');
+    const { data, error } = await filtered
       .order('qa_resume_due_at', { ascending: true })
       .order('id', { ascending: true })
-      .limit(DECIDED_LANE_SIZE)
+      .limit(lane === 'passed' ? DECIDED_LANE_SIZE : RELINK_LANE_SIZE)
       .abortSignal(AbortSignal.timeout(timeoutMs));
     if (error || !Array.isArray(data)) return { rows: [], deferred: true };
     return {
@@ -75,7 +98,9 @@ export async function loadDecidedResumeJobs(
  * the batch size. A job found by both reads is one job in the batch but still a
  * passed job: lane membership never depends on which read placed it first.
  */
-export function mergeResumeLanes<T extends Row>(decided: T[], due: T[]): { jobs: T[]; decidedSelected: number; priorityIds: Set<string> } {
+export function mergeResumeLanes<T extends Row>(decided: T[], due: T[], relink: T[] = []) {
+  const links = relink.slice(0, RELINK_LANE_SIZE);
+  const relinkIds = new Set(links.map(row => row.id));
   const jobs: T[] = [];
   const seen = new Set<string>();
   const priorityIds = new Set<string>();
@@ -90,9 +115,13 @@ export function mergeResumeLanes<T extends Row>(decided: T[], due: T[]): { jobs:
     jobs.push(row);
     if (fromPriority) priorityIds.add(row.id);
   };
-  for (let index = 0; index < Math.max(priority.length, due.length); index++) {
+  for (let index = 0; index < Math.max(priority.length, due.length, links.length); index++) {
     if (due[index]) add(due[index], false);
     if (priority[index]) add(priority[index], true);
+    // Preserve the first turn for each existing lane, even on a short tick.
+    if (index === 0) for (const row of links) add(row, false);
   }
-  return { jobs, decidedSelected: priorityIds.size, priorityIds };
+  // Concurrent reads can disagree. Passed membership wins for probe accounting.
+  for (const id of priorityIds) relinkIds.delete(id);
+  return { jobs, decidedSelected: priorityIds.size, priorityIds, relinkIds };
 }
