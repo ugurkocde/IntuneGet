@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { rewireParentsAfterDeployment } from '@/lib/auto-update/parent-dependency-rewire';
 import { ensureUpdatePolicy } from '@/lib/update-policies/ensure-policy';
 import { supabaseDb } from '@/lib/db/supabase-adapter';
+import { waitingForRecovery } from '@/packager/src/job-claim';
 import { DELETE, GET, PATCH, POST } from './route';
 
 vi.mock('@/lib/db', () => ({
@@ -199,14 +200,19 @@ it('clears the claim when recovering a stale job', async () => {
 });
 
 it('reclaims only the same local upload checkpoint after a stale heartbeat', async () => {
-  Object.assign(row, stale, { status: 'uploading', github_run_id: null, callback_run_id: null });
+  Object.assign(row, stale, { status: 'uploading', app_source: 'win32', github_run_id: null, callback_run_id: null });
   expect(await supabaseDb.jobs.getStaleJobs(cutoff)).toEqual([]);
   row.intune_app_id = 'original';
   const [job] = await supabaseDb.jobs.getStaleJobs(cutoff);
   row.intune_app_id = 'changed';
   expect(await supabaseDb.jobs.forceRelease(job.id, job)).toBeNull();
   row.intune_app_id = 'original';
-  expect(await supabaseDb.jobs.forceRelease(job.id, job)).toMatchObject({ ...unclaimed, intune_app_id: 'original' });
+  expect(await supabaseDb.jobs.forceRelease(job.id, job)).toMatchObject({ ...waitingForRecovery, intune_app_id: 'original' });
+  expect((await request('POST', 'legacy')).status).toBe(409);
+  expect((await request('POST', 'worker', { recoveryAppId: 'wrong' })).status).toBe(409);
+  expect((await request('POST', 'worker', { recoveryAppId: 'original' })).status).toBe(200);
+  expect(row).toMatchObject({ status: 'uploading', intune_app_id: 'original', packager_id: 'worker' });
+  expect((await request('DELETE', 'worker')).status).toBe(400);
 });
 
 it.each([{ archived_at: old }, { cancelled_at: old }, { status: 'deployed' }, { packager_id: 'B' }, { packager_heartbeat_at: new Date().toISOString() }])(

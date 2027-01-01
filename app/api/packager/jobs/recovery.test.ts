@@ -6,6 +6,8 @@ import * as database from '@/lib/db';
 import { sqliteDb as db, closeSqliteDb } from '@/lib/db/sqlite';
 import { staleJobFailurePatch } from '@/lib/stale-jobs';
 import { ApiClient } from '@/packager/src/api-client';
+import { JobPoller } from '@/packager/src/job-poller';
+import { recoveryOwner, waitingForRecovery } from '@/packager/src/job-claim';
 import * as rewiring from '@/lib/auto-update/parent-dependency-rewire';
 import { DELETE, GET, PATCH, POST } from './route';
 
@@ -78,13 +80,56 @@ it('keeps the exact activation across a lost HTTP worker and clears it on confir
   await client.updateStatus(id, 'uploading', { intuneAppId: 'app', activationVersion: '9' });
   const interrupted = (await db.jobs.getById(id))!;
   await db.jobs.forceRelease(id, interrupted);
-  expect((await client.claimJob(id)).job).toMatchObject({
+  expect((await client.claimJob(id, 'app')).job).toMatchObject({
     intune_app_id: 'app', error_code: 'WORKFLOW_RESULT_UNKNOWN',
     error_details: { localActivationAppId: 'app', localActivationVersion: '9' },
   });
   expect((await deploy(id)).updated).toBe(true);
   expect(await db.jobs.getById(id)).toMatchObject({ status: 'deployed', error_code: null, error_details: null });
   expect(await db.uploadHistory.listAll()).toHaveLength(1);
+});
+
+it.each([false, true])('isolates checkpoint recovery from legacy HTTP workers (repair=%s)', async repair => {
+  const { id } = await db.jobs.create({ ...app, package_config: { forceCreate: true, localConfigurationRepair: repair } });
+  await db.jobs.update(id, { ...waitingForRecovery, intune_app_id: 'app', created_at: '2020-01-01' });
+  const ordinary = await db.jobs.create(app);
+  expect(await db.jobs.getStats()).toMatchObject({ queued: 2, uploading: 0, activePackagers: 0 });
+  const legacy = () => fetch(baseUrl + '/api/packager/jobs?limit=1&status=queued', {
+    headers: { Authorization: 'Bearer fixture' },
+  }).then(response => response.json());
+  expect((await legacy()).jobs).toMatchObject([{ id: ordinary.id }]);
+  expect((await client.claimJob(id)).claimed).toBe(false);
+  expect((await client.claimJob(id, 'wrong')).claimed).toBe(false);
+  expect((await client.claimJob(ordinary.id)).claimed).toBe(true);
+  const poll = (packagerId: string) => new JobPoller({
+    mode: 'api', api: { url: baseUrl, key: 'fixture' }, packagerId,
+  } as ConstructorParameters<typeof JobPoller>[0])['claimNextJob']();
+  for (const attempt of [1, 2]) {
+    expect((await legacy()).jobs).toEqual([]);
+    const claims = await Promise.all([poll('worker-a'), poll('worker-b')]);
+    expect(claims.filter(result => result.claimed)).toHaveLength(1);
+    const job = claims.find(result => result.claimed)!.job!;
+    expect(await db.jobs.getStats()).toMatchObject({ queued: 0, uploading: 1 });
+    expect(job).toMatchObject({ id, status: 'uploading', intune_app_id: 'app',
+      package_config: { localConfigurationRepair: repair } });
+    expect((await client.claimJob(id, 'app')).claimed).toBe(false);
+    if (attempt === 1) {
+      const observed = (await db.jobs.getById(id))!;
+      expect(await db.jobs.forceRelease(id, observed)).toMatchObject(waitingForRecovery);
+      expect(await db.jobs.forceRelease(id, observed)).toBeNull();
+    }
+  }
+});
+
+it.each([{ github_run_id: 'hosted' }, { callback_run_id: 'hosted' }, { app_source: 'store' },
+  { packager_id: null }, { packager_id: 'worker' }, { claimed_at: 'now' }, { packager_heartbeat_at: 'now' },
+  { archived_at: 'now' }, { cancelled_at: 'now' }] as const)('checks recovery eligibility at list and claim for %o', async change => {
+  const { id } = await db.jobs.create(app);
+  await db.jobs.update(id, { ...waitingForRecovery, intune_app_id: 'app' });
+  expect(await client.getQueuedJobs()).toMatchObject([{ id, packager_id: recoveryOwner }]);
+  await db.jobs.update(id, change);
+  expect(await client.getQueuedJobs()).toEqual([]);
+  expect((await client.claimJob(id, 'app')).claimed).toBe(false);
 });
 
 it.each([false, true])('retries a failed policy write without replaying the upload or overwriting a later edit (%s)', async edited => {

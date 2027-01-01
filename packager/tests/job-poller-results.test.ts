@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { PackagerConfig } from '../src/config';
 import { JobPoller } from '../src/job-poller';
+import { recoveryOwner, waitingForRecovery } from '../src/job-claim';
 
 const logger = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() }));
 vi.mock('../src/logger.js', () => ({ createLogger: () => logger }));
@@ -87,11 +88,38 @@ it.each(['archived_at', 'cancelled_at'])('checks %s on both direct Supabase requ
   expect(result.claimed).toBe(false);
 });
 
+it('reclaims only the exact pending upload and never exposes it as stale packaging', async () => {
+  const requests: URLSearchParams[] = [];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    requests.push(new URL(url).searchParams);
+    const row = { id: 'job', intune_app_id: 'original', winget_id: 'Fixture.App' };
+    if (init.method === 'GET') return Response.json([row]);
+    return Response.json({ ...row, ...JSON.parse(String(init.body)) });
+  });
+  const poller = new JobPoller({
+    mode: 'supabase', packagerId: 'modern', supabase: { url: 'http://localhost:54321', serviceRoleKey: 'test' },
+  } as PackagerConfig);
+  expect(await poller['claimNextJob']()).toMatchObject({ claimed: true, job: {
+    status: 'uploading', intune_app_id: 'original', packager_id: 'modern',
+  } });
+  expect(requests[0].get('or')).toContain('and(status.eq.queued,intune_app_id.is.null)');
+  expect(requests[0].get('or')).toContain('and(status.eq.uploading,packager_id.eq.' + recoveryOwner);
+  expect(Object.fromEntries(requests[1])).toMatchObject({
+    id: 'eq.job', status: 'eq.uploading', packager_id: 'eq.' + recoveryOwner, intune_app_id: 'eq.original',
+    claimed_at: 'is.null', packager_heartbeat_at: 'is.null', github_run_id: 'is.null', callback_run_id: 'is.null',
+    app_source: 'eq.win32', cancelled_at: 'is.null', archived_at: 'is.null',
+  });
+});
+
 it.each(['packaging', 'uploading'].flatMap(status =>
-  [{}, { archived_at: 'now' }, { cancelled_at: 'now' }, { status: 'deployed' }, { packager_id: 'other' }, { packager_heartbeat_at: 'new' }]
+  [{}, { archived_at: 'now' }, { cancelled_at: 'now' }, { status: 'deployed' }, { packager_id: 'other' },
+    { packager_heartbeat_at: 'new' }, { intune_app_id: 'changed' },
+    ...(status === 'uploading' ? [{ github_run_id: 'hosted' }, { callback_run_id: 'hosted' }, { app_source: 'store' }] : [])]
     .map(change => ({ status, change }))))(
   'recovers only an unchanged direct Supabase claim after %o', async ({ status, change }) => {
-    const stale = { archived_at: null, cancelled_at: null, id: 'job', status, intune_app_id: status === 'uploading' ? 'app' : null, packager_id: 'worker', packager_heartbeat_at: 'old', progress_percent: 55, status_message: 'Working' };
+    const stale = { archived_at: null, cancelled_at: null, id: 'job', status, app_source: 'win32',
+      github_run_id: null, callback_run_id: null, intune_app_id: status === 'uploading' ? 'app' : null,
+      packager_id: 'worker', packager_heartbeat_at: 'old', progress_percent: 55, status_message: 'Working' };
     const row: Record<string, unknown> = { ...stale, ...change };
     let filters: Record<string, unknown> = {};
     let patch = {};
@@ -113,8 +141,8 @@ it.each(['packaging', 'uploading'].flatMap(status =>
     } as PackagerConfig);
     Object.assign(poller, { supabase: { from: () => query } });
     await poller['recoverStaleJobs']();
-    expect(row.intune_app_id).toBe(stale.intune_app_id);
     if (Object.keys(change).length) expect(row).toEqual({ ...stale, ...change });
+    else if (status === 'uploading') expect(row).toMatchObject({ ...waitingForRecovery, intune_app_id: 'app' });
     else expect(row).toMatchObject({ status: 'queued', progress_percent: 0, status_message: null });
   },
 );

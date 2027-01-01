@@ -14,15 +14,22 @@ const main = (job: Job) => job.is_auto_update && job.auto_update_policy_id && !i
 
 // A run ID proves dispatch, not whether Intune was changed. Search before
 // limiting so archived jobs, manual retries and replaced policies all count.
-export async function hasUnknownWorkflowResult(
-  client: SupabaseClient, scope: Pick<Job, 'user_id' | 'tenant_id' | 'winget_id'>, version: string,
+type WorkflowScope = Pick<Job, 'user_id' | 'tenant_id' | 'winget_id'>;
+async function hasMatchingUnknownResult(
+  client: SupabaseClient, scope: WorkflowScope, version: string, excludeActive: boolean,
 ) {
-  const { data, error } = await client.from('packaging_jobs').select('id')
+  const query = client.from('packaging_jobs').select('id')
     .eq('user_id', scope.user_id).eq('tenant_id', scope.tenant_id)
     .eq('winget_id', scope.winget_id).eq('version', version)
-    .eq('error_code', 'WORKFLOW_RESULT_UNKNOWN').limit(1);
+    .eq('error_code', 'WORKFLOW_RESULT_UNKNOWN');
+  const matches = excludeActive ? query.not('status', 'in', `(${active.join(',')})`) : query;
+  const { data, error } = await matches.limit(1);
   if (error || !data) throw new Error('Could not verify workflow results');
   return data.length > 0;
+}
+
+export async function hasUnknownWorkflowResult(client: SupabaseClient, scope: WorkflowScope, version: string) {
+  return hasMatchingUnknownResult(client, scope, version, false);
 }
 
 // Date.parse handles offsets but drops the last three digits of Postgres microseconds.
@@ -64,6 +71,9 @@ export function automaticUpdateGuard(client: SupabaseClient<Database>, jobs: Job
     if (!job.is_auto_update || !job.auto_update_policy_id) return true;
     try {
       if (await hasUnknownWorkflowResult(client, job, job.version)) {
+        // Activation writes the marker before deployment. Defer while it is in flight,
+        // but never let an active first match hide an older unresolved result.
+        if (!await hasMatchingUnknownResult(client, job, job.version, true)) return false;
         await retire([job.id], job, 'unknown');
         return false;
       }

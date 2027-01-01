@@ -20,6 +20,7 @@ import { assertCuratedLicenceAccepted, CuratedLicenceError } from '@/lib/curated
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { withoutTenantCompanyMarkerInJob } from '@/lib/package-defaults';
 import { activationCheckpoint, pendingActivation, validContentVersion } from '@/packager/src/activation-checkpoint';
+import { recoveryOwner } from '@/packager/src/job-claim';
 
 // Verify the packager auth key (API key for SQLite, service role key for Supabase)
 function verifyPackagerAuth(request: NextRequest): boolean {
@@ -61,7 +62,7 @@ export async function GET(request: NextRequest) {
     const status = searchParams.get('status') || 'queued';
 
     if (status === 'queued') await reconcileDeployments(db);
-    const jobs = await db.jobs.getByStatus(status, limit, true);
+    const jobs = await db.jobs.getByStatus(status, limit, true, searchParams.get('recoverUploads') === '1');
 
     return NextResponse.json({ jobs: (jobs || []).map(withoutTenantCompanyMarkerInJob) });
   } catch (error) {
@@ -96,9 +97,9 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json();
-    const { jobId, packagerId } = body;
+    const { jobId, packagerId, recoveryAppId } = body;
 
-    if (!jobId || !packagerId) {
+    if (!jobId || typeof packagerId !== 'string' || !packagerId || packagerId === recoveryOwner) {
       return NextResponse.json(
         { error: 'jobId and packagerId are required' },
         { status: 400 }
@@ -107,8 +108,11 @@ export async function POST(request: NextRequest) {
 
     const db = getDatabase();
 
-    // Atomically claim the job (only if still queued)
-    const job = await db.jobs.claim(jobId, packagerId);
+    // Older clients never supply an app ID and can only take ordinary work.
+    if (recoveryAppId !== undefined && (typeof recoveryAppId !== 'string' || !recoveryAppId.trim())) {
+      return NextResponse.json({ error: 'Invalid recovery app ID' }, { status: 400 });
+    }
+    const job = await db.jobs.claim(jobId, packagerId, recoveryAppId);
 
     if (!job) {
       // Job was already claimed or doesn't exist
@@ -121,6 +125,9 @@ export async function POST(request: NextRequest) {
     // A reclaimed activation may already be live. Failed admission must
     // preserve that evidence, including when a release was withdrawn.
     const verifyingActivation = !!pendingActivation(job);
+    const claim = job.intune_app_id ? {
+      status: 'uploading', intune_app_id: job.intune_app_id, packager_id: packagerId, claimed_at: job.claimed_at,
+    } : { status: 'packaging' };
     try {
       await validateCuratedPackagingJob(job);
     } catch {
@@ -129,7 +136,7 @@ export async function POST(request: NextRequest) {
         status: 'failed', ...(!verifyingActivation && { error_code: 'CURATED_RELEASE_UNAVAILABLE' }),
         error_message: message,
         completed_at: new Date().toISOString(),
-      }, { status: 'packaging' });
+      }, claim);
       console.error(`[Packager Jobs API] Job ${logValue(job.id)} (${logValue(job.winget_id)} ${logValue(job.version)}) failed: ${message}`);
       return NextResponse.json({ claimed: false, error: 'This curated release is unavailable.' }, { status: 409 });
     }
@@ -140,7 +147,7 @@ export async function POST(request: NextRequest) {
       await db.jobs.update(job.id, {
         status: 'failed', ...(!verifyingActivation && { error_code: error.code }), error_message: error.message,
         completed_at: new Date().toISOString(),
-      }, { status: 'packaging' });
+      }, claim);
       console.error(`[Packager Jobs API] Job ${logValue(job.id)} (${logValue(job.winget_id)} ${logValue(job.version)}) failed: ${logValue(error.message)}`);
       return NextResponse.json({ claimed: false, error: error.message, code: error.code }, { status: 409 });
     }
@@ -158,12 +165,14 @@ export async function POST(request: NextRequest) {
       } catch (error) {
         const message = isQaGateError(error) ? describeQaGateError(error)
           : 'Installer security verification is temporarily unavailable. Packaging remains on hold.';
-        const held = await db.jobs.update(job.id, verifyingActivation ? {
+        // A QA wait can be released into the legacy queue. Keep any existing
+        // app on the original job for a safe retry after the hold is lifted.
+        const held = await db.jobs.update(job.id, job.intune_app_id ? {
           status: 'failed', error_message: message, completed_at: new Date().toISOString(),
         } : {
           status: 'awaiting_qa', status_message: message, completed_at: null,
           packager_id: null, packager_heartbeat_at: null, claimed_at: null, packaging_started_at: null,
-        }, { status: 'packaging', packaging_started_at: job.packaging_started_at });
+        }, { ...claim, packaging_started_at: job.packaging_started_at });
         if (!held) throw new Error('Could not preserve the installer security hold');
         return NextResponse.json({ claimed: false, error: message }, { status: 409 });
       }
@@ -207,7 +216,7 @@ export async function PATCH(request: NextRequest) {
     const body = await request.json();
     const { jobId, packagerId, status, progressPercent, progressMessage, error: errorMessage, intuneAppId, intuneAppUrl, duplicateInfo } = body;
 
-    if (!jobId || !packagerId) {
+    if (!jobId || typeof packagerId !== 'string' || !packagerId || packagerId === recoveryOwner) {
       return NextResponse.json(
         { error: 'jobId and packagerId are required' },
         { status: 400 }
@@ -445,7 +454,7 @@ export async function DELETE(request: NextRequest) {
     const jobId = searchParams.get('jobId');
     const packagerId = searchParams.get('packagerId');
 
-    if (!jobId || !packagerId) {
+    if (!jobId || !packagerId || packagerId === recoveryOwner) {
       return NextResponse.json(
         { error: 'jobId and packagerId query parameters are required' },
         { status: 400 }

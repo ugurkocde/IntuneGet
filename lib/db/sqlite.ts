@@ -1,3 +1,4 @@
+import { claimJob, localUpload, ordinaryQueue, recoveryOwner, waitingForRecovery } from '@/packager/src/job-claim';
 import { SOURCE_CHECK_CANCELLED } from '@/lib/auto-update/source-check';
 import { compareVersions } from '@/lib/version-compare';
 import { saveAssignmentList } from '@/lib/intune/assignment-settings';
@@ -352,17 +353,6 @@ export const sqliteManualMappings = {
   },
 };
 
-const releasedClaim = {
-  status: 'queued',
-  progress_message: null,
-  status_message: null,
-  progress_percent: 0,
-  packager_id: null,
-  packager_heartbeat_at: null,
-  claimed_at: null,
-  packaging_started_at: null,
-};
-
 /** SQLite implementation of the database adapter. */
 export const sqliteDb: DatabaseAdapter = {
   dependencyRewires: {
@@ -431,16 +421,21 @@ export const sqliteDb: DatabaseAdapter = {
     /**
      * Get jobs by status
      */
-    async getByStatus(status: string, limit: number = 10, ascending: boolean = true): Promise<PackagingJob[]> {
+    async getByStatus(status: string, limit = 10, ascending = true, recoverUploads = false): Promise<PackagingJob[]> {
       const database = getDb();
       const order = ascending ? 'ASC' : 'DESC';
+      const includeRecovery = status === 'queued' && recoverUploads;
+      const filter = status !== 'queued' ? 'status = ?' : `(status = ? AND intune_app_id IS NULL)${includeRecovery ? `
+        OR (status = 'uploading' AND packager_id = ? AND packager_heartbeat_at IS NULL
+          AND claimed_at IS NULL AND intune_app_id IS NOT NULL AND app_source = 'win32'
+          AND github_run_id IS NULL AND callback_run_id IS NULL)` : ''}`;
       const stmt = database.prepare(`
         SELECT * FROM packaging_jobs
-        WHERE status = ? AND archived_at IS NULL AND cancelled_at IS NULL
+        WHERE (${filter}) AND archived_at IS NULL AND cancelled_at IS NULL
         ORDER BY created_at ${order}
         LIMIT ?
       `);
-      const rows = stmt.all(status, limit) as Record<string, unknown>[];
+      const rows = stmt.all(status, ...(includeRecovery ? [recoveryOwner] : []), limit) as Record<string, unknown>[];
       return rows.map(parseJobRow);
     },
 
@@ -710,22 +705,12 @@ export const sqliteDb: DatabaseAdapter = {
     },
 
     /**
-     * Claim a job atomically (only if status is 'queued')
+     * A recovery claim must also match the app observed by the worker.
      */
-    async claim(jobId: string, packagerId: string): Promise<PackagingJob | null> {
-      const now = new Date().toISOString();
-
-      return this.update(
-        jobId,
-        {
-          status: 'packaging',
-          packager_id: packagerId,
-          packager_heartbeat_at: now,
-          claimed_at: now,
-          packaging_started_at: now,
-        },
-        { status: 'queued', archived_at: null, cancelled_at: null }
-      );
+    async claim(jobId: string, packagerId: string, recoveryAppId?: string): Promise<PackagingJob | null> {
+      if (packagerId === recoveryOwner) return null;
+      const { data, conditions } = claimJob(packagerId, recoveryAppId);
+      return this.update(jobId, data, conditions);
     },
 
     /**
@@ -734,8 +719,8 @@ export const sqliteDb: DatabaseAdapter = {
     async release(jobId: string, packagerId: string): Promise<PackagingJob | null> {
       return this.update(
         jobId,
-        releasedClaim,
-        { packager_id: packagerId, status: 'packaging', archived_at: null, cancelled_at: null }
+        { ...ordinaryQueue, progress_message: null },
+        { packager_id: packagerId, status: 'packaging', intune_app_id: null, archived_at: null, cancelled_at: null }
       );
     },
 
@@ -746,9 +731,11 @@ export const sqliteDb: DatabaseAdapter = {
       if (!observed.packager_heartbeat_at) return null;
       const uploading = observed.status === 'uploading';
       if (uploading ? !observed.packager_id || !observed.intune_app_id : observed.status !== 'packaging') return null;
-      return this.update(jobId, releasedClaim, {
+      const released = observed.intune_app_id ? waitingForRecovery : ordinaryQueue;
+      return this.update(jobId, { ...released, progress_message: null }, {
         status: observed.status, archived_at: null, cancelled_at: null,
-        ...(uploading ? { intune_app_id: observed.intune_app_id, github_run_id: null, callback_run_id: null } : {}),
+        intune_app_id: observed.intune_app_id ?? null,
+        ...(observed.intune_app_id && localUpload),
         packager_id: observed.packager_id,
         packager_heartbeat_at: observed.packager_heartbeat_at,
       });
@@ -784,12 +771,13 @@ export const sqliteDb: DatabaseAdapter = {
     }> {
       const database = getDb();
       const stmt = database.prepare(`
-        SELECT status, COUNT(*) as count
+        SELECT CASE WHEN status = 'uploading' AND packager_id = ? THEN 'queued'
+          ELSE status END AS status, COUNT(*) as count
         FROM packaging_jobs
         WHERE archived_at IS NULL
-        GROUP BY status
+        GROUP BY 1
       `);
-      const rows = stmt.all() as Array<{ status: string; count: number }>;
+      const rows = stmt.all(recoveryOwner) as Array<{ status: string; count: number }>;
 
       const stats = {
         queued: 0,

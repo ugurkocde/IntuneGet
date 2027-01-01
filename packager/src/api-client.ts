@@ -145,7 +145,7 @@ export class ApiClient {
   async getQueuedJobs(limit: number = 1): Promise<PackagingJob[]> {
     const response = await this.request<{ jobs: PackagingJob[] }>(
       'GET',
-      `/api/packager/jobs?limit=${limit}&status=queued`
+      `/api/packager/jobs?limit=${limit}&status=queued&recoverUploads=1`
     );
     return response.jobs || [];
   }
@@ -153,7 +153,7 @@ export class ApiClient {
   /**
    * Claim a job for processing
    */
-  async claimJob(jobId: string): Promise<JobClaimResult> {
+  async claimJob(jobId: string, recoveryAppId?: string | null): Promise<JobClaimResult> {
     try {
       const response = await this.request<{ claimed: boolean; job?: PackagingJob }>(
         'POST',
@@ -161,6 +161,7 @@ export class ApiClient {
         {
           jobId,
           packagerId: this.packagerId,
+          ...(recoveryAppId && { recoveryAppId }),
         }
       );
       return {

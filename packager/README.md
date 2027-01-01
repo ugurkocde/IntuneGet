@@ -187,6 +187,11 @@ Update the web app before upgrading an HTTP worker. The worker checks that the
 server saved both the app ID and the intended content version before activating
 the upload. If the server cannot confirm the checkpoint, the worker stops.
 
+During a rolling upgrade, older workers can still take ordinary jobs. Interrupted
+uploads with a saved app ID and configuration repairs wait for a worker that
+supports recovery. If Uploads shows this wait, upgrade a worker connected to
+that queue. Leave the existing job in place so the worker can verify the app.
+
 If activation loses its response, check the original app in Intune. For manual
 jobs, **Retry safely** in Uploads checks that the job marker and committed
 version still match before finishing configuration. It cannot publish a

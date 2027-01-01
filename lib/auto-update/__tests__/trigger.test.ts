@@ -2605,6 +2605,15 @@ describe('unfinished hosted auto-updates', () => {
       }
     });
 
+  it('holds scheduling while a manual upload has a pending publication marker', async () => {
+    const { jobs, run, history } = setup();
+    await run();
+    Object.assign(jobs[0], { status: 'uploading', auto_update_policy_id: null, is_auto_update: false,
+      error_code: 'WORKFLOW_RESULT_UNKNOWN' });
+    expect(await run()).toMatchObject({ skipped: true, skipReason: expect.stringContaining('Check Intune') });
+    expect(history).toHaveBeenCalledOnce();
+  });
+
   it('holds a possible publication for the scheduler and permits a confirmed manual redeploy', async () => {
     const { jobs, run, history } = setup();
     expect(await run()).toMatchObject({ success: true });

@@ -22,7 +22,7 @@ describe('JobPoller direct Supabase claim', () => {
   const stored = { sourceType: 'winget', psadtConfig: { brandingCompanyName: 'Contoso Ltd', brandingCompanyNameFromTenant: 'Contoso Ltd', deployMode: 'Silent' } };
   const claimDirect = async () => {
     const selects: string[] = [];
-    const queued = { is: () => queued, eq: () => queued, order: () => queued, limit: async () => ({ data: [{ id: 'job' }], error: null }) };
+    const queued = { is: () => queued, or: () => queued, order: () => queued, limit: async () => ({ data: [{ id: 'job' }], error: null }) };
     const claim = { is: () => claim, eq: () => claim, select: () => ({ single: async () => ({ data: { id: 'job', winget_id: 'Contoso.App', package_config: stored }, error: null }) }) };
     const supabase = { from: () => ({ select: (columns: string) => { selects.push(columns); return queued; }, update: () => claim }) };
     const poller = new JobPoller({ mode: 'supabase', packagerId: 'worker', polling: { interval: 1000 }, supabase: { url: 'http://localhost:54321', serviceRoleKey: 'test-key' } } as unknown as PackagerConfig);
@@ -31,8 +31,8 @@ describe('JobPoller direct Supabase claim', () => {
     return { selects, result: await direct.claimNextJobViaSupabase() };
   };
 
-  it('reads only the id of the queued row', async () => {
-    expect((await claimDirect()).selects).toEqual(['id']);
+  it('reads only the job and app identifiers needed for the atomic claim', async () => {
+    expect((await claimDirect()).selects).toEqual(['id,intune_app_id']);
   });
 
   it('never carries the marker into the claimed job projection', async () => {

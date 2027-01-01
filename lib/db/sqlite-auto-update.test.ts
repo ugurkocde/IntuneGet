@@ -105,8 +105,9 @@ describe('SQLite claim release', () => {
     expect(await db.jobs.getStaleJobs(new Date())).toEqual([]);
     expect(await db.jobs.forceRelease(job.id, stale)).toBeNull();
     await db.jobs.update(job.id, { callback_run_id: null });
-    expect(await db.jobs.forceRelease(job.id, stale)).toMatchObject({ status: 'queued', intune_app_id: 'app' });
-    expect(await db.jobs.claim(job.id, 'next')).toMatchObject({ status: 'packaging', intune_app_id: 'app' });
+    expect(await db.jobs.forceRelease(job.id, stale)).toMatchObject({ status: 'uploading', intune_app_id: 'app' });
+    expect(await db.jobs.claim(job.id, 'legacy')).toBeNull();
+    expect(await db.jobs.claim(job.id, 'next', 'app')).toMatchObject({ status: 'uploading', intune_app_id: 'app' });
   });
   it.each([{ archived_at: old }, { cancelled_at: old }, { status: 'deployed' }, { packager_id: 'other' }, { packager_heartbeat_at: new Date().toISOString() }] as const)(
     'preserves a concurrent change after stale detection %o', async change => {

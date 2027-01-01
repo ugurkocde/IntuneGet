@@ -955,12 +955,14 @@ describe('GET /api/cron/qa-resume', () => {
       let revision = 0;
       const jobsQuery = () => {
         const eqs: Array<[string, unknown]> = [];
+        let excludedStatuses: string[] = [];
         let lte: [string, string] | undefined; const inFilters: [string, unknown[]][] = [];
         const orders: Array<[string, boolean]> = []; let limit = Infinity; let inner = false; let patch: Row | undefined;
         let returnIds = false;
         const builder: Record<string, unknown> = {};
         let revisions: Map<string, string> | undefined;
         const matching = () => jobs.filter(job => (!revisions || revisions.get(String(job.id)) === job.updated_at) && eqs.every(([column, value]) => valueOf(job, column) === value)
+          && !excludedStatuses.includes(String(job.status))
           && (!lte || (job[lte[0]] != null && String(job[lte[0]]) <= lte[1]))
           && inFilters.every(([key, values]) => values.includes(key === 'qa_candidates.status' ? candidateStatus(job) : job[key])));
         const read = () => {
@@ -995,6 +997,11 @@ describe('GET /api/cron/qa-resume', () => {
         };
         builder.update = (value: Row) => { patch = value; return builder; };
         builder.eq = (column: string, value: unknown) => { eqs.push([column, value]); return builder; };
+        builder.not = (column: string, operator: string, values: string) => {
+          if (column !== 'status' || operator !== 'in') throw new Error('Unsupported exclusion');
+          excludedStatuses = values.slice(1, -1).split(',');
+          return builder;
+        };
         builder.is = (column: string, value: unknown) => { eqs.push([column, value]); return builder; };
         builder.lte = (column: string, value: string) => { lte = [column, value]; return builder; };
         builder.in = (column: string, values: unknown[]) => { inFilters.push([column, values]); return builder; };
@@ -1181,6 +1188,36 @@ describe('GET /api/cron/qa-resume', () => {
         } });
         return { jobs, history, lookup, candidates, writes, sizes, run: () => GET(request()) };
       }
+
+      it.each(['queued', 'packaging', 'uploading'])('defers a companion during %s and releases it after deployment', async status => {
+        const { jobs, history, run } = repeats();
+        jobs.splice(1, 1);
+        history.splice(1, 1);
+        Object.assign(jobs[0], { status, error_code: 'WORKFLOW_RESULT_UNKNOWN' });
+        Object.assign(jobs[1].package_config as Row, { updateOnlyCompanion: true, updateOnlyCompanionOf: 'a' });
+        expect(await (await run()).json()).toMatchObject({ waiting: 1 });
+        expect(jobs[1].status).toBe('awaiting_qa');
+        expect(jobs[1].archived_at).toBeFalsy();
+        expect(history[1].status).toBe('pending');
+        Object.assign(jobs[0], { status: 'deployed', error_code: null });
+        vi.setSystemTime(new Date(String(jobs[1].qa_resume_due_at)));
+        await run();
+        expect(jobs[1].status).toBe('queued');
+      });
+
+      it('defers for an active manual retry but retires when another matching result is terminal', async () => {
+        const { jobs, run } = repeats();
+        const manual = { is_auto_update: false, auto_update_policy_id: null, error_code: 'WORKFLOW_RESULT_UNKNOWN' };
+        Object.assign(jobs[0], manual, { status: 'uploading' });
+        Object.assign(jobs[1], manual, { status: 'packaging' });
+        await run();
+        expect(jobs[2].status).toBe('awaiting_qa');
+        Object.assign(jobs[1], { status: 'failed', archived_at: 'earlier' });
+        vi.setSystemTime(new Date(String(jobs[2].qa_resume_due_at)));
+        await run();
+        expect(jobs[2].status).toBe('duplicate_skipped');
+        expect(jobs[2].status_message).toContain('result was unknown');
+      });
 
       it.each([false, true])('retires waiting copies after an unknown publication, companion %s', async companion => {
         getFeatureFlagsMock.mockReturnValue({ localPackager: false });

@@ -3,6 +3,7 @@
  * Wraps the existing Supabase client to conform to the DatabaseAdapter interface
  */
 
+import { availableJobs, claimJob, localUpload, ordinaryQueue, recoveryOwner, waitingForRecovery } from '@/packager/src/job-claim';
 import { removalCutoff, isRemoved } from './stop-tracking';
 import { PACKAGER_TIMEOUT_MS } from '@/lib/config';
 import { createServerClient } from '@/lib/supabase';
@@ -30,16 +31,6 @@ import type {
 import type { PostgrestError } from '@supabase/supabase-js';
 import type { Json } from '@/types/database';
 import type { SavedCustomAppDefinition } from '@/lib/custom-app-definitions';
-
-const releasedClaim = {
-  status_message: null,
-  progress_percent: 0,
-  status: 'queued',
-  packager_id: null,
-  packager_heartbeat_at: null,
-  claimed_at: null,
-  packaging_started_at: null,
-};
 
 /**
  * Type guard to check if a response is an error
@@ -230,13 +221,14 @@ export const supabaseDb: DatabaseAdapter = {
     /**
      * Get jobs by status
      */
-    async getByStatus(status: string, limit: number = 10, ascending: boolean = true): Promise<PackagingJob[]> {
+    async getByStatus(status: string, limit = 10, ascending = true, recoverUploads = false): Promise<PackagingJob[]> {
       const supabase = createServerClient();
-      const query = getPackagingJobsQuery(supabase);
+      const query = getPackagingJobsQuery(supabase).select('*');
+      if (status !== 'queued') query.eq('status', status);
+      else if (recoverUploads) query.or(availableJobs);
+      else query.eq('status', 'queued').is('intune_app_id', null);
 
       const { data, error } = await query
-        .select('*')
-        .eq('status', status)
         .is('archived_at', null)
         .is('cancelled_at', null)
         .order('created_at', { ascending })
@@ -499,30 +491,20 @@ export const supabaseDb: DatabaseAdapter = {
     },
 
     /**
-     * Claim a job atomically (only if status is 'queued')
+     * A recovery claim must also match the app observed by the worker.
      */
-    async claim(jobId: string, packagerId: string): Promise<PackagingJob | null> {
-      const now = new Date().toISOString();
-
-      return this.update(
-        jobId,
-        {
-          status: 'packaging',
-          packager_id: packagerId,
-          packager_heartbeat_at: now,
-          claimed_at: now,
-          packaging_started_at: now,
-        },
-        { status: 'queued', archived_at: null, cancelled_at: null }
-      );
+    async claim(jobId: string, packagerId: string, recoveryAppId?: string): Promise<PackagingJob | null> {
+      if (packagerId === recoveryOwner) return null;
+      const { data, conditions } = claimJob(packagerId, recoveryAppId);
+      return this.update(jobId, data, conditions);
     },
 
     /**
      * Release a job back to queued state
      */
     async release(jobId: string, packagerId: string): Promise<PackagingJob | null> {
-      return this.update(jobId, releasedClaim, {
-        packager_id: packagerId, status: 'packaging', archived_at: null, cancelled_at: null,
+      return this.update(jobId, ordinaryQueue, {
+        packager_id: packagerId, status: 'packaging', intune_app_id: null, archived_at: null, cancelled_at: null,
       });
     },
 
@@ -536,9 +518,12 @@ export const supabaseDb: DatabaseAdapter = {
       if (!observed.packager_heartbeat_at) return null;
       const uploading = observed.status === 'uploading';
       if (uploading ? !observed.packager_id || !observed.intune_app_id : observed.status !== 'packaging') return null;
-      const claim = query.update(releasedClaim)
+      const claim = query.update(observed.intune_app_id ? waitingForRecovery : ordinaryQueue)
         .eq('packager_heartbeat_at', observed.packager_heartbeat_at);
-      if (uploading) claim.eq('intune_app_id', observed.intune_app_id!).is('github_run_id', null).is('callback_run_id', null);
+      if (observed.intune_app_id) {
+        claim.eq('intune_app_id', observed.intune_app_id).eq('app_source', localUpload.app_source)
+          .is('github_run_id', null).is('callback_run_id', null);
+      } else claim.is('intune_app_id', null);
       const owned = observed.packager_id === null
         ? claim.is('packager_id', null)
         : claim.eq('packager_id', observed.packager_id);
@@ -598,20 +583,20 @@ export const supabaseDb: DatabaseAdapter = {
         cancelled: 0,
       };
 
-      // Fetch counts for each status
+      // Waiting for a compatible worker is queued work, not an active upload.
+      const countStatus = (status: string) => {
+        const query = getPackagingJobsQuery(supabase).select('*', { count: 'exact', head: true });
+        if (status === 'queued') return query.or(`status.eq.queued,and(status.eq.uploading,packager_id.eq.${recoveryOwner})`);
+        if (status === 'uploading') return query.eq('status', status).or(`packager_id.is.null,packager_id.neq.${recoveryOwner}`);
+        return query.eq('status', status);
+      };
       for (const status of Object.keys(stats)) {
-        const query = getPackagingJobsQuery(supabase);
-        let { count, error } = await query
-          .select('*', { count: 'exact', head: true })
-          .eq('status', status)
-          .is('archived_at', null);
+        let { count, error } = await countStatus(status).is('archived_at', null);
 
         // Deploys can briefly run before migration 033 is applied. Keep reads
         // available during that window; archiving activates once the column exists.
         if (isMissingArchiveColumn(error)) {
-          ({ count, error } = await getPackagingJobsQuery(supabase)
-            .select('*', { count: 'exact', head: true })
-            .eq('status', status));
+          ({ count, error } = await countStatus(status));
         }
 
         if (!isError(error) && count !== null) {

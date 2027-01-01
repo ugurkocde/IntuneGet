@@ -225,7 +225,7 @@ export interface DatabaseAdapter {
     /**
      * Get jobs by status
      */
-    getByStatus(status: string, limit?: number, ascending?: boolean): Promise<PackagingJob[]>;
+    getByStatus(status: string, limit?: number, ascending?: boolean, recoverUploads?: boolean): Promise<PackagingJob[]>;
 
     /**
      * Get a job by ID
@@ -281,9 +281,9 @@ export interface DatabaseAdapter {
     update(id: string, data: Partial<PackagingJob>, conditions?: Record<string, unknown>): Promise<PackagingJob | null>;
 
     /**
-     * Claim a job atomically (only if status is 'queued')
+     * Atomically claim ordinary work or an upload matching the supplied checkpoint.
      */
-    claim(jobId: string, packagerId: string): Promise<PackagingJob | null>;
+    claim(jobId: string, packagerId: string, recoveryAppId?: string): Promise<PackagingJob | null>;
 
     /**
      * Release a job back to queued state

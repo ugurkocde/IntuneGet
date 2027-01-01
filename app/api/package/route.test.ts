@@ -759,19 +759,21 @@ describe('POST /api/package (workflow dispatch)', () => {
       expect((await resume({ ...saved, updated_at: 'old' })).status).toBe(409);
       const results = await Promise.all([resume(saved), resume(saved)]);
       expect(results.map(r => r.status).sort()).toEqual([200, 409]);
-      expect(await results.find(r => r.ok)!.json()).toEqual({ success: true, jobs: [{ id: job.id, status: 'queued' }] });
+      expect(await results.find(r => r.ok)!.json()).toEqual({ success: true, jobs: [{ id: job.id, status: 'uploading' }] });
+      expect(await sqliteDb.jobs.getByStatus('queued')).toEqual([]);
+      expect(await sqliteDb.jobs.claim(job.id, 'legacy')).toBeNull();
       expect(enforceInstallerPreflightMock).toHaveBeenCalled();
       expect(await sqliteDb.jobs.getByUserId(job.user_id)).toHaveLength(1);
       const worker = await import('@/app/api/packager/jobs/route');
       const report = (method: 'POST' | 'PATCH') => worker[method](new NextRequest('http://localhost/api/packager/jobs', {
         method, headers: { Authorization: 'Bearer fixture-worker' },
         body: JSON.stringify({ jobId: job.id, packagerId: 'second',
-          ...(method === 'PATCH' ? { status: 'deployed', intuneAppId: 'app', warnings: [] } : {}) }),
+          ...(method === 'PATCH' ? { status: 'deployed', intuneAppId: 'app', warnings: [] } : { recoveryAppId: 'app' }) }),
       }));
       const claim = await report('POST');
       expect(claim.status).toBe(200);
       expect((await claim.json()).job).toMatchObject({
-        id: job.id, intune_app_id: 'app', status: 'packaging', packager_id: 'second', completed_at: null,
+        id: job.id, intune_app_id: 'app', status: 'uploading', packager_id: 'second', completed_at: null,
         ...activation,
         error_message: null, package_config: { ...item, ...(status === 'deployed' ? {
           localConfigurationRepair: true, localRepairSteps: ['assignments'],
@@ -798,7 +800,8 @@ describe('POST /api/package (workflow dispatch)', () => {
           warnings: ['Enrollment Status Page P could not be confirmed (Graph HTTP 403). Check the published app in Intune.'],
         }))!;
         expect((await resume(partial)).status).toBe(200);
-        const interrupted = (await sqliteDb.jobs.update(job.id, { status: 'failed', packager_id: 'third' }))!;
+        // A timeout before an upgraded worker arrives must still retry this app.
+        const interrupted = (await sqliteDb.jobs.update(job.id, { status: 'failed' }))!;
         expect(interrupted.package_config).toMatchObject({ localRepairSteps: ['esp:P'] });
         expect((await resume(interrupted)).status).toBe(200);
         expect((await sqliteDb.jobs.getById(job.id))?.package_config).toMatchObject({ localRepairSteps: ['esp:P'] });

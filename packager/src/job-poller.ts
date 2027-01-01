@@ -9,6 +9,7 @@ import { createLogger, Logger } from './logger.js';
 import { isTerminal, isTransient, resultRetryDelays, resultTimeout } from './result-retry.js';
 import { ApiClient } from './api-client.js';
 import { activationCheckpoint, pendingActivation, unknownResult } from './activation-checkpoint.js';
+import { availableJobs, claimJob, ordinaryQueue, recoveryOwner, waitingForRecovery } from './job-claim.js';
 
 export interface PackagingJob {
   id: string;
@@ -73,6 +74,7 @@ export class JobPoller {
   private currentClaim: Pick<PackagingJob, 'id' | 'intune_app_id'> | null = null;
 
   constructor(config: PackagerConfig) {
+    if (config.packagerId === recoveryOwner) throw new Error('Reserved packager ID');
     this.config = config;
     this.logger = createLogger('JobPoller');
 
@@ -214,7 +216,7 @@ export class JobPoller {
       const job = jobs[0];
 
       // Try to claim the job
-      const result = await this.apiClient!.claimJob(job.id);
+      const result = await this.apiClient!.claimJob(job.id, job.intune_app_id);
 
       if (!result.claimed) {
         this.logger.debug('Failed to claim job (likely claimed by another packager)', {
@@ -236,11 +238,11 @@ export class JobPoller {
    * Claim next job via Supabase
    */
   private async claimNextJobViaSupabase(): Promise<JobClaimResult> {
-    // Get the oldest queued job
+    // Apply eligibility before the limit, including recoveries during a rolling upgrade.
     const { data: jobs, error: fetchError } = await this.supabase!
       .from('packaging_jobs')
-      .select('id')
-      .eq('status', 'queued')
+      .select('id,intune_app_id')
+      .or(availableJobs)
       .is('archived_at', null)
       .is('cancelled_at', null)
       .order('created_at', { ascending: true })
@@ -256,25 +258,17 @@ export class JobPoller {
       return { claimed: false };
     }
 
-    const job = jobs[0] as Pick<PackagingJob, 'id'>;
-    const now = new Date().toISOString();
-
-    // Atomically claim the job (only if still queued)
-    const { data: claimedJob, error: claimError } = await this.supabase!
+    const job = jobs[0];
+    const { data, conditions } = claimJob(this.config.packagerId, job.intune_app_id);
+    const write = this.supabase!
       .from('packaging_jobs')
-      .update({
-        status: 'packaging',
-        packager_id: this.config.packagerId,
-        packager_heartbeat_at: now,
-        claimed_at: now,
-        packaging_started_at: now,
-      })
-      .eq('id', job.id)
-      .eq('status', 'queued')
-      .is('archived_at', null)
-      .is('cancelled_at', null)
-      .select()
-      .single();
+      .update(data)
+      .eq('id', job.id);
+    for (const [field, value] of Object.entries(conditions)) {
+      if (value === null) write.is(field, null);
+      else write.eq(field, value);
+    }
+    const { data: claimedJob, error: claimError } = await write.select().single();
 
     if (claimError) {
       // Job was already claimed by another packager
@@ -293,12 +287,12 @@ export class JobPoller {
         const message = 'Installer security verification is unavailable or on hold.';
         const { data: waiting, error } = await this.supabase!
           .from('packaging_jobs')
-          .update(pendingActivation(claimed) ? {
+          .update(claimed.intune_app_id ? {
             status: 'failed', error_message: message, completed_at: new Date().toISOString(),
           } : { status: 'awaiting_qa', status_message: message,
             completed_at: null, packager_id: null, packager_heartbeat_at: null, claimed_at: null, packaging_started_at: null })
-          .eq('id', claimed.id).eq('status', 'packaging')
-          .eq('packager_id', this.config.packagerId).eq('claimed_at', now)
+          .eq('id', claimed.id).eq('status', data.status)
+          .eq('packager_id', this.config.packagerId).eq('claimed_at', data.claimed_at)
           .select('id').maybeSingle();
         if (error || !waiting) this.logger.error('Could not preserve the curated installer security wait');
       } catch {
@@ -358,23 +352,19 @@ export class JobPoller {
 
       for (const job of staleJobs) {
         // With no checkpoint, a lost create response may have left an orphan.
-        if (job.status === 'uploading' && !job.intune_app_id) continue;
+        if (job.status === 'uploading' && (!job.intune_app_id || !job.packager_id)) continue;
         const reset = this.supabase!
           .from('packaging_jobs')
-          .update({
-            status: 'queued',
-            status_message: null,
-            progress_percent: 0,
-            packager_id: null,
-            packager_heartbeat_at: null,
-            claimed_at: null,
-            packaging_started_at: null,
-          })
+          .update(job.intune_app_id ? waitingForRecovery : ordinaryQueue)
           .eq('id', job.id)
           .eq('status', job.status)
           .is('archived_at', null)
           .is('cancelled_at', null)
           .eq('packager_heartbeat_at', job.packager_heartbeat_at);
+        if (job.intune_app_id) {
+          reset.eq('intune_app_id', job.intune_app_id).eq('app_source', 'win32')
+            .is('github_run_id', null).is('callback_run_id', null);
+        } else reset.is('intune_app_id', null);
         const owned = job.packager_id === null
           ? reset.is('packager_id', null)
           : reset.eq('packager_id', job.packager_id);
