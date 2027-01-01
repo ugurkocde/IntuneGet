@@ -192,15 +192,18 @@ export async function GET(request: Request) {
       return NextResponse.json({ success: true, dispatched: false, reason: 'foreign_qa_run_active' });
     }
     liveRunsAtStart = result.inventory.total_count;
-    const cancelledWaitingRunIds = await cancelStaleWaitingQaRuns(now);
-    if (cancelledWaitingRunIds.length > 0) {
+    const { cancelledRunIds, conflictedRunIds } = await cancelStaleWaitingQaRuns(now);
+    if (cancelledRunIds.length > 0) {
       return NextResponse.json({ success: true, dispatched: false,
-        reason: 'stale_waiting_run_cancelled', cancelledRuns: cancelledWaitingRunIds.length });
+        reason: 'stale_waiting_run_cancelled', cancelledRuns: cancelledRunIds.length });
     }
-    // The cancel attempt removed nothing. Old queued runs that are still there
-    // cannot be cancelled by us; do not let them starve every lifecycle.
-    if (!active?.some(candidate => !candidate.github_run_id)) {
-      liveRunsAtStart -= await countUncancellableQueuedRuns(result.inventory.workflow_runs, foreign.runIds, now);
+    // An expired dispatch and a permanently jobless run can be the same age.
+    // Require a failed cancel for that exact run plus fresh evidence, even
+    // when an ambiguous POST never returned a run ID. Protect running owners.
+    if (!active?.some(row => !row.github_run_id && (row.status === 'running' || row.started_at))) {
+      liveRunsAtStart -= await countUncancellableQueuedRuns(
+        result.inventory.workflow_runs, foreign.runIds.filter(id => conflictedRunIds.includes(id)), now
+      );
     }
   }
 

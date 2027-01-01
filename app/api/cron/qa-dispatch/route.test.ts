@@ -346,7 +346,7 @@ beforeEach(() => {
   dispatchQaCandidateMock.mockResolvedValue(undefined);
   dispatchReaderStaticScanMock.mockReset().mockResolvedValue(false);
   getGitHubActionsHealthMock.mockResolvedValue({ operational: true, status: 'operational' });
-  cancelStaleWaitingQaRunsMock.mockResolvedValue([]);
+  cancelStaleWaitingQaRunsMock.mockResolvedValue({ cancelledRunIds: [], conflictedRunIds: [] });
   readLiveQaInventoryMock.mockResolvedValue({ state: 'complete', inventory: { total_count: 0, workflow_runs: [] } });
   isQaWorkflowRunCompletedMock.mockResolvedValue(false);
 });
@@ -490,7 +490,7 @@ describe('GET /api/cron/qa-dispatch', () => {
     const stub = createSupabaseStub([candidate('catalog-default')]);
     createServerClientMock.mockReturnValue(stub.client);
     readLiveQaInventoryMock.mockResolvedValue(liveInventory('queued'));
-    cancelStaleWaitingQaRunsMock.mockResolvedValue([456]);
+    cancelStaleWaitingQaRunsMock.mockResolvedValue({ cancelledRunIds: [456], conflictedRunIds: [] });
     expect(await (await GET(cronRequest())).json()).toMatchObject({ reason: 'stale_waiting_run_cancelled' });
     expect(readLiveQaInventoryMock.mock.invocationCallOrder[0]).toBeLessThan(
       cancelStaleWaitingQaRunsMock.mock.invocationCallOrder[0]);
@@ -510,6 +510,9 @@ describe('GET /api/cron/qa-dispatch', () => {
   });
 
   describe('uncancellable queued foreign run', () => {
+    beforeEach(() => {
+      cancelStaleWaitingQaRunsMock.mockResolvedValue({ cancelledRunIds: [], conflictedRunIds: [456] });
+    });
     const OLD = 3 * 60 * 60 * 1000;
     const runDetail = (createdMsAgo: number, over: Record<string, unknown> = {}) => ({
       id: 456, status: 'queued', path: '.github/workflows/intune-qa.yml',
@@ -538,6 +541,62 @@ describe('GET /api/cron/qa-dispatch', () => {
       expect(cancelStaleWaitingQaRunsMock).toHaveBeenCalledTimes(1);
       expect(dispatchCuratedQueueMock).toHaveBeenCalledTimes(1);
       expect(fetchMock.mock.calls.map(c => c[0]).some(u => u.includes('/jobs?filter=latest&per_page=1'))).toBe(true);
+    });
+
+    const hour = 60 * 60_000;
+    it.each([
+      { scenario: 'orphan predating a lost POST', claimAge: 20 * 60_000, runAge: OLD, recover: true },
+      { scenario: 'day-old unrelated orphan', claimAge: hour, runAge: 24 * hour, recover: true },
+      ...[3, 24, 720].map(h => ({ scenario: `same-age jobless run after ${h} hours`, claimAge: h * hour, runAge: h * hour, recover: true })),
+      { scenario: 'recent possible owner', claimAge: hour, runAge: hour, recover: false },
+      { scenario: 'no exact cancellation conflict', claimAge: OLD, runAge: OLD, conflict: false, recover: false },
+      { scenario: 'job appeared after cancellation', claimAge: OLD, runAge: OLD, jobs: jobsPresent, recover: false },
+      { scenario: 'incomplete jobs response', claimAge: OLD, runAge: OLD, jobs: { total_count: 0 }, recover: false },
+      { scenario: 'wrong branch', claimAge: OLD, runAge: OLD, ref: 'other', recover: false },
+    ])('guards unlinked claims with $scenario', async (entry) => {
+      const { claimAge, runAge, recover } = entry;
+      const active = { ...candidate('catalog-default'), status: 'dispatched', attempts: 1, github_run_id: null,
+        started_at: null, dispatched_at: new Date(Date.now() - claimAge).toISOString() };
+      const stub = createSupabaseStub([candidate('deployment-config')], [], { activeCandidates: [active] });
+      createServerClientMock.mockReturnValue(stub.client);
+      readLiveQaInventoryMock.mockResolvedValue(liveInventory('queued'));
+      if ('conflict' in entry && !entry.conflict) {
+        cancelStaleWaitingQaRunsMock.mockResolvedValue({ cancelledRunIds: [], conflictedRunIds: [999] });
+      }
+      stubGitHub(runDetail(runAge, 'ref' in entry ? { head_branch: entry.ref } : {}), 'jobs' in entry ? entry.jobs : jobsNone);
+      const body = await (await GET(cronRequest())).json();
+      expect(body).toMatchObject(recover ? { dispatched: true, reconciled: 1 } : { dispatched: false, reason: 'qa_active' });
+      expect(stub.rollbackIds).toEqual(recover ? [active.id] : []);
+      expect(stub.claimedIds).toEqual(recover ? [DEPLOYMENT_ID] : []);
+    });
+
+    it('rechecks the run and its jobs after a 409 before recovering an expired claim', async () => {
+      const { cancelStaleWaitingQaRuns } = await vi.importActual<typeof import('@/lib/qa/github-actions-waiting-runs')>(
+        '@/lib/qa/github-actions-waiting-runs'
+      );
+      cancelStaleWaitingQaRunsMock.mockImplementationOnce(cancelStaleWaitingQaRuns);
+      const detail = runDetail(OLD);
+      const active = { ...candidate('catalog-default'), status: 'dispatched', attempts: 1,
+        github_run_id: null, started_at: null, dispatched_at: detail.created_at };
+      const stub = createSupabaseStub([candidate('deployment-config')], [], { activeCandidates: [active] });
+      createServerClientMock.mockReturnValue(stub.client);
+      readLiveQaInventoryMock.mockResolvedValue(liveInventory('queued'));
+      const requests: string[] = [];
+      vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+        const { pathname, searchParams } = new URL(url);
+        requests.push((init?.method ?? 'GET') + ' ' + pathname.split('/').pop());
+        if (pathname.endsWith('/runs')) {
+          return Response.json({ workflow_runs: searchParams.get('status') === 'queued' ? [detail] : [] });
+        }
+        if (pathname.endsWith('/456/cancel')) return new Response(null, { status: 409 });
+        if (pathname.endsWith('/456/jobs')) return Response.json(jobsNone);
+        if (pathname.endsWith('/456')) return Response.json(detail);
+        throw new Error('Unexpected request');
+      });
+      expect(await (await GET(cronRequest())).json()).toMatchObject({ dispatched: true, reconciled: 1 });
+      expect(requests).toEqual(['GET runs', 'GET runs', 'GET jobs', 'GET 456', 'POST cancel', 'GET 456', 'GET jobs']);
+      expect(stub.rollbackIds).toEqual([active.id]);
+      expect(stub.claimedIds).toEqual([DEPLOYMENT_ID]);
     });
 
     it('still blocks an old queued run that has jobs (between jobs)', async () => {
@@ -592,7 +651,7 @@ describe('GET /api/cron/qa-dispatch', () => {
     const stub = createSupabaseStub([], [], { activeCandidates: [active] });
     createServerClientMock.mockReturnValue(stub.client);
     readLiveQaInventoryMock.mockResolvedValue(liveInventory('queued'));
-    cancelStaleWaitingQaRunsMock.mockResolvedValue([456]);
+    cancelStaleWaitingQaRunsMock.mockResolvedValue({ cancelledRunIds: [456], conflictedRunIds: [] });
     expect(await (await GET(cronRequest())).json()).toMatchObject({ reason: 'stale_waiting_run_cancelled' });
     expect(stub.rollbackIds).toEqual([]);
     expect(stub.terminalErrorIds).toEqual([]);
@@ -772,7 +831,7 @@ describe('GET /api/cron/qa-dispatch', () => {
     const stub = createSupabaseStub([candidate('deployment-config')], [], { activeCandidates: [active] });
     createServerClientMock.mockReturnValue(stub.client);
     getGitHubActionsHealthMock.mockResolvedValue({ operational: true, status: 'degraded_performance' });
-    cancelStaleWaitingQaRunsMock.mockResolvedValue([36037902554]);
+    cancelStaleWaitingQaRunsMock.mockResolvedValue({ cancelledRunIds: [36037902554], conflictedRunIds: [] });
 
     expect(await (await GET(cronRequest())).json()).toEqual({
       success: true, dispatched: false, reason: 'github_actions_unavailable',
@@ -812,7 +871,7 @@ describe('GET /api/cron/qa-dispatch', () => {
     const row = candidate('catalog-default');
     const { client, claimedIds } = createSupabaseStub([row]);
     createServerClientMock.mockReturnValue(client);
-    cancelStaleWaitingQaRunsMock.mockResolvedValue([34677693680]);
+    cancelStaleWaitingQaRunsMock.mockResolvedValue({ cancelledRunIds: [34677693680], conflictedRunIds: [] });
 
     const response = await GET(cronRequest());
     const body = await response.json();
@@ -944,7 +1003,7 @@ describe('GET /api/cron/qa-dispatch', () => {
       dispatched_at: '2026-09-24T18:00:00Z', started_at: null, github_run_id: null };
     const { client, rollbackIds, terminalErrorIds, claimedIds } = createSupabaseStub([], [], { activeCandidates: [active] });
     createServerClientMock.mockReturnValue(client);
-    cancelStaleWaitingQaRunsMock.mockResolvedValue([36037902554]);
+    cancelStaleWaitingQaRunsMock.mockResolvedValue({ cancelledRunIds: [36037902554], conflictedRunIds: [] });
     expect(await (await GET(cronRequest())).json()).toMatchObject({ reason: 'stale_waiting_run_cancelled' });
     expect(rollbackIds).toEqual([]);
     expect(terminalErrorIds).toEqual([]);
