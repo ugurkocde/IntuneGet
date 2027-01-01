@@ -74,6 +74,34 @@ it.each([{ archived_at: '2020-01-01' }, { cancelled_at: '2020-01-01' }, { status
 const deploy = (id: string) => client.updateJob(id, { status: 'deployed', intuneAppId: 'app' });
 const policy = () => db.updatePolicies.getByKey('user', 'tenant', 'Fixture.App');
 
+it.each([true, undefined])('clears the upload timestamp only with explicit no-app proof (%s)', async noAppCreated => {
+  const { id } = await db.jobs.create(app);
+  expect((await client.claimJob(id)).claimed).toBe(true);
+  await client.updateStatus(id, 'uploading');
+  const { upload_started_at: started, claimed_at } = (await db.jobs.getById(id))!;
+  expect(started).toBeTruthy();
+  await client.updateStatus(id, 'failed', {
+    error: 'Graph API POST failed: 403', noAppCreated, claimedAt: noAppCreated ? claimed_at! : undefined,
+  });
+  expect(await db.jobs.getById(id)).toMatchObject({ status: 'failed', upload_started_at: noAppCreated ? null : started });
+});
+
+it.each([{ intune_app_id: 'existing' }, { error_code: 'WORKFLOW_RESULT_UNKNOWN' }, { claimed_at: '2027-01-02' }])(
+  'preserves a checkpoint racing a no-app report %o', async checkpoint => {
+    const { id } = await db.jobs.create(app);
+    expect((await client.claimJob(id)).claimed).toBe(true);
+    await client.updateStatus(id, 'uploading');
+    const { upload_started_at: started, claimed_at } = (await db.jobs.getById(id))!;
+    const update = db.jobs.update.bind(db.jobs);
+    vi.spyOn(db.jobs, 'update').mockImplementationOnce(async (...args) => {
+      await update(id, checkpoint);
+      return update(...args);
+    });
+    expect((await client.updateJob(id, { status: 'failed', noAppCreated: true, claimedAt: claimed_at! })).updated).toBe(false);
+    expect(await db.jobs.getById(id)).toMatchObject({ status: 'uploading', upload_started_at: started, ...checkpoint });
+  },
+);
+
 it('keeps the exact activation across a lost HTTP worker and clears it on confirmed deployment', async () => {
   const { id } = await db.jobs.create(app);
   expect((await client.claimJob(id)).claimed).toBe(true);

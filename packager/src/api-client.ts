@@ -188,6 +188,8 @@ export class ApiClient {
       error?: string;
       intuneAppId?: string;
       intuneAppUrl?: string;
+      noAppCreated?: boolean;
+      claimedAt?: string;
       activationVersion?: string;
       rejectedActivationVersion?: string;
       warnings?: string[];
@@ -246,6 +248,8 @@ export class ApiClient {
       error?: string;
       intuneAppId?: string;
       intuneAppUrl?: string;
+      noAppCreated?: boolean;
+      claimedAt?: string;
       activationVersion?: string;
       rejectedActivationVersion?: string;
       warnings?: string[];

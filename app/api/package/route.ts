@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { sameAppScopeChangeMessage } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { companionActive, companionAttempts, companionInProgress } from '@/lib/auto-update/companion-retry';
-import { mixesUpdateOnly, splitAssignments, splitAppRole } from '@/lib/split-app';
+import { mixesUpdateOnly, splitAssignments, splitAppRole, splitResultUncertain } from '@/lib/split-app';
 import { ACTIVE_DEPLOYMENT_STATUSES, SUCCEEDED_DEPLOYMENT_STATUSES } from '@/lib/deployment-status-groups';
 import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
 import { CuratedCatalogError, isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
@@ -130,20 +130,6 @@ const splitUncertain = 'This split deployment may already have reached Intune. C
 
 class SplitRecoveryError extends Error {}
 
-function splitResultUncertain(job: PackagingJob) {
-  const details = job.error_details;
-  const config = job.package_config;
-  return !!(job.intune_app_id || job.intune_app_url || job.upload_started_at ||
-    ['WORKFLOW_RESULT_UNKNOWN', 'WORKFLOW_DISPATCH_UNCONFIRMED', 'WORKFLOW_DISPATCH_UNRECONCILED',
-      'WORKFLOW_START_UNCONFIRMED', 'WORKFLOW_INITIAL_CALLBACK_TIMEOUT', 'WORKFLOW_PACKAGING_CALLBACK_TIMEOUT',
-      'WORKFLOW_UPLOAD_CALLBACK_TIMEOUT'].includes(job.error_code ?? '') ||
-    (details && typeof details === 'object' && !Array.isArray(details) &&
-      (details[UNCONFIRMED_AT_KEY] != null || details.intuneAppId || details.intune_app_id)) ||
-    (config && typeof config === 'object' && !Array.isArray(config) &&
-      (config.pendingPackagerPolicy != null || config.localConfigurationRepair === true)) ||
-    job.error_message?.match(/^Job dismissed by user \(was (completed|deployed|duplicate_skipped)\)/));
-}
-
 function splitRetryId(user: string, tenant: string, winget: string, version: string, previous: string, role: string) {
   return splitJobId(user, tenant, winget, version, 'retry', previous, role);
 }
@@ -157,6 +143,15 @@ function matchesSplitInsert(row: PackagingJob, expected: Partial<PackagingJob>) 
   const payload = (value: PackagingJob['package_config'] | undefined) => {
     const config = JSON.parse(JSON.stringify(value ?? null));
     if (splitAppRole(config) === 'standard' && config.splitStandardJobId === row.id) delete config.splitStandardJobId;
+    // A retry from Deployments fills in optional cart defaults. Recognize the
+    // same replacement on a later cart replay without ignoring real overrides.
+    if (config && row.status_message !== splitDispatchPending) {
+      delete config.addedAt;
+      if (config.appSource === 'win32') delete config.appSource;
+      if (Array.isArray(config.relationships) && !config.relationships.length) delete config.relationships;
+      const args = config.psadtConfig?.reviewedInstallArguments;
+      if (Array.isArray(args) && !args.length) delete config.psadtConfig.reviewedInstallArguments;
+    }
     return config;
   };
   const saved = payload(row.package_config);

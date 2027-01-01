@@ -18,6 +18,8 @@ interface TokenCache {
   expiresAt: number;
 }
 
+export class GraphTokenError extends Error {}
+
 export class GraphClient {
   private config: PackagerConfig;
   private tenantId: string;
@@ -104,7 +106,9 @@ export class GraphClient {
       let timer: NodeJS.Timeout | undefined;
       let delay = 1000 * 2 ** attempt;
       const send = async () => {
-        const token = await this.getAccessToken();
+        const token = await this.getAccessToken().catch(error => {
+          throw new GraphTokenError(error instanceof Error ? error.message : String(error), { cause: error });
+        });
         controller.signal.throwIfAborted();
         // Token acquisition can finish after the lease, even before a delayed timer runs.
         if (deadline !== undefined && Date.now() >= deadline) throw new Error('ESP lease deadline exceeded');

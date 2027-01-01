@@ -82,6 +82,12 @@ export async function applyPackageCallback(data: PackageCallback, recovery?: { u
     status_message: data.message ?? currentJob.status_message,
   };
 
+  // Persist the first upload transition with its ownership and revision check.
+  // Cancellation can win before the app ID or the final receipt reaches us.
+  if (data.status === 'uploading' && !currentJob.upload_started_at) {
+    updateData.upload_started_at = new Date().toISOString();
+  }
+
   if (data.progress !== undefined) {
     updateData.progress_percent = data.progress;
   }

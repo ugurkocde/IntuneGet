@@ -11,7 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { PackagerConfig } from './config.js';
 import { PackagingJob } from './job-poller.js';
-import { GraphClient, GraphError } from './graph-client.js';
+import { GraphClient, GraphError, GraphTokenError } from './graph-client.js';
 import { createLogger, Logger } from './logger.js';
 import {
   findDuplicateIntuneApp,
@@ -149,6 +149,12 @@ async function readExactSlice(
     offset += bytesRead;
   }
   return buffer;
+}
+
+export class NoAppCreatedError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
 }
 
 /**
@@ -354,22 +360,24 @@ export class IntuneUploader {
     onProgress?: ProgressCallback,
     checkpoint?: (app: IntuneAppResult, activationVersion?: string) => Promise<void>
   ): Promise<IntuneAppResult> {
-    const graphClient = new GraphClient(this.config, job.tenant_id);
-
-    // Step 0: Tenant-wide duplicate guard. Fail closed on Graph errors so an
-    // unavailable check cannot create an unintended second app.
-    if (job.intune_app_id || job.error_code === unknownResult || this.asRecord(job.package_config)?.localConfigurationRepair === true) {
-      const resumed = await this.resumePublished(job, graphClient);
-      if (resumed) return resumed;
-    } else if (!extractForceCreate(job.package_config)) {
-      const duplicate = await findDuplicateIntuneApp(graphClient, job, this.getIntuneDisplayName(job));
-      if (duplicate) {
-        throw new DuplicateAppError(duplicate);
+    const recovering = job.intune_app_id || job.error_code === unknownResult ||
+      this.asRecord(job.package_config)?.localConfigurationRepair === true;
+    let graphClient: GraphClient;
+    try {
+      graphClient = new GraphClient(this.config, job.tenant_id);
+      if (recovering) {
+        const resumed = await this.resumePublished(job, graphClient);
+        if (resumed) return resumed;
+      } else if (!extractForceCreate(job.package_config)) {
+        const duplicate = await findDuplicateIntuneApp(graphClient, job, this.getIntuneDisplayName(job));
+        if (duplicate) throw new DuplicateAppError(duplicate);
       }
+      await onProgress?.(5, 'Creating app in Intune...');
+    } catch (error) {
+      if (recovering || error instanceof DuplicateAppError) throw error;
+      throw new NoAppCreatedError(error);
     }
 
-    // Step 1: Create Win32 LOB App (5%)
-    await onProgress?.(5, 'Creating app in Intune...');
     const app = job.intune_app_id ? { id: job.intune_app_id }
       : await this.createWin32App(graphClient, job, packageFileName);
     if (!app.id) throw new Error('Graph did not return an app ID');
@@ -643,13 +651,13 @@ export class IntuneUploader {
   }
 
   /**
-   * Create Win32 LOB App in Intune
+   * Prepare the payload before any create request can be sent.
    */
-  private async createWin32App(
+  private async prepareWin32App(
     graphClient: GraphClient,
     job: PackagingJob,
     packageFileName: string
-  ): Promise<{ id: string }> {
+  ): Promise<Record<string, unknown>> {
     const commands = this.buildCommandLines(job);
     const baseDescription = extractPackageDescription(
       job.package_config,
@@ -707,12 +715,23 @@ export class IntuneUploader {
       appBody.allowAvailableUninstall = allowAvailableUninstall;
     }
 
+    return appBody;
+  }
+
+  private async createWin32App(graphClient: GraphClient, job: PackagingJob, packageFileName: string): Promise<{ id: string }> {
+    const appBody = await this.prepareWin32App(graphClient, job, packageFileName).catch(error => {
+      throw new NoAppCreatedError(error);
+    });
     try {
       const created = await graphClient.post<{ id: string }>('/deviceAppManagement/mobileApps', appBody);
       if (!created.id) throw new Error('Graph did not return an app ID');
       return created;
     } catch (error) {
-      if (error instanceof GraphError && error.status < 500 && error.status !== 408) throw error;
+      if (error instanceof GraphTokenError ||
+          (error instanceof GraphError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
+        throw new NoAppCreatedError(error);
+      }
+      // A failure of this reconciliation read says nothing about the POST.
       const matches = await this.readCollection<{ id: string; notes?: string }>(
         graphClient, '/deviceAppManagement/mobileApps?$select=id,notes'
       );

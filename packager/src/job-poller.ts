@@ -442,6 +442,8 @@ export class JobPoller {
           error: additionalData?.error_message as string | undefined,
           intuneAppId: additionalData?.intune_app_id as string | undefined,
           intuneAppUrl: additionalData?.intune_app_url as string | undefined,
+          noAppCreated: additionalData?.noAppCreated === true || undefined,
+          claimedAt: additionalData?.claimedAt as string | undefined,
           activationVersion: additionalData?.activationVersion as string | undefined,
           rejectedActivationVersion: additionalData?.rejectedActivationVersion as string | undefined,
           warnings: additionalData?.warnings as string[] | undefined,
@@ -481,6 +483,7 @@ export class JobPoller {
     const appId = additionalData?.intune_app_id;
     const activation = additionalData?.activationVersion;
     const rejected = additionalData?.rejectedActivationVersion;
+    let noAppClaim: string | undefined;
 
     if (status === 'uploading') {
       updateData.upload_started_at = new Date().toISOString();
@@ -492,8 +495,15 @@ export class JobPoller {
     if (additionalData) {
       // duplicate_info is carried in the jobs table's error_details column
       // (same place the hosted callback stores it for the uploads UI)
-      const { duplicate_info, progress_message, activationVersion, rejectedActivationVersion, ...rest } = additionalData;
+      const { duplicate_info, progress_message, activationVersion, rejectedActivationVersion,
+        noAppCreated, claimedAt, ...rest } = additionalData;
       Object.assign(updateData, rest);
+      if (status === 'failed' && noAppCreated === true && typeof claimedAt === 'string' && claimedAt &&
+          !appId && !additionalData.intune_app_url && !activation && !rejected &&
+          !(this.currentClaim?.id === jobId && this.currentClaim.intune_app_id)) {
+        noAppClaim = claimedAt;
+        updateData.upload_started_at = null;
+      }
       if (typeof activationVersion === 'string' && typeof appId === 'string') {
         Object.assign(updateData, activationCheckpoint(appId, activationVersion));
       } else if (rejectedActivationVersion) {
@@ -525,7 +535,10 @@ export class JobPoller {
         .eq('packager_id', this.config.packagerId)
         .neq('status', 'cancelled')
         .neq('status', 'queued');
-      if (checkpoint) write.eq('status', 'uploading');
+      if (noAppClaim) {
+        write.eq('status', 'uploading').eq('claimed_at', noAppClaim)
+          .is('error_code', null).is('intune_app_url', null);
+      } else if (checkpoint) write.eq('status', 'uploading');
       // Check the claim in the write before creating an Intune app. A worker
       // waking after cleanup must also leave the original timeout intact.
       else if (status === 'uploading' || status === 'failed') {

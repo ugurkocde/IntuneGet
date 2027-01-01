@@ -106,6 +106,7 @@ vi.mock('@/lib/github-actions', async (original) => {
   const actions = await original<typeof import('@/lib/github-actions')>();
   actualDispatch.run = actions.triggerPackagingWorkflow;
   return { isGitHubActionsConfigured: isGitHubActionsConfiguredMock, getWorkflowRun: getWorkflowRunMock,
+    cancelWorkflowRun: vi.fn(async () => ({ success: true })),
     UNSTARTED_WORKFLOW_RUN_STATUSES: actions.UNSTARTED_WORKFLOW_RUN_STATUSES, triggerPackagingWorkflow: triggerPackagingWorkflowMock };
 });
 vi.mock('@/lib/winget-dependencies', () => ({ resolveWingetPackageDependencies: vi.fn(async () => []) }));
@@ -1479,7 +1480,7 @@ describe('POST /api/package (workflow dispatch)', () => {
     it.each([{ error_code: 'WORKFLOW_RESULT_UNKNOWN' }, { error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED' },
       { error_code: 'WORKFLOW_DISPATCH_UNRECONCILED' }, { error_details: { workflow_dispatch_unconfirmed_at: 'then' } },
       { intune_app_id: 'app' }, { intune_app_id: 'checkpoint', packager_id: 'worker' },
-      { upload_started_at: 'then' }, { error_details: { intuneAppId: 'app' } }])(
+      { upload_started_at: 'then', packager_id: 'lost-worker' }, { error_details: { intuneAppId: 'app' } }])(
       'holds uncertain failures for both cart and direct retry %j', async evidence => {
         const { db } = await setup();
         const pair = await submit();
@@ -1492,6 +1493,97 @@ describe('POST /api/package (workflow dispatch)', () => {
         expect(result.errors).toHaveLength(2);
         expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(2);
       });
+
+    it.each(['standard', 'companion'] as const)('retries the %s once after a worker proves no app was created', async half => {
+      const { db } = await setup();
+      getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: true });
+      const pair = await submit();
+      const job = pair.jobs[half === 'standard' ? 0 : 1];
+      const worker = await import('@/app/api/packager/jobs/route');
+      const report = (method: 'POST' | 'PATCH', fields = {}) => worker[method](new NextRequest('http://localhost/api/packager/jobs', {
+        method, headers: { Authorization: 'Bearer fixture-worker' },
+        body: JSON.stringify({ jobId: job.id, packagerId: 'worker', ...fields }),
+      }));
+      const claim = await report('POST');
+      expect(claim.status).toBe(200);
+      const claimedAt = (await claim.json()).job.claimed_at;
+      expect((await report('PATCH', { status: 'uploading' })).status).toBe(200);
+      expect((await db.getById(job.id))?.upload_started_at).toBeTruthy();
+      expect((await report('PATCH', { status: 'failed', claimedAt, noAppCreated: true, error: '403' })).status).toBe(200);
+      expect((await db.getById(job.id))?.upload_started_at).toBeNull();
+      const retry = await retryJob(job, half);
+      expect(retry.jobs).toMatchObject([{ variant: half, status: 'queued' }]);
+      expect(retry.jobs[0].id).not.toBe(job.id);
+      expect((await submit()).jobs).toContainEqual(expect.objectContaining({ id: retry.jobs[0].id }));
+      expect(await db.getByUserId('user-1')).toHaveLength(3);
+    });
+
+    it.each(['create_refused', 'deleted_uncommitted_app', 'retained_committed_app', 'not_applicable'])(
+      'retries a hosted upload only with a definite no-app result (%s)', async intuneResourceState => {
+        const { db } = await setup();
+        const initial = await submit();
+        for (const job of initial.jobs) await db.update(job.id, {
+          status: 'failed', callback_run_id: '51', upload_started_at: 'then',
+          error_details: { intuneResourceState }, error_code: 'INTUNE_FORBIDDEN',
+        });
+        const retry = await submit();
+        const safe = ['create_refused', 'deleted_uncommitted_app'].includes(intuneResourceState);
+        expect(retry.jobs).toHaveLength(safe ? 2 : 0);
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(safe ? 4 : 2);
+      });
+
+    it.each(['standard', 'companion'] as const)('protects the %s from replay after hosted upload and cancellation', async half => {
+      const { db } = await setup();
+      const { POST: callback } = await import('./callback/route');
+      const { POST: cancel } = await import('./cancel/route');
+      const { createHmac } = await import('node:crypto');
+      const initial = await submit();
+      const job = initial.jobs[half === 'standard' ? 0 : 1];
+      vi.stubEnv('CALLBACK_SECRET', 'test-ack');
+      const send = async (status: string, progress: number) => {
+        const body = JSON.stringify({ jobId: job.id, status, runId: '51', progress,
+          ...(status === 'deployed' && { intuneAppId: 'late-app' }) });
+        const signature = createHmac('sha256', 'test-ack').update(body).digest('base64');
+        const result = await callback(new NextRequest('http://localhost/api/package/callback', {
+          method: 'POST', headers: { 'X-Signature': signature }, body,
+        }));
+        expect(result.status).toBe(200);
+        return result.json();
+      };
+      expect((await send('packaging', 50)).success).toBe(true);
+      expect((await db.getById(job.id))?.upload_started_at).toBeNull();
+      expect((await send('uploading', 70)).success).toBe(true);
+      const started = (await db.getById(job.id))?.upload_started_at;
+      expect((await send('uploading', 90)).success).toBe(true);
+      expect((await db.getById(job.id))?.upload_started_at).toBe(started);
+      const result = await cancel(new NextRequest('http://localhost/api/package/cancel', {
+        method: 'POST', headers: { Authorization: 'Bearer test-token' }, body: JSON.stringify({ jobId: job.id }),
+      }));
+      expect(result.status).toBe(200);
+      expect((await send('deployed', 100)).ignored).toBe(true);
+      const saved = await db.getById(job.id);
+      expect(saved).toMatchObject({ status: 'cancelled', progress_percent: 90, upload_started_at: started });
+      const firstReplay = await submit();
+      expect(firstReplay.errors).toMatchObject([{ variant: half, error: expect.stringContaining('Check its status') }]);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(2);
+      expect(started).toEqual(expect.any(String));
+      expect((await retryJob(job, half)).error).toContain('Check its status');
+      // Previously cancelled jobs have only the progress sent by the workflow.
+      await db.update(job.id, { upload_started_at: null, progress_percent: 70 });
+      expect((await retryJob(job, half)).error).toContain('Check its status');
+      expect((await submit()).errors).toMatchObject([{ variant: half, error: expect.stringContaining('Check its status') }]);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(2);
+      expect(await db.getByUserId('user-1')).toHaveLength(2);
+    });
+
+    it('restarts confirmed pre-upload cancellations even after a packaging callback', async () => {
+      const { db } = await setup();
+      const pair = await submit();
+      for (const job of pair.jobs) await db.update(job.id, { status: 'cancelled', github_run_id: '51',
+        callback_run_id: '51', progress_percent: 50, cancelled_at: new Date().toISOString() });
+      expect((await submit()).jobs).toHaveLength(2);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(4);
+    });
 
     it('recovers both lost responses after reads fail and dispatches each job only once', async () => {
       const { db, create, read } = await setup();

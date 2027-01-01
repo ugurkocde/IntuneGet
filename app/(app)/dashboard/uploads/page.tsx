@@ -1,7 +1,7 @@
 'use client';
 
 import { StatusBadge } from '@/components/ui/status-badge';
-import { hasDeploymentEditLink, splitAppRole } from '@/lib/split-app';
+import { hasDeploymentEditLink, splitAppRole, splitResultUncertain } from '@/lib/split-app';
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
 import { installerSecurityReason } from '@/lib/qa/installer-security-holds';
 import { canResumeLocalJob, hasLocalCheckpoint } from '@/app/api/package/local-resume';
@@ -111,6 +111,7 @@ interface PackagingJob {
   updated_at: string;
   packaging_started_at?: string;
   packaging_completed_at?: string;
+  upload_started_at?: string | null;
   qa_candidate_id?: string | null;
   qa_requested_at?: string | null;
   qa_completed_at?: string | null;
@@ -1055,6 +1056,7 @@ function UploadJobCard({
     ? `/dashboard/apps?deploy=${encodeURIComponent(job.winget_id)}&intuneAppId=${encodeURIComponent(job.intune_app_id)}`
     : null;
   const canRemove = !!currentUserId && job.user_id === currentUserId && (isCancellable || isDismissable);
+  const heldSplit = !!splitAppRole(job.package_config) && !hasLocalCheckpoint(job) && splitResultUncertain(job);
 
   const itemVariants = {
     hidden: { opacity: 0, y: prefersReducedMotion ? 0 : 20 },
@@ -1378,6 +1380,12 @@ function UploadJobCard({
             </p>
           )}
 
+          {heldSplit && ['failed', 'qa_failed', 'cancelled'].includes(job.status) && (
+            <p className="mt-3 text-xs text-text-muted">
+              <T>This part of the deployment may already exist in Intune. Check Intune before deploying it again.</T>
+            </p>
+          )}
+
           {newerVersion && (
             <p className="mt-3 text-sm text-text-primary">
               <T>Version <Var>{newerVersion}</Var> passed validation and can be deployed.</T>
@@ -1391,7 +1399,7 @@ function UploadJobCard({
                 </Link>
               </Button>
             </div>
-          ) : ['failed', 'qa_failed'].includes(job.status) &&
+          ) : ['failed', 'qa_failed'].includes(job.status) && !heldSplit &&
               (hasLocalCheckpoint(job) ? canResumeLocalJob(job) : job.error_code !== 'WORKFLOW_RESULT_UNKNOWN') &&
               !isIntuneApprovalFailure(job) && storeFailureAllowsRetry(job.error_code, job.package_config?.appSource) && (
             <div className="mt-3">

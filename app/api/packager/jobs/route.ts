@@ -251,6 +251,15 @@ export async function PATCH(request: NextRequest) {
     const active = existingJob?.status === 'packaging' || existingJob?.status === 'uploading';
     const { activationVersion, rejectedActivationVersion } = body;
     const changingActivation = activationVersion !== undefined || rejectedActivationVersion !== undefined;
+    const clearUpload = status === 'failed' && body.noAppCreated === true;
+    if (clearUpload) {
+      if (intuneAppId || intuneAppUrl || changingActivation || existingJob?.status !== 'uploading' ||
+          !existingJob.claimed_at || body.claimedAt !== existingJob.claimed_at ||
+          existingJob.intune_app_id || existingJob.intune_app_url || existingJob.error_code) {
+        return NextResponse.json({ error: 'Conflicting upload checkpoint' }, { status: 409 });
+      }
+      updateData.upload_started_at = null;
+    }
     if (changingActivation) {
       // Activation is a second checkpoint on the existing app. An acknowledgement
       // lost in transit may be retried, but must never replace a different version.
@@ -363,6 +372,7 @@ export async function PATCH(request: NextRequest) {
       job = await db.jobs.update(jobId, data, {
         packager_id: packagerId,
         ...(status && existingJob ? { status: existingJob.status } : {}),
+        ...(clearUpload ? { claimed_at: body.claimedAt, intune_app_id: null, intune_app_url: null, error_code: null } : {}),
         ...(changingActivation ? { error_code: existingJob?.error_code ?? null, intune_app_id: intuneAppId } : {}),
         ...(updateData.intune_app_id && (status === 'failed' || status === 'uploading' || status === 'deployed')
           ? { intune_app_id: existingJob?.intune_app_id ?? null } : {}),

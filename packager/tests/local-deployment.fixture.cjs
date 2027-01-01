@@ -9,6 +9,77 @@ const { JobProcessor } = require('../dist/job-processor.js');
 const { JobPoller } = require('../dist/job-poller.js');
 const { repairStepsFromWarnings, skippedAssignments } = require('../dist/configuration-repair.js');
 
+for (const mode of ['api', 'supabase']) {
+  test(mode + ' worker proves no app only before create or on definite refusal', async t => {
+    const fs = require('node:fs');
+    const work = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'create-'));
+    t.after(() => fs.rmdirSync(work));
+    let outcome, job;
+    const writes = [], graph = [];
+    const config = {
+      mode, packagerId: 'worker', paths: { work }, polling: { staleJobTimeout: 300000 },
+      api: { url: 'https://fixture.invalid', key: 'fixture' },
+      supabase: { url: 'https://fixture.invalid', serviceRoleKey: 'fixture' },
+      azure: { useManagedIdentity: true },
+      proxy: {
+        enabled: true,
+        webFetch: async (url, init) => {
+          const body = JSON.parse(init.body);
+          if (body.status) writes.push({ body, filters: new URL(url).searchParams });
+          return Response.json(mode === 'api' ? { updated: true, job } : job);
+        },
+        fetch: async (_url, init) => {
+          graph.push(init.method);
+          if (init.method === 'GET') return new Response(null, { status: 403 });
+          if (outcome === 'timeout') throw new Error('Graph API POST failed: 403');
+          return new Response(null, { status: outcome });
+        },
+      },
+    };
+    t.mock.method(GraphClient.prototype, 'getAccessToken', async () => {
+      if (outcome === 'token') throw new Error('No token');
+      return 'fixture';
+    });
+    const poller = new JobPoller(config);
+    t.mock.method(poller, 'recoverStaleJobs', async () => {});
+    t.mock.method(poller, 'claimNextJob', async () => ({ claimed: true, job }));
+    const processor = new JobProcessor(config, poller);
+    for (const method of ['ensureToolsAvailable', 'downloadInstaller', 'createPsadtPackage']) {
+      t.mock.method(processor, method, async () => work);
+    }
+    t.mock.method(processor, 'createIntunewinPackage', async () => ({ intunewinPath: 'fixture.intunewin' }));
+    for (outcome of ['token', 'duplicate', 403, 408, 503, 'timeout', 201]) {
+      writes.length = graph.length = 0;
+      job = { id: 'job', display_name: 'fixture', tenant_id: 'tenant', installer_type: 'exe', claimed_at: new Date().toISOString(),
+        installer_url: 'https://fixture.invalid/setup.exe', detection_rules: [],
+        package_config: { forceCreate: outcome !== 'duplicate' } };
+      await poller.poll(claim => processor.processJob(claim));
+      const safe = ['token', 'duplicate', 403].includes(outcome);
+      assert.deepEqual(graph, outcome === 'token' ? [] : outcome === 'duplicate' ? ['GET'] :
+        safe ? ['POST'] : ['POST', 'GET'], String(outcome));
+      assert.deepEqual(writes.map(write => write.body.status), ['uploading', 'failed']);
+      const { body, filters } = writes[1];
+      if (mode === 'api') {
+        assert.equal(body.noAppCreated, safe ? true : undefined);
+        assert.equal(body.claimedAt, safe ? job.claimed_at : undefined);
+      } else {
+        assert.equal(body.noAppCreated, undefined);
+        assert.equal(body.claimedAt, undefined);
+        assert.ok(writes[0].body.upload_started_at);
+        assert.equal(body.upload_started_at, safe ? null : undefined);
+        if (safe) {
+          assert.ok(filters.getAll('status').includes('eq.uploading'));
+          assert.equal(filters.get('packager_id'), 'eq.worker');
+          assert.equal(filters.get('claimed_at'), 'eq.' + job.claimed_at);
+          for (const field of ['intune_app_id', 'intune_app_url', 'error_code']) {
+            assert.equal(filters.get(field), 'is.null');
+          }
+        }
+      }
+    }
+  });
+}
+
 test('local activation must be checkpointed before PATCH and verified before configuration', async t => {
   const fs = require('node:fs');
   const path = require('node:path');

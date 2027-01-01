@@ -8,7 +8,7 @@ import * as crypto from 'crypto';
 import { spawn } from 'child_process';
 import { PackagerConfig } from './config.js';
 import { PackagingJob, JobPoller } from './job-poller.js';
-import { IntuneUploader, IntuneAppResult, DuplicateAppError, ActivationRejected } from './intune-uploader.js';
+import { IntuneUploader, IntuneAppResult, DuplicateAppError, NoAppCreatedError, ActivationRejected } from './intune-uploader.js';
 import { unknownResult } from './activation-checkpoint.js';
 import { createLogger, Logger } from './logger.js';
 import {
@@ -244,6 +244,12 @@ export class JobProcessor {
             intune_app_id: checkpoint.id, intune_app_url: checkpoint.url,
             ...(error instanceof ActivationRejected ? { rejectedActivationVersion: activationVersion } : {}),
             error_message: `App ${checkpoint.id} created. Upload not confirmed. ${error instanceof Error ? error.message : String(error)}`,
+          });
+          return;
+        }
+        if (error instanceof NoAppCreatedError && job.claimed_at && !job.intune_app_id && !job.error_code) {
+          await poller.updateJobStatus(job.id, 'failed', {
+            noAppCreated: true, claimedAt: job.claimed_at, error_message: error.message,
           });
           return;
         }

@@ -842,6 +842,7 @@ jobs:
 
             $normalizedMethod = $Method.ToUpperInvariant()
             $only401 = $true
+            $onlyRefusals = $true
             $refreshBeforeRetry = $false
             for ($attempt = 0; $attempt -le $MaxRetries; $attempt++) {
               if ($refreshBeforeRetry) {
@@ -913,6 +914,7 @@ jobs:
                 }
                 # Auth and rate-limit text can trigger retries even without a status.
                 $only401 = $only401 -and $statusCode -eq 401
+                $onlyRefusals = $onlyRefusals -and $statusCode -in @(400, 401, 403, 429)
                 $isSafeMethod = @("GET", "PUT", "PATCH", "DELETE") -contains $normalizedMethod
 
                 # Multi Admin Approval returns the request id an admin needs in the
@@ -1102,6 +1104,7 @@ jobs:
 
                 if ($normalizedMethod -eq "POST") {
                   $_.Exception.Data['GraphOnly401'] = $only401
+                  $_.Exception.Data['GraphOnlyRefusals'] = $onlyRefusals
                 }
                 throw
               }
@@ -2651,6 +2654,9 @@ jobs:
                 } catch {
                   $createError = $_
                   # An earlier create pass may still have succeeded despite empty lookups.
+                  if ($createAttempt -eq 1 -and $createError.Exception.Data['GraphOnlyRefusals']) {
+                    $createError.Exception.Data['CreateRefused'] = $true
+                  }
                   if ($createAttempt -eq 1 -and $createError.Exception.Data['GraphOnly401']) {
                     throw
                   }
@@ -3330,6 +3336,9 @@ jobs:
             # approves it, so deleting the resource here would race the pending
             # approval and corrupt a legitimate deployment request.
             $orphanCleanupState = if ($sameApp) { "retained_existing_app" } elseif ($isApprovalRequired) { "retained_pending_approval" } elseif ($retainUncertainCommit) { "retained_commit_outcome_uncertain" } else { "not_applicable" }
+            if ($orphanCleanupState -eq 'not_applicable' -and -not $appId -and $_.Exception.Data['CreateRefused']) {
+              $orphanCleanupState = 'create_refused'
+            }
             if ($sameApp -and $appId -and $commitSuccess) {
               try {
                 $retainedApp = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId" -MaxRetries 2
