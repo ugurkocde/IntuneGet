@@ -3,7 +3,7 @@
  * Handles automated app update deployments based on configured policies
  */
 
-import { SOURCE_CHECK_CANCELLED, SOURCE_CHECK_ERROR } from '@/lib/auto-update/source-check';
+import { COUNTABLE_HISTORY, OVERLAPPING_UPDATE, SOURCE_CHECK_CANCELLED, SOURCE_CHECK_ERROR } from '@/lib/auto-update/source-check';
 import { isRemoved, resetPolicy } from '@/lib/db/stop-tracking';
 import { createHash } from 'node:crypto';
 import { databaseErrorCode, databaseErrorText, databaseOperationError } from '@/lib/db/error-log';
@@ -76,14 +76,10 @@ import {
   type AllowAvailableUninstallSource,
 } from '@/lib/allow-available-uninstall';
 
-const overlappingUpdate = 'Another request already started this update.';
-// Neither a cancelled verification nor a lost admission race reached dispatch.
-const countableHistory = `status.neq.cancelled,error_message.is.null,error_message.not.in.("${SOURCE_CHECK_CANCELLED}","${overlappingUpdate}")`;
-
 // The tracking trigger advances last_auto_update_at in the same transaction
-// as the standard insert. Concurrent callers of the same split update must
+// as the standard insert. Concurrent callers of the same update must
 // compete for one primary key, including manual requests that bypass QA resume.
-function splitStandardId(policy: AppUpdatePolicy, version: string) {
+function standardJobId(policy: AppUpdatePolicy, version: string) {
   const attempt = policy.last_auto_update_at ?? `initial:${policy.updated_at}`;
   const bytes = createHash('sha256').update(JSON.stringify(['split-standard', policy.id, version, attempt])).digest();
   // RFC 9562 UUIDv8 with an application-defined payload.
@@ -713,10 +709,10 @@ export class AutoUpdateTrigger {
       if (error instanceof UpdateAlreadyStartedError && historyId) {
         // Never cancel the winning history, even if a response was lost.
         const { error: closeError } = await this.supabase.from('auto_update_history')
-          .update({ status: 'cancelled', completed_at: new Date().toISOString(), error_message: overlappingUpdate })
+          .update({ status: 'cancelled', completed_at: new Date().toISOString(), error_message: OVERLAPPING_UPDATE })
           .eq('id', historyId).eq('policy_id', policy.id).eq('status', 'pending').is('packaging_job_id', null);
         if (closeError) console.error('Could not close overlapping update history:', databaseErrorCode(closeError.code));
-        return { success: false, skipped: true, code: 'UPDATE_IN_PROGRESS', skipReason: overlappingUpdate };
+        return { success: false, skipped: true, code: 'UPDATE_IN_PROGRESS', skipReason: OVERLAPPING_UPDATE };
       }
 
       if (error instanceof PolicyChangedError) {
@@ -794,7 +790,7 @@ export class AutoUpdateTrigger {
       if (completedOnly) {
         query = query.eq('status', 'completed');
       } else {
-        query = query.or(countableHistory);
+        query = query.or(COUNTABLE_HISTORY);
       }
       const { count, error } = await query;
       if (error || typeof count !== 'number') {
@@ -880,7 +876,7 @@ export class AutoUpdateTrigger {
       .select('id')
       .eq('policy_id', policyId)
       .gte('triggered_at', cooldownTime)
-      .or(countableHistory)
+      .or(COUNTABLE_HISTORY)
       .limit(1);
 
     if (recentUpdateError) {
@@ -1435,7 +1431,7 @@ export class AutoUpdateTrigger {
       auto_update_policy_id: policy.id,
     };
 
-    const standardId = companion && !retryStandardJobId ? splitStandardId(policy, updateInfo.latestVersion) : undefined;
+    const standardId = !retryStandardJobId ? standardJobId(policy, updateInfo.latestVersion) : undefined;
     const { data, error } = retryStandardJobId ? { data: { id: retryStandardJobId }, error: null } : await this.supabase
       .from('packaging_jobs')
       .insert({ ...jobData, ...(standardId ? { id: standardId } : {}) })

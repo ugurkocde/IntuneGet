@@ -64,6 +64,28 @@ export function splitUploadUncertain(job: SplitAttempt) {
     job.error_message?.match(/^Job dismissed by user \(was (completed|deployed|duplicate_skipped)\)/));
 }
 
+// Older workers did not tag a lost create response. Scheduled standard
+// jobs must respect that evidence even after archival or a policy change.
+// Approval has its own tenant-wide guard which verifies removal in Graph.
+// A local app ID belongs to the existing activation/recovery path.
+export function unknownStandardResult(job: SplitAttempt & {
+  error_category?: string | null;
+  companion?: unknown;
+  state?: unknown;
+  updateMode?: unknown;
+}) {
+  if (job.error_code === 'WORKFLOW_RESULT_UNKNOWN') return true;
+  if (job.status !== 'failed' && job.status !== 'cancelled') return false;
+  if (job.companion === true || job.companion === 1 || splitAppRole(job.package_config) === 'companion' ||
+      job.error_category === 'approval' || job.error_code === 'INTUNE_APPROVAL_REQUIRED') return false;
+  if (!job.callback_run_id && job.intune_app_id) return false;
+  return splitUploadUncertain({
+    ...job,
+    error_details: job.error_details ?? { intuneResourceState: job.state },
+    package_config: job.package_config ?? { updateMode: job.updateMode },
+  });
+}
+
 export function splitResultUncertain(job: SplitAttempt) {
   const details = job.error_details as Record<string, unknown> | null;
   return splitUploadUncertain(job) || details?.[UNCONFIRMED_AT_KEY] != null ||

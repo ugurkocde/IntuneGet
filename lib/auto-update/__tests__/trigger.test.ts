@@ -1,3 +1,4 @@
+import { runSqliteFixture } from '@/lib/auto-update/__tests__/sqlite-fixture';
 /**
  * Tests for auto-update trigger psadtConfig handling:
  * per-package PSADT settings must survive app updates (issue follow-up to #96).
@@ -422,11 +423,9 @@ describe('update installer scopes', () => {
       detectionValue: '1.0', check32BitOn64System: false };
     const custom = { ...marker, keyPath: 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Vendor' };
     const create = vi.fn().mockResolvedValue({ id: 'job' });
-    const db = { jobs: { create, getApprovalFailures: getApprovalFailuresMock }, updatePolicies: { update: vi.fn() },
-      autoUpdateHistory: { create: vi.fn().mockResolvedValue({ id: 'history' }), update: vi.fn() } };
     const policy = { ...makePolicy({ architecture: 'x86', installScope: 'machine', detectionRules: [marker, custom] }),
       winget_id: wingetId, consecutive_failures: 0 };
-    await triggerSqliteAutoUpdate(db as never, policy, {
+    await runSqliteFixture(create, policy, {
       ...UPDATE_INFO, wingetId, currentIntuneAppId: null, uninstallCommand: 'remove.exe',
     }, { skipRateLimits: true, skipPriorDeploymentCheck: true, catalogDescriptions: new Map() });
     expect(create.mock.calls[0][0].install_scope).toBe('user');
@@ -447,11 +446,9 @@ describe('update installer scopes', () => {
       detectionRules: [{ keyPath: expect.stringMatching(/^HKEY_LOCAL_MACHINE\\/) }],
     });
     const create = vi.fn().mockResolvedValue({ id: 'job' });
-    const db = { jobs: { create, getApprovalFailures: getApprovalFailuresMock }, updatePolicies: { update: vi.fn() },
-      autoUpdateHistory: { create: vi.fn().mockResolvedValue({ id: 'history' }), update: vi.fn() } };
     const policy = { ...makePolicy({ architecture: 'x86', installScope: 'machine', psadtConfig: DEFAULT_PSADT_CONFIG }),
       winget_id: wingetId, consecutive_failures: 0 };
-    await triggerSqliteAutoUpdate(db as never, policy, {
+    await runSqliteFixture(create, policy, {
       ...result.info, currentVersion: '1.0', currentIntuneAppId: null,
       installCommand: result.info.installCommand!, uninstallCommand: result.info.uninstallCommand!,
       installScope: result.info.installScope!,
@@ -580,15 +577,13 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
         uninstallCommand: legacy ? 'REGISTRY_UNINSTALL:Hub' : 'MSIX_UNINSTALL:UnityTechnologies.UnityHub',
       };
       const create = vi.fn().mockResolvedValue({ id: 'job' });
-      const db = { jobs: { create, getApprovalFailures: getApprovalFailuresMock }, updatePolicies: { update: vi.fn() },
-        autoUpdateHistory: { create: vi.fn().mockResolvedValue({ id: 'history' }), update: vi.fn() } };
       const trigger = makeTrigger(createSupabaseMock({
         packaging_jobs: { insertSpy: create, singleResult: { data: { id: 'job' }, error: null } },
       }));
       Object.assign(trigger, { verifyTenantConsent: async () => true,
         createHistoryRecord: async () => ({ id: 'history' }) });
       const options = { skipRateLimits: true, skipPriorDeploymentCheck: true, catalogDescriptions: new Map() };
-      const result = backend === 'sqlite' ? await triggerSqliteAutoUpdate(db as never, policy, info, options)
+      const result = backend === 'sqlite' ? await runSqliteFixture(create, policy, info, options)
         : await trigger.triggerAutoUpdate(policy, info, options);
       if (mode === 'missing commands') {
         expect(result).toMatchObject({ skipped: true, code: 'PACKAGE_UNAVAILABLE' });
@@ -618,13 +613,11 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
 
   it('queues SQLite uninstall detection with the current manifest version and scope', async () => {
     const create = vi.fn().mockResolvedValue({ id: 'job' });
-    const db = { jobs: { create, getApprovalFailures: getApprovalFailuresMock }, updatePolicies: { update: vi.fn() },
-      autoUpdateHistory: { create: vi.fn().mockResolvedValue({ id: 'history' }), update: vi.fn() } };
     const policy = { ...makePolicy({ displayName: 'Test App', installScope: 'machine',
       psadtConfig: { ...DEFAULT_PSADT_CONFIG, uninstallRegistryDetection: true } }), consecutive_failures: 0 };
     const info = { ...UPDATE_INFO, currentIntuneAppId: null, uninstallCommand: 'remove',
       appsAndFeaturesEntries: [{ DisplayVersion: '2.0.7150.0' }] };
-    const result = await triggerSqliteAutoUpdate(db as never, policy, info,
+    const result = await runSqliteFixture(create, policy, info,
       { skipRateLimits: true, skipPriorDeploymentCheck: true, catalogDescriptions: new Map() });
     expect(result).toMatchObject({ success: true });
     const job = create.mock.calls[0][0];
@@ -1923,22 +1916,23 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       expect(companion).not.toHaveProperty('id');
     });
 
-    it('uses the same standard job key for manual and scheduled copies until the next admission', async () => {
+    it.each([true, false])('deduplicates manual and scheduled jobs until the next admission (split %s)', async split => {
       const ids: string[] = [];
       const trigger = makeTrigger(createSupabaseMock({ packaging_jobs: {
         insertSpy: vi.fn(job => { if (!job.package_config.updateOnlyCompanion) ids.push(job.id); }),
         singleResult: { data: { id: 'standard-job' }, error: null },
       } }));
-      const policy = makePolicy({ updateOnlyCompanion: {
+      const policy = makePolicy(split ? { updateOnlyCompanion: {
         intuneDisplayName: 'Updates', assignments: [], currentIntuneAppId: 'old-companion',
         uploadHistoryId: 'prior', deployedVersion: '1.0.0',
-      } });
+      } } : {});
       await trigger['createPackagingJob'](policy, UPDATE_INFO, 'scheduled', undefined, true);
       await trigger['createPackagingJob'](policy, UPDATE_INFO, 'manual');
       await trigger['createPackagingJob']({ ...policy, last_auto_update_at: '2026-01-02T00:00:00.001234Z' }, UPDATE_INFO, 'retry');
       await trigger['createPackagingJob']({ ...policy, id: 'other' }, UPDATE_INFO, 'other');
       await trigger['createPackagingJob'](policy, { ...UPDATE_INFO, latestVersion: '3' }, 'next');
       expect(ids).toHaveLength(5);
+      expect(ids[0]).toEqual(expect.any(String));
       expect(ids[0]).toBe(ids[1]);
       expect(new Set(ids)).toHaveLength(4);
     });
@@ -2626,6 +2620,19 @@ describe('unfinished hosted auto-updates', () => {
         expect(query.is.mock.calls).toEqual([['github_run_id', null], ['callback_run_id', null]]);
       }
     });
+
+  it.each([
+    [null, true], ['not_applicable', true], ['retained_committed_app', true],
+    ['create_refused', false], ['deleted_uncommitted_app', false], ['create_not_attempted', false],
+  ])('checks prior create evidence before scheduling with state %s', async (state, held) => {
+    const { jobs, run, history } = setup();
+    await run();
+    Object.assign(jobs[0], { status: 'failed', callback_run_id: '123', upload_started_at: 'earlier',
+      archived_at: 'earlier', auto_update_policy_id: null, is_auto_update: false, state });
+    expect(await run()).toMatchObject(held ? { skipped: true, skipReason: expect.stringContaining('Check Intune') } : { success: true });
+    expect(history).toHaveBeenCalledTimes(held ? 1 : 2);
+    expect(await run('3.0.0')).toMatchObject({ success: true });
+  });
 
   it('holds scheduling while a manual upload has a pending publication marker', async () => {
     const { jobs, run, history } = setup();

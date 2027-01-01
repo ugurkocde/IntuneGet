@@ -3,6 +3,7 @@
  * GET - Get all available updates with policy information
  */
 
+import { COUNTABLE_HISTORY, isSkippedAttempt } from '@/lib/auto-update/source-check';
 import { historyPages } from '@/lib/db/stop-tracking';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
@@ -87,7 +88,8 @@ export async function GET(request: NextRequest) {
             tenantId: tenantId ?? undefined, limit: 200, offset: 0,
           });
           for (const row of history) {
-            if (['failed', 'cancelled'].includes(row.status) && row.error_message && !recentErrors.has(row.policy_id)) {
+            if (['failed', 'cancelled'].includes(row.status) && row.error_message
+              && !isSkippedAttempt(row.status, row.error_message) && !recentErrors.has(row.policy_id)) {
               recentErrors.set(row.policy_id, row.error_message.slice(0, 1000));
             }
           }
@@ -210,6 +212,7 @@ export async function GET(request: NextRequest) {
           .in('policy_id', pausedIds.slice(i, i + 40))
           .in('status', ['failed', 'cancelled'])
           .not('error_message', 'is', null)
+          .or(COUNTABLE_HISTORY)
           .order('triggered_at', { ascending: false })
           .limit(200);
         if (!historyError) {

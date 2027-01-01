@@ -12,7 +12,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { PackagerConfig } from './config.js';
 import { PackagingJob } from './job-poller.js';
-import { GraphClient, GraphError, GraphTokenError } from './graph-client.js';
+import { ApprovalRequired, GraphClient, GraphError, GraphTokenError } from './graph-client.js';
 import { createLogger, Logger } from './logger.js';
 import {
   findDuplicateIntuneApp,
@@ -150,6 +150,10 @@ async function readExactSlice(
     offset += bytesRead;
   }
   return buffer;
+}
+
+export class CreateUnconfirmed extends Error {
+  constructor() { super('Intune app creation could not be confirmed. Check Intune before redeploying.'); }
 }
 
 export class NoAppCreatedError extends Error {
@@ -375,6 +379,7 @@ export class IntuneUploader {
       }
       await onProgress?.(5, 'Creating app in Intune...');
     } catch (error) {
+      if (error instanceof ApprovalRequired) throw error;
       if (recovering || error instanceof DuplicateAppError) throw error;
       throw new NoAppCreatedError(error);
     }
@@ -446,6 +451,7 @@ export class IntuneUploader {
       contentFile.id,
       encryptionInfo
     ).catch(async error => {
+      if (error instanceof ApprovalRequired) throw error;
       // A dropped commit response does not imply the commit failed.
       const file = await graphClient.get<{ uploadState?: string }>(
         `/deviceAppManagement/mobileApps/${app.id}/microsoft.graph.win32LobApp/contentVersions/${contentVersion.id}/files/${contentFile.id}`
@@ -470,6 +476,7 @@ export class IntuneUploader {
     try {
       await this.commitContentVersion(graphClient, app.id, contentVersion.id);
     } catch (error) {
+      if (error instanceof ApprovalRequired) throw error;
       if (error instanceof GraphError && error.status >= 400 && error.status < 500 && error.status !== 408) {
         throw new ActivationRejected(error.message);
       }
@@ -527,6 +534,7 @@ export class IntuneUploader {
         await operation();
         return true;
       } catch (error) {
+        if (error instanceof ApprovalRequired) throw error;
         const reason = error instanceof GraphError ? ` (Graph HTTP ${error.status})` : '';
         warnings.push(`${label} could not be confirmed${reason}. Check the published app in Intune.`);
         this.logger.warn(label, { appId: id, error: error instanceof Error ? error.message : String(error) });
@@ -596,6 +604,7 @@ export class IntuneUploader {
     try {
       await graph.patch(path, { ...body, selectedMobileAppIds: expected, showInstallationProgress: true }, deadline);
     } catch (error) {
+      if (error instanceof ApprovalRequired) throw error;
       if (error instanceof GraphError && error.status >= 400 && error.status < 500 && error.status !== 408) {
         setWritePending(false);
         throw error;
@@ -718,24 +727,32 @@ export class IntuneUploader {
 
   private async createWin32App(graphClient: GraphClient, job: PackagingJob, packageFileName: string): Promise<{ id: string }> {
     const appBody = await this.prepareWin32App(graphClient, job, packageFileName).catch(error => {
+      if (error instanceof ApprovalRequired) throw error;
       throw new NoAppCreatedError(error);
     });
     try {
       const created = await graphClient.post<{ id: string }>('/deviceAppManagement/mobileApps', appBody);
-      if (!created.id) throw new Error('Graph did not return an app ID');
+      if (typeof created.id !== 'string' || !created.id.trim()) throw new Error('Graph did not return an app ID');
       return created;
     } catch (error) {
+      if (error instanceof ApprovalRequired) throw error;
       if (error instanceof GraphTokenError ||
           (error instanceof GraphError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
         throw new NoAppCreatedError(error);
       }
       // A failure of this reconciliation read says nothing about the POST.
-      const matches = await this.readCollection<{ id: string; notes?: string }>(
-        graphClient, '/deviceAppManagement/mobileApps?$select=id,notes'
-      );
-      const created = matches.filter(app => app.notes === appBody.notes);
-      if (created.length !== 1) throw error;
-      return { id: created[0].id };
+      try {
+        const matches = await this.readCollection<{ id: string; notes?: string }>(
+          graphClient, '/deviceAppManagement/mobileApps?$select=id,notes'
+        );
+        const created = matches.filter(app => app.notes === appBody.notes);
+        if (created.length === 1 && typeof created[0].id === 'string' && created[0].id.trim()) {
+          return { id: created[0].id };
+        }
+      } catch (readError) {
+        if (readError instanceof ApprovalRequired) throw readError;
+      }
+      throw new CreateUnconfirmed();
     }
   }
 
@@ -800,6 +817,7 @@ export class IntuneUploader {
       });
       return undefined;
     } catch (error) {
+      if (error instanceof ApprovalRequired) throw error;
       const message = error instanceof Error ? error.message : String(error);
       if (/^Graph API GET failed:\s*404\b/.test(message)) {
         this.logger.info('Resolved allowAvailableUninstall setting', {
@@ -995,6 +1013,7 @@ export class IntuneUploader {
       try {
         file = await graphClient.get<ContentFileResponse>(filePath);
       } catch (error) {
+        if (error instanceof ApprovalRequired) throw error;
         if (isTransientGraphGetError(error) && attempt < maxAttempts - 1) {
           this.logger.warn('Transient Graph error while polling renewed Azure Storage URI', {
             appId,
@@ -1134,6 +1153,7 @@ export class IntuneUploader {
             proactiveBackoffUntilMs = 0;
             return { session: currentSession, generation: currentGeneration };
           } catch (error) {
+            if (error instanceof ApprovalRequired) throw error;
             if (
               isProactive &&
               currentSession.expiresAtMs !== undefined &&
@@ -1291,7 +1311,7 @@ export class IntuneUploader {
                 await progressChain;
               }
             } catch (error) {
-              fatalError ??= error;
+              if (error instanceof ApprovalRequired || !fatalError) fatalError = error;
               return;
             }
           }
@@ -1509,6 +1529,7 @@ export class IntuneUploader {
       try {
         await this.assignApp(graphClient, newAppId, desired);
       } catch (error) {
+        if (error instanceof ApprovalRequired) throw error;
         failure = error;
       }
       const actual = await this.getGraphAssignmentsForApp(graphClient, newAppId);
@@ -1518,6 +1539,7 @@ export class IntuneUploader {
       const latest = await this.getGraphAssignmentsForApp(graphClient, source);
       if (!sameAssignments(original, latest)) throw new Error('Source changed during migration');
       await this.assignApp(graphClient, source, []).catch(async error => {
+        if (error instanceof ApprovalRequired) throw error;
         if ((await this.getGraphAssignmentsForApp(graphClient, source)).length) throw error;
       });
     }
@@ -1583,6 +1605,7 @@ export class IntuneUploader {
     await graphClient.post(`${path}/$ref`, {
       '@odata.id': `https://graph.microsoft.com/beta/deviceAppManagement/mobileAppCategories/${categoryId}`,
     }).catch(async error => {
+      if (error instanceof ApprovalRequired) throw error;
       const actual = await this.readCollection<{ id: string }>(graphClient, path);
       if (!actual.some(item => item.id === categoryId)) throw error;
     });

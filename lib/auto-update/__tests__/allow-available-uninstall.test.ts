@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createClient } from '@supabase/supabase-js';
 import { AutoUpdateTrigger, type UpdateInfo } from '../trigger';
-import { triggerSqliteAutoUpdate } from '../sqlite';
+import { runSqliteFixture } from '@/lib/auto-update/__tests__/sqlite-fixture';
 import type { AppUpdatePolicy, DeploymentConfig } from '@/types/update-policies';
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 
@@ -305,23 +305,8 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
 
   it('triggerSqliteAutoUpdate forwards explicit boolean and leaves undefined when unset', async () => {
     const createdJobs: Array<Record<string, unknown>> = [];
-    const db = {
-      jobs: {
-        getApprovalFailures: async () => [],
-        hasX64OnlyDeployment: async () => false,
-        create: async (j: Record<string, unknown>) => { createdJobs.push(j); return { id: 'sqlite-job-1' }; },
-      },
-      autoUpdateHistory: {
-        create: async () => ({ id: 'sqlite-hist-1' }),
-        update: async () => undefined,
-      },
-      updatePolicies: {
-        update: async () => undefined,
-      },
-    };
-
-    const res1 = await triggerSqliteAutoUpdate(
-      db as never,
+    const res1 = await runSqliteFixture(
+      job => createdJobs.push(job),
       makePolicy({ allowAvailableUninstall: true } as Partial<DeploymentConfig>),
       { ...makeUpdateInfo(), currentIntuneAppId: SOURCE_APP_UUID, installCommand: '/S', uninstallCommand: '/U' },
       { skipRateLimits: true }
@@ -329,8 +314,8 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
     expect(res1.success).toBe(true);
     expect((createdJobs[0].package_config as Record<string, unknown>).allowAvailableUninstall).toBe(true);
 
-    const res2 = await triggerSqliteAutoUpdate(
-      db as never,
+    const res2 = await runSqliteFixture(
+      job => createdJobs.push(job),
       makePolicy(),
       { ...makeUpdateInfo(), currentIntuneAppId: SOURCE_APP_UUID, installCommand: '/S', uninstallCommand: '/U' },
       { skipRateLimits: true }

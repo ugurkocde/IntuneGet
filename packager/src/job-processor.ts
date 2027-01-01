@@ -8,7 +8,8 @@ import * as crypto from 'crypto';
 import { spawn } from 'child_process';
 import { PackagerConfig } from './config.js';
 import { PackagingJob, JobPoller } from './job-poller.js';
-import { IntuneUploader, IntuneAppResult, DuplicateAppError, NoAppCreatedError, ActivationRejected } from './intune-uploader.js';
+import { IntuneUploader, IntuneAppResult, DuplicateAppError, CreateUnconfirmed, NoAppCreatedError, ActivationRejected } from './intune-uploader.js';
+import { ApprovalRequired } from './graph-client.js';
 import { unknownResult } from './activation-checkpoint.js';
 import { createLogger, Logger } from './logger.js';
 import {
@@ -134,9 +135,33 @@ export class JobProcessor {
         progress_message: app.warnings?.length ? 'Deployed with configuration warnings' : 'Deployment complete',
       });
     };
+    const reportProtectedFailure = async (error: ApprovalRequired | CreateUnconfirmed, app?: IntuneAppResult) => {
+      const approval = error instanceof ApprovalRequired;
+      const id = app?.id ?? job.intune_app_id;
+      const retained = id && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id) ? id : undefined;
+      await poller.updateJobStatus(job.id, 'failed', {
+        claimedAt: job.claimed_at,
+        error_code: approval ? 'INTUNE_APPROVAL_REQUIRED' : unknownResult,
+        ...(approval && { error_category: 'approval' }),
+        error_message: error.message,
+        error_details: retained
+          ? { intuneResourceState: 'retained_existing_app', intuneAppId: retained }
+          : { intuneResourceState: 'reconciliation_failed' },
+        ...(retained && { intune_app_id: retained, intune_app_url: app?.url }),
+      });
+    };
+    if (job.error_code === 'INTUNE_APPROVAL_REQUIRED' || job.error_category === 'approval') {
+      // A stale claim must never resume a protected upload or replace its evidence.
+      throw new ApprovalRequired();
+    }
     if (job.intune_app_id || job.error_code === unknownResult || (job.package_config as { localConfigurationRepair?: unknown } | null)?.localConfigurationRepair === true) {
-      const published = await this.uploader.resumePublished(job);
-      if (published) return report(published);
+      try {
+        const published = await this.uploader.resumePublished(job);
+        if (published) return report(published);
+      } catch (error) {
+        if (error instanceof ApprovalRequired) return reportProtectedFailure(error);
+        throw error;
+      }
     }
     const host = this.packagingPlatform();
     let jobWorkDir: string;
@@ -222,6 +247,10 @@ export class JobProcessor {
           }
         );
       } catch (error) {
+        if (error instanceof ApprovalRequired || error instanceof CreateUnconfirmed) {
+          await reportProtectedFailure(error, checkpoint);
+          return;
+        }
         if (error instanceof DuplicateAppError) {
           // Same app already deployed to this tenant via IntuneGet (by any
           // user): finish as duplicate_skipped instead of failing the job.
@@ -247,7 +276,7 @@ export class JobProcessor {
           });
           return;
         }
-        if (error instanceof NoAppCreatedError && job.claimed_at && !job.intune_app_id && !job.error_code) {
+        if (error instanceof NoAppCreatedError && job.claimed_at && !job.intune_app_id && !job.error_code && !job.error_details) {
           await poller.updateJobStatus(job.id, 'failed', {
             noAppCreated: true, claimedAt: job.claimed_at, error_message: error.message,
           });

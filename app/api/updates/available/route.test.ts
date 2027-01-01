@@ -31,7 +31,7 @@ function createAwaitableQuery(
   let rows = Array.isArray(result.data) ? [...result.data] : null;
   let start = 0;
   let end: number | undefined;
-  for (const method of ['select', 'eq', 'is', 'in', 'not', 'order', 'limit', 'range', 'abortSignal']) {
+  for (const method of ['select', 'eq', 'is', 'in', 'not', 'or', 'order', 'limit', 'range', 'abortSignal']) {
     query[method] = (...args: unknown[]) => {
       operations.push({ method, args });
       const [column, value] = args;
@@ -40,6 +40,9 @@ function createAwaitableQuery(
       if (method === 'is') rows = rows?.filter(row => (row[key] ?? null) === value) ?? null;
       if (method === 'in') rows = rows?.filter(row => (value as unknown[]).includes(row[key])) ?? null;
       if (method === 'not' && value === 'is') rows = rows?.filter(row => (row[key] ?? null) !== args[2]) ?? null;
+      if (method === 'or' && key.startsWith('status.neq.cancelled,')) {
+        rows = rows?.filter(row => row.status !== 'cancelled' || !key.includes(JSON.stringify(row.error_message))) ?? null;
+      }
       if (method === 'order') {
         const direction = (value as { ascending?: boolean })?.ascending === false ? -1 : 1;
         rows?.sort((a, b) => direction * String(a[key]).localeCompare(String(b[key])));
@@ -313,6 +316,8 @@ describe('paused policy failure details', () => {
   const update = { id: 'fixture-update', user_id: 'fixture-owner', winget_id: 'Fixture.App', tenant_id: 'fixture-tenant', current_version: '1.0', latest_version: '1.1', is_managed: true };
   const paused = { id: 'fixture-policy', user_id: 'fixture-owner', winget_id: 'Fixture.App', tenant_id: 'fixture-tenant', policy_type: 'auto_update', is_enabled: false, consecutive_failures: 3 };
   const history = [
+    { policy_id: 'fixture-policy', status: 'cancelled', error_message: 'Another request already started this update.', triggered_at: '2026-11-13T14:00:00Z' },
+    { policy_id: 'fixture-policy', status: 'cancelled', error_message: 'Update source could not be verified before dispatch.', triggered_at: '2026-11-13T13:00:00Z' },
     { policy_id: 'fixture-policy', status: 'cancelled', error_message: 'Latest fixture failure', triggered_at: '2026-11-13T12:00:00Z' },
     { policy_id: 'fixture-policy', status: 'failed', error_message: 'Earlier fixture failure', triggered_at: '2026-11-13T11:00:00Z' },
   ];

@@ -18,6 +18,32 @@ interface TokenCache {
   expiresAt: number;
 }
 
+// Never include the approval header value or Graph diagnostics in logs or job results.
+export class ApprovalRequired extends Error {
+  constructor() { super('Intune administrator approval is required. Resolve the pending request before redeploying.'); }
+}
+
+const approvalMarker = /approval[\s_-]*(?:is[\s_-]*)?required|x-msft-approval-(?:code|justification)|request[\s_-]*approval|awaiting[\s_-]*approval|multi[\s_-]*admin[\s_-]*approval|pending[\s_-]*approval|approval[\s_-]*pending/i;
+
+async function checkGraphFailure(response: import('node-fetch').Response): Promise<void> {
+  const body = response.body;
+  try {
+    if (response.headers.get('x-msft-approval-code') != null || response.headers.get('x-msft-approval-justification') != null) {
+      throw new ApprovalRequired();
+    }
+    if (!body) return;
+    // Do not infer a definite refusal from an incomplete diagnostic.
+    let diagnostic = '';
+    for await (const chunk of body) {
+      diagnostic += Buffer.from(chunk).toString();
+      if (approvalMarker.test(diagnostic)) throw new ApprovalRequired();
+      if (diagnostic.length > 65536) throw new Error('Graph error response exceeded the diagnostic limit');
+    }
+  } finally {
+    if (body instanceof Readable) body.destroy();
+  }
+}
+
 export class GraphTokenError extends Error {}
 
 export class GraphClient {
@@ -118,7 +144,7 @@ export class GraphClient {
           ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         });
         if (!response.ok) {
-          if (response.body instanceof Readable) response.body.destroy();
+          await checkGraphFailure(response);
           const guidance = response.headers.get('retry-after');
           if (guidance) {
             const ms = /^\d+$/.test(guidance) ? Number(guidance) * 1000 : Date.parse(guidance) - Date.now();
@@ -137,6 +163,7 @@ export class GraphClient {
           }, Math.min(30000, remaining));
         })]);
       } catch (error) {
+        if (error instanceof ApprovalRequired) throw error;
         const status = error instanceof GraphError ? error.status : 0;
         // A throttle explicitly refused the request. Never replay ambiguous writes.
         // ESP patches must rebuild their list from a fresh read even after throttling.

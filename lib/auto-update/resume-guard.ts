@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { unknownStandardResult } from '@/lib/split-app';
 import type { Database } from '@/types/database';
 import { isUpdateOnlyCompanion } from './update-only-companion';
 import { companionAttempts, companionInProgress, companionUploadUncertain, redundantCompanion } from './companion-retry';
@@ -18,14 +19,24 @@ type WorkflowScope = Pick<Job, 'user_id' | 'tenant_id' | 'winget_id'>;
 async function hasMatchingUnknownResult(
   client: SupabaseClient, scope: WorkflowScope, version: string, excludeActive: boolean,
 ) {
-  const query = client.from('packaging_jobs').select('id')
+  // Read only the fields needed to distinguish lost uploads from confirmed
+  // refusals. Older rows can predate the explicit unknown-result code.
+  const read = () => client.from('packaging_jobs')
+    .select('id,status,error_code,error_category,intune_app_id,intune_app_url,callback_run_id,upload_started_at,progress_percent,state:error_details->>intuneResourceState,companion:package_config->updateOnlyCompanion,updateMode:package_config->>updateMode', { count: 'exact' })
     .eq('user_id', scope.user_id).eq('tenant_id', scope.tenant_id)
     .eq('winget_id', scope.winget_id).eq('version', version)
-    .eq('error_code', 'WORKFLOW_RESULT_UNKNOWN');
-  const matches = excludeActive ? query.not('status', 'in', `(${active.join(',')})`) : query;
-  const { data, error } = await matches.limit(1);
+    .order('id');
+  const query = () => excludeActive ? read().not('status', 'in', `(${active.join(',')})`) : read();
+  const { data, error, count } = await query().limit(100);
   if (error || !data) throw new Error('Could not verify workflow results');
-  return data.length > 0;
+  if (data.some(unknownStandardResult)) return true;
+  while (count != null && data.length < count) {
+    const more = await query().range(data.length, data.length + 99);
+    if (more.error || more.count !== count || !more.data?.length) throw new Error('Incomplete workflow results');
+    if (more.data.some(unknownStandardResult)) return true;
+    data.push(...more.data);
+  }
+  return false;
 }
 
 export async function hasUnknownWorkflowResult(client: SupabaseClient, scope: WorkflowScope, version: string) {

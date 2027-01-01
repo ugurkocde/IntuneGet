@@ -1,3 +1,4 @@
+import { unknownStandardResult } from '@/lib/split-app';
 import { STALE_JOB_BATCH_SIZE } from './recover-stale-jobs';
 import { claimJob, localUpload, ordinaryQueue, recoveryOwner, waitingForRecovery } from '@/packager/src/job-claim';
 import { SOURCE_CHECK_CANCELLED } from '@/lib/auto-update/source-check';
@@ -155,13 +156,109 @@ const afterRemoval = `NOT EXISTS (
     AND (julianday(packaging_jobs.completed_at) IS NULL OR julianday(packaging_jobs.completed_at) <= julianday(h.removed_at))
 )`;
 
+// Synchronous inserts can also participate in a single better-sqlite3 transaction.
+export function insertSqliteJob(job: Partial<PackagingJob>): string {
+  const database = getDb();
+  const id = job.id || crypto.randomUUID();
+  const now = new Date().toISOString();
+
+  const stmt = database.prepare(`
+    INSERT INTO packaging_jobs (
+      id, user_id, user_email, tenant_id, winget_id, version, display_name,
+      publisher, architecture, installer_type, installer_url, installer_sha256,
+      install_command, uninstall_command, install_scope, detection_rules,
+      package_config, app_source, status, status_message, error_message, progress_percent,
+      error_stage, error_category, error_code, execution_profile_sha256,
+      presentation_profile_sha256, qa_candidate_id, qa_requested_at,
+      qa_completed_at, is_auto_update, auto_update_policy_id, created_at, updated_at
+    ) VALUES (
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    )
+  `);
+
+  stmt.run(
+    id,
+    job.user_id,
+    job.user_email || null,
+    job.tenant_id || null,
+    job.winget_id,
+    job.version,
+    job.display_name,
+    job.publisher || null,
+    job.architecture || null,
+    job.installer_type,
+    job.installer_url,
+    job.installer_sha256 || null,
+    job.install_command || null,
+    job.uninstall_command || null,
+    job.install_scope || null,
+    job.detection_rules ? JSON.stringify(job.detection_rules) : null,
+    job.package_config ? JSON.stringify(job.package_config) : null,
+    job.app_source || 'win32',
+    job.status || 'queued',
+    job.status_message || null,
+    job.error_message ?? null,
+    job.progress_percent || 0,
+    job.error_stage || null,
+    job.error_category || null,
+    job.error_code || null,
+    job.execution_profile_sha256 || null,
+    job.presentation_profile_sha256 || null,
+    job.qa_candidate_id || null,
+    job.qa_requested_at || null,
+    job.qa_completed_at || null,
+    (job as Record<string, unknown>).is_auto_update ? 1 : 0,
+    (job as Record<string, unknown>).auto_update_policy_id || null,
+    now,
+    now
+  );
+
+  return id;
+}
+
+export function insertSqliteHistory(
+  record: Partial<AutoUpdateHistory> & Pick<AutoUpdateHistory, 'policy_id' | 'from_version' | 'to_version' | 'update_type'>
+): string {
+  const database = getDb();
+  const id = record.id || crypto.randomUUID();
+  const now = new Date().toISOString();
+
+  database
+    .prepare(
+      `INSERT INTO auto_update_history (
+         id, policy_id, packaging_job_id, from_version, to_version,
+         update_type, status, error_message, triggered_at, completed_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      id,
+      record.policy_id,
+      record.packaging_job_id ?? null,
+      record.from_version,
+      record.to_version,
+      record.update_type,
+      record.status ?? 'pending',
+      record.error_message ?? null,
+      record.triggered_at || now,
+      record.completed_at ?? null
+    );
+
+  return id;
+}
+
 export const sqliteDeployedConfig = {
   hasUnknownResult(policy: Pick<AppUpdatePolicy, 'user_id' | 'tenant_id' | 'winget_id'>, version: string) {
     // Include archived attempts and jobs belonging to an older policy.
-    return !!getDb().prepare(`SELECT 1 FROM packaging_jobs
-      WHERE user_id = ? AND tenant_id = ? AND winget_id = ? AND version = ?
-        AND error_code = 'WORKFLOW_RESULT_UNKNOWN' LIMIT 1`)
-      .get(policy.user_id, policy.tenant_id, policy.winget_id, version);
+    const rows = getDb().prepare(`SELECT status, error_code, error_category, intune_app_id, intune_app_url,
+        callback_run_id, upload_started_at, progress_percent,
+        json_extract(error_details, '$.intuneResourceState') AS state,
+        json_extract(package_config, '$.updateOnlyCompanion') AS companion,
+        json_extract(package_config, '$.updateMode') AS updateMode
+      FROM packaging_jobs WHERE user_id = ? AND tenant_id = ? AND winget_id = ? AND version = ?
+        AND (error_code = 'WORKFLOW_RESULT_UNKNOWN' OR status IN ('failed','cancelled'))`)
+      .all(policy.user_id, policy.tenant_id, policy.winget_id, version) as Parameters<typeof unknownStandardResult>[0][];
+    return rows.some(unknownStandardResult);
   },
 
   deployedWingetIds(userId: string, tenantId: string) {
@@ -573,62 +670,7 @@ export const sqliteDb: DatabaseAdapter = {
      * Create a new job
      */
     async create(job: Partial<PackagingJob>): Promise<PackagingJob> {
-      const database = getDb();
-      const id = job.id || crypto.randomUUID();
-      const now = new Date().toISOString();
-
-      const stmt = database.prepare(`
-        INSERT INTO packaging_jobs (
-          id, user_id, user_email, tenant_id, winget_id, version, display_name,
-          publisher, architecture, installer_type, installer_url, installer_sha256,
-          install_command, uninstall_command, install_scope, detection_rules,
-          package_config, app_source, status, status_message, error_message, progress_percent,
-          error_stage, error_category, error_code, execution_profile_sha256,
-          presentation_profile_sha256, qa_candidate_id, qa_requested_at,
-          qa_completed_at, is_auto_update, auto_update_policy_id, created_at, updated_at
-        ) VALUES (
-          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-        )
-      `);
-
-      stmt.run(
-        id,
-        job.user_id,
-        job.user_email || null,
-        job.tenant_id || null,
-        job.winget_id,
-        job.version,
-        job.display_name,
-        job.publisher || null,
-        job.architecture || null,
-        job.installer_type,
-        job.installer_url,
-        job.installer_sha256 || null,
-        job.install_command || null,
-        job.uninstall_command || null,
-        job.install_scope || null,
-        job.detection_rules ? JSON.stringify(job.detection_rules) : null,
-        job.package_config ? JSON.stringify(job.package_config) : null,
-        job.app_source || 'win32',
-        job.status || 'queued',
-        job.status_message || null,
-        job.error_message ?? null,
-        job.progress_percent || 0,
-        job.error_stage || null,
-        job.error_category || null,
-        job.error_code || null,
-        job.execution_profile_sha256 || null,
-        job.presentation_profile_sha256 || null,
-        job.qa_candidate_id || null,
-        job.qa_requested_at || null,
-        job.qa_completed_at || null,
-        (job as Record<string, unknown>).is_auto_update ? 1 : 0,
-        (job as Record<string, unknown>).auto_update_policy_id || null,
-        now,
-        now
-      );
-
+      const id = insertSqliteJob(job);
       return this.getById(id) as Promise<PackagingJob>;
     },
 
@@ -1093,29 +1135,7 @@ export const sqliteDb: DatabaseAdapter = {
         Pick<AutoUpdateHistory, 'policy_id' | 'from_version' | 'to_version' | 'update_type'>
     ): Promise<AutoUpdateHistory> {
       const database = getDb();
-      const id = record.id || crypto.randomUUID();
-      const now = new Date().toISOString();
-
-      database
-        .prepare(
-          `INSERT INTO auto_update_history (
-             id, policy_id, packaging_job_id, from_version, to_version,
-             update_type, status, error_message, triggered_at, completed_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          id,
-          record.policy_id,
-          record.packaging_job_id ?? null,
-          record.from_version,
-          record.to_version,
-          record.update_type,
-          record.status ?? 'pending',
-          record.error_message ?? null,
-          record.triggered_at || now,
-          record.completed_at ?? null
-        );
-
+      const id = insertSqliteHistory(record);
       const row = database.prepare('SELECT * FROM auto_update_history WHERE id = ?').get(id) as Record<string, unknown>;
       return parseHistoryRow(row);
     },

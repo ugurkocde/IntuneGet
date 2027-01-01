@@ -28,6 +28,7 @@ export interface PackagingJob {
   package_config: unknown;
   intune_app_id?: string | null;
   error_code?: string | null;
+  error_category?: string | null;
   error_details?: unknown;
   is_auto_update?: boolean | number | null;
   status: string;
@@ -188,6 +189,8 @@ export class ApiClient {
       error?: string;
       intuneAppId?: string;
       intuneAppUrl?: string;
+      errorCode?: string;
+      errorDetails?: Record<string, unknown>;
       noAppCreated?: boolean;
       claimedAt?: string;
       activationVersion?: string;
@@ -248,6 +251,8 @@ export class ApiClient {
       error?: string;
       intuneAppId?: string;
       intuneAppUrl?: string;
+      errorCode?: string;
+      errorDetails?: Record<string, unknown>;
       noAppCreated?: boolean;
       claimedAt?: string;
       activationVersion?: string;

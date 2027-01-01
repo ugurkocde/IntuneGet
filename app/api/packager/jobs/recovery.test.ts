@@ -86,6 +86,42 @@ it.each([true, undefined])('clears the upload timestamp only with explicit no-ap
   expect(await db.jobs.getById(id)).toMatchObject({ status: 'failed', upload_started_at: noAppCreated ? null : started });
 });
 
+it.each(['INTUNE_APPROVAL_REQUIRED', 'WORKFLOW_RESULT_UNKNOWN'])(
+  'retains a failed create checkpoint over HTTP for %s', async errorCode => {
+    const { id } = await db.jobs.create(app);
+    await client.claimJob(id);
+    await client.updateStatus(id, 'uploading');
+    const job = (await db.jobs.getById(id))!;
+    const failure = { status: 'failed', claimedAt: job.claimed_at!, errorCode,
+      errorDetails: { intuneResourceState: 'reconciliation_failed', diagnostics: 'private' } };
+    expect((await client.updateJob(id, { ...failure, noAppCreated: true })).updated).toBe(false);
+    expect((await client.updateJob(id, { ...failure, claimedAt: 'stale' })).updated).toBe(false);
+    expect((await client.updateJob(id, failure)).updated).toBe(true);
+    const saved = await db.jobs.getById(id);
+    expect(saved).toMatchObject({ status: 'failed', error_code: errorCode, intune_app_id: null,
+      error_category: errorCode === 'INTUNE_APPROVAL_REQUIRED' ? 'approval' : 'system',
+      upload_started_at: job.upload_started_at });
+    expect(saved?.error_details).toEqual({ intuneResourceState: 'reconciliation_failed' });
+  });
+
+it('records approval for the same app while protecting another activation or worker claim', async () => {
+  const { id } = await db.jobs.create(app);
+  await client.claimJob(id);
+  const intuneAppId = '95bc5af1-405f-4567-90b3-2ed360974cf1';
+  await client.updateStatus(id, 'uploading');
+  await client.updateStatus(id, 'uploading', { intuneAppId });
+  await client.updateStatus(id, 'uploading', { intuneAppId, activationVersion: '9' });
+  const job = (await db.jobs.getById(id))!;
+  const failure = { status: 'failed', claimedAt: job.claimed_at!, intuneAppId, errorCode: 'INTUNE_APPROVAL_REQUIRED',
+    errorDetails: { intuneAppId, intuneResourceState: 'retained_existing_app' } };
+  expect((await client.updateJob(id, { ...failure, intuneAppId: 'other' })).updated).toBe(false);
+  expect((await client.updateJob(id, { ...failure, rejectedActivationVersion: '9' })).updated).toBe(false);
+  expect((await client.updateJob(id, failure)).updated).toBe(true);
+  expect(await db.jobs.getApprovalFailures('tenant', app.winget_id)).toMatchObject([{
+    id, status: 'failed', error_code: failure.errorCode, error_category: 'approval', error_details: failure.errorDetails,
+  }]);
+});
+
 it.each([{ intune_app_id: 'existing' }, { error_code: 'WORKFLOW_RESULT_UNKNOWN' }, { claimed_at: '2027-01-02' }])(
   'preserves a checkpoint racing a no-app report %o', async checkpoint => {
     const { id } = await db.jobs.create(app);

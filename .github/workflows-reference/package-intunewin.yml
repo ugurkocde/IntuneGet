@@ -192,6 +192,22 @@ jobs:
                 )
                 if ($state -is [string] -and [Array]::IndexOf($knownStates, $state) -ge 0) {
                   $receipt.errorDetails = @{ intuneResourceState = $state }
+                  # Only the authenticated receiver may recover a retained approval target.
+                  # Bind the envelope to this job and attempt, separate from the signing key.
+                  $retainedId = $Body.errorDetails.intuneAppId
+                  if ($Body.errorCode -ceq 'INTUNE_APPROVAL_REQUIRED' -and $Body.errorCategory -ceq 'approval' -and
+                      $retainedId -is [string] -and $retainedId -cmatch '\A[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}\z') {
+                    $context = "intuneget-approval-v1:$($Body.jobId):$($Body.attemptId)"
+                    $key = $hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($context))
+                    $nonce = [Security.Cryptography.RandomNumberGenerator]::GetBytes(12)
+                    $ciphertext = [byte[]]::new(36)
+                    $tag = [byte[]]::new(16)
+                    $aes = [Security.Cryptography.AesGcm]::new($key, 16)
+                    try {
+                      $aes.Encrypt($nonce, [Text.Encoding]::ASCII.GetBytes($retainedId), $ciphertext, $tag)
+                      $receipt.errorDetails.approvalTarget = [Convert]::ToBase64String($nonce + $ciphertext + $tag)
+                    } finally { $aes.Dispose() }
+                  }
                 }
                 $receipt.message = 'Packaging failed. Review the workflow for details.'
               } else {
@@ -860,6 +876,10 @@ jobs:
             )
 
             $normalizedMethod = $Method.ToUpperInvariant()
+            # Only explicit 401/429 responses permit a create retry. Error text
+            # alone cannot distinguish a refusal from a lost success response.
+            $isAppCreate = $normalizedMethod -eq 'POST' -and $Uri -match '/mobileApps$'
+            if ($isAppCreate) { $Idempotent = $false }
             $only401 = $true
             $onlyRefusals = $true
             $refreshBeforeRetry = $false
@@ -934,10 +954,6 @@ jobs:
                 # Auth and rate-limit text can trigger retries even without a status.
                 $only401 = $only401 -and $statusCode -eq 401
                 $onlyRefusals = $onlyRefusals -and $statusCode -in @(400, 401, 403, 429)
-                if ($normalizedMethod -eq 'POST' -and $Uri -match '/mobileApps$' -and -not $onlyRefusals) {
-                  # A later POST can succeed without resolving the first one's outcome.
-                  $script:priorCreateUncertain = $true
-                }
                 $isSafeMethod = @("GET", "PUT", "PATCH", "DELETE") -contains $normalizedMethod
 
                 # Multi Admin Approval returns the request id an admin needs in the
@@ -984,7 +1000,7 @@ jobs:
                   $errMsg -match 'InvalidAuthenticationToken|CompactToken|Unauthorized' -or
                   $errDetail -match 'InvalidAuthenticationToken|CompactToken')
 
-                if ($isAuthError -and $attempt -lt $MaxRetries) {
+                if ($isAuthError -and (-not $isAppCreate -or $statusCode -eq 401) -and $attempt -lt $MaxRetries) {
                   Write-Host "Graph 401 on attempt $($attempt + 1) - refreshing token..."
                   Get-GraphToken -Force | Out-Null
                   continue
@@ -1021,7 +1037,7 @@ jobs:
                   $errMsg -match '429|TooManyRequests' -or
                   $errDetail -match 'TooManyRequests'
 
-                if ($isRateLimit -and $attempt -lt $MaxRetries) {
+                if ($isRateLimit -and (-not $isAppCreate -or $statusCode -eq 429) -and $attempt -lt $MaxRetries) {
                   $retryAfter = 10
                   if ($_.Exception.Response.Headers) {
                     try {
@@ -2666,7 +2682,7 @@ jobs:
           function New-IntuneAppForJob {
             param([string]$ExcludedAppId)
 
-            # Reconcile uncertain creates with the durable job marker before retrying.
+            # Reconcile uncertain creates with the durable job marker without replaying the POST.
             $jobMarker = "IntuneGet deployment job: $env:JOB_ID"
             $mobileAppsUri = "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps"
             function Find-IntuneAppForJob {
@@ -2680,7 +2696,7 @@ jobs:
                 $lookup = Invoke-GraphRequest -Uri $lookupUri -MaxRetries 3
               } catch {
                 Write-Warning "Could not reconcile app creation for job $env:JOB_ID`: $($_.Exception.Message)"
-                return @{ App = $null; ConfirmedAbsent = $false }
+                return @{ App = $null }
               }
 
               # Graph may still list the deleted app while deletion propagates.
@@ -2693,9 +2709,9 @@ jobs:
               if ($lookup.value -isnot [array] -or $lookup.'@odata.nextLink' -or
                   ($jobApps.Count -eq 1 -and -not $jobApps[0].id)) {
                 Write-Warning "Incomplete Intune app lookup for job $env:JOB_ID"
-                return @{ App = $null; ConfirmedAbsent = $false; Incomplete = $true }
+                return @{ App = $null; Incomplete = $true }
               }
-              return @{ App = $jobApps[0]; ConfirmedAbsent = ($jobApps.Count -eq 0) }
+              return @{ App = $jobApps[0] }
             }
 
             $lookupResult = Find-IntuneAppForJob
@@ -2706,57 +2722,29 @@ jobs:
             if ($app) {
               Write-Host "Reusing Intune app created for this job: $($app.id)"
             } else {
-              $maxCreateAttempts = 6
-              $createDeadline = (Get-Date -AsUTC).AddSeconds(300)
-              for ($createAttempt = 1; $createAttempt -le $maxCreateAttempts; $createAttempt++) {
-                try {
-                  $app = Invoke-GraphRequest -Uri $mobileAppsUri -Method POST -Body $appBody
-                  break
-                } catch {
-                  $createError = $_
-                  if (-not $createError.Exception.Data['GraphOnlyRefusals']) { $script:priorCreateUncertain = $true }
-                  # An earlier create pass may still have succeeded despite empty lookups.
-                  if ($createAttempt -eq 1 -and $createError.Exception.Data['GraphOnlyRefusals']) {
-                    $createError.Exception.Data['CreateRefused'] = $true
-                  }
-                  if ($createAttempt -eq 1 -and $createError.Exception.Data['GraphOnly401']) {
-                    throw
-                  }
-                  $createResponse = $createError.Exception.Response
-                  Write-Warning "App creation returned an uncertain result. Reconciling by job marker."
-                  $confirmedAbsent = $true
-                  for ($reconcileAttempt = 1; $reconcileAttempt -le 5 -and -not $app; $reconcileAttempt++) {
-                    Start-Sleep -Seconds 8
-                    $lookupResult = Find-IntuneAppForJob
-                    $app = $lookupResult.App
-                    $confirmedAbsent = $confirmedAbsent -and $lookupResult.ConfirmedAbsent
-                  }
-                  if ($app) {
-                    Write-Host "Recovered Intune app after an uncertain create response: $($app.id)"
-                    break
-                  }
-                  if ($createAttempt -eq $maxCreateAttempts -or -not $confirmedAbsent -or
-                      [int]$createResponse.StatusCode -notin @(502, 503, 504)) {
-                    throw $createError
-                  }
-
-                  $delay = 15 * $createAttempt
-                  $retryAfter = $createResponse.Headers.RetryAfter
-                  if ($null -ne $retryAfter.Delta) {
-                    $delay = $retryAfter.Delta.TotalSeconds
-                  } elseif ($retryAfter.Date) {
-                    $delay = ($retryAfter.Date - [DateTimeOffset]::UtcNow).TotalSeconds
-                  }
-                  $delay = [Math]::Clamp([Math]::Ceiling([double]$delay), 0.0, 60.0)
-                  if ((Get-Date -AsUTC).AddSeconds($delay) -ge $createDeadline) {
-                    throw $createError
-                  }
-                  Write-Host "No app matched the job marker after reconciliation. Retrying create in ${delay}s."
-                  Start-Sleep -Seconds $delay
-                  if ((Get-Date -AsUTC) -ge $createDeadline) {
-                    throw $createError
-                  }
+              try {
+                if ($script:priorCreateUncertain) {
+                  throw 'A previous create may still be pending in Intune.'
                 }
+                $app = Invoke-GraphRequest -Uri $mobileAppsUri -Method POST -Body $appBody
+              } catch {
+                $createError = $_
+                if ($createError.Exception.Data['GraphOnlyRefusals']) {
+                  $createError.Exception.Data['CreateRefused'] = $true
+                } else {
+                  $script:priorCreateUncertain = $true
+                }
+                if ($createError.Exception.Data['GraphOnly401'] -or $script:_intuneApprovalCode) {
+                  throw
+                }
+                # Empty reads cannot prove that Graph rejected a create.
+                Write-Warning "Reconciling app creation by job marker."
+                for ($reconcileAttempt = 1; $reconcileAttempt -le 5 -and -not $app; $reconcileAttempt++) {
+                  Start-Sleep -Seconds 8
+                  $app = (Find-IntuneAppForJob).App
+                }
+                if (-not $app) { throw $createError }
+                Write-Host "Recovered Intune app after an uncertain create response: $($app.id)"
               }
             }
             if ($app.id -isnot [string] -or [string]::IsNullOrWhiteSpace($app.id)) {
@@ -3463,6 +3451,10 @@ jobs:
                   -Message $approvalMessage `
                   -Retryable $false `
                   -Details @{ statusCode = $statusCode; approvalRequestId = $approvalRequestId; intuneAppId = $appId; protectedMethod = $script:_intuneApprovalMethod; protectedResourcePath = $script:_intuneApprovalResourcePath; error = $errorMsg; errorDetail = $errorDetail; intuneResourceState = $orphanCleanupState }
+              } elseif (-not $sameApp -and -not $appId -and $orphanCleanupState -eq 'not_applicable') {
+                Send-ErrorCallback -Stage 'upload' -Category 'system' -Code 'WORKFLOW_RESULT_UNKNOWN' `
+                  -Message 'The app may already exist in Intune. Check for the deployment job marker before redeploying.' `
+                  -Retryable $false -Details @{ intuneResourceState = 'reconciliation_failed' }
               } elseif ($uploadFailure) {
                 $uploadFailure.Details.intuneResourceState = $orphanCleanupState
                 Send-ErrorCallback @uploadFailure

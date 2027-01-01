@@ -15,6 +15,10 @@ for (const mode of ['api', 'supabase']) {
     const work = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'create-'));
     t.after(() => fs.rmdirSync(work));
     let outcome, job;
+    const id = '11111111-2222-3333-4444-555555555555';
+    const approval = () => new Response('private diagnostic', {
+      status: 400, headers: { 'X-MSFT-Approval-Code': 'private header' },
+    });
     const writes = [], graph = [];
     const config = {
       mode, packagerId: 'worker', paths: { work }, polling: { staleJobTimeout: 300000 },
@@ -25,11 +29,29 @@ for (const mode of ['api', 'supabase']) {
         enabled: true,
         webFetch: async (url, init) => {
           const body = JSON.parse(init.body);
+          if (body.intuneAppId || body.intune_app_id) job.intune_app_id = body.intuneAppId || body.intune_app_id;
+          if (body.activationVersion) {
+            job.error_code = 'WORKFLOW_RESULT_UNKNOWN';
+            job.error_details = { localActivationAppId: id, localActivationVersion: body.activationVersion };
+          } else if (body.error_code) {
+            job.error_code = body.error_code;
+            job.error_details = body.error_details;
+          }
           if (body.status) writes.push({ body, filters: new URL(url).searchParams });
           return Response.json(mode === 'api' ? { updated: true, job } : job);
         },
         fetch: async (_url, init) => {
           graph.push(init.method);
+          if (outcome === 'activation' && init.method === 'POST') return Response.json({ id });
+          if (['header', 'activation', 'retained'].includes(outcome)) return approval();
+          if (outcome === 'detail') return Response.json({ error: {
+            details: [{ code: 'ApprovalRequired', message: 'private detail' }],
+          } }, { status: 412 });
+          if (outcome === 'echo') return new Response('x-msft-approval-justification: private', { status: 412 });
+          if (outcome === 'empty') {
+            if (init.method === 'GET') return Response.json({ value: [] });
+            throw new Error('private network error');
+          }
           if (init.method === 'GET') return new Response(null, { status: 403 });
           if (outcome === 'timeout') throw new Error('Graph API POST failed: 403');
           return new Response(null, { status: outcome });
@@ -47,26 +69,60 @@ for (const mode of ['api', 'supabase']) {
     for (const method of ['ensureToolsAvailable', 'downloadInstaller', 'createPsadtPackage']) {
       t.mock.method(processor, method, async () => work);
     }
-    t.mock.method(processor, 'createIntunewinPackage', async () => ({ intunewinPath: 'fixture.intunewin' }));
-    for (outcome of ['token', 'duplicate', 403, 408, 503, 'timeout', 201]) {
+    t.mock.method(processor, 'createIntunewinPackage', async () => ({
+      intunewinPath: 'fixture.intunewin', encryptedContentPath: 'encrypted.intunewin',
+    }));
+    for (const method of ['createContentVersion', 'createContentFile', 'waitForAzureStorageUri',
+      'uploadFileChunks', 'commitFile', 'waitForFileProcessing']) {
+      t.mock.method(processor.uploader, method, async () => ({ id: '9' }));
+    }
+    for (outcome of ['token', 'duplicate', 403, 408, 503, 'timeout', 201, 'empty',
+      'header', 'detail', 'echo', 'activation', 'retained', 'prior']) {
       writes.length = graph.length = 0;
       job = { id: 'job', display_name: 'fixture', tenant_id: 'tenant', installer_type: 'exe', claimed_at: new Date().toISOString(),
         installer_url: 'https://fixture.invalid/setup.exe', detection_rules: [],
         package_config: { forceCreate: outcome !== 'duplicate' } };
-      await poller.poll(claim => processor.processJob(claim));
+      if (outcome === 'retained') Object.assign(job, {
+        intune_app_id: id, error_code: 'WORKFLOW_RESULT_UNKNOWN',
+        error_details: { localActivationAppId: id, localActivationVersion: '9' },
+      });
+      if (outcome === 'prior') job.error_code = 'INTUNE_APPROVAL_REQUIRED';
+      await poller.poll(claim => processor.processJob({ ...claim }));
+      assert.doesNotMatch(JSON.stringify(writes), /private/);
+      if (outcome === 'prior') {
+        assert.deepEqual(graph, []);
+        assert.equal(writes.length, 1);
+        assert.equal(writes[0].body.status, 'failed');
+        assert.equal(writes[0].body.upload_started_at, undefined);
+        assert.equal(writes[0].body.noAppCreated, undefined);
+        continue;
+      }
       const safe = ['token', 'duplicate', 403].includes(outcome);
-      assert.deepEqual(graph, outcome === 'token' ? [] : outcome === 'duplicate' ? ['GET'] :
-        safe ? ['POST'] : ['POST', 'GET'], String(outcome));
-      assert.deepEqual(writes.map(write => write.body.status), ['uploading', 'failed']);
-      const { body, filters } = writes[1];
+      const pending = ['header', 'detail', 'echo', 'activation', 'retained'].includes(outcome);
+      const known = ['activation', 'retained'].includes(outcome);
+      assert.deepEqual(graph, outcome === 'token' ? [] : outcome === 'duplicate' || outcome === 'retained' ? ['GET'] :
+        outcome === 'activation' ? ['POST', 'PATCH'] : safe || pending ? ['POST'] : ['POST', 'GET'], String(outcome));
+      assert.deepEqual(writes.map(write => write.body.status), outcome === 'activation'
+        ? ['uploading', 'uploading', 'uploading', 'failed'] : outcome === 'retained' ? ['failed'] : ['uploading', 'failed']);
+      const { body, filters } = writes.at(-1);
+      assert.equal(body.rejectedActivationVersion, undefined);
+      assert.equal(mode === 'api' ? body.errorCode : body.error_code,
+        safe ? undefined : pending ? 'INTUNE_APPROVAL_REQUIRED' : 'WORKFLOW_RESULT_UNKNOWN');
+      assert.deepEqual(mode === 'api' ? body.errorDetails : body.error_details, safe ? undefined : known
+        ? { intuneAppId: id, intuneResourceState: 'retained_existing_app' }
+        : { intuneResourceState: 'reconciliation_failed' });
       if (mode === 'api') {
         assert.equal(body.noAppCreated, safe ? true : undefined);
-        assert.equal(body.claimedAt, safe ? job.claimed_at : undefined);
+        assert.equal(body.claimedAt, job.claimed_at);
+        assert.equal(body.intuneAppId, known ? id : undefined);
       } else {
         assert.equal(body.noAppCreated, undefined);
         assert.equal(body.claimedAt, undefined);
-        assert.ok(writes[0].body.upload_started_at);
+        if (outcome !== 'retained') assert.ok(writes[0].body.upload_started_at);
         assert.equal(body.upload_started_at, safe ? null : undefined);
+        assert.equal(body.error_category, pending ? 'approval' : undefined);
+        assert.equal(body.intune_app_id, known ? id : undefined);
+        assert.equal(filters.get('claimed_at'), 'eq.' + job.claimed_at);
         if (safe) {
           assert.ok(filters.getAll('status').includes('eq.uploading'));
           assert.equal(filters.get('packager_id'), 'eq.worker');

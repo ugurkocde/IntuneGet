@@ -3958,6 +3958,7 @@ describe('GET /api/cron/qa-resume', () => {
           query.select = (columns: string) => {
             if (columns.includes('auto_update_policy_id')) return chain({ data: [structuredClone(store.row)], error: null, count: 1 });
             // Read-only existence checks return an array, unlike the job store's single-row writes.
+            if (columns.includes('intuneResourceState')) return chain({ data: [structuredClone(store.row)], error: null, count: 1 });
             if (columns === 'id' && vi.isMockFunction(query.update) && !query.update.mock.calls.length) return chain({ data: [], error: null });
             return (select as () => unknown)();
           };

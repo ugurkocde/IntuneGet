@@ -252,6 +252,27 @@ export async function PATCH(request: NextRequest) {
     const { activationVersion, rejectedActivationVersion } = body;
     const changingActivation = activationVersion !== undefined || rejectedActivationVersion !== undefined;
     const clearUpload = status === 'failed' && body.noAppCreated === true;
+    const protectedFailure = body.errorCode === 'INTUNE_APPROVAL_REQUIRED' || body.errorCode === 'WORKFLOW_RESULT_UNKNOWN';
+    if (protectedFailure) {
+      // Only a matching worker claim can replace a pending activation with an
+      // approval checkpoint. Never turn either outcome into proof of refusal.
+      const approval = body.errorCode === 'INTUNE_APPROVAL_REQUIRED';
+      const retained = typeof intuneAppId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(intuneAppId);
+      if (status !== 'failed' || changingActivation || clearUpload || existingJob?.status !== 'uploading' ||
+          !existingJob.claimed_at || body.claimedAt !== existingJob.claimed_at ||
+          (existingJob.error_code && !(approval && pendingActivation(existingJob))) ||
+          (existingJob.intune_app_id && existingJob.intune_app_id !== intuneAppId) ||
+          (intuneAppId != null && (!approval || !retained)) || (intuneAppUrl && !retained) ||
+          (body.errorDetails?.intuneAppId ?? null) !== (intuneAppId ?? null)) {
+        return NextResponse.json({ error: 'Conflicting upload outcome' }, { status: 409 });
+      }
+      updateData.error_code = body.errorCode;
+      updateData.error_category = approval ? 'approval' : 'system';
+      updateData.error_stage = 'upload';
+      updateData.error_details = retained
+        ? { intuneResourceState: 'retained_existing_app', intuneAppId }
+        : { intuneResourceState: 'reconciliation_failed' };
+    }
     if (clearUpload) {
       if (intuneAppId || intuneAppUrl || changingActivation || existingJob?.status !== 'uploading' ||
           !existingJob.claimed_at || body.claimedAt !== existingJob.claimed_at ||
@@ -372,6 +393,10 @@ export async function PATCH(request: NextRequest) {
       job = await db.jobs.update(jobId, data, {
         packager_id: packagerId,
         ...(status && existingJob ? { status: existingJob.status } : {}),
+        ...(protectedFailure ? {
+          claimed_at: body.claimedAt, error_code: existingJob?.error_code ?? null,
+          intune_app_id: existingJob?.intune_app_id ?? null,
+        } : {}),
         ...(clearUpload ? { claimed_at: body.claimedAt, intune_app_id: null, intune_app_url: null, error_code: null } : {}),
         ...(changingActivation ? { error_code: existingJob?.error_code ?? null, intune_app_id: intuneAppId } : {}),
         ...(updateData.intune_app_id && (status === 'failed' || status === 'uploading' || status === 'deployed')
@@ -379,6 +404,9 @@ export async function PATCH(request: NextRequest) {
       });
     }
 
+    if (!job && protectedFailure) {
+      return NextResponse.json({ error: 'Upload checkpoint changed' }, { status: 409 });
+    }
     if (!job && status === 'failed') {
       // A worker can report a failed create after cleanup already timed it out.
       // Only fill a missing checkpoint. Keep the original error and completion.

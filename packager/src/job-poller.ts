@@ -31,6 +31,7 @@ export interface PackagingJob {
   package_config: unknown;
   intune_app_id?: string | null;
   error_code?: string | null;
+  error_category?: string | null;
   error_details?: unknown;
   is_auto_update?: boolean | number | null;
   status: string;
@@ -442,6 +443,8 @@ export class JobPoller {
           error: additionalData?.error_message as string | undefined,
           intuneAppId: additionalData?.intune_app_id as string | undefined,
           intuneAppUrl: additionalData?.intune_app_url as string | undefined,
+          errorCode: additionalData?.error_code as string | undefined,
+          errorDetails: additionalData?.error_details as Record<string, unknown> | undefined,
           noAppCreated: additionalData?.noAppCreated === true || undefined,
           claimedAt: additionalData?.claimedAt as string | undefined,
           activationVersion: additionalData?.activationVersion as string | undefined,
@@ -483,6 +486,8 @@ export class JobPoller {
     const appId = additionalData?.intune_app_id;
     const activation = additionalData?.activationVersion;
     const rejected = additionalData?.rejectedActivationVersion;
+    const protectedFailure = status === 'failed' &&
+      (additionalData?.error_code === 'INTUNE_APPROVAL_REQUIRED' || additionalData?.error_code === unknownResult);
     let noAppClaim: string | undefined;
 
     if (status === 'uploading') {
@@ -498,7 +503,7 @@ export class JobPoller {
       const { duplicate_info, progress_message, activationVersion, rejectedActivationVersion,
         noAppCreated, claimedAt, ...rest } = additionalData;
       Object.assign(updateData, rest);
-      if (status === 'failed' && noAppCreated === true && typeof claimedAt === 'string' && claimedAt &&
+      if (!protectedFailure && status === 'failed' && noAppCreated === true && typeof claimedAt === 'string' && claimedAt &&
           !appId && !additionalData.intune_app_url && !activation && !rejected &&
           !(this.currentClaim?.id === jobId && this.currentClaim.intune_app_id)) {
         noAppClaim = claimedAt;
@@ -535,7 +540,12 @@ export class JobPoller {
         .eq('packager_id', this.config.packagerId)
         .neq('status', 'cancelled')
         .neq('status', 'queued');
-      if (noAppClaim) {
+      if (protectedFailure) {
+        const claim = additionalData?.claimedAt;
+        if (typeof claim === 'string' && claim) write.eq('claimed_at', claim);
+        write.eq('status', 'uploading');
+        if (!appId) write.is('error_code', null);
+      } else if (noAppClaim) {
         write.eq('status', 'uploading').eq('claimed_at', noAppClaim)
           .is('error_code', null).is('intune_app_url', null);
       } else if (checkpoint) write.eq('status', 'uploading');
@@ -576,7 +586,7 @@ export class JobPoller {
           break;
         }
         const noMatch = !result.error || result.error.code === 'PGRST116';
-        if (noMatch && status === 'failed' && appId) {
+        if (noMatch && !protectedFailure && status === 'failed' && appId) {
           // Cleanup can win during app creation. Preserve its diagnosis and
           // completion time while recording the app for a subsequent resume.
           const url = additionalData?.intune_app_url;
