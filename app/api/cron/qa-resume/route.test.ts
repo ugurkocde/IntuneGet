@@ -2030,7 +2030,7 @@ describe('GET /api/cron/qa-resume', () => {
     return { job, inputs };
   }
 
-  it.each(['failed candidate', 'failed result', 'blocked app', 'passed result', 'queue busy', 'read error',
+  it.each(['failed candidate', 'failed result', 'blocked app', 'blocked app with dependency error', 'passed result', 'queue busy', 'read error',
     'stale failure', 'changed profile', 'missing profile', 'invalid profile', 'reactivation',
     'compatibility', 'unreviewed_dependency', 'machine required', 'machine required lookup error',
     'completion error', 'renewed hold', 'hold read error', 'held replacement', 'ordinary pass'])('handles demand after release: %s', async kind => {
@@ -2054,6 +2054,11 @@ describe('GET /api/cron/qa-resume', () => {
       blocks.push(row);
       return { error: null };
     });
+    if (kind === 'blocked app with dependency error') {
+      dependencyResolverMock.mockRejectedValueOnce(
+        new WingetDependencyCompatibilityError('withdrawn', 'trusted_installer_tuple_unavailable')
+      );
+    }
     if (kind === 'machine required' || kind === 'machine required lookup error') {
       const error = new WingetDependencyCompatibilityError('private detail', 'user_scope_machine_dependencies', true);
       dependencyResolverMock.mockRejectedValueOnce(error).mockRejectedValueOnce(
@@ -2120,7 +2125,8 @@ describe('GET /api/cron/qa-resume', () => {
         if (table === 'qa_installer_security_holds') return chain({ data: {
           sha256: job.installer_sha256.toLowerCase(), released_at: '2026-11-21T00:00:00Z',
         }, error: null });
-        if (table === 'package_eligibility_blocks') return chain({ data: kind === 'blocked app' ? [{ winget_id: job.winget_id }] : [], error: null });
+        if (table === 'package_eligibility_blocks') return chain({ data: kind === 'blocked app' || kind === 'blocked app with dependency error'
+          ? [{ winget_id: job.winget_id, block_code: 'upstream_removed' }] : [], error: null });
         if (table === 'qa_package_results') return candidateQuery(kind === 'failed result' || kind === 'completion error'
           ? [{ ...other, tested_version: job.version, outcome: 'Failed' }] : []);
         throw new Error('Unexpected table ' + table);
@@ -2173,7 +2179,9 @@ describe('GET /api/cron/qa-resume', () => {
       expect(store.row.status).toBe('awaiting_qa');
       await tick();
       if (kind === 'compatibility') {
-        expect(store.row.error_code).toBe('QA_PACKAGE_COMPATIBILITY_BLOCKED');
+        expect(store.row).toMatchObject({
+          error_code: 'QA_PACKAGE_COMPATIBILITY_BLOCKED', error_message: PACKAGE_VERSION_UNAVAILABLE_MESSAGE,
+        });
       } else {
         expect(store.row).toMatchObject({
           status: 'failed', error_code: 'DEPENDENCY_NOT_SUPPORTED',
@@ -2192,9 +2200,11 @@ describe('GET /api/cron/qa-resume', () => {
       expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
       return;
     }
-    if (kind === 'machine required') {
+    if (kind === 'machine required' || kind === 'blocked app with dependency error') {
       expect(block).not.toHaveBeenCalled();
-      const message = 'This app requires machine-wide dependencies. Select a machine install instead of a user install.';
+      const message = kind === 'blocked app with dependency error'
+        ? 'This app is not available for automated deployment.'
+        : 'This app requires machine-wide dependencies. Select a machine install instead of a user install.';
       expect(result).toMatchObject({ failed: 1, waiting: 0 });
       expect(store.row).toMatchObject({
         status: 'qa_failed', qa_candidate_id: null, status_message: message, error_message: message,
@@ -3398,6 +3408,7 @@ describe('GET /api/cron/qa-resume', () => {
   it.each(['missing', 'superseded'].flatMap((prior) =>
     ['publishing', 'queued', 'missing'].map((current) => ({ prior, current }))))(
     'checks actual candidate after relinking during continuity: %j', async ({ prior, current }) => {
+    triggerPackagingWorkflowMock.mockResolvedValue({ runId: 4242 });
     process.env.QA_DEFERRED_CUSTOMER_UPLOADS_UNTIL = new Date(Date.now() + 60_000).toISOString();
     getFeatureFlagsMock.mockReturnValue({ localPackager: false });
     const job = {

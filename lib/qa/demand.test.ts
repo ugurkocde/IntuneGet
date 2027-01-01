@@ -193,6 +193,7 @@ describe('ensureQaDemand app-version evidence reuse', () => {
     });
 
     expect(result).toMatchObject({
+      noStoredBlock: true,
       state: 'failed',
       candidateId: null,
       failureSummary: 'This app is not currently available for deployment.',

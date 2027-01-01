@@ -54,7 +54,8 @@ export interface QaDemandResult {
   candidateId: string | null;
   state: QaDemandState;
   failureSummary?: string;
-  requiresMachineInstall?: true;
+  /** Terminal validation failure with no compatibility block to read on the next tick. */
+  noStoredBlock?: true;
 }
 
 const MANIFEST_CHANGED_QUARANTINE_PREFIX =
@@ -105,6 +106,7 @@ export async function ensureQaDemand(
       identity: normalizeQaWorkflowPackageInput(baseResolvedInput).identity,
       candidateId: null,
       state: 'failed',
+      noStoredBlock: true,
       failureSummary: QA_ARCHITECTURE_UNAVAILABLE_MESSAGE,
     };
   }
@@ -114,6 +116,7 @@ export async function ensureQaDemand(
       identity: normalizeQaWorkflowPackageInput(baseResolvedInput).identity,
       candidateId: null,
       state: 'failed',
+      noStoredBlock: true,
       failureSummary: PACKAGE_UNAVAILABLE_MESSAGE,
     };
   }
@@ -153,7 +156,7 @@ export async function ensureQaDemand(
         identity,
         candidateId: null,
         state: 'failed',
-        requiresMachineInstall: true,
+        noStoredBlock: true,
         failureSummary: 'This app requires machine-wide dependencies. Select a machine install instead of a user install.',
       };
     }

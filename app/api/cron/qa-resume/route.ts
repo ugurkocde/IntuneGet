@@ -763,11 +763,11 @@ export async function GET(request: Request) {
               profile = await currentProfile(candidate);
             } catch (error) {
               if (!(error instanceof WingetDependencyCompatibilityError)) throw error;
-              // Scope-specific failures leave the shared machine installer unblocked.
+              // Only stored compatibility blocks can supply a more specific message on the next tick.
               const demand = await requestValidation(buildStoredJobWorkflowInputs(job, item, {
                 callbackUrl, qaOverride: false, sanitizeAssignments: false,
               }));
-              if (demand.state === 'failed' && !demand.candidateId && demand.requiresMachineInstall) {
+              if (demand.state === 'failed' && !demand.candidateId && demand.noStoredBlock) {
                 await saveDemand(demand.identity, demand, true, validationPending);
               } else {
                 await deferRelease('dependency compatibility check', validationPending);
