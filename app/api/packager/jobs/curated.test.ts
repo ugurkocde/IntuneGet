@@ -63,6 +63,20 @@ describe('curated local-worker handoff', () => {
     expect(body).not.toHaveProperty('job');
     expect(state.update).toHaveBeenCalledWith('job', expect.objectContaining({ status: 'failed', error_code: 'CURATED_RELEASE_UNAVAILABLE' }), { status: 'packaging' });
   });
+  it.each(['withdrawn', 'security hold'])('preserves a reclaimed activation on %s without releasing installer material', async reason => {
+    if (reason === 'withdrawn') vi.stubEnv('CURATED_CATALOG_PUBLIC_KEYS', '{}');
+    else state.securityRead.mockResolvedValue({ data: null, error: { message: 'unavailable' } });
+    state.claim.mockResolvedValue({ ...await state.claim(), intune_app_id: 'app', error_code: 'WORKFLOW_RESULT_UNKNOWN',
+      error_details: { localActivationAppId: 'app', localActivationVersion: '9' } });
+    state.update.mockResolvedValue(true);
+    const response = await POST(request());
+    expect(response.status).toBe(409);
+    expect(await response.json()).not.toHaveProperty('job');
+    const patch = state.update.mock.calls[0][1];
+    expect(patch.status).toBe('failed');
+    expect(patch).not.toHaveProperty('error_code');
+    expect(patch).not.toHaveProperty('error_details');
+  });
 });
 
 describe('curated licence attestation at local-worker handoff', () => {

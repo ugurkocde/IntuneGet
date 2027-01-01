@@ -65,6 +65,7 @@ import {
   staleJobFailurePatch,
 } from '@/lib/stale-jobs';
 import { canResumeLocalJob, hasLocalCheckpoint } from './local-resume';
+import { pendingActivation } from '@/packager/src/activation-checkpoint';
 import { repairStepsFromWarnings, storedRepairSteps } from '@/packager/src/configuration-repair';
 import type { PackagingJob } from '@/lib/db/types';
 import type { CartItem, Win32CartItem, StoreCartItem } from '@/types/upload';
@@ -961,7 +962,8 @@ export async function POST(request: NextRequest) {
         ...(!supabaseServerConfigured ? { progress_message: null } : {}),
         packager_id: null, packager_heartbeat_at: null, claimed_at: null,
         packaging_started_at: null, packaging_completed_at: null, upload_started_at: null,
-        completed_at: null, error_message: null, error_code: null, error_details: null,
+        completed_at: null, error_message: null,
+        ...(!pendingActivation(checkpoint) && { error_code: null, error_details: null }),
         error_stage: null, error_category: null,
         ...(repair ? { package_config: { ...stored, localConfigurationRepair: true, localRepairSteps } } : {}),
       }, {

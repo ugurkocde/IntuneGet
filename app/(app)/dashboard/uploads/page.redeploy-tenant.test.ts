@@ -116,8 +116,11 @@ it('links each deployed member of a pair to its own Intune app', async () => {
   ]);
 });
 
-it.each(['failed', 'deployed'])('sends only the saved %s checkpoint for local recovery', async status => {
+it.each(['failed', 'deployed', 'unknown'])('sends only the saved %s checkpoint for local recovery', async scenario => {
+ const status = scenario === 'unknown' ? 'failed' : scenario;
  f.patch = { status, packager_id: 'worker', intune_app_id: 'app', warnings: ['Assignments could not be confirmed. Check the published app in Intune.'] };
+ if (scenario === 'unknown') Object.assign(f.patch, { error_code: 'WORKFLOW_RESULT_UNKNOWN',
+   error_details: { localActivationAppId: 'app', localActivationVersion: '9' } });
  await render();
  const label = status === 'failed' ? 'Retry safely' : 'Retry configuration on this app';
  const button = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === label);

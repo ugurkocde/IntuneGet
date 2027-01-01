@@ -102,7 +102,12 @@ vi.mock('@/lib/msp/consent-verification', () => ({
   verifyTenantConsent: verifyTenantConsentMock,
 }));
 
-vi.mock('@/lib/github-actions', async (original) => { actualDispatch.run = (await original<typeof import('@/lib/github-actions')>()).triggerPackagingWorkflow; return { isGitHubActionsConfigured: isGitHubActionsConfiguredMock, getWorkflowRun: getWorkflowRunMock, triggerPackagingWorkflow: triggerPackagingWorkflowMock }; });
+vi.mock('@/lib/github-actions', async (original) => {
+  const actions = await original<typeof import('@/lib/github-actions')>();
+  actualDispatch.run = actions.triggerPackagingWorkflow;
+  return { isGitHubActionsConfigured: isGitHubActionsConfiguredMock, getWorkflowRun: getWorkflowRunMock,
+    UNSTARTED_WORKFLOW_RUN_STATUSES: actions.UNSTARTED_WORKFLOW_RUN_STATUSES, triggerPackagingWorkflow: triggerPackagingWorkflowMock };
+});
 vi.mock('@/lib/winget-dependencies', () => ({ resolveWingetPackageDependencies: vi.fn(async () => []) }));
 
 vi.mock('@/lib/config', () => ({
@@ -723,7 +728,11 @@ describe('POST /api/package (workflow dispatch)', () => {
       }));
     }
 
-    it.each(['failed', 'deployed'])('releases the original %s job once and preserves its checkpoint through claim', async status => {
+    it.each(['failed', 'deployed', 'unknown'])('releases the original %s job once and preserves its checkpoint through claim', async scenario => {
+      const status = scenario === 'unknown' ? 'failed' : scenario;
+      const activation = scenario === 'unknown' ? {
+        error_code: 'WORKFLOW_RESULT_UNKNOWN', error_details: { localActivationAppId: 'app', localActivationVersion: '9' },
+      } : {};
       vi.stubEnv('DATABASE_PATH', ':memory:');
       const { sqliteDb, closeSqliteDb } = await import('@/lib/db/sqlite');
       onTestFinished(() => { closeSqliteDb(); vi.unstubAllEnvs(); });
@@ -737,7 +746,7 @@ describe('POST /api/package (workflow dispatch)', () => {
       });
       const saved = (await sqliteDb.jobs.update(job.id, {
         packager_id: 'first', intune_app_id: 'app', progress_percent: 95, completed_at: new Date().toISOString(),
-        ...(status === 'failed' ? { error_message: 'Upload interrupted' } : {
+        ...(status === 'failed' ? { error_message: 'Upload interrupted', ...activation } : {
           warnings: ['Assignments could not be confirmed. Check the published app in Intune.'],
         }),
       }))!;
@@ -763,6 +772,7 @@ describe('POST /api/package (workflow dispatch)', () => {
       expect(claim.status).toBe(200);
       expect((await claim.json()).job).toMatchObject({
         id: job.id, intune_app_id: 'app', status: 'packaging', packager_id: 'second', completed_at: null,
+        ...activation,
         error_message: null, package_config: { ...item, ...(status === 'deployed' ? {
           localConfigurationRepair: true, localRepairSteps: ['assignments'],
         } : {}) },
@@ -773,7 +783,9 @@ describe('POST /api/package (workflow dispatch)', () => {
         expect((await report('PATCH')).status).toBe(200);
         const reads = policyRead.mock.calls.length;
         expect((await report('PATCH')).status).toBe(200);
-        expect(await sqliteDb.jobs.getById(job.id)).toMatchObject({ status: 'deployed', intune_app_id: 'app', warnings: [] });
+        expect(await sqliteDb.jobs.getById(job.id)).toMatchObject({
+          status: 'deployed', intune_app_id: 'app', warnings: [], error_code: null, error_details: null,
+        });
         expect(await sqliteDb.uploadHistory.getByUserId(job.user_id)).toHaveLength(1);
         expect(policyRead).toHaveBeenCalledTimes(status === 'deployed' ? 0 : reads);
       } finally { policyRead.mockRestore(); }
@@ -799,6 +811,8 @@ describe('POST /api/package (workflow dispatch)', () => {
       { is_auto_update: true }, { auto_update_policy_id: 'policy' }, { packager_id: null }, { intune_app_id: null },
       { github_run_id: '1' }, { callback_run_id: '2' }, { error_category: 'approval' },
       { error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED' }, { error_code: 'WORKFLOW_DISPATCH_UNRECONCILED' },
+      { error_code: 'WORKFLOW_RESULT_UNKNOWN' },
+      { error_code: 'WORKFLOW_RESULT_UNKNOWN', error_details: { localActivationAppId: 'other', localActivationVersion: '9' } },
       { error_details: { workflow_dispatch_unconfirmed_at: 'now' } }, { app_source: 'store' },
       { error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN' }, { archived_at: 'now' }, { cancelled_at: 'now' },
       { package_config: { pendingPackagerPolicy: 'absent' } },

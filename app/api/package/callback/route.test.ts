@@ -11,7 +11,7 @@ vi.mock('@/lib/update-policies/ensure-policy', () => ({ ensureUpdatePolicy: stat
 import { toolCacheLoss } from '@/lib/__tests__/runner-loss-records.json';
 import { GET as cleanupStaleJobs } from '../../cron/cleanup-stale-jobs/route';
 
-const recovery = vi.hoisted(() => ({ from: vi.fn(), run: vi.fn(), receipt: '' }));
+const recovery = vi.hoisted(() => ({ from: vi.fn(), run: vi.fn(), receipt: '', steps: undefined as unknown[] | undefined }));
 vi.mock('@/lib/features', () => ({ getFeatureFlags: () => ({ localPackager: false }) }));
 vi.mock('@/lib/deployment-waiting-notices', () => ({ sendDeploymentWaitingNotices: async () => ({}) }));
 vi.mock('@/lib/github-actions', () => ({
@@ -19,7 +19,7 @@ vi.mock('@/lib/github-actions', () => ({
   getGitHubActionsConfig: () => ({ owner: 'org', workflowsRepo: 'repo', workflowFile: 'package.yml', ref: 'main' }),
   getWorkflowRun: recovery.run,
   getWorkflowRunAttemptJobs: async () => ({ total_count: 1, jobs: [{
-    ...toolCacheLoss.jobs[0], ...(recovery.receipt ? { steps: [{ name: 'Upload to Intune', conclusion: 'success' }] } : {}), id: 101, run_id: 43, run_attempt: 1,
+    ...toolCacheLoss.jobs[0], ...(recovery.receipt ? { steps: recovery.steps } : {}), id: 101, run_id: 43, run_attempt: 1,
     check_run_url: 'https://api.github.com/repos/org/repo/check-runs/101',
   }] }),
   getCheckRunAnnotations: async () => recovery.receipt ? [{message: recovery.receipt}] : toolCacheLoss.annotations,
@@ -41,6 +41,7 @@ describe('retired customer run callback fences', () => {
   afterEach(() => vi.unstubAllEnvs());
   beforeEach(() => {
     recovery.receipt = '';
+    recovery.steps = [{ name: 'Upload to Intune', conclusion: 'success' }];
     vi.stubEnv('CALLBACK_SECRET', 'fixture-secret');
     state.job = { id: jobId, status: 'packaging', updated_at: '2026-11-10T10:00:00Z', github_run_id: '43', callback_run_id: '43', infrastructure_retry_run_id: '42' };
     state.get.mockReset().mockImplementation(async () => state.job);
@@ -101,7 +102,8 @@ describe('retired customer run callback fences', () => {
     expect(state.cleanup).toHaveBeenCalledOnce();
   });
 
-  it.each([false, true, 'success', 'failure', 'missing dispatch'] as const)('allows one deployment across cron and callbacks (%s)', async uploadFirst => {
+  it.each([false, true, 'success', 'failure', 'missing dispatch', 'empty steps', 'missing steps',
+    'empty steps bad signature', 'missing steps bad signature'] as const)('allows one deployment across cron and callbacks (%s)', async uploadFirst => {
     vi.stubEnv('CRON_SECRET', 'cron');
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'http://localhost');
     vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'fixture');
@@ -111,6 +113,8 @@ describe('retired customer run callback fences', () => {
       infrastructure_retry_run_id: null, progress_percent: 5, qa_candidate_id: 'candidate',
       execution_profile_sha256: 'a'.repeat(64), package_config: { forceCreate: true } });
     if (typeof uploadFirst === 'string') {
+      if (uploadFirst.startsWith('empty steps')) recovery.steps = [];
+      if (uploadFirst.startsWith('missing steps')) recovery.steps = undefined;
       row.status = 'uploading';
       if (uploadFirst === 'missing dispatch') {
         Object.assign(row, { status: 'queued', github_run_id: null, callback_run_id: null,
@@ -124,9 +128,9 @@ describe('retired customer run callback fences', () => {
       const encoded = Buffer.from(JSON.stringify({ jobId, attemptId: '43-1', status: 'deployed', intuneAppId: 'one-app',
         warnings: ['Review assignments'] })).toString('base64');
       const message = 'intuneget-result-v1:' + encoded;
-      recovery.receipt = message + ':' + createHmac('sha256', 'fixture-secret').update(message).digest('base64');
+      recovery.receipt = message + ':' + createHmac('sha256', uploadFirst.endsWith('bad signature') ? 'wrong-key' : 'fixture-secret').update(message).digest('base64');
     }
-    recovery.run.mockResolvedValue({ id: 43, status: 'completed', conclusion: uploadFirst === 'success' ? 'success' : 'failure', created_at: started,
+    recovery.run.mockResolvedValue({ id: 43, status: 'completed', conclusion: uploadFirst === 'success' || uploadFirst === 'empty steps' ? 'success' : 'failure', created_at: started,
       updated_at: started, repository: { full_name: 'org/repo' }, path: '.github/workflows/package.yml',
       event: 'repository_dispatch', run_attempt: 1, head_branch: 'main', display_title: 'Package ' + jobId });
     state.get.mockImplementation(async () => ({ ...row }));
@@ -158,6 +162,12 @@ describe('retired customer run callback fences', () => {
     });
     const response = await cleanupStaleJobs(new Request('http://localhost/api/cron/cleanup-stale-jobs',
       { headers: { authorization: 'Bearer cron' } }));
+    if (typeof uploadFirst === 'string' && uploadFirst.endsWith('bad signature')) {
+      expect(await response.json()).toMatchObject({ reconciled: 0 });
+      expect(row).toMatchObject({ status: 'uploading', infrastructure_retry_count: 0 });
+      expect(state.history).not.toHaveBeenCalled();
+      return;
+    }
     expect(await response.json()).toMatchObject({ reconciled: uploadFirst === true ? 0 : 1 });
     if (typeof uploadFirst === 'string') {
       expect(row).toMatchObject({ status: 'deployed', intune_app_id: 'one-app', warnings: ['Review assignments'] });

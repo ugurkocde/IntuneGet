@@ -3,11 +3,77 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
 const { once } = require('node:events');
-const { GraphClient } = require('../dist/graph-client.js');
+const { GraphClient, GraphError } = require('../dist/graph-client.js');
 const { IntuneUploader } = require('../dist/intune-uploader.js');
 const { JobProcessor } = require('../dist/job-processor.js');
 const { JobPoller } = require('../dist/job-poller.js');
 const { repairStepsFromWarnings, skippedAssignments } = require('../dist/configuration-repair.js');
+
+test('local activation must be checkpointed before PATCH and verified before configuration', async t => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const work = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'activation-'));
+  t.after(() => fs.rmdirSync(work));
+  const config = { mode: 'api', packagerId: 'worker', api: { url: 'https://fixture.invalid', key: 'fixture' },
+    azure: { useManagedIdentity: true }, paths: { work } };
+  const poller = new JobPoller(config);
+  const processor = new JobProcessor(config, poller);
+  const job = { id: 'job', display_name: 'fixture', tenant_id: 'tenant', installer_type: 'exe',
+    installer_url: 'https://fixture.invalid/setup.exe', package_config: { forceCreate: true }, is_auto_update: true };
+  const app = { id: 'app', notes: 'IntuneGet job job', publishingState: 'notPublished' };
+  let saved, outcome;
+  const calls = [];
+  t.mock.method(global, 'fetch', async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.intuneAppId) saved.intune_app_id = body.intuneAppId;
+    if (body.activationVersion && outcome !== 'legacy') {
+      saved.error_code = 'WORKFLOW_RESULT_UNKNOWN';
+      saved.error_details = { localActivationAppId: body.intuneAppId, localActivationVersion: body.activationVersion };
+    }
+    if (body.status) saved.status = body.status;
+    if (body.rejectedActivationVersion) saved.rejected = body.rejectedActivationVersion;
+    return Response.json({ updated: true, job: saved });
+  });
+  for (const method of ['ensureToolsAvailable', 'downloadInstaller', 'createPsadtPackage']) {
+    t.mock.method(processor, method, async () => work);
+  }
+  t.mock.method(processor, 'createIntunewinPackage', async () => ({
+    intunewinPath: 'fixture.intunewin', encryptedContentPath: 'encrypted.intunewin',
+  }));
+  const uploader = processor.uploader;
+  t.mock.method(uploader, 'createWin32App', async () => { calls.push('create'); return app; });
+  t.mock.method(uploader, 'createContentVersion', async () => ({ id: '9' }));
+  t.mock.method(uploader, 'createContentFile', async () => ({ id: 'file' }));
+  for (const method of ['waitForAzureStorageUri', 'uploadFileChunks', 'commitFile', 'waitForFileProcessing']) {
+    t.mock.method(uploader, method, async () => {});
+  }
+  t.mock.method(GraphClient.prototype, 'patch', async () => {
+    calls.push(saved.error_details?.localActivationVersion);
+    if (outcome === 'reject') throw new GraphError('PATCH', 403);
+    throw new Error('Lost activation response');
+  });
+  t.mock.method(GraphClient.prototype, 'get', async () => {
+    if (outcome === 'offline') throw new Error('Unavailable');
+    return app;
+  });
+  for (outcome of ['legacy', 'reject', 'offline', 'stale']) {
+    saved = { ...job };
+    calls.length = 0;
+    await processor.processJob(job);
+    assert.equal(saved.status, 'failed');
+    assert.deepEqual(calls, outcome === 'legacy' ? ['create'] : ['create', '9']);
+    assert.equal(saved.rejected, outcome === 'reject' ? '9' : undefined);
+  }
+  assert.equal(saved.error_code, 'WORKFLOW_RESULT_UNKNOWN');
+  await assert.rejects(processor.processJob(saved), /saved content version/);
+  Object.assign(app, { publishingState: 'published', committedContentVersion: '8' });
+  await assert.rejects(processor.processJob(saved), /saved content version/);
+  app.committedContentVersion = '9';
+  await assert.rejects(processor.processJob({ ...saved, id: 'other' }), /does not match/);
+  await processor.processJob(saved);
+  assert.equal(saved.status, 'deployed');
+  assert.deepEqual(calls, ['create', '9']);
+});
 
 test('checkpoint, interrupted commits, paged move, throttling, warning and configuration-only resume', async t => {
   const calls = [];

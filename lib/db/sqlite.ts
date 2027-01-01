@@ -154,6 +154,14 @@ const afterRemoval = `NOT EXISTS (
 )`;
 
 export const sqliteDeployedConfig = {
+  hasUnknownResult(policy: Pick<AppUpdatePolicy, 'user_id' | 'tenant_id' | 'winget_id'>, version: string) {
+    // Include archived attempts and jobs belonging to an older policy.
+    return !!getDb().prepare(`SELECT 1 FROM packaging_jobs
+      WHERE user_id = ? AND tenant_id = ? AND winget_id = ? AND version = ?
+        AND error_code = 'WORKFLOW_RESULT_UNKNOWN' LIMIT 1`)
+      .get(policy.user_id, policy.tenant_id, policy.winget_id, version);
+  },
+
   deployedWingetIds(userId: string, tenantId: string) {
     const rows = getDb().prepare(`SELECT DISTINCT winget_id FROM upload_history
       WHERE removed_at IS NULL AND user_id = ? AND (intune_tenant_id = ? OR intune_tenant_id IS NULL)`)

@@ -1392,8 +1392,7 @@ function UploadJobCard({
               </Button>
             </div>
           ) : ['failed', 'qa_failed'].includes(job.status) &&
-              job.error_code !== 'WORKFLOW_RESULT_UNKNOWN' &&
-              (!hasLocalCheckpoint(job) || canResumeLocalJob(job)) &&
+              (hasLocalCheckpoint(job) ? canResumeLocalJob(job) : job.error_code !== 'WORKFLOW_RESULT_UNKNOWN') &&
               !isIntuneApprovalFailure(job) && storeFailureAllowsRetry(job.error_code, job.package_config?.appSource) && (
             <div className="mt-3">
               <Button

@@ -70,6 +70,23 @@ it.each([{ archived_at: '2020-01-01' }, { cancelled_at: '2020-01-01' }, { status
 const deploy = (id: string) => client.updateJob(id, { status: 'deployed', intuneAppId: 'app' });
 const policy = () => db.updatePolicies.getByKey('user', 'tenant', 'Fixture.App');
 
+it('keeps the exact activation across a lost HTTP worker and clears it on confirmed deployment', async () => {
+  const { id } = await db.jobs.create(app);
+  expect((await client.claimJob(id)).claimed).toBe(true);
+  await client.updateStatus(id, 'uploading');
+  await client.updateStatus(id, 'uploading', { intuneAppId: 'app' });
+  await client.updateStatus(id, 'uploading', { intuneAppId: 'app', activationVersion: '9' });
+  const interrupted = (await db.jobs.getById(id))!;
+  await db.jobs.forceRelease(id, interrupted);
+  expect((await client.claimJob(id)).job).toMatchObject({
+    intune_app_id: 'app', error_code: 'WORKFLOW_RESULT_UNKNOWN',
+    error_details: { localActivationAppId: 'app', localActivationVersion: '9' },
+  });
+  expect((await deploy(id)).updated).toBe(true);
+  expect(await db.jobs.getById(id)).toMatchObject({ status: 'deployed', error_code: null, error_details: null });
+  expect(await db.uploadHistory.listAll()).toHaveLength(1);
+});
+
 it.each([false, true])('retries a failed policy write without replaying the upload or overwriting a later edit (%s)', async edited => {
   const job = await db.jobs.create({ ...app, package_config: { updatePolicy: 'auto_update' } });
   await db.jobs.claim(job.id, 'worker');

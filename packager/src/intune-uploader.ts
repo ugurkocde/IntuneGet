@@ -3,6 +3,7 @@
  */
 
 import { withEspLease } from './esp-profile-lease.js';
+import { activationCheckpoint, pendingActivation, unknownResult, validContentVersion } from './activation-checkpoint.js';
 import { skippedAssignments, storedRepairSteps } from './configuration-repair.js';
 import { isDeepStrictEqual } from 'node:util';
 import * as fs from 'fs';
@@ -324,6 +325,8 @@ function sameAssignments(left: GraphMobileAppAssignment[], right: GraphMobileApp
   return left.length === right.length && assignmentKeys(left).every((key, index) => key === keys[index]);
 }
 
+export class ActivationRejected extends Error {}
+
 export class IntuneUploader {
   private config: PackagerConfig;
   private logger: Logger;
@@ -348,13 +351,13 @@ export class IntuneUploader {
     encryptionInfo: EncryptionInfo,
     sizes: { unencryptedSize: number; encryptedSize: number },
     onProgress?: ProgressCallback,
-    checkpoint?: (app: IntuneAppResult) => Promise<void>
+    checkpoint?: (app: IntuneAppResult, activationVersion?: string) => Promise<void>
   ): Promise<IntuneAppResult> {
     const graphClient = new GraphClient(this.config, job.tenant_id);
 
     // Step 0: Tenant-wide duplicate guard. Fail closed on Graph errors so an
     // unavailable check cannot create an unintended second app.
-    if (job.intune_app_id || this.asRecord(job.package_config)?.localConfigurationRepair === true) {
+    if (job.intune_app_id || job.error_code === unknownResult || this.asRecord(job.package_config)?.localConfigurationRepair === true) {
       const resumed = await this.resumePublished(job, graphClient);
       if (resumed) return resumed;
     } else if (!extractForceCreate(job.package_config)) {
@@ -452,10 +455,22 @@ export class IntuneUploader {
 
     // Step 8: Commit content version (95%)
     await onProgress?.(95, 'Finalizing deployment...');
-    await this.commitContentVersion(graphClient, app.id, contentVersion.id).catch(async error => {
-      const state = await graphClient.get<{ committedContentVersion?: string }>(`/deviceAppManagement/mobileApps/${app.id}`);
-      if (state.committedContentVersion !== contentVersion.id) throw error;
-    });
+    if (!validContentVersion(contentVersion.id)) throw new Error('Invalid Intune content version');
+    await checkpoint?.(this.appResult(job, app.id), contentVersion.id);
+    try {
+      await this.commitContentVersion(graphClient, app.id, contentVersion.id);
+    } catch (error) {
+      if (error instanceof GraphError && error.status >= 400 && error.status < 500 && error.status !== 408) {
+        throw new ActivationRejected(error.message);
+      }
+      // The response may have been lost. Only this app and version prove
+      // success. Never send another PATCH or upload on an inconclusive read.
+      const verified = await this.resumePublished({
+        ...job, intune_app_id: app.id, ...activationCheckpoint(app.id, contentVersion.id),
+      }, graphClient);
+      if (!verified) throw new Error('Cannot confirm Intune activation');
+      return verified;
+    }
     return this.configurePublished(graphClient, job, app.id);
   }
 
@@ -467,6 +482,8 @@ export class IntuneUploader {
   async resumePublished(job: PackagingJob, graph = new GraphClient(this.config, job.tenant_id)): Promise<IntuneAppResult | null> {
     const id = job.intune_app_id;
     const repair = this.asRecord(job.package_config)?.localConfigurationRepair === true;
+    const expected = pendingActivation(job);
+    if (job.error_code === unknownResult && !expected) throw new Error('Invalid activation checkpoint');
     if (!id && repair) throw new Error('Configuration repair requires the original Intune app ID');
     if (!id) return null;
     const app = await graph.get<{ id: string; notes?: string; committedContentVersion?: string; publishingState?: string }>(
@@ -478,6 +495,9 @@ export class IntuneUploader {
       throw error;
     });
     if (app.id !== id || app.notes !== `IntuneGet job ${job.id}`) throw new Error('App checkpoint does not match this job');
+    if (expected && app.committedContentVersion !== expected) {
+      throw new Error('The saved content version could not be confirmed. Check the original app in Intune.');
+    }
     if (!app.committedContentVersion && app.publishingState !== 'published') {
       if (repair || app.publishingState !== 'notPublished') throw new Error('Cannot confirm checkpoint publication state');
       return null;

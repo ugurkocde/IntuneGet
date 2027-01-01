@@ -51,9 +51,11 @@ export async function reconcileRunnerLosses(supabase: SupabaseClient, inspectedJ
       const failures = Array.isArray(attempt.jobs) ? attempt.jobs.filter(j => j.conclusion === 'failure') : [];
       const owned = job.callback_run_id === String(run.id);
       const check = attempt.jobs?.[0];
+      // A signed receipt is independent of the step timeline. Only the
+      // infrastructure retry classifier needs complete step evidence.
       const resultCheck = owned && attempt.total_count === 1 && attempt.jobs.length === 1
-        && check.run_id === run.id && check.run_attempt === 1 && check.status === 'completed'
-        && Array.isArray(check.steps) && check.steps.length > 0 && !beforeIntune;
+        && Number.isSafeInteger(check.id) && check.id > 0
+        && check.run_id === run.id && check.run_attempt === 1 && check.status === 'completed';
       const lossCheck = beforeIntune || (failures.length === 1
         && attempt.jobs.every(j => Array.isArray(j.steps) && j.steps.length === 0));
       if (!exact && !resultCheck) continue;

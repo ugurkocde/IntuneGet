@@ -8,7 +8,8 @@ import * as crypto from 'crypto';
 import { spawn } from 'child_process';
 import { PackagerConfig } from './config.js';
 import { PackagingJob, JobPoller } from './job-poller.js';
-import { IntuneUploader, IntuneAppResult, DuplicateAppError } from './intune-uploader.js';
+import { IntuneUploader, IntuneAppResult, DuplicateAppError, ActivationRejected } from './intune-uploader.js';
+import { unknownResult } from './activation-checkpoint.js';
 import { createLogger, Logger } from './logger.js';
 import {
   psCommentContent,
@@ -133,7 +134,7 @@ export class JobProcessor {
         progress_message: app.warnings?.length ? 'Deployed with configuration warnings' : 'Deployment complete',
       });
     };
-    if (job.intune_app_id || (job.package_config as { localConfigurationRepair?: unknown } | null)?.localConfigurationRepair === true) {
+    if (job.intune_app_id || job.error_code === unknownResult || (job.package_config as { localConfigurationRepair?: unknown } | null)?.localConfigurationRepair === true) {
       const published = await this.uploader.resumePublished(job);
       if (published) return report(published);
     }
@@ -195,6 +196,7 @@ export class JobProcessor {
       await poller.updateJobProgress(job.id, 75, 'Uploading to Intune...');
       let intuneApp;
       let checkpoint: IntuneAppResult | undefined;
+      let activationVersion: string | undefined;
       try {
         intuneApp = await this.uploader.uploadToIntune(
           job,
@@ -210,11 +212,13 @@ export class JobProcessor {
             const overallPercent = 75 + Math.floor(percent * 0.2);
             await poller.updateJobProgress(job.id, overallPercent, message);
           },
-          async app => {
+          async (app, version) => {
             checkpoint = app;
             await poller.updateJobStatus(job.id, 'uploading', {
               intune_app_id: app.id, intune_app_url: app.url,
+              activationVersion: version,
             });
+            activationVersion = version;
           }
         );
       } catch (error) {
@@ -238,6 +242,7 @@ export class JobProcessor {
         if (checkpoint) {
           await poller.updateJobStatus(job.id, 'failed', {
             intune_app_id: checkpoint.id, intune_app_url: checkpoint.url,
+            ...(error instanceof ActivationRejected ? { rejectedActivationVersion: activationVersion } : {}),
             error_message: `App ${checkpoint.id} created. Upload not confirmed. ${error instanceof Error ? error.message : String(error)}`,
           });
           return;

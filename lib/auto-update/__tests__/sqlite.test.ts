@@ -155,6 +155,63 @@ describe('sqlite auto-update check', () => {
     } finally { spy.mockRestore(); }
   });
 
+  it.for(['unknown', 'rejected', 'timeout'])('holds only the uncertain local activation version (%s)', async (result, { onTestFinished }) => {
+    vi.stubEnv('DATABASE_MODE', 'sqlite');
+    vi.stubEnv('PACKAGER_MODE', 'local');
+    vi.stubEnv('PACKAGER_API_KEY', 'fixture');
+    onTestFinished(() => vi.useRealTimers());
+    const { db } = await load();
+    vi.spyOn(await import('@/lib/db'), 'getDatabase').mockReturnValue(db);
+    const { PATCH } = await import('@/app/api/packager/jobs/route');
+    const policy = await seedDeployment(db);
+    const run = (version: string) => {
+      const release = installerResolution();
+      release.info.latestVersion = version;
+      getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: version }]);
+      getLatestInstallerInfoMock.mockResolvedValue(release);
+      return runSqliteUpdateCheck(db);
+    };
+    expect(await run('1.1.0')).toMatchObject({ triggered: 1 });
+    const [job] = await db.jobs.getByStatus('queued');
+    await db.jobs.claim(job.id, 'worker');
+    const report = async (patch: object) => (await PATCH(new NextRequest('http://localhost/api/packager/jobs', {
+      method: 'PATCH', headers: { authorization: 'Bearer fixture' },
+      body: JSON.stringify({ jobId: job.id, packagerId: 'worker', status: 'uploading', ...patch }),
+    }))).status;
+    expect(await report({})).toBe(200);
+    expect(await report({ intuneAppId: 'app' })).toBe(200);
+    const activation = { intuneAppId: 'app', activationVersion: '9' };
+    expect(await report(activation)).toBe(200);
+    expect(await report(activation)).toBe(200);
+    expect(await report({ ...activation, activationVersion: '8' })).toBe(409);
+    expect(await report({ ...activation, intuneAppId: 'other' })).toBe(409);
+    const checkpoint = (await db.jobs.getById(job.id))!;
+    expect(checkpoint).toMatchObject({ error_code: 'WORKFLOW_RESULT_UNKNOWN',
+      error_details: { localActivationAppId: 'app', localActivationVersion: '9' } });
+    if (result === 'timeout') {
+      const { staleJobFailurePatch } = await import('@/lib/stale-jobs');
+      await db.jobs.update(job.id, staleJobFailurePatch(checkpoint, new Date().toISOString(), true));
+    } else {
+      expect(await report({ status: 'failed', intuneAppId: 'app', error: 'Activation failed',
+        ...(result === 'rejected' && { rejectedActivationVersion: '9' }) })).toBe(200);
+    }
+    expect(await db.updatePolicies.getById(policy.id, 'u1')).toMatchObject({
+      consecutive_failures: 1, last_auto_update_version: result === 'rejected' ? null : '1.1.0',
+    });
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 24 * 60 * 60 * 1000 });
+    if (result === 'rejected') {
+      expect(await run('1.1.0')).toMatchObject({ triggered: 1 });
+      return;
+    }
+    expect(await run('1.1.0')).toMatchObject({ triggered: 0 });
+    await db.updatePolicies.update(policy.id, 'u1', { last_auto_update_version: null });
+    await db.jobs.update(job.id, { archived_at: new Date().toISOString() });
+    expect(await run('1.1.0')).toMatchObject({ triggered: 0 });
+    expect(await db.jobs.getByStatus('queued')).toHaveLength(0);
+    expect(await run('1.2.0')).toMatchObject({ triggered: 1 });
+    expect(await db.jobs.getByStatus('queued')).toMatchObject([{ version: '1.2.0' }]);
+  });
+
   it('does not create update results for companion deployments', async () => {
     const { db, runSqliteUpdateCheck } = await load();
     const policy = await seedDeployment(db);

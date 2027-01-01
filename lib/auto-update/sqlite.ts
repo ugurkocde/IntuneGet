@@ -263,6 +263,11 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
     }
 
     if (!options?.skipRateLimits) {
+      const { sqliteDeployedConfig } = await import('@/lib/db/sqlite');
+      if (sqliteDeployedConfig.hasUnknownResult(policy, updateInfo.latestVersion)) {
+        return { success: false, skipped: true,
+          skipReason: 'An earlier deployment may have published this version. Check Intune before redeploying.' };
+      }
       const rateLimit = await checkRateLimits(db, policy);
       if (!rateLimit.allowed) {
         return { success: false, skipped: true, skipReason: rateLimit.reason };

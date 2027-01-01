@@ -181,6 +181,19 @@ pm2 startup
 
 ## Troubleshooting
 
+### Interrupted Intune activation
+
+Update the web app before upgrading an HTTP worker. The worker checks that the
+server saved both the app ID and the intended content version before activating
+the upload. If the server cannot confirm the checkpoint, the worker stops.
+
+If activation loses its response, check the original app in Intune. For manual
+jobs, **Retry safely** in Uploads checks that the job marker and committed
+version still match before finishing configuration. It cannot publish a
+replacement when that check fails. For automatic updates, an unresolved
+activation holds that release. A newer release remains eligible under the
+normal update policy.
+
 ### Common Issues
 
 **"Configuration issues found"**

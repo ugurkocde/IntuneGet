@@ -5,7 +5,7 @@ import { DEFAULT_SAFETY_CONFIG } from '@/types/update-policies';
 export function syncSqliteAutoUpdate(database: Database.Database, jobId: string, failedAt?: string): void {
   const row = database.prepare(`
     SELECT h.id, h.policy_id, h.status AS history_status, h.to_version, p.updated_at AS policy_revision,
-      p.is_enabled, j.status, j.packager_id, j.error_message, j.completed_at, j.updated_at
+      p.is_enabled, j.status, j.packager_id, j.error_code, j.error_message, j.completed_at, j.updated_at
     FROM packaging_jobs j
     JOIN app_update_policies p ON p.id = j.auto_update_policy_id AND p.user_id = j.user_id AND p.tenant_id = j.tenant_id AND p.winget_id = j.winget_id
     JOIN auto_update_history h ON h.policy_id = p.id AND h.packaging_job_id = j.id
@@ -18,7 +18,7 @@ export function syncSqliteAutoUpdate(database: Database.Database, jobId: string,
   `).get(jobId, failedAt ?? null) as {
     id: string; policy_id: string; history_status: string; to_version: string; policy_revision: string;
     is_enabled: number; status: string; packager_id: string | null; error_message: string | null;
-    completed_at: string | null; updated_at: string;
+    error_code: string | null; completed_at: string | null; updated_at: string;
   } | undefined;
   if (!row) return;
   // An older completion must not clear the version or reset failure tracking
@@ -45,10 +45,11 @@ export function syncSqliteAutoUpdate(database: Database.Database, jobId: string,
   } else if (success) {
     database.prepare('UPDATE app_update_policies SET consecutive_failures = 0, updated_at = ? WHERE id = ?').run(now, row.policy_id);
   } else {
-    database.prepare(`UPDATE app_update_policies SET last_auto_update_version = NULL,
+    database.prepare(`UPDATE app_update_policies SET last_auto_update_version = ?,
       consecutive_failures = consecutive_failures + 1,
       is_enabled = CASE WHEN policy_type = 'auto_update' AND consecutive_failures + 1 >= ? THEN 0 ELSE is_enabled END,
-      updated_at = ? WHERE id = ?`).run(DEFAULT_SAFETY_CONFIG.maxConsecutiveFailures, now, row.policy_id);
+      updated_at = ? WHERE id = ?`).run(row.error_code === 'WORKFLOW_RESULT_UNKNOWN' ? row.to_version : null,
+        DEFAULT_SAFETY_CONFIG.maxConsecutiveFailures, now, row.policy_id);
     if (row.status === 'failed' && row.packager_id) {
       database.prepare(`INSERT INTO auto_update_timeout_owners(policy_id, history_id, packager_id, paused_by_timeout)
         SELECT id, ?, ?, (? = 1 AND is_enabled = 0) FROM app_update_policies WHERE id = ?`)

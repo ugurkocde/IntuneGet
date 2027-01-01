@@ -4,6 +4,7 @@
  */
 
 import { isTerminal, isTransient, resultRetryDelays, resultTimeout } from './result-retry.js';
+import { pendingActivation } from './activation-checkpoint.js';
 import { PackagerConfig } from './config.js';
 import { createLogger, Logger } from './logger.js';
 
@@ -26,6 +27,8 @@ export interface PackagingJob {
   detection_rules: unknown[];
   package_config: unknown;
   intune_app_id?: string | null;
+  error_code?: string | null;
+  error_details?: unknown;
   is_auto_update?: boolean | number | null;
   status: string;
   progress_percent: number;
@@ -184,6 +187,8 @@ export class ApiClient {
       error?: string;
       intuneAppId?: string;
       intuneAppUrl?: string;
+      activationVersion?: string;
+      rejectedActivationVersion?: string;
       warnings?: string[];
       duplicateInfo?: Record<string, unknown>;
     },
@@ -240,6 +245,8 @@ export class ApiClient {
       error?: string;
       intuneAppId?: string;
       intuneAppUrl?: string;
+      activationVersion?: string;
+      rejectedActivationVersion?: string;
       warnings?: string[];
       duplicateInfo?: Record<string, unknown>;
       progressPercent?: number;
@@ -256,6 +263,9 @@ export class ApiClient {
         if (status === 'uploading' && additionalData?.intuneAppId &&
             result.job?.intune_app_id !== additionalData.intuneAppId) {
           throw new Error('Packager API did not persist the app checkpoint');
+        }
+        if (additionalData?.activationVersion && (!result.job || pendingActivation(result.job) !== additionalData.activationVersion)) {
+          throw new Error('Packager API did not persist the activation checkpoint');
         }
         return;
       }

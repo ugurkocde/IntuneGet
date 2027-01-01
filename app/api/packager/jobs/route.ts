@@ -19,6 +19,7 @@ import { validateCuratedPackagingJob } from '@/lib/curated-catalog/server';
 import { assertCuratedLicenceAccepted, CuratedLicenceError } from '@/lib/curated-catalog/licence';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { withoutTenantCompanyMarkerInJob } from '@/lib/package-defaults';
+import { activationCheckpoint, pendingActivation, validContentVersion } from '@/packager/src/activation-checkpoint';
 
 // Verify the packager auth key (API key for SQLite, service role key for Supabase)
 function verifyPackagerAuth(request: NextRequest): boolean {
@@ -117,12 +118,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // A reclaimed activation may already be live. Failed admission must
+    // preserve that evidence, including when a release was withdrawn.
+    const verifyingActivation = !!pendingActivation(job);
     try {
       await validateCuratedPackagingJob(job);
     } catch {
       const message = 'The curated release is no longer approved for this packaging configuration.';
       await db.jobs.update(job.id, {
-        status: 'failed', error_code: 'CURATED_RELEASE_UNAVAILABLE',
+        status: 'failed', ...(!verifyingActivation && { error_code: 'CURATED_RELEASE_UNAVAILABLE' }),
         error_message: message,
         completed_at: new Date().toISOString(),
       }, { status: 'packaging' });
@@ -134,7 +138,7 @@ export async function POST(request: NextRequest) {
     } catch (error) {
       if (!(error instanceof CuratedLicenceError)) throw error;
       await db.jobs.update(job.id, {
-        status: 'failed', error_code: error.code, error_message: error.message,
+        status: 'failed', ...(!verifyingActivation && { error_code: error.code }), error_message: error.message,
         completed_at: new Date().toISOString(),
       }, { status: 'packaging' });
       console.error(`[Packager Jobs API] Job ${logValue(job.id)} (${logValue(job.winget_id)} ${logValue(job.version)}) failed: ${logValue(error.message)}`);
@@ -154,7 +158,9 @@ export async function POST(request: NextRequest) {
       } catch (error) {
         const message = isQaGateError(error) ? describeQaGateError(error)
           : 'Installer security verification is temporarily unavailable. Packaging remains on hold.';
-        const held = await db.jobs.update(job.id, {
+        const held = await db.jobs.update(job.id, verifyingActivation ? {
+          status: 'failed', error_message: message, completed_at: new Date().toISOString(),
+        } : {
           status: 'awaiting_qa', status_message: message, completed_at: null,
           packager_id: null, packager_heartbeat_at: null, claimed_at: null, packaging_started_at: null,
         }, { status: 'packaging', packaging_started_at: job.packaging_started_at });
@@ -231,6 +237,26 @@ export async function PATCH(request: NextRequest) {
 
     // Handle status transitions
     const active = existingJob?.status === 'packaging' || existingJob?.status === 'uploading';
+    const { activationVersion, rejectedActivationVersion } = body;
+    const changingActivation = activationVersion !== undefined || rejectedActivationVersion !== undefined;
+    if (changingActivation) {
+      // Activation is a second checkpoint on the existing app. An acknowledgement
+      // lost in transit may be retried, but must never replace a different version.
+      const version = activationVersion ?? rejectedActivationVersion;
+      if (!validContentVersion(version) || !intuneAppId || existingJob?.status !== 'uploading' ||
+          existingJob.intune_app_id !== intuneAppId ||
+          (existingJob.error_code && pendingActivation(existingJob) !== version)) {
+        return NextResponse.json({ error: 'Invalid activation checkpoint' }, { status: 409 });
+      }
+      if (status === 'uploading' && activationVersion === version && rejectedActivationVersion === undefined) {
+        Object.assign(updateData, activationCheckpoint(intuneAppId, version));
+      } else if (status === 'failed' && activationVersion === undefined && pendingActivation(existingJob) === version) {
+        updateData.error_code = null;
+        updateData.error_details = null;
+      } else {
+        return NextResponse.json({ error: 'Invalid activation transition' }, { status: 409 });
+      }
+    }
     if (status === 'uploading') {
       if (!active) {
         return NextResponse.json({ error: 'Job is no longer available for upload' }, { status: 409 });
@@ -325,6 +351,7 @@ export async function PATCH(request: NextRequest) {
       job = await db.jobs.update(jobId, data, {
         packager_id: packagerId,
         ...(status && existingJob ? { status: existingJob.status } : {}),
+        ...(changingActivation ? { error_code: existingJob?.error_code ?? null, intune_app_id: intuneAppId } : {}),
         ...(updateData.intune_app_id && (status === 'failed' || status === 'uploading' || status === 'deployed')
           ? { intune_app_id: existingJob?.intune_app_id ?? null } : {}),
       });

@@ -639,7 +639,7 @@ describe('once-only runner recovery integration', () => {
         state.getCheckRunAnnotations.mockResolvedValue([{ message: 'intuneget-result-v1:YWJj:YmFk' }]);
       }
       expect(await (await call()).json()).toMatchObject({ reconciled: 0 });
-      expect(state.getCheckRunAnnotations).toHaveBeenCalledTimes(['bad signature', 'shared run'].includes(scenario) ? 1 : 0);
+      expect(state.getCheckRunAnnotations).toHaveBeenCalledTimes(['lost runner', 'bad signature', 'shared run'].includes(scenario) ? 1 : 0);
       expect(state.queries.filter(q => q.kind === 'update')).toHaveLength(0);
       expect(state.cleanup).not.toHaveBeenCalled();
     });
