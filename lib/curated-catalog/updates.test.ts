@@ -8,7 +8,7 @@ vi.mock('@/catalog/curated/catalog.json', () => ({ default: state.envelope }));
 vi.mock('@/lib/catalog', () => ({ getCatalogSource: state.getCatalog }));
 import { getLatestInstallerInfo } from '@/lib/auto-update/trigger';
 import { buildDefaultDeploymentConfig } from '@/lib/update-policies/build-deployment-config';
-import { triggerSqliteAutoUpdate } from '@/lib/auto-update/sqlite';
+import { runSqliteFixture } from '@/lib/auto-update/__tests__/sqlite-fixture';
 import { buildCuratedCartItem } from './package';
 import type { DatabaseAdapter } from '@/lib/db/types';
 import type { AppUpdatePolicy } from '@/types/update-policies';
@@ -21,13 +21,11 @@ describe('curated updates', () => {
     vi.stubEnv('CURATED_CATALOG_PUBLIC_KEYS', JSON.stringify(fixture.keys));
     const item = buildCuratedCartItem(CURATED_APPS[0], fixture.envelope.payload.releases[0]);
     const create = vi.fn(async () => ({ id: 'new-job' }));
-    const db = { jobs: { create, getApprovalFailures: vi.fn().mockResolvedValue([]), hasX64OnlyDeployment: vi.fn().mockResolvedValue(false) }, autoUpdateHistory: { create: vi.fn(async () => ({ id: 'history' })), update: vi.fn() },
-      updatePolicies: { update: vi.fn() } } as unknown as DatabaseAdapter;
     const policy = { id: 'policy', user_id: 'user', tenant_id: 'tenant', policy_type: 'auto_update',
       is_enabled: true, consecutive_failures: 0, original_upload_history_id: 'original',
       deployment_config: { ...item, installCommand: 'old-command', detectionRules: [],
         assignments: [{ type: 'allDevices', intent: 'required' }] } } as unknown as AppUpdatePolicy;
-    const result = await triggerSqliteAutoUpdate(db, policy, { wingetId: item.wingetId,
+    const result = await runSqliteFixture(create, policy, { wingetId: item.wingetId,
       currentVersion: '119.0.0.0', latestVersion: item.version, currentIntuneAppId: 'intune-id',
       displayName: item.displayName, installerUrl: item.installerUrl, installerSha256: item.installerSha256,
       installerType: item.installerType, installCommand: 'ignored-old-command', uninstallCommand: '', installScope: 'machine' },
@@ -79,16 +77,14 @@ describe('curated licence attestation for self-hosted automatic updates', () => 
         ? { id: 'acceptance', tenant_id: tenantId, app_id: acrobat.id, attestation_id: id, attestation_version: version,
             accepted_by_user_id: 'admin', accepted_by_email: 'admin@contoso.test', accepted_at: '2026-10-04T00:00:00.000Z' }
         : null);
-    const db = { jobs: { create, getApprovalFailures: vi.fn().mockResolvedValue([]), hasX64OnlyDeployment: vi.fn().mockResolvedValue(false) }, autoUpdateHistory: { create: vi.fn(async () => ({ id: 'history' })), update: vi.fn() },
-      updatePolicies: { update: vi.fn() }, curatedLicenceAttestations: { get } } as unknown as DatabaseAdapter;
     const policy = { id: 'policy', user_id: 'user', tenant_id: 'tenant', policy_type: 'auto_update',
       is_enabled: true, consecutive_failures: 0, original_upload_history_id: 'original',
       deployment_config: { ...item, assignments: [] } } as unknown as AppUpdatePolicy;
-    const run = () => triggerSqliteAutoUpdate(db, policy, { wingetId: item.wingetId,
+    const run = () => runSqliteFixture(create, policy, { wingetId: item.wingetId,
       currentVersion: '119.0.0.0', latestVersion: item.version, currentIntuneAppId: 'intune-id',
       displayName: item.displayName, installerUrl: item.installerUrl, installerSha256: item.installerSha256,
       installerType: item.installerType, installCommand: '', uninstallCommand: '', installScope: 'machine' },
-    { skipRateLimits: true });
+    { skipRateLimits: true }, { curatedLicenceAttestations: { get } as Pick<DatabaseAdapter['curatedLicenceAttestations'], 'get'> });
     return { run, create };
   }
   it.each([

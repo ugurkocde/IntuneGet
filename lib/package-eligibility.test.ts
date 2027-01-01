@@ -2,6 +2,8 @@ import { errorForLog } from './db/error-log';
 import { describe, expect, it, vi } from 'vitest';
 import {
   getCatalogExclusion,
+  getPackageCompatibilityCodes,
+  packageCompatibilityKey,
   getPackageCompatibilityBlock,
   getPackageEligibilityBlocks,
 } from '@/lib/package-eligibility';
@@ -192,5 +194,33 @@ describe('getPackageCompatibilityBlock', () => {
 
     expect(builder.eq).toHaveBeenCalledWith('version', '0.1.43.0');
     expect(builder.eq).toHaveBeenCalledWith('installer_sha256', 'B'.repeat(64));
+  });
+});
+
+describe('queue compatibility codes', () => {
+  const tuple = { wingetId: 'App', version: '1', architecture: 'X64', installerSha256: 'a'.repeat(64) };
+  const row = { winget_id: 'App', version: '1', architecture: 'x64',
+    installer_sha256: 'A'.repeat(64), block_code: 'failed_managed_lifecycle' };
+  function fixture(data: unknown[], count: number | null) {
+    const builder = { select: vi.fn().mockReturnThis(), in: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockResolvedValue({ data, count, error: null }) };
+    return { from: vi.fn(() => builder), builder };
+  }
+
+  it('deduplicates hashes and excludes other tuples sharing the installer', async () => {
+    const client = fixture([row, { ...row, winget_id: 'app' }, { ...row, version: '2' },
+      { ...row, architecture: 'arm64' }], 4);
+    expect(await getPackageCompatibilityCodes(client as never, [tuple, tuple]))
+      .toEqual(new Map([[packageCompatibilityKey(tuple), row.block_code]]));
+    expect(client.builder.in).toHaveBeenCalledWith('installer_sha256', [row.installer_sha256]);
+    expect(client.builder.select).toHaveBeenCalledWith(expect.stringContaining('block_code'), { count: 'exact' });
+  });
+
+  it.each([null, 2])('refuses incomplete counts (%s)', async count => {
+    await expect(getPackageCompatibilityCodes(fixture([row], count) as never, [tuple])).rejects.toThrow('complete');
+  });
+
+  it('fails closed on conflicting blocks', async () => {
+    await expect(getPackageCompatibilityCodes(fixture([row, row], 2) as never, [tuple])).rejects.toThrow('Ambiguous');
   });
 });

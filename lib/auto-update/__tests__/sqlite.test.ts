@@ -2,9 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHmac } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { companionAlreadyDeployed } from '../update-only-companion';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { closeSqliteDb, getDb, sqliteDb } from '@/lib/db/sqlite';
+import { runSqliteUpdateCheck, triggerSqliteAutoUpdate } from '@/lib/auto-update/sqlite';
 import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
 import { releaseFixture } from '@/lib/curated-catalog/test-fixtures';
 import { buildCuratedCartItem } from '@/lib/curated-catalog/package';
@@ -36,12 +35,11 @@ vi.mock('@/lib/auto-update/trigger', () => ({
   getLatestInstallerInfo: getLatestInstallerInfoMock,
 }));
 
-let tempDir: string;
-
 beforeEach(() => {
-  vi.resetModules();
-  tempDir = mkdtempSync(join(tmpdir(), 'intuneget-autoupdate-'));
-  process.env.DATABASE_PATH = join(tempDir, 'app.db');
+  // A new SQLite connection per case runs real migrations without racing
+  // file cleanup on Windows. Restart and multi-process suites use disk.
+  vi.restoreAllMocks();
+  vi.stubEnv('DATABASE_PATH', ':memory:');
   getAppsByWingetIdsMock.mockReset();
   getAppDescriptionMock.mockReset();
   getLatestInstallerInfoMock.mockReset();
@@ -49,16 +47,12 @@ beforeEach(() => {
   curatedApproval.value = null;
 });
 
-afterEach(async () => {
-  const { closeSqliteDb } = await import('@/lib/db/sqlite');
+afterEach(() => {
   closeSqliteDb();
-  rmSync(tempDir, { recursive: true, force: true });
-  delete process.env.DATABASE_PATH;
+  vi.unstubAllEnvs();
 });
 
 async function load() {
-  const { sqliteDb } = await import('@/lib/db/sqlite');
-  const { runSqliteUpdateCheck, triggerSqliteAutoUpdate } = await import('@/lib/auto-update/sqlite');
   return { db: sqliteDb, runSqliteUpdateCheck, triggerSqliteAutoUpdate };
 }
 
@@ -133,12 +127,14 @@ describe('sqlite auto-update check', () => {
     const readPolicy = () => db.updatePolicies.getByKey('u1', 't1', 'Vendor.App');
     const before = await readPolicy();
     const sqlite = await import('@/lib/db/sqlite');
-    const original = db.jobs.create.bind(db.jobs);
-    const spy = vi.spyOn(db.jobs, 'create').mockImplementationOnce(async input => {
-      const job = await original(input);
+    const storage = await import('@/lib/db/stop-tracking');
+    const original = storage.localRemoved;
+    const spy = vi.spyOn(storage, 'localRemoved').mockImplementationOnce((...args) => {
+      expect(getDb().inTransaction).toBe(true);
+      expect(getDb().prepare('SELECT count(*) FROM packaging_jobs').pluck().get()).toBe(2);
       sqlite.getDb().exec(failure ? 'ALTER TABLE upload_history RENAME TO unavailable'
         : "UPDATE upload_history SET removed_at = datetime('now')");
-      return job;
+      return original(...args);
     });
     try {
       const result = await triggerSqliteAutoUpdate(db, policy, {
@@ -159,6 +155,88 @@ describe('sqlite auto-update check', () => {
         expect(await readPolicy()).toMatchObject({ policy_type: 'notify', deployment_config: null });
       }
     } finally { spy.mockRestore(); }
+  });
+
+  it.for(['unknown', 'rejected', 'timeout'])('holds only the uncertain local activation version (%s)', async (result, { onTestFinished }) => {
+    vi.stubEnv('DATABASE_MODE', 'sqlite');
+    vi.stubEnv('PACKAGER_MODE', 'local');
+    vi.stubEnv('PACKAGER_API_KEY', 'fixture');
+    onTestFinished(() => vi.useRealTimers());
+    const { db } = await load();
+    vi.spyOn(await import('@/lib/db'), 'getDatabase').mockReturnValue(db);
+    const { PATCH } = await import('@/app/api/packager/jobs/route');
+    const policy = await seedDeployment(db);
+    const run = (version: string) => {
+      const release = installerResolution();
+      release.info.latestVersion = version;
+      getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: version }]);
+      getLatestInstallerInfoMock.mockResolvedValue(release);
+      return runSqliteUpdateCheck(db);
+    };
+    expect(await run('1.1.0')).toMatchObject({ triggered: 1 });
+    const [job] = await db.jobs.getByStatus('queued');
+    await db.jobs.claim(job.id, 'worker');
+    const report = async (patch: object) => (await PATCH(new NextRequest('http://localhost/api/packager/jobs', {
+      method: 'PATCH', headers: { authorization: 'Bearer fixture' },
+      body: JSON.stringify({ jobId: job.id, packagerId: 'worker', status: 'uploading', ...patch }),
+    }))).status;
+    expect(await report({})).toBe(200);
+    expect(await report({ intuneAppId: 'app' })).toBe(200);
+    const activation = { intuneAppId: 'app', activationVersion: '9' };
+    expect(await report(activation)).toBe(200);
+    expect(await report(activation)).toBe(200);
+    expect(await report({ ...activation, activationVersion: '8' })).toBe(409);
+    expect(await report({ ...activation, intuneAppId: 'other' })).toBe(409);
+    const checkpoint = (await db.jobs.getById(job.id))!;
+    expect(checkpoint).toMatchObject({ error_code: 'WORKFLOW_RESULT_UNKNOWN',
+      error_details: { localActivationAppId: 'app', localActivationVersion: '9' } });
+    if (result === 'timeout') {
+      const { staleJobFailurePatch } = await import('@/lib/stale-jobs');
+      await db.jobs.update(job.id, staleJobFailurePatch(checkpoint, new Date().toISOString(), true));
+    } else {
+      expect(await report({ status: 'failed', intuneAppId: 'app', error: 'Activation failed',
+        ...(result === 'rejected' && { rejectedActivationVersion: '9' }) })).toBe(200);
+    }
+    expect(await db.updatePolicies.getById(policy.id, 'u1')).toMatchObject({
+      consecutive_failures: 1, last_auto_update_version: result === 'rejected' ? null : '1.1.0',
+    });
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 24 * 60 * 60 * 1000 });
+    if (result === 'rejected') {
+      expect(await run('1.1.0')).toMatchObject({ triggered: 1 });
+      return;
+    }
+    expect(await run('1.1.0')).toMatchObject({ triggered: 0 });
+    await db.updatePolicies.update(policy.id, 'u1', { last_auto_update_version: null });
+    await db.jobs.update(job.id, { archived_at: new Date().toISOString() });
+    expect(await run('1.1.0')).toMatchObject({ triggered: 0 });
+    expect(await db.jobs.getByStatus('queued')).toHaveLength(0);
+    expect(await run('1.2.0')).toMatchObject({ triggered: 1 });
+    expect(await db.jobs.getByStatus('queued')).toMatchObject([{ version: '1.2.0' }]);
+  });
+
+  it.each([null, 'WORKFLOW_RESULT_UNKNOWN'])('does not replay a lost create after cooldown (code %s)', async error_code => {
+    const { db, runSqliteUpdateCheck } = await load();
+    const policy = await seedDeployment(db);
+    const run = (version: string) => {
+      const release = installerResolution();
+      release.info.latestVersion = version;
+      getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: policy.winget_id, latest_version: version }]);
+      getLatestInstallerInfoMock.mockResolvedValue(release);
+      return runSqliteUpdateCheck(db);
+    };
+    expect(await run('1.1.0')).toMatchObject({ triggered: 1 });
+    const [job] = await db.jobs.getByStatus('queued');
+    await db.jobs.claim(job.id, 'worker');
+    const before = new Date(Date.now() - 86400000).toISOString();
+    await db.jobs.update(job.id, { status: 'uploading', upload_started_at: before });
+    await db.jobs.update(job.id, { status: 'failed', error_code, archived_at: before });
+    await db.updatePolicies.update(policy.id, 'u1', { last_auto_update_at: before, last_auto_update_version: null });
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 86400000 });
+    try {
+      expect(await run('1.1.0')).toMatchObject({ triggered: 0 });
+      expect(await run('1.2.0')).toMatchObject({ triggered: 1 });
+      expect(await db.jobs.getByStatus('queued')).toMatchObject([{ version: '1.2.0' }]);
+    } finally { vi.useRealTimers(); }
   });
 
   it('does not create update results for companion deployments', async () => {
@@ -245,8 +323,6 @@ describe('sqlite auto-update check', () => {
     await db.updatePolicies.update(policy.id, 'u1', { consecutive_failures: 2 });
     const lookup = vi.spyOn(db.jobs, 'findLatestReplacement')
       .mockRejectedValueOnce(new Error('Synthetic lookup failure for dependency-1'));
-    const createHistory = vi.spyOn(db.autoUpdateHistory, 'create');
-    const updateHistory = vi.spyOn(db.autoUpdateHistory, 'update');
     getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: '1.1.0' }]);
     getLatestInstallerInfoMock.mockResolvedValue(installerResolution());
 
@@ -254,8 +330,7 @@ describe('sqlite auto-update check', () => {
 
     expect(lookup).toHaveBeenCalledWith('t1', 'dependency-1');
     expect(result).toEqual({ available: 1, triggered: 0, skipped: 1, errors: 0 });
-    expect(createHistory).not.toHaveBeenCalled();
-    expect(updateHistory).not.toHaveBeenCalled();
+    expect(getDb().prepare('SELECT count(*) FROM auto_update_history').pluck().get()).toBe(0);
     expect(await db.updatePolicies.getById(policy.id, 'u1')).toMatchObject({ consecutive_failures: 2, is_enabled: true });
     expect(await db.jobs.getByTenantId('t1')).toEqual([]);
 
@@ -316,7 +391,9 @@ describe('sqlite auto-update check', () => {
       const hit = await triggerSqliteAutoUpdate(db, policy, { ...installerResolution().info, currentIntuneAppId: 'app-1' },
         { catalogDescriptions: new Map([['Vendor.App', 'Prefetched.\nWinget: Vendor.App']]) });
       expect(hit.success).toBe(true);
-      const miss = await triggerSqliteAutoUpdate(db, policy, { ...installerResolution().info, currentIntuneAppId: 'app-1' },
+      await db.jobs.update(hit.packagingJobId!, { status: 'failed' });
+      const refreshed = (await db.updatePolicies.getById(policy.id, 'u1'))!;
+      const miss = await triggerSqliteAutoUpdate(db, refreshed, { ...installerResolution().info, currentIntuneAppId: 'app-1' },
         { catalogDescriptions: new Map(), skipRateLimits: true });
       expect(miss.success).toBe(true);
       expect(getAppDescriptionMock).not.toHaveBeenCalled();
@@ -404,11 +481,10 @@ describe('sqlite auto-update check', () => {
     const policy = await db.updatePolicies.upsert({ ...original, deployment_config: {
       ...deploymentConfig, installScope: savedScope, psadtConfig: { ...DEFAULT_PSADT_CONFIG },
     } });
-    const create = vi.spyOn(db.jobs, 'create');
     const result = await triggerSqliteAutoUpdate(db, policy, { ...installerResolution().info,
       currentIntuneAppId: 'app-1', installScope: installerScope, detectionRules: versionRules('1.1.0') });
     expect(result.success).toBe(true);
-    expect(create.mock.calls[0][0].install_scope).toBe(expectedScope);
+    expect((await db.jobs.getByTenantId('t1'))[0].install_scope).toBe(expectedScope ?? null);
     expect((await db.jobs.getByTenantId('t1'))[0].detection_rules).toEqual([
       { ...versionRules('1.1.0')[0], keyPath: `${expectedScope === 'user' ? 'HKEY_CURRENT_USER' : 'HKEY_LOCAL_MACHINE'}\\${DEFAULT_REGISTRY_MARKER_PATH}\\Vendor_App` },
     ]);
@@ -420,14 +496,13 @@ describe('sqlite auto-update check', () => {
     const config = { ...deploymentConfig, detectionRules: versionRules('1.0.0'),
       ...(mode === 'missing-current-rules' ? { psadtConfig: { ...DEFAULT_PSADT_CONFIG } } : {}) };
     const policy = await db.updatePolicies.upsert({ ...original, deployment_config: config });
-    const create = vi.spyOn(db.jobs, 'create');
     expect((await triggerSqliteAutoUpdate(db, policy, { ...installerResolution().info,
       currentIntuneAppId: 'app-1', installScope: 'USER',
       detectionRules: mode === 'missing-current-rules' ? undefined : versionRules('1.1.0'),
     })).success).toBe(true);
     // The local packager treats a legacy noncanonical scope as machine. Keep
     // that existing behavior together with the retained HKLM detection rule.
-    expect(create.mock.calls[0][0].install_scope).toBe('USER');
+    expect((await db.jobs.getByTenantId('t1'))[0].install_scope).toBe('USER');
     expect((await db.jobs.getByTenantId('t1'))[0].detection_rules).toEqual(versionRules('1.0.0'));
     expect((await db.updatePolicies.getById(original.id, 'u1'))?.deployment_config).toEqual(config);
   });
@@ -871,24 +946,69 @@ describe('sqlite auto-update trigger safety', () => {
     expect((await db.updatePolicies.getById(policy.id, 'u1'))?.last_auto_update_at).toBeNull();
   });
 
-  it('creates both jobs on the next check after a history write rolls back queued jobs', async ({ onTestFinished }) => {
-    const { db, run } = await failedSplit('failed', true);
-    const write = vi.spyOn(db.autoUpdateHistory, 'update').mockRejectedValueOnce(new Error('History write failed'));
-    const archive = vi.spyOn(db.jobs, 'deleteById');
-    onTestFinished(() => { write.mockRestore(); archive.mockRestore(); });
+  it.each([false, true])('admits one automatic update across global and user scans (split %s)', async split => {
+    const db = sqliteDb;
+    const policy = await seedDeployment(db);
+    if (split) await db.updatePolicies.update(policy.id, 'u1', { deployment_config: {
+      ...deploymentConfig, updateOnlyCompanion: {
+        intuneDisplayName: 'Updates', assignments: [{ type: 'allUsers', intent: 'updateOnly' }],
+        currentIntuneAppId: 'second', uploadHistoryId: 'second-upload', deployedVersion: '1.0.0',
+      },
+    } });
+    const check = async (version: string) => {
+      getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: policy.winget_id, latest_version: version }]);
+      getLatestInstallerInfoMock.mockResolvedValue({ ok: true, info: { ...installerResolution().info, latestVersion: version } });
+      const scans = await Promise.all([runSqliteUpdateCheck(db), runSqliteUpdateCheck(db, { userId: 'u1' })]);
+      expect(scans.map(scan => scan.triggered).sort()).toEqual([0, 1]);
+      expect(scans.map(scan => scan.errors)).toEqual([0, 0]);
+      const jobs = (await db.jobs.getByStatus('queued')).filter(job => job.version === version);
+      expect(jobs).toHaveLength(split ? 2 : 1);
+      const histories = getDb().prepare('SELECT id, packaging_job_id FROM auto_update_history WHERE to_version = ?').all(version) as { id: string; packaging_job_id: string }[];
+      expect(histories).toHaveLength(1);
+      const standard = jobs.find(job => job.id === histories[0].packaging_job_id)!;
+      expect(standard.package_config).toMatchObject({ autoUpdateHistoryId: histories[0].id });
+      if (split) expect(jobs.find(job => job !== standard)?.package_config).toMatchObject({
+        updateOnlyCompanion: true, updateOnlyCompanionOf: standard.id,
+      });
+      return standard;
+    };
+    const older = await check('1.1.0');
+    getDb().exec("UPDATE auto_update_history SET triggered_at = '2020-01-01T00:00:00Z'");
+    await check('1.2.0');
+    await db.jobs.update(older.id, { status: 'failed' });
+    expect(await db.updatePolicies.getById(policy.id, 'u1')).toMatchObject({
+      last_auto_update_version: '1.2.0', consecutive_failures: 0,
+    });
+  });
 
+  it('rechecks active jobs even when the policy revision matches and rate limits are bypassed', async () => {
+    const policy = await seedDeployment(sqliteDb);
+    const info = { ...installerResolution().info, currentVersion: '1.0.0', currentIntuneAppId: 'app-1' };
+    const first = await triggerSqliteAutoUpdate(sqliteDb, policy, info);
+    const current = (await sqliteDb.updatePolicies.getById(policy.id, 'u1'))!;
+    const retry = () => triggerSqliteAutoUpdate(sqliteDb, current, info, { skipRateLimits: true });
+    expect(await retry()).toMatchObject({ skipped: true, code: 'UPDATE_IN_PROGRESS' });
+    expect(await sqliteDb.jobs.getByStatus('queued')).toHaveLength(1);
+    expect(getDb().prepare('SELECT count(*) FROM auto_update_history').pluck().get()).toBe(1);
+    await sqliteDb.jobs.deleteById(first.packagingJobId!);
+    expect((await retry()).success).toBe(true);
+    expect(await sqliteDb.jobs.getByStatus('queued')).toHaveLength(1);
+  });
+
+  it.each(['companion', 'history'])('rolls back the entire pair on a failed %s write', async failure => {
+    const { db, run, policy } = await failedSplit('failed', true);
+    const before = await db.updatePolicies.getById(policy.id, 'u1');
+    const target = failure === 'history' ? 'auto_update_history'
+      : "packaging_jobs WHEN json_extract(NEW.package_config, '$.updateOnlyCompanion') = 1";
+    getDb().exec(`CREATE TRIGGER reject_insert BEFORE INSERT ON ${target}
+      BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END`);
     expect(await run()).toMatchObject({ triggered: 0, errors: 1 });
-    expect(archive).toHaveBeenCalledTimes(2);
-    // Let the failed history entry age past the normal cooldown.
-    await db.autoUpdateHistory.update(write.mock.calls[0][0], { triggered_at: '2020-01-01T00:00:00Z' });
-    for (const [id] of archive.mock.calls) {
-      expect(await db.jobs.getById(id)).toMatchObject({ status: 'queued', archived_at: expect.any(String) });
-    }
-    expect(await db.jobs.getByStatus('queued')).toHaveLength(0);
+    expect(getDb().prepare('SELECT count(*) FROM packaging_jobs').pluck().get()).toBe(2);
+    expect(getDb().prepare('SELECT count(*) FROM auto_update_history').pluck().get()).toBe(1);
+    expect(await db.updatePolicies.getById(policy.id, 'u1')).toEqual(before);
+    getDb().exec('DROP TRIGGER reject_insert');
     expect((await run()).triggered).toBe(1);
-    const jobs = await db.jobs.getByStatus('queued');
-    expect(jobs).toHaveLength(2);
-    expect(jobs.map(job => job.package_config)).toContainEqual(expect.objectContaining({ updateOnlyCompanion: true }));
+    expect(await db.jobs.getByStatus('queued')).toHaveLength(2);
   });
 
   it('retries a rolled-back lone attempt and counts it toward the limit of three', async () => {
@@ -967,7 +1087,7 @@ describe('sqlite auto-update trigger safety', () => {
 
   it('claims a failed companion once across overlapping checks', async () => {
     const { db, first, policy, run } = await failedSplit();
-    const results = await Promise.all([run(), run()]);
+    const results = await Promise.all([run(), runSqliteUpdateCheck(db, { userId: 'u1' })]);
     expect(results[0].triggered + results[1].triggered).toBe(1);
     const jobs = await db.jobs.getByStatus('queued');
     expect(jobs).toHaveLength(1);
@@ -1026,10 +1146,9 @@ describe('sqlite auto-update trigger safety', () => {
 
   it('does not insert after a concurrent policy edit', async ({ onTestFinished }) => {
     const { db, policy, run } = await failedSplit();
-    const update = db.updatePolicies.update.bind(db.updatePolicies);
-    const spy = vi.spyOn(db.updatePolicies, 'update').mockImplementationOnce(async (...args) => {
-      await update(policy.id, 'u1', { is_enabled: false, updated_at: new Date(Date.now() + 1000).toISOString() });
-      return update(...args);
+    const spy = vi.spyOn(db.jobs, 'hasX64OnlyDeployment').mockImplementationOnce(async () => {
+      await db.updatePolicies.update(policy.id, 'u1', { is_enabled: false, updated_at: new Date(Date.now() + 1000).toISOString() });
+      return false;
     });
     onTestFinished(() => spy.mockRestore());
     expect((await run()).triggered).toBe(0);
@@ -1045,6 +1164,15 @@ describe('sqlite auto-update trigger safety', () => {
       expect((await run()).triggered).toBe(0);
     });
 
+  it.each([{ upload_started_at: '2026-01-01' }, { intune_app_id: 'checkpoint' },
+    { intune_app_url: 'https://intune.microsoft.com/app' }, { error_details: { intuneResourceState: 'retained_committed_app' } },
+  ])('does not replace a failed companion with upload evidence %j', async evidence => {
+    const { db, child, run } = await failedSplit();
+    await db.jobs.update(child.id, { ...evidence, archived_at: new Date().toISOString() });
+    expect((await run()).triggered).toBe(0);
+    expect(await db.jobs.getByStatus('queued')).toHaveLength(0);
+  });
+
   it('counts archived companion failures only for the target version', async () => {
     const { db, child, run } = await failedSplit();
     for (let i = 0; i < 2; i++) {
@@ -1056,6 +1184,52 @@ describe('sqlite auto-update trigger safety', () => {
     getLatestInstallerInfoMock.mockResolvedValue({ ok: true, info: { ...installerResolution().info, latestVersion: '1.2.0' } });
     expect((await run()).triggered).toBe(1);
     expect(await db.jobs.getByStatus('queued')).toHaveLength(2);
+  });
+
+  it.each(['user_id', 'intune_tenant_id', 'winget_id', 'intune_app_id', 'version', 'removed_at'] as const)(
+    'holds a split when the latest local companion upload has conflicting %s', async field => {
+      const { db, child, policy, run } = await failedSplit('deployed', true);
+      await db.jobs.update(child.id, { packager_id: 'worker', intune_app_id: 'replacement',
+        completed_at: '2026-01-01T00:00:00Z' });
+      await db.uploadHistory.create({ id: 'replacement-upload', packaging_job_id: child.id, user_id: 'u1',
+        intune_tenant_id: 't1', winget_id: child.winget_id, version: child.version,
+        display_name: 'Updates', intune_app_id: 'replacement' });
+      const { getDb } = await import('@/lib/db/sqlite');
+      getDb().prepare(`UPDATE upload_history SET ${field} = ? WHERE id = 'replacement-upload'`)
+        .run(field === 'removed_at' ? '2026-02-01T00:00:00Z' : 'different');
+      expect(await run()).toMatchObject({ triggered: 0, errors: 0 });
+      expect(await db.jobs.getByStatus('queued')).toEqual([]);
+      expect((await db.updatePolicies.getById(policy.id, 'u1'))?.deployment_config?.updateOnlyCompanion)
+        .toMatchObject({ currentIntuneAppId: 'second', deployedVersion: '1.0.0' });
+    });
+
+  it.for(['upgrade', 'disabled', 'ahead'])('uses the latest scoped companion without rollback (%s)', async (mode, { onTestFinished }) => {
+    vi.stubEnv('DATABASE_MODE', 'sqlite');
+    onTestFinished(() => vi.unstubAllEnvs());
+    const { db, child, policy, run } = await failedSplit('deployed', true);
+    for (const [index, app] of ['first', 'latest'].entries()) {
+      const job = index ? await db.jobs.create({ ...child, id: crypto.randomUUID() }) : child;
+      await db.jobs.update(job.id, { packager_id: 'worker', intune_app_id: app,
+        completed_at: `2027-01-0${index + 1}T00:00:00Z` });
+      await db.uploadHistory.create({ id: app + '-history', packaging_job_id: job.id, user_id: 'u1',
+        intune_tenant_id: 't1', winget_id: child.winget_id, version: child.version,
+        display_name: 'Updates', intune_app_id: app });
+    }
+    const current = (await db.updatePolicies.getById(policy.id, 'u1'))!.deployment_config!;
+    if (mode === 'disabled') await db.updatePolicies.update(policy.id, 'u1', { is_enabled: false });
+    if (mode === 'ahead') await db.updatePolicies.update(policy.id, 'u1', { deployment_config: {
+      ...current, updateOnlyCompanion: { ...current.updateOnlyCompanion!, deployedVersion: '1.3.0' },
+    } });
+    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: child.winget_id, latest_version: '1.2.0' }]);
+    getLatestInstallerInfoMock.mockResolvedValue({ ok: true, info: { ...installerResolution().info, latestVersion: '1.2.0' } });
+    expect(await run()).toMatchObject({ triggered: mode === 'upgrade' ? 1 : 0, errors: 0 });
+    const saved = await db.updatePolicies.getById(policy.id, 'u1');
+    expect(saved?.deployment_config?.updateOnlyCompanion).toMatchObject(mode === 'upgrade'
+      ? { currentIntuneAppId: 'latest', uploadHistoryId: 'latest-history', deployedVersion: child.version }
+      : { currentIntuneAppId: 'second', deployedVersion: mode === 'ahead' ? '1.3.0' : '1.0.0' });
+    if (mode === 'upgrade') expect(await db.jobs.getByStatus('queued')).toContainEqual(expect.objectContaining({
+      package_config: expect.objectContaining({ updateOnlyCompanion: true, sourceIntuneAppId: 'latest' }),
+    }));
   });
 
   it.each(['queued', 'deployed'])('handles a %s companion during standard retry', async status => {
@@ -1257,14 +1431,12 @@ it.each(['minor', 'major'] as const)('SQLite scope %s holds before history, jobs
   const policy = await db.updatePolicies.update(original.id, 'u1', { auto_update_scope: scope });
   const redeployed = await db.updatePolicies.upsert({ user_id: 'u1', tenant_id: 't1', winget_id: 'Vendor.App', policy_type: 'auto_update', deployment_config: deploymentConfig });
   expect(redeployed.auto_update_scope).toBe(scope);
-  const create = vi.spyOn(db.jobs, 'create');
-  const history = vi.spyOn(db.autoUpdateHistory, 'create');
   for (const currentVersion of ['1.0.0', 'unknown']) {
     const result = await triggerSqliteAutoUpdate(db, policy!, { ...installerResolution().info, currentVersion, latestVersion: '1.0.1' });
     expect(result).toMatchObject({ skipped: true, code: 'UPDATE_SCOPE_HELD' });
   }
-  expect(create).not.toHaveBeenCalled();
-  expect(history).not.toHaveBeenCalled();
+  expect(getDb().prepare('SELECT count(*) FROM packaging_jobs').pluck().get()).toBe(0);
+  expect(getDb().prepare('SELECT count(*) FROM auto_update_history').pluck().get()).toBe(0);
   expect(acquireGraphTokenMock).not.toHaveBeenCalled();
 });
 
@@ -1302,6 +1474,21 @@ describe('saved settings on older deployments', () => {
     };
     return { db, deploy, policy, run, next, read };
   }
+
+  it.each(['', 'saving:1900000000000:'])('defers settings repair behind a manual checkpoint with prefix "%s"', async prefix => {
+    const { db, policy, run, next, read } = await fixture({}, { assignments });
+    const pending = await db.jobs.create({ ...identity, version: '2', display_name: 'App', installer_type: 'exe',
+      installer_url: 'https://example.test/a.exe', package_config: { updatePolicy: 'ignore' } });
+    await db.jobs.update(pending.id, { status: 'deployed', intune_app_id: 'new-app' });
+    await db.jobs.update(pending.id, { package_config: { updatePolicy: 'ignore',
+      pendingPackagerPolicy: prefix + policy.id + ':' + policy.updated_at } });
+    expect(await run()).toMatchObject({ skipped: true, code: 'SAVED_SETTINGS_UNVERIFIED' });
+    expect(await read()).toEqual(policy);
+    expect(await db.jobs.getByTenantId('t1')).toHaveLength(2);
+    // A settings save supersedes the pending choice and allows recovery.
+    await db.updatePolicies.update(policy.id, 'u1', { updated_at: '2026-12-28T12:00:00Z' });
+    expect(await next()).toMatchObject({ assignments, assignmentsSource: 'settings' });
+  });
 
   it('uses the post-heartbeat edit immediately, removes legacy groups and writes only once', async () => {
     const { read, next } = await fixture({ assignedGroups: [{ groupId: 'old' }] }, { assignments },
@@ -1414,5 +1601,235 @@ describe('saved settings on older deployments', () => {
     expect(await next()).toMatchObject({ assignments });
     expect(await db.jobs.getByTenantId('t1')).toHaveLength(2);
     expect((await db.updatePolicies.getById(policy.id, 'u1'))?.consecutive_failures).toBe(0);
+  });
+});
+
+describe('SQLite update history across scheduled checks', () => {
+  it('pauses updates after three consecutive queued jobs fail', async () => {
+    const { db, runSqliteUpdateCheck } = await load();
+    const policy = await seedDeployment(db);
+    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: '1.1.0' }]);
+    getLatestInstallerInfoMock.mockResolvedValue(installerResolution());
+    const outcomes = [];
+    const start = Date.now();
+    try {
+      for (let day = 0; day < 3; day++) {
+        vi.setSystemTime(new Date(start + day * 86_400_000));
+        expect((await runSqliteUpdateCheck(db)).triggered).toBe(1);
+        const job = (await db.jobs.getByTenantId('t1')).find(row => row.status === 'queued');
+        expect(job).toBeDefined();
+        await db.jobs.update(job!.id, {
+          status: 'failed', error_message: 'Synthetic packaging failure', completed_at: new Date().toISOString(),
+        });
+        const saved = await db.updatePolicies.getById(policy.id, 'u1');
+        outcomes.push([saved?.consecutive_failures, saved?.is_enabled]);
+      }
+      expect(outcomes).toEqual([[1, true], [2, true], [3, false]]);
+      vi.setSystemTime(new Date(start + 3 * 86_400_000));
+      expect((await runSqliteUpdateCheck(db)).triggered).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not reoffer a replacement already at the current version', async () => {
+    const { db, runSqliteUpdateCheck } = await load();
+    const policy = await seedDeployment(db);
+    await db.updatePolicies.update(policy.id, 'u1', { policy_type: 'notify' });
+    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: '1.1.0' }]);
+    const { getDb } = await import('@/lib/db/sqlite');
+    getDb().prepare("UPDATE upload_history SET deployed_at = '2024-01-01' WHERE id = 'u1-history'").run();
+    await db.uploadHistory.create({
+      id: 'newer', user_id: 'u1', winget_id: 'Vendor.App', version: '1.1.0',
+      display_name: 'Vendor App', intune_app_id: 'app-2', intune_tenant_id: 't1',
+    });
+
+    expect((await runSqliteUpdateCheck(db)).available).toBe(0);
+    expect(await db.updateCheckResults.list('u1', {})).toHaveLength(0);
+  });
+
+  it('keeps separately named deployments and selects the highest version per name', async () => {
+    const { db, runSqliteUpdateCheck } = await load();
+    const policy = await seedDeployment(db);
+    await db.updatePolicies.update(policy.id, 'u1', { policy_type: 'notify' });
+    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: '1.2.0' }]);
+    for (const [id, name, version] of [['current', 'Vendor App', '1.1.0'],
+      ['pilot', 'Pilot', '1.0.0'], ['late-old', 'Vendor App', '0.9.0']]) {
+      await db.uploadHistory.create({ id, user_id: 'u1', winget_id: 'Vendor.App', version,
+        display_name: name, intune_app_id: id, intune_tenant_id: 't1' });
+    }
+    expect((await runSqliteUpdateCheck(db)).available).toBe(2);
+    expect((await db.updateCheckResults.list('u1', {})).map(row => row.intune_app_id).sort())
+      .toEqual(['current', 'pilot']);
+  });
+
+  it.for([false, true])('only retries the standard app after an interrupted companion write (edited = %s)', async (edited, { onTestFinished }) => {
+    vi.stubEnv('DATABASE_MODE', 'sqlite');
+    vi.stubEnv('PACKAGER_MODE', 'local');
+    vi.stubEnv('PACKAGER_API_KEY', 'fixture');
+    onTestFinished(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+    const { db, runSqliteUpdateCheck } = await load();
+    vi.spyOn(await import('@/lib/db'), 'getDatabase').mockReturnValue(db);
+    vi.spyOn(await import('@/lib/auto-update/parent-dependency-rewire'), 'rewireParentsAfterDeployment').mockResolvedValue(undefined);
+    const policy = await seedDeployment(db);
+    await db.updatePolicies.update(policy.id, 'u1', { deployment_config: {
+      ...deploymentConfig, updateOnlyCompanion: {
+        intuneDisplayName: 'Updates', assignments: [{ type: 'allUsers', intent: 'updateOnly' }],
+        currentIntuneAppId: 'old', uploadHistoryId: 'old-upload', deployedVersion: '1.0.0',
+      },
+    } });
+    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: '1.1.0' }]);
+    getLatestInstallerInfoMock.mockResolvedValue(installerResolution());
+    expect(await runSqliteUpdateCheck(db)).toMatchObject({ triggered: 1 });
+    const jobs = await db.jobs.getByStatus('queued');
+    expect(jobs).toHaveLength(2);
+    const child = jobs.find(job => (job.package_config as { updateOnlyCompanion?: boolean }).updateOnlyCompanion)!;
+    const standard = jobs.find(job => job.id !== child.id)!;
+    for (const job of jobs) await db.jobs.claim(job.id, 'worker');
+    const { GET, PATCH } = await import('@/app/api/packager/jobs/route');
+    const url = 'http://localhost/api/packager/jobs';
+    const headers = { authorization: 'Bearer fixture' };
+    const report = (jobId: string, result: object) => PATCH(new NextRequest(url, {
+      method: 'PATCH', headers, body: JSON.stringify({ jobId, packagerId: 'worker', ...result }),
+    }));
+    vi.spyOn(db.uploadHistory, 'create').mockRejectedValueOnce(new Error('interrupted'));
+    expect((await report(child.id, { status: 'deployed', intuneAppId: 'new-child' })).status).toBe(500);
+    const choices = { intuneDisplayName: 'Edited updates',
+      assignments: [{ type: 'group', groupId: 'edited', intent: 'updateOnly' } as const] };
+    if (edited) {
+      const current = (await db.updatePolicies.getById(policy.id, 'u1'))!.deployment_config!;
+      await db.updatePolicies.update(policy.id, 'u1', {
+        updated_at: '2099-01-01T00:00:00.000Z',
+        deployment_config: { ...current, updateOnlyCompanion: { ...current.updateOnlyCompanion!, ...choices } },
+      });
+    }
+    expect((await report(standard.id, { status: 'failed', error: 'Packaging failed' })).status).toBe(200);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 24 * 60 * 60 * 1000 });
+    // The scheduler can wake up before the worker that repairs the companion.
+    expect.soft(await runSqliteUpdateCheck(db)).toMatchObject({ triggered: 0 });
+    for (let i = 0; i < 2; i++) expect((await GET(new NextRequest(url, { headers }))).status).toBe(200);
+    expect(await db.updatePolicies.getById(policy.id, 'u1')).toMatchObject({
+      consecutive_failures: 1, last_auto_update_version: null,
+      deployment_config: { updateOnlyCompanion: edited ? { ...choices, currentIntuneAppId: 'old' } :
+        { currentIntuneAppId: 'new-child', deployedVersion: '1.1.0', uploadHistoryId: child.id } },
+    });
+    expect(await runSqliteUpdateCheck(db)).toMatchObject({ triggered: 1 });
+    expect(await db.updatePolicies.getById(policy.id, 'u1')).toMatchObject({
+      consecutive_failures: 1,
+      deployment_config: { updateOnlyCompanion: { ...(edited ? choices : {}), currentIntuneAppId: 'new-child',
+        uploadHistoryId: child.id, deployedVersion: '1.1.0' } },
+    });
+    expect(await db.uploadHistory.listAll()).toHaveLength(2);
+    expect(await db.jobs.getByStatus('queued')).toMatchObject([{
+      version: '1.1.0', package_config: { sourceIntuneAppId: 'app-1', separateUpdateOnlyApp: true },
+    }]);
+  });
+
+  it.for([false, true])('recovers missing automatic history and schedules from that app (third timeout = %s)',
+    async (timedOut, { onTestFinished }) => {
+    vi.stubEnv('DATABASE_MODE', 'sqlite');
+    vi.stubEnv('PACKAGER_MODE', 'local');
+    vi.stubEnv('PACKAGER_API_KEY', 'fixture');
+    onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+    const { db, runSqliteUpdateCheck } = await load();
+    vi.spyOn(await import('@/lib/db'), 'getDatabase').mockReturnValue(db);
+    vi.spyOn(await import('@/lib/auto-update/parent-dependency-rewire'), 'rewireParentsAfterDeployment').mockResolvedValue(undefined);
+    const policy = await seedDeployment(db);
+    if (timedOut) await db.updatePolicies.update(policy.id, 'u1', { consecutive_failures: 2 });
+    const { GET, PATCH } = await import('@/app/api/packager/jobs/route');
+    const run = (version: string) => {
+      const release = installerResolution();
+      release.info.latestVersion = version;
+      getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: version }]);
+      getLatestInstallerInfoMock.mockResolvedValue(release);
+      return runSqliteUpdateCheck(db);
+    };
+    expect(await run('1.1.0')).toMatchObject({ triggered: 1 });
+    const [job] = await db.jobs.getByStatus('queued');
+    await db.jobs.claim(job.id, 'worker');
+    if (timedOut) {
+      const { staleJobFailurePatch } = await import('@/lib/stale-jobs');
+      await db.jobs.update(job.id, staleJobFailurePatch(job, new Date().toISOString(), true));
+      expect(await db.updatePolicies.getById(policy.id, 'u1')).toMatchObject({ consecutive_failures: 3, is_enabled: false });
+    }
+    vi.spyOn(db.uploadHistory, 'create').mockRejectedValueOnce(new Error('interrupted'));
+    const url = 'http://localhost/api/packager/jobs';
+    const headers = { authorization: 'Bearer fixture' };
+    const result = await PATCH(new NextRequest(url, {
+      method: 'PATCH', headers,
+      body: JSON.stringify({ jobId: job.id, status: 'deployed', intuneAppId: 'replacement', packagerId: 'worker' }),
+    }));
+    expect(result.status).toBe(500);
+    expect(await db.uploadHistory.hasForJob(job.id)).toBe(false);
+    const saved = await db.updatePolicies.getById(policy.id, 'u1');
+    expect(saved).toMatchObject({ consecutive_failures: 0, is_enabled: true, last_auto_update_version: '1.1.0' });
+    for (let i = 0; i < 2; i++) expect((await GET(new NextRequest(url, { headers }))).status).toBe(200);
+    expect(await db.uploadHistory.listAll()).toHaveLength(2);
+    expect(await db.updatePolicies.getById(policy.id, 'u1')).toEqual(saved);
+    expect((await db.jobs.getById(job.id))?.package_config).not.toHaveProperty('pendingPackagerPolicy');
+    // The following catalog poll is after this attempt's cooldown.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 24 * 60 * 60 * 1000 });
+    onTestFinished(() => vi.useRealTimers());
+    expect(await run('1.2.0')).toMatchObject({ triggered: 1 });
+    expect(await db.jobs.getByStatus('queued')).toMatchObject([{
+      version: '1.2.0', package_config: { sourceIntuneAppId: 'replacement' },
+    }]);
+  });
+
+  it('skips an out-of-order older object and schedules the next release from its replacement', async () => {
+    const { db, runSqliteUpdateCheck } = await load();
+    await seedDeployment(db);
+    await db.uploadHistory.create({ id: 'replacement', user_id: 'u1', winget_id: 'Vendor.App', version: '1.1.0',
+      display_name: 'Vendor App', intune_app_id: 'replacement', intune_tenant_id: 't1' });
+    const { getDb } = await import('@/lib/db/sqlite');
+    getDb().prepare("UPDATE upload_history SET deployed_at = '2024-01-01' WHERE id = 'replacement'").run();
+    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: '1.1.0' }]);
+    getLatestInstallerInfoMock.mockResolvedValue(installerResolution());
+    expect(await runSqliteUpdateCheck(db)).toMatchObject({ available: 0, triggered: 0 });
+    expect(await db.jobs.getByTenantId('t1')).toEqual([]);
+
+    const resolution = installerResolution();
+    resolution.info.latestVersion = '1.2.0';
+    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: '1.2.0' }]);
+    getLatestInstallerInfoMock.mockResolvedValue(resolution);
+    expect(await runSqliteUpdateCheck(db)).toMatchObject({ available: 1, triggered: 1 });
+    const jobs = await db.jobs.getByTenantId('t1');
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ version: '1.2.0', package_config: { sourceIntuneAppId: 'replacement' } });
+  });
+
+  it('keeps pending results when a later catalog batch is unavailable', async () => {
+    const { db, runSqliteUpdateCheck } = await load();
+    const policy = await seedDeployment(db);
+    await db.updatePolicies.update(policy.id, 'u1', { policy_type: 'notify' });
+    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: '1.1.0' }]);
+    expect((await runSqliteUpdateCheck(db)).available).toBe(1);
+    const { getDb } = await import('@/lib/db/sqlite');
+    getDb().exec(`
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 40)
+      INSERT INTO upload_history (id, user_id, winget_id, version, display_name, intune_app_id, intune_tenant_id, deployed_at)
+      SELECT 'other-' || i, 'u1', 'Example.' || i, '1', 'Other', 'different-' || i, 't1', '2099-01-01' FROM n
+    `);
+    getAppsByWingetIdsMock.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('Unavailable'));
+    expect((await runSqliteUpdateCheck(db)).catalogErrors).toHaveLength(1);
+    expect(await db.updateCheckResults.list('u1', {})).toMatchObject([{ intune_app_id: 'app-1' }]);
+  });
+
+  it('preserves an outstanding update after unrelated uploads', async () => {
+    const { db, runSqliteUpdateCheck } = await load();
+    const policy = await seedDeployment(db);
+    await db.updatePolicies.update(policy.id, 'u1', { policy_type: 'notify' });
+    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: '1.1.0' }]);
+    expect((await runSqliteUpdateCheck(db, { userId: 'u1' })).available).toBe(1);
+    const { getDb } = await import('@/lib/db/sqlite');
+    getDb().exec(`
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 2001)
+      INSERT INTO upload_history (id, user_id, winget_id, version, display_name, intune_app_id, intune_tenant_id, deployed_at)
+      SELECT 'other-' || i, 'u2', 'Example.Other', '1', 'Other', 'different-' || i, 't2', '2099-01-01' FROM n
+    `);
+
+    await runSqliteUpdateCheck(db, { userId: 'u1' });
+
+    expect(await db.updateCheckResults.list('u1', {})).toMatchObject([{ intune_app_id: 'app-1' }]);
   });
 });

@@ -40,7 +40,7 @@ const webhook = (url: string) => ({
   name: 'Fixture webhook',
   url,
   secret: 'shared-secret',
-  event_types: ['deployment.completed'],
+  event_types: ['batch.completed'],
   headers: { 'X-Team': 'ops' },
   is_enabled: true,
   failure_count: 0,
@@ -98,7 +98,7 @@ function deliveryDb(config = webhook('https://hooks.example.com/hook')) {
   } };
   createServerClientMock.mockReturnValue(client);
   const add = (overrides: Record<string, unknown> = {}): any => {
-    const row = { id: 'due', webhook_id: config.id, payload: { event_type: 'deployment.completed', organization_id: 'org-1', timestamp: '2026-01-01T00:00:00Z', data: { job: 'stored' } }, status: 'pending', attempts: 0, max_attempts: 3, next_retry_at: '2020-01-01T00:00:00Z', ...overrides };
+    const row = { id: 'due', webhook_id: config.id, payload: { event_type: 'batch.completed', organization_id: 'org-1', timestamp: '2026-01-01T00:00:00Z', data: { job: 'stored' } }, status: 'pending', attempts: 0, max_attempts: 3, next_retry_at: '2020-01-01T00:00:00Z', ...overrides };
     rows.msp_webhook_deliveries.push(row); return row;
   };
   return { rows, add, updates, failInsert: () => { insertError = true; } };
@@ -108,7 +108,7 @@ describe('MSP delivery identity and retry worker', () => {
   it('keeps concurrent new events bound to their own inserted rows', async () => {
     const db = deliveryDb(); const old = db.add({ id: 'old' });
     respond({ statusCode: 200 }); respond({ statusCode: 200 });
-    await Promise.all(['one', 'two'].map(job => queueWebhookDelivery('org-1', 'deployment.completed', { job })));
+    await Promise.all(['one', 'two'].map(job => queueWebhookDelivery('org-1', 'batch.completed', { job })));
     expect(old.status).toBe('pending');
     expect(db.rows.msp_webhook_deliveries.slice(1).map(r => [r.payload.data.job, r.status, r.attempts])).toEqual([['one', 'success', 1], ['two', 'success', 1]]);
     expect(requestMock).toHaveBeenCalledTimes(2);
@@ -116,7 +116,7 @@ describe('MSP delivery identity and retry worker', () => {
   });
   it('never sends when the insert failed', async () => {
     const db = deliveryDb(); db.add(); db.failInsert();
-    await queueWebhookDelivery('org-1', 'deployment.completed', { job: 'new' });
+    await queueWebhookDelivery('org-1', 'batch.completed', { job: 'new' });
     expect(requestMock).not.toHaveBeenCalled();
   });
   it('claims a due delivery only once across overlapping workers', async () => {
@@ -262,7 +262,7 @@ describe('MSP sendTestWebhook', () => {
 describe('MSP queued delivery', () => {
   it('records a refused destination as a failed attempt without sending', async () => {
     const updates = supabaseWith(webhook('https://169.254.169.254/latest/meta-data/'));
-    await queueWebhookDelivery('org-1', 'deployment.completed', { job: 'fixture' });
+    await queueWebhookDelivery('org-1', 'batch.completed', { job: 'fixture' });
     await settle();
 
     expect(requestMock).not.toHaveBeenCalled();
@@ -274,7 +274,7 @@ describe('MSP queued delivery', () => {
   it('records a redirect as a failed attempt and does not follow it', async () => {
     const updates = supabaseWith(webhook('https://hooks.example.com/hook'));
     respond({ statusCode: 307, headers: { location: 'https://10.0.0.8/' } });
-    await queueWebhookDelivery('org-1', 'deployment.completed', { job: 'fixture' });
+    await queueWebhookDelivery('org-1', 'batch.completed', { job: 'fixture' });
     await settle();
 
     expect(requestMock).toHaveBeenCalledOnce();
@@ -291,7 +291,7 @@ describe('MSP queued delivery', () => {
   it('delivers to a public host and records success', async () => {
     const updates = supabaseWith(webhook('https://hooks.example.com/hook'));
     respond({ statusCode: 200, body: 'accepted' });
-    await queueWebhookDelivery('org-1', 'deployment.completed', { job: 'fixture' });
+    await queueWebhookDelivery('org-1', 'batch.completed', { job: 'fixture' });
     await settle();
 
     expect(requestMock.mock.calls[0][0]).toMatchObject({ hostname: '93.184.216.34', servername: 'hooks.example.com' });

@@ -105,6 +105,10 @@ jobs:
         working-directory: packager
         run: npm run build
 
+      - name: Test compiled packager recovery and ESP coordination
+        working-directory: packager
+        run: node --test tests/local-deployment.fixture.cjs tests/esp-lease.fixture.cjs tests/update-only.fixture.cjs
+
   lint:
     name: Lint
     runs-on: ubuntu-24.04

@@ -6,6 +6,7 @@ import type { AppRelationship } from '@/types/intune';
 import type { SettingsContext } from './access';
 import { syncAppSettings } from '@/lib/update-policies/sync-app-settings';
 import { saveAssignmentList } from '@/lib/intune/assignment-settings';
+import { validAssignmentFilters } from '@/packager/src/assignment-filter';
 import { readDeployedApp } from '@/lib/db/deployed-app';
 import { hasDeploymentEditLink, mixesUpdateOnly, splitAppRole } from '@/lib/split-app';
 import { getDatabase } from '@/lib/db';
@@ -41,6 +42,9 @@ export async function applyAppSettings(
   let phase: 'app-lookup' | 'local-config' | 'allow-available-uninstall' | 'requirement-rules' | 'set-rules' | 'convert-assignments' | 'assignments' | 'categories' | 'config-read' | 'config-save' | 'policy-sync' = 'app-lookup';
   const applied: string[] = [];
   try {
+    if (!validAssignmentFilters(body.assignments)) {
+      return NextResponse.json({ error: 'Invalid assignment filter' }, { status: 400 });
+    }
     // Verify the app still exists in Intune
     const existingApp = await getApp(graphToken, intuneAppId);
 

@@ -23,14 +23,15 @@ import { GET } from '@/app/api/updates/available/route';
 
 function createAwaitableQuery(
   result: { data: unknown; error: unknown },
-  operations: Array<{ method: string; args: unknown[] }>
+  operations: Array<{ method: string; args: unknown[] }>,
+  pageCap = Infinity,
 ) {
   const query: Record<string, unknown> = {};
 
   let rows = Array.isArray(result.data) ? [...result.data] : null;
   let start = 0;
   let end: number | undefined;
-  for (const method of ['select', 'eq', 'is', 'in', 'not', 'order', 'limit', 'range', 'abortSignal']) {
+  for (const method of ['select', 'eq', 'is', 'in', 'not', 'or', 'order', 'limit', 'range', 'abortSignal']) {
     query[method] = (...args: unknown[]) => {
       operations.push({ method, args });
       const [column, value] = args;
@@ -39,6 +40,9 @@ function createAwaitableQuery(
       if (method === 'is') rows = rows?.filter(row => (row[key] ?? null) === value) ?? null;
       if (method === 'in') rows = rows?.filter(row => (value as unknown[]).includes(row[key])) ?? null;
       if (method === 'not' && value === 'is') rows = rows?.filter(row => (row[key] ?? null) !== args[2]) ?? null;
+      if (method === 'or' && key.startsWith('status.neq.cancelled,')) {
+        rows = rows?.filter(row => row.status !== 'cancelled' || !key.includes(JSON.stringify(row.error_message))) ?? null;
+      }
       if (method === 'order') {
         const direction = (value as { ascending?: boolean })?.ascending === false ? -1 : 1;
         rows?.sort((a, b) => direction * String(a[key]).localeCompare(String(b[key])));
@@ -46,7 +50,7 @@ function createAwaitableQuery(
       if (method === 'limit') end = Number(column);
       if (method === 'range') {
         start = Number(column);
-        end = Number(value) + 1;
+        end = Math.min(Number(value) + 1, start + pageCap);
       }
       if (method === 'abortSignal') (column as AbortSignal).throwIfAborted();
       return query;
@@ -62,6 +66,30 @@ describe('GET /api/updates/available', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sqliteModeMock.mockReturnValue(false);
+  });
+
+  it('counts later pages, reads all policies and bounds package lists even with a reduced server cap', async () => {
+    parseAccessTokenMock.mockResolvedValue({ userId: 'owner' });
+    const updates = Array.from({ length: 42 }, (_, i) => ({
+      id: String(i).padStart(2, '0'), user_id: 'owner', tenant_id: 'tenant', winget_id: 'App.' + i,
+      intune_app_id: 'app-' + i, current_version: '1', latest_version: '2', is_critical: true,
+    }));
+    const data: Record<string, unknown[]> = {
+      update_check_results: updates,
+      app_update_policies: updates.map((row, i) => ({ ...row, policy_type: 'notify',
+        last_auto_update_version: i === 41 ? null : '2' })),
+      upload_history: updates.map(row => ({ ...row, intune_tenant_id: 'tenant' })),
+    };
+    const ops: Array<{ method: string; args: unknown[] }> = [];
+    createServerClientMock.mockReturnValue({ from: (table: string) =>
+      createAwaitableQuery({ data: data[table] ?? [], error: null }, ops, 3) });
+    const result = await GET(new NextRequest('http://localhost/api/updates/available?tenant_id=tenant'));
+    expect(await result.json()).toMatchObject({ count: 1, criticalCount: 1,
+      updates: [{ id: '41', has_prior_deployment: true, policy: { id: '41' } }] });
+    const lists = ops.filter(op => op.method === 'in' && op.args[0] === 'winget_id');
+    expect(lists.length).toBeGreaterThanOrEqual(4);
+    for (const { args } of lists) expect((args[1] as unknown[]).length).toBeLessThanOrEqual(40);
+    expect(ops).toContainEqual({ method: 'range', args: [3, 502] });
   });
 
   it('19 hides a stale result for a removed app', async () => {
@@ -288,6 +316,8 @@ describe('paused policy failure details', () => {
   const update = { id: 'fixture-update', user_id: 'fixture-owner', winget_id: 'Fixture.App', tenant_id: 'fixture-tenant', current_version: '1.0', latest_version: '1.1', is_managed: true };
   const paused = { id: 'fixture-policy', user_id: 'fixture-owner', winget_id: 'Fixture.App', tenant_id: 'fixture-tenant', policy_type: 'auto_update', is_enabled: false, consecutive_failures: 3 };
   const history = [
+    { policy_id: 'fixture-policy', status: 'cancelled', error_message: 'Another request already started this update.', triggered_at: '2026-11-13T14:00:00Z' },
+    { policy_id: 'fixture-policy', status: 'cancelled', error_message: 'Update source could not be verified before dispatch.', triggered_at: '2026-11-13T13:00:00Z' },
     { policy_id: 'fixture-policy', status: 'cancelled', error_message: 'Latest fixture failure', triggered_at: '2026-11-13T12:00:00Z' },
     { policy_id: 'fixture-policy', status: 'failed', error_message: 'Earlier fixture failure', triggered_at: '2026-11-13T11:00:00Z' },
   ];

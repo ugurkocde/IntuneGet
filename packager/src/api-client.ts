@@ -4,6 +4,7 @@
  */
 
 import { isTerminal, isTransient, resultRetryDelays, resultTimeout } from './result-retry.js';
+import { type ConfigurationClaim, ownsConfiguration, pendingActivation } from './activation-checkpoint.js';
 import { PackagerConfig } from './config.js';
 import { createLogger, Logger } from './logger.js';
 
@@ -25,6 +26,10 @@ export interface PackagingJob {
   install_scope: string;
   detection_rules: unknown[];
   package_config: unknown;
+  intune_app_id?: string | null;
+  error_code?: string | null;
+  error_category?: string | null;
+  error_details?: unknown;
   is_auto_update?: boolean | number | null;
   status: string;
   progress_percent: number;
@@ -99,7 +104,7 @@ export class ApiClient {
 
     const options: RequestInit = {
       method,
-      signal,
+      signal: signal ?? AbortSignal.timeout(resultTimeout),
       headers: {
         'Authorization': `Bearer ${this.apiKey}`,
         'Content-Type': 'application/json',
@@ -128,13 +133,20 @@ export class ApiClient {
     return response.json() as Promise<T>;
   }
 
+  async changeEspLease(tenantId: string, profileId: string, holder: string, release: boolean, signal: AbortSignal) {
+    const result = await this.request<{ changed: boolean }>('POST', '/api/packager/esp-lease',
+      { tenantId, profileId, holder, release }, signal);
+    if (typeof result.changed !== 'boolean') throw new Error('Invalid ESP lease response');
+    return result.changed;
+  }
+
   /**
    * Get queued jobs from the API
    */
   async getQueuedJobs(limit: number = 1): Promise<PackagingJob[]> {
     const response = await this.request<{ jobs: PackagingJob[] }>(
       'GET',
-      `/api/packager/jobs?limit=${limit}&status=queued`
+      `/api/packager/jobs?limit=${limit}&status=queued&recoverUploads=1`
     );
     return response.jobs || [];
   }
@@ -142,7 +154,7 @@ export class ApiClient {
   /**
    * Claim a job for processing
    */
-  async claimJob(jobId: string): Promise<JobClaimResult> {
+  async claimJob(jobId: string, recoveryAppId?: string | null): Promise<JobClaimResult> {
     try {
       const response = await this.request<{ claimed: boolean; job?: PackagingJob }>(
         'POST',
@@ -150,6 +162,7 @@ export class ApiClient {
         {
           jobId,
           packagerId: this.packagerId,
+          ...(recoveryAppId && { recoveryAppId }),
         }
       );
       return {
@@ -176,6 +189,14 @@ export class ApiClient {
       error?: string;
       intuneAppId?: string;
       intuneAppUrl?: string;
+      errorCode?: string;
+      errorDetails?: Record<string, unknown>;
+      noAppCreated?: boolean;
+      claimedAt?: string;
+      configurationClaim?: ConfigurationClaim;
+      activationVersion?: string;
+      rejectedActivationVersion?: string;
+      warnings?: string[];
       duplicateInfo?: Record<string, unknown>;
     },
     signal?: AbortSignal
@@ -231,19 +252,39 @@ export class ApiClient {
       error?: string;
       intuneAppId?: string;
       intuneAppUrl?: string;
+      errorCode?: string;
+      errorDetails?: Record<string, unknown>;
+      noAppCreated?: boolean;
+      claimedAt?: string;
+      configurationClaim?: ConfigurationClaim;
+      activationVersion?: string;
+      rejectedActivationVersion?: string;
+      warnings?: string[];
       duplicateInfo?: Record<string, unknown>;
       progressPercent?: number;
       progressMessage?: string;
     }
   ): Promise<void> {
-    const terminal = isTerminal(status);
+    const retryResult = isTerminal(status) || status === 'uploading';
     for (let attempt = 0; ; attempt++) {
       const controller = new AbortController();
-      const timeout = terminal ? setTimeout(() => controller.abort(), resultTimeout) : undefined;
+      const timeout = setTimeout(() => controller.abort(), resultTimeout);
       const result = await this.updateJob(jobId, { status, ...additionalData }, controller.signal)
         .finally(() => clearTimeout(timeout));
-      if (result.updated) return;
-      if (!terminal || !result.retryable || attempt >= resultRetryDelays.length) {
+      if (result.updated) {
+        if (status === 'uploading' && additionalData?.intuneAppId &&
+            result.job?.intune_app_id !== additionalData.intuneAppId) {
+          throw new Error('Packager API did not persist the app checkpoint');
+        }
+        if (additionalData?.configurationClaim && (!result.job || !ownsConfiguration(result.job, additionalData.configurationClaim))) {
+          throw new Error('Packager API did not persist the configuration checkpoint');
+        }
+        if (additionalData?.activationVersion && (!result.job || pendingActivation(result.job) !== additionalData.activationVersion)) {
+          throw new Error('Packager API did not persist the activation checkpoint');
+        }
+        return;
+      }
+      if (!retryResult || !result.retryable || attempt >= resultRetryDelays.length) {
         throw new Error(result.error || 'Job update refused');
       }
       await new Promise(resolve => setTimeout(resolve, resultRetryDelays[attempt]));

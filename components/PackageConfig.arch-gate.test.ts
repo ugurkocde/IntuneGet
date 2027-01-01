@@ -14,10 +14,11 @@ vi.hoisted(() => {
   } });
 });
 
+const locale = vi.hoisted(() => ({ variants: [] as unknown[], requested: vi.fn() }));
 const manifestState = vi.hoisted(() => ({ data: undefined, isFetching: false, error: null as Error | null }));
 vi.mock('@/hooks/use-packages', () => ({
-  useLocaleVariants: () => ({ data: { variants: [] }, isSuccess: true }),
-  usePackageManifest: () => manifestState,
+  useLocaleVariants: () => ({ data: { variants: locale.variants }, isSuccess: true }),
+  usePackageManifest: (...args: unknown[]) => { locale.requested(...args); return manifestState; },
 }));
 const settingsState = vi.hoisted(() => ({ packageDefaults: null as unknown, packageDefaultsStatus: 'loaded', accountScope: 0, save: vi.fn(async () => undefined) }));
 vi.mock('@/components/providers/UserSettingsProvider', () => ({ useUserSettings: () => ({ settings: { carryOverAssignments: false }, packageDefaults: settingsState.packageDefaults, packageDefaultsStatus: settingsState.packageDefaultsStatus, packageDefaultsAccountScope: settingsState.accountScope, savePackageDefaults: settingsState.save }) }));
@@ -53,6 +54,7 @@ const render = (props: Record<string, unknown> = {}) => act(async () => root.ren
 beforeEach(() => {
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.test');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'public-test-key');
+  locale.variants = [];
   manifestState.data = undefined;
   settingsState.accountScope = 0;
   settingsState.packageDefaultsStatus = 'loaded';
@@ -71,6 +73,22 @@ afterEach(async () => {
 
 const arm = { ...installer, architecture: 'arm64' as const };
 const reason = 'ARM64 builds cannot be deployed yet';
+it('binds a translated release to its own version, architecture and installer', async () => {
+  locale.variants = [{ wingetId: 'Example.App.de', localeCode: 'de', localeName: 'German', countryFlag: 'DE', version: '11' }];
+  const props = { package: { ...pkg, version: '12' }, versions: ['12'] };
+  await render(props);
+  await act(async () => button('English (US)').click());
+  await act(async () => button('German').click());
+  expect(locale.requested).toHaveBeenLastCalledWith('Example.App.de', '11', undefined, false);
+  expect(button('Add to Selection').disabled).toBe(true);
+  const translated = { ...installer, architecture: 'x86', url: 'https://example.test/de.msi', sha256: 'D'.repeat(64) };
+  manifestState.data = { manifest: { id: 'Example.App.de', version: '11' }, versions: ['11'], installers: [translated] } as never;
+  await render(props);
+  await act(async () => button('Add to Selection').click());
+  expect(useCartStore.getState().items[0]).toMatchObject({ wingetId: 'Example.App.de', version: '11',
+    architecture: 'x86', installerUrl: translated.url, installerSha256: translated.sha256 });
+});
+
 describe('hosted architecture selection', () => {
   it('uses the reviewed Webroot.SecureAnywhere MSI even when the EXE is first', async () => {
     await render({ package: { ...pkg, id: 'Webroot.SecureAnywhere' },

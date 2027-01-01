@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { isValidUuid } from '@/lib/allow-available-uninstall';
 import type { UploadHistoryFilter, UploadHistoryRecord } from './types';
 
 // Model this projection explicitly to avoid inferring the recursive types of
@@ -26,7 +27,8 @@ export async function getLatestSupabaseUpload(
   filter?: UploadHistoryFilter & { excludeContentUpdates?: boolean },
 ): Promise<UploadHistoryRecord | null> {
   const name = filter?.intuneDisplayName;
-  const standardOnly = filter?.packagingJobId === undefined;
+  if (filter?.uploadId !== undefined && !isValidUuid(filter.uploadId)) return null;
+  const standardOnly = filter?.packagingJobId === undefined && filter?.uploadId === undefined;
   const projection = '*' + (name === undefined ? '' : ',named_job:packaging_jobs()') +
     (standardOnly ? ',companion_job:packaging_jobs()' : '') +
     (standardOnly && filter?.excludeContentUpdates ? ',content_job:packaging_jobs()' : '');
@@ -43,6 +45,7 @@ export async function getLatestSupabaseUpload(
     .eq('winget_id', wingetId);
   const nameColumn = 'named_job.package_config->>intuneDisplayName';
   if (filter?.packagingJobId !== undefined) query.eq('packaging_job_id', filter.packagingJobId);
+  if (filter?.uploadId !== undefined) query.eq('id', filter.uploadId);
   if (name === null) {
     // Keep older uploads without a retained packaging job eligible.
     query.not(nameColumn, 'is', null);

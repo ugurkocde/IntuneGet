@@ -10,7 +10,8 @@ type GraphMock = {
 };
 
 type TestableUploader = {
-  applyAssignments(graphClient: GraphMock, appId: string, job: PackagingJob): Promise<void>;
+  configurePublished(graphClient: GraphMock, job: PackagingJob, appId: string): Promise<{ warnings: string[] }>;
+  applyAssignments(graphClient: GraphMock, appId: string, job: PackagingJob, verifyRequirements?: boolean, version?: string): Promise<boolean>;
   createWin32App(graphClient: GraphMock, job: PackagingJob, packageFileName: string): Promise<{ id: string }>;
   addRequirementRules(graphClient: GraphMock, appId: string, job: PackagingJob): Promise<void>;
 };
@@ -221,6 +222,23 @@ describe('IntuneUploader Win32 app payload', () => {
     });
   });
 
+  it('recognizes Graph defaults on MSI registry requirements without ignoring a targeting change', async () => {
+    const graph = graphMock();
+    const uploader = new IntuneUploader(config) as unknown as TestableUploader;
+    const rule = { '@odata.type': '#microsoft.graph.win32LobAppRegistryRule', ruleType: 'requirement',
+      operationType: 'exists', keyPath: 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Example', check32BitOn64System: false };
+    const readback = { ...rule, operator: 'notConfigured', comparisonValue: null, valueName: null };
+    const job = packagingJob({ package_config: { requirementRules: [rule] } });
+    graph.get.mockResolvedValue({ rules: [readback] });
+    await uploader.addRequirementRules(graph, 'app-1', job);
+    for (const change of [{ valueName: 'Name' }, { operator: 'equal' }, { comparisonValue: '1' },
+      { keyPath: 'Different' }, { check32BitOn64System: true }]) {
+      graph.get.mockResolvedValue({ rules: [{ ...readback, ...change }] });
+      await expect(uploader.addRequirementRules(graph, 'app-1', job)).rejects.toThrow('different requirement rules');
+    }
+    expect(graph.patch).not.toHaveBeenCalled();
+  });
+
   it('skips the post-create read and patch when no requirement rules exist', async () => {
     const graph = graphMock();
     const uploader = new IntuneUploader(config) as unknown as TestableUploader;
@@ -234,13 +252,58 @@ describe('IntuneUploader Win32 app payload', () => {
 
 
 describe('IntuneUploader legacy automatic assignment copies', () => {
+  it.each([false, true])('accepts a first deployment with carry-over enabled and no prior app (repair=%s)', async repair => {
+    const graph = graphMock();
+    const uploader = new IntuneUploader(config) as unknown as TestableUploader;
+    for (const move of [false, true]) {
+      const job = packagingJob({
+        ...(repair ? { intune_app_id: 'new' } : {}),
+        package_config: {
+          updatePolicy: 'auto_update', assignmentMigration: { carryOverAssignments: true, removeAssignmentsFromPreviousApp: move },
+          ...(repair ? { localConfigurationRepair: true, localRepairSteps: ['assignments'] } : {}),
+        },
+      });
+      expect((await uploader.configurePublished(graph, job, 'new')).warnings).toEqual([]);
+    }
+    expect(graph.get).not.toHaveBeenCalled();
+    expect(graph.post).not.toHaveBeenCalled();
+    expect(graph.patch).not.toHaveBeenCalled();
+  });
+
+  it.each(['NEW', 'bad/source', ' ', '', 42])('rejects a supplied invalid assignment source %j', async sourceIntuneAppId => {
+    const graph = graphMock();
+    const uploader = new IntuneUploader(config) as unknown as TestableUploader;
+    const job = packagingJob({ package_config: { carryOverAssignments: true, sourceIntuneAppId } });
+    await expect(uploader.applyAssignments(graph, 'new', job)).rejects.toThrow('Invalid assignment source');
+    expect(graph.get).not.toHaveBeenCalled();
+    expect(graph.post).not.toHaveBeenCalled();
+  });
+
+  it('still applies explicit assignments on a first deployment with a future move preference', async () => {
+    const graph = graphMock();
+    graph.get.mockImplementation(async () => ({ value: graph.post.mock.calls[0]?.[1].mobileAppAssignments ?? [] }));
+    const uploader = new IntuneUploader(config) as unknown as TestableUploader;
+    const job = packagingJob({ package_config: { carryOverAssignments: true, removeAssignmentsFromPreviousApp: true,
+      assignments: [{ type: 'group', groupId: 'target', intent: 'required' }] } });
+    expect((await uploader.configurePublished(graph, job, 'new')).warnings).toEqual([]);
+    expect(graph.post).toHaveBeenCalledOnce();
+    expect(graph.post.mock.calls[0][0]).toBe('/deviceAppManagement/mobileApps/new/assign');
+    expect(graph.get).toHaveBeenCalledTimes(2);
+  });
+
   for (const marker of [true, 1, false, 0, undefined] as const) {
     for (const nested of [true, false, 'marked'] as const) {
       it(`preserves source assignments only for automatic jobs marker=${marker} nested=${nested}`, async () => {
         const graph = graphMock();
-        graph.get.mockResolvedValue({ value: [{ intent: 'available', target: {
-          '@odata.type': '#microsoft.graph.groupAssignmentTarget', groupId: 'fixture-group',
-        } }] });
+        graph.get.mockImplementation(async (path: string) => {
+          if (path.endsWith('/new-app')) {
+            return { id: 'new-app', notes: `IntuneGet job ${job.id}`, committedContentVersion: '9' };
+          }
+          const empty = path.includes('/new-app/') ? !graph.post.mock.calls.length : graph.post.mock.calls.length === 2;
+          return { value: empty ? [] : [{ intent: 'available', target: {
+            '@odata.type': '#microsoft.graph.groupAssignmentTarget', groupId: 'fixture-group',
+          } }] };
+        });
         const uploader = new IntuneUploader(config) as unknown as TestableUploader;
         const job = packagingJob({
           ...({ is_auto_update: marker } as Partial<PackagingJob>),
@@ -253,7 +316,7 @@ describe('IntuneUploader legacy automatic assignment copies', () => {
           },
         });
         const original = structuredClone(job);
-        await uploader.applyAssignments(graph, 'new-app', job);
+        await uploader.applyAssignments(graph, 'new-app', job, false, '9');
         expect(graph.get).toHaveBeenCalledWith('/deviceAppManagement/mobileApps/source-app/assignments');
         expect(graph.post).toHaveBeenCalledWith('/deviceAppManagement/mobileApps/new-app/assign', {
           mobileAppAssignments: [expect.objectContaining({ intent: 'available', target: {
@@ -272,4 +335,46 @@ describe('IntuneUploader legacy automatic assignment copies', () => {
       });
     }
   }
+});
+
+describe('assignment move verification', () => {
+  const uploader = new IntuneUploader(config) as unknown as TestableUploader;
+  const job = packagingJob({ package_config: {
+    sourceIntuneAppId: 'old', carryOverAssignments: true, removeAssignmentsFromPreviousApp: true,
+  } });
+  const row = {
+    intent: 'required', target: { '@odata.type': '#microsoft.graph.allDevicesAssignmentTarget' },
+    settings: { notifications: 'hideAll', restartSettings: { gracePeriodInMinutes: 45 } },
+  };
+
+  it('distinguishes an empty collection from a failed second page without writing either', async () => {
+    const graph = graphMock();
+    graph.get.mockResolvedValueOnce({ value: [] })
+      .mockResolvedValueOnce({ value: [row], '@odata.nextLink': '/beta/deviceAppManagement/mobileApps/old/assignments?page=2' })
+      .mockRejectedValueOnce(new Error('page two unavailable'));
+    await expect(uploader.applyAssignments(graph, 'new', job)).resolves.toBe(false);
+    await expect(uploader.applyAssignments(graph, 'new', job)).rejects.toThrow('page two unavailable');
+    expect(graph.post).not.toHaveBeenCalled();
+  });
+
+  it.each(['changed settings', 'changed source', 'missing replacement'])('retains the original on %s', async mode => {
+    const graph = graphMock();
+    graph.get.mockResolvedValueOnce({ value: [row] })
+      .mockResolvedValueOnce({ value: [] })
+      .mockResolvedValueOnce({ value: mode === 'missing replacement' ? [] :
+        [mode === 'changed settings' ? { ...row, settings: { notifications: 'showAll' } } : row] })
+      .mockResolvedValueOnce({ value: [row] })
+      .mockResolvedValueOnce({ value: [row, row] });
+    await expect(uploader.applyAssignments(graph, 'new', job)).rejects.toThrow(/could not be confirmed/);
+    expect(graph.post).toHaveBeenCalledTimes(1);
+    expect(graph.post.mock.calls[0][0]).toContain('/new/assign');
+  });
+
+  it('does not follow a continuation to another host', async () => {
+    const graph = graphMock();
+    graph.get.mockResolvedValue({ value: [row], '@odata.nextLink': 'https://other.invalid/beta/deviceAppManagement/mobileApps/old/assignments' });
+    await expect(uploader.applyAssignments(graph, 'new', job)).rejects.toThrow('Unexpected Graph next link');
+    expect(graph.get).toHaveBeenCalledOnce();
+    expect(graph.post).not.toHaveBeenCalled();
+  });
 });

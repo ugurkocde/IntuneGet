@@ -3,6 +3,7 @@
  * Handles authentication and API requests to Microsoft Graph
  */
 
+import { Readable } from 'node:stream';
 import { ConfidentialClientApplication } from '@azure/msal-node';
 import { ManagedIdentityCredential, type TokenCredential } from '@azure/identity';
 import { PackagerConfig } from './config.js';
@@ -16,6 +17,34 @@ interface TokenCache {
   token: string;
   expiresAt: number;
 }
+
+// Never include the approval header value or Graph diagnostics in logs or job results.
+export class ApprovalRequired extends Error {
+  constructor() { super('Intune administrator approval is required. Resolve the pending request before redeploying.'); }
+}
+
+const approvalMarker = /approval[\s_-]*(?:is[\s_-]*)?required|x-msft-approval-(?:code|justification)|request[\s_-]*approval|awaiting[\s_-]*approval|multi[\s_-]*admin[\s_-]*approval|pending[\s_-]*approval|approval[\s_-]*pending/i;
+
+async function checkGraphFailure(response: import('node-fetch').Response): Promise<void> {
+  const body = response.body;
+  try {
+    if (response.headers.get('x-msft-approval-code') != null || response.headers.get('x-msft-approval-justification') != null) {
+      throw new ApprovalRequired();
+    }
+    if (!body) return;
+    // Do not infer a definite refusal from an incomplete diagnostic.
+    let diagnostic = '';
+    for await (const chunk of body) {
+      diagnostic += Buffer.from(chunk).toString();
+      if (approvalMarker.test(diagnostic)) throw new ApprovalRequired();
+      if (diagnostic.length > 65536) throw new Error('Graph error response exceeded the diagnostic limit');
+    }
+  } finally {
+    if (body instanceof Readable) body.destroy();
+  }
+}
+
+export class GraphTokenError extends Error {}
 
 export class GraphClient {
   private config: PackagerConfig;
@@ -93,133 +122,82 @@ export class GraphClient {
     }
   }
 
-  /**
-   * Make a GET request to Graph API
-   */
-  async get<T = unknown>(path: string): Promise<T> {
-    const token = await this.getAccessToken();
-    const url = `${GRAPH_ENDPOINT}${path}`;
-
+  private async request<T>(method: string, path: string, body?: unknown, deadline?: number): Promise<T> {
+    if (!path.startsWith('/')) throw new Error('Invalid Graph path');
+    // Only the upload's own append operations may reuse a throttled body.
+    // Replacing live app state requires a fresh read by the caller.
+    const uploadPost = method === 'POST' && (path === '/deviceAppManagement/mobileApps' ||
+      /\/microsoft\.graph\.win32LobApp\/contentVersions(?:\/[^/]+\/files(?:\/[^/]+\/(?:commit|renewUpload))?)?$/.test(path));
     const fetch = this.config.proxy?.fetch.bind(this.config.proxy) ?? (await import('node-fetch')).default;
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      const errorBody = await response.text();
-      this.logger.error('Graph API GET failed', {
-        path,
-        status: response.status,
-        error: errorBody,
-      });
-      throw new Error(`Graph API GET failed: ${response.status} - ${errorBody}`);
+    for (let attempt = 0; ; attempt++) {
+      const remaining = deadline === undefined ? 30000 : deadline - Date.now();
+      if (remaining <= 0) throw new Error('ESP lease deadline exceeded');
+      const controller = new AbortController();
+      let timer: NodeJS.Timeout | undefined;
+      let delay = 1000 * 2 ** attempt;
+      const send = async () => {
+        const token = await this.getAccessToken().catch(error => {
+          throw new GraphTokenError(error instanceof Error ? error.message : String(error), { cause: error });
+        });
+        controller.signal.throwIfAborted();
+        // Token acquisition can finish after the lease, even before a delayed timer runs.
+        if (deadline !== undefined && Date.now() >= deadline) throw new Error('ESP lease deadline exceeded');
+        const response = await fetch(GRAPH_ENDPOINT + path, {
+          method, signal: controller.signal, redirect: 'error',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        });
+        if (!response.ok) {
+          await checkGraphFailure(response);
+          const guidance = response.headers.get('retry-after');
+          if (guidance) {
+            const ms = /^\d+$/.test(guidance) ? Number(guidance) * 1000 : Date.parse(guidance) - Date.now();
+            if (!Number.isNaN(ms)) delay = Math.max(0, ms);
+          }
+          throw new GraphError(method, response.status, guidance ? delay : undefined);
+        }
+        const text = await response.text();
+        return (text ? JSON.parse(text) : {}) as T;
+      };
+      try {
+        return await Promise.race([send(), new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error(`Graph API ${method} timed out`));
+            controller.abort();
+          }, Math.min(30000, remaining));
+        })]);
+      } catch (error) {
+        if (error instanceof ApprovalRequired) throw error;
+        const status = error instanceof GraphError ? error.status : 0;
+        const retry = (status === 429 && uploadPost) ||
+          (method === 'GET' && (!status || status === 408 || status === 429 || status >= 500));
+        if (!retry || attempt >= 2 || delay > 30000 || (deadline !== undefined && Date.now() + delay >= deadline)) throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+      await new Promise(resolve => setTimeout(resolve, delay));
     }
-
-    return (await response.json()) as T;
   }
 
-  /**
-   * Make a POST request to Graph API
-   */
-  async post<T = unknown>(path: string, body?: unknown): Promise<T> {
-    const token = await this.getAccessToken();
-    const url = `${GRAPH_ENDPOINT}${path}`;
-
-    const fetch = this.config.proxy?.fetch.bind(this.config.proxy) ?? (await import('node-fetch')).default;
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${token}`,
-    };
-    if (body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-    }
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
-
-    if (!response.ok) {
-      const errorBody = await response.text();
-      this.logger.error('Graph API POST failed', {
-        path,
-        status: response.status,
-        error: errorBody,
-      });
-      throw new Error(`Graph API POST failed: ${response.status} - ${errorBody}`);
-    }
-
-    // Handle empty responses
-    const text = await response.text();
-    if (!text) {
-      return {} as T;
-    }
-
-    return JSON.parse(text) as T;
+  get<T = unknown>(path: string, deadline?: number): Promise<T> {
+    return this.request('GET', path, undefined, deadline);
   }
 
-  /**
-   * Make a PATCH request to Graph API
-   */
-  async patch<T = unknown>(path: string, body: unknown): Promise<T> {
-    const token = await this.getAccessToken();
-    const url = `${GRAPH_ENDPOINT}${path}`;
-
-    const fetch = this.config.proxy?.fetch.bind(this.config.proxy) ?? (await import('node-fetch')).default;
-    const response = await fetch(url, {
-      method: 'PATCH',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-    });
-
-    if (!response.ok) {
-      const errorBody = await response.text();
-      this.logger.error('Graph API PATCH failed', {
-        path,
-        status: response.status,
-        error: errorBody,
-      });
-      throw new Error(`Graph API PATCH failed: ${response.status} - ${errorBody}`);
-    }
-
-    // Handle empty responses
-    const text = await response.text();
-    if (!text) {
-      return {} as T;
-    }
-
-    return JSON.parse(text) as T;
+  post<T = unknown>(path: string, body?: unknown): Promise<T> {
+    return this.request('POST', path, body);
   }
 
-  /**
-   * Make a DELETE request to Graph API
-   */
+  patch<T = unknown>(path: string, body: unknown, deadline?: number): Promise<T> {
+    return this.request('PATCH', path, body, deadline);
+  }
+
   async delete(path: string): Promise<void> {
-    const token = await this.getAccessToken();
-    const url = `${GRAPH_ENDPOINT}${path}`;
+    await this.request('DELETE', path);
+  }
+}
 
-    const fetch = this.config.proxy?.fetch.bind(this.config.proxy) ?? (await import('node-fetch')).default;
-    const response = await fetch(url, {
-      method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
-
-    if (!response.ok) {
-      const errorBody = await response.text();
-      this.logger.error('Graph API DELETE failed', {
-        path,
-        status: response.status,
-        error: errorBody,
-      });
-      throw new Error(`Graph API DELETE failed: ${response.status} - ${errorBody}`);
-    }
+export class GraphError extends Error {
+  constructor(method: string, readonly status: number, readonly retryAfterMs?: number) {
+    super(`Graph API ${method} failed: ${status}`);
   }
 }

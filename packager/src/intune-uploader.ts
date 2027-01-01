@@ -2,11 +2,17 @@
  * Intune Uploader - Uploads .intunewin packages to Microsoft Intune
  */
 
+import { withEspLease } from './esp-profile-lease.js';
+import { activationCheckpoint, pendingConfiguration, publicationVersion, unknownResult, validContentVersion } from './activation-checkpoint.js';
+import { skippedAssignments, storedRepairSteps } from './configuration-repair.js';
+import { assertAssignmentFilters } from './assignment-filter.js';
+import { hasUpdateOnlyRequirement } from './update-only-requirement.js';
+import { isDeepStrictEqual } from 'node:util';
 import * as fs from 'fs';
 import * as path from 'path';
 import { PackagerConfig } from './config.js';
 import { PackagingJob } from './job-poller.js';
-import { GraphClient } from './graph-client.js';
+import { ApprovalRequired, GraphClient, GraphError, GraphTokenError } from './graph-client.js';
 import { createLogger, Logger } from './logger.js';
 import {
   findDuplicateIntuneApp,
@@ -17,10 +23,15 @@ import {
 export { INTUNE_APP_SOURCE_MARKER } from './duplicate-app.js';
 export type { DuplicateAppInfo } from './duplicate-app.js';
 
+type BeginConfiguration = (appId: string, version: string) => Promise<void>;
+const interruptedConfiguration = 'Configuration may have been interrupted. Review assignments, pending approvals and remaining settings in Intune before making further changes.';
+const unconfirmedConfiguration = 'This worker did not start configuration because it could not confirm the checkpoint. Review assignments and remaining settings in Intune before making further changes.';
+
 export interface IntuneAppResult {
   id: string;
   displayName: string;
   url: string;
+  warnings?: string[];
 }
 
 export interface EncryptionInfo {
@@ -143,6 +154,16 @@ async function readExactSlice(
     offset += bytesRead;
   }
   return buffer;
+}
+
+export class CreateUnconfirmed extends Error {
+  constructor() { super('Intune app creation could not be confirmed. Check Intune before redeploying.'); }
+}
+
+export class NoAppCreatedError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
 }
 
 /**
@@ -294,7 +315,7 @@ interface GraphAssignmentTarget {
   '@odata.type': string;
   groupId?: string;
   deviceAndAppManagementAssignmentFilterId?: string;
-  deviceAndAppManagementAssignmentFilterType?: 'include' | 'exclude';
+  deviceAndAppManagementAssignmentFilterType?: 'include' | 'exclude' | 'none';
 }
 
 interface GraphMobileAppAssignment {
@@ -303,28 +324,28 @@ interface GraphMobileAppAssignment {
   target: GraphAssignmentTarget;
   // Omitted for exclusion-group targets: Graph rejects assignment settings on
   // exclusion assignments (it stores settings: null for them).
-  settings?: {
-    '@odata.type': '#microsoft.graph.win32LobAppAssignmentSettings';
-    notifications: 'showAll' | 'showReboot' | 'hideAll';
-    deliveryOptimizationPriority: 'notConfigured' | 'foreground';
-    autoUpdateSettings?: {
-      '@odata.type': '#microsoft.graph.win32LobAppAutoUpdateSettings';
-      autoUpdateSupersededAppsState: 'enabled';
-    };
-  };
+  settings?: Record<string, unknown>;
 }
 
-interface GraphAssignmentResponse {
-  value?: Array<{
-    intent?: string;
-    target?: {
-      '@odata.type'?: string;
-      groupId?: string;
-      deviceAndAppManagementAssignmentFilterId?: string;
-      deviceAndAppManagementAssignmentFilterType?: string;
-    };
-  }>;
+// Graph may reorder assignments and add null fields or nested type annotations.
+function assignmentKeys(items: GraphMobileAppAssignment[]): string[] {
+  return items.map(item => JSON.stringify(item, (key, value) => {
+    if (value === null || (key === '@odata.type' && value !== item.target['@odata.type'])) return undefined;
+    if (typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]]));
+  })).sort();
 }
+
+function sameAssignments(left: GraphMobileAppAssignment[], right: GraphMobileAppAssignment[]): boolean {
+  const keys = assignmentKeys(right);
+  return left.length === right.length && assignmentKeys(left).every((key, index) => key === keys[index]);
+}
+
+class AssignmentReviewRequired extends Error {}
+class ConfigurationReviewRequired extends Error {}
+class ActivationUnconfirmed extends Error {}
+
+export class ActivationRejected extends Error {}
 
 export class IntuneUploader {
   private config: PackagerConfig;
@@ -349,23 +370,34 @@ export class IntuneUploader {
     encryptedContentPath: string,
     encryptionInfo: EncryptionInfo,
     sizes: { unencryptedSize: number; encryptedSize: number },
-    onProgress?: ProgressCallback
+    onProgress?: ProgressCallback,
+    checkpoint?: (app: IntuneAppResult, activationVersion?: string) => Promise<void>,
+    beginConfiguration?: BeginConfiguration
   ): Promise<IntuneAppResult> {
-    const graphClient = new GraphClient(this.config, job.tenant_id);
-
-    // Step 0: Tenant-wide duplicate guard. Fail closed on Graph errors so an
-    // unavailable check cannot create an unintended second app.
-    if (!extractForceCreate(job.package_config)) {
-      const duplicate = await findDuplicateIntuneApp(graphClient, job, this.getIntuneDisplayName(job));
-      if (duplicate) {
-        throw new DuplicateAppError(duplicate);
+    const recovering = job.intune_app_id || job.error_code === unknownResult ||
+      this.asRecord(job.package_config)?.localConfigurationRepair === true;
+    let graphClient: GraphClient;
+    try {
+      graphClient = new GraphClient(this.config, job.tenant_id);
+      if (recovering) {
+        const resumed = await this.resumePublished(job, graphClient, beginConfiguration);
+        if (resumed) return resumed;
+      } else if (!extractForceCreate(job.package_config)) {
+        const duplicate = await findDuplicateIntuneApp(graphClient, job, this.getIntuneDisplayName(job));
+        if (duplicate) throw new DuplicateAppError(duplicate);
       }
+      await onProgress?.(5, 'Creating app in Intune...');
+    } catch (error) {
+      if (error instanceof ApprovalRequired) throw error;
+      if (recovering || error instanceof DuplicateAppError) throw error;
+      throw new NoAppCreatedError(error);
     }
 
-    // Step 1: Create Win32 LOB App (5%)
-    await onProgress?.(5, 'Creating app in Intune...');
-    const app = await this.createWin32App(graphClient, job, packageFileName);
-    this.logger.info('Created Win32 LOB App', { appId: app.id });
+    const app = job.intune_app_id ? { id: job.intune_app_id }
+      : await this.createWin32App(graphClient, job, packageFileName);
+    if (!app.id) throw new Error('Graph did not return an app ID');
+    await checkpoint?.(this.appResult(job, app.id));
+    this.logger.info('Using Win32 LOB App', { appId: app.id });
 
     // Step 2: Create content version (10%)
     await onProgress?.(10, 'Creating content version...');
@@ -427,8 +459,14 @@ export class IntuneUploader {
       contentVersion.id,
       contentFile.id,
       encryptionInfo
-    );
-    this.logger.info('File committed');
+    ).catch(async error => {
+      if (error instanceof ApprovalRequired) throw error;
+      // A dropped commit response does not imply the commit failed.
+      const file = await graphClient.get<{ uploadState?: string }>(
+        `/deviceAppManagement/mobileApps/${app.id}/microsoft.graph.win32LobApp/contentVersions/${contentVersion.id}/files/${contentFile.id}`
+      );
+      if (!['commitFilePending', 'commitFileSuccess'].includes(file.uploadState ?? '')) throw error;
+    });
 
     // Step 7: Wait for processing (90%)
     await onProgress?.(90, 'Processing package...');
@@ -442,34 +480,187 @@ export class IntuneUploader {
 
     // Step 8: Commit content version (95%)
     await onProgress?.(95, 'Finalizing deployment...');
-    await this.commitContentVersion(graphClient, app.id, contentVersion.id);
-    this.logger.info('Content version committed');
+    if (!validContentVersion(contentVersion.id)) throw new Error('Invalid Intune content version');
+    await checkpoint?.(this.appResult(job, app.id), contentVersion.id);
+    try {
+      await this.commitContentVersion(graphClient, app.id, contentVersion.id, job.id);
+    } catch (error) {
+      if (error instanceof ApprovalRequired || error instanceof ActivationUnconfirmed) throw error;
+      if (error instanceof GraphError && error.status >= 400 && error.status < 500 && error.status !== 408) {
+        throw new ActivationRejected(error.message);
+      }
+      // The response may have been lost. Only this app and version prove
+      // success. Never send another PATCH or upload on an inconclusive read.
+      const verified = await this.resumePublished({
+        ...job, intune_app_id: app.id, ...activationCheckpoint(app.id, contentVersion.id),
+      }, graphClient, beginConfiguration);
+      if (!verified) throw new Error('Cannot confirm Intune activation');
+      return verified;
+    }
+    return this.configurePublished(graphClient, job, app.id, contentVersion.id, beginConfiguration);
+  }
 
-    // Step 9: Add requirement rules (98%)
-    await onProgress?.(98, 'Adding requirement rules...');
-    await this.addRequirementRules(graphClient, app.id, job);
+  private appResult(job: PackagingJob, id: string): IntuneAppResult {
+    return { id, displayName: job.display_name,
+      url: `https://intune.microsoft.com/#view/Microsoft_Intune_Apps/SettingsMenu/~/0/appId/${id}` };
+  }
 
-    // Step 10: Apply assignment configuration (99%)
-    await onProgress?.(99, 'Applying assignments...');
-    await this.applyAssignments(graphClient, app.id, job);
+  async resumePublished(
+    job: PackagingJob, graph = new GraphClient(this.config, job.tenant_id), beginConfiguration?: BeginConfiguration
+  ): Promise<IntuneAppResult | null> {
+    const id = job.intune_app_id;
+    const repair = this.asRecord(job.package_config)?.localConfigurationRepair === true;
+    const expected = publicationVersion(job);
+    if (job.error_code === unknownResult && !expected) throw new Error('Invalid activation checkpoint');
+    if (!id && repair) throw new Error('Configuration repair requires the original Intune app ID');
+    if (!id) return null;
+    const app = await graph.get<{ id: string; notes?: string; committedContentVersion?: string; publishingState?: string }>(
+      `/deviceAppManagement/mobileApps/${encodeURIComponent(id)}`
+    ).catch(error => {
+      if (error instanceof GraphError && error.status === 404) {
+        throw new Error('The saved Intune app was not found. Check whether it was deleted or access changed before redeploying.');
+      }
+      throw error;
+    });
+    if (app.id !== id || app.notes !== `IntuneGet job ${job.id}`) throw new Error('App checkpoint does not match this job');
+    if (expected && app.committedContentVersion !== expected) {
+      throw new Error('The saved content version could not be confirmed. Check the original app in Intune.');
+    }
+    if (!app.committedContentVersion && app.publishingState !== 'published') {
+      if (repair || app.publishingState !== 'notPublished') throw new Error('Cannot confirm checkpoint publication state');
+      return null;
+    }
+    if (pendingConfiguration(job)) {
+      return { ...this.appResult(job, id), warnings: [interruptedConfiguration] };
+    }
+    return this.configurePublished(graph, job, id, app.committedContentVersion, beginConfiguration);
+  }
 
-    // Step 11: Apply category configuration (99%)
-    await onProgress?.(99, 'Applying categories...');
-    await this.applyCategories(graphClient, app.id, job);
-
-    // Step 12: Apply app relationships (99%)
-    await onProgress?.(99, 'Applying app relationships...');
-    await this.applyRelationships(graphClient, app.id, job);
-
-    await onProgress?.(100, 'Upload complete');
-
-    const appUrl = `https://intune.microsoft.com/#view/Microsoft_Intune_Apps/SettingsMenu/~/0/appId/${app.id}`;
-
-    return {
-      id: app.id,
-      displayName: job.display_name,
-      url: appUrl,
+  private async configurePublished(
+    graph: GraphClient, job: PackagingJob, id: string, version?: string, beginConfiguration?: BeginConfiguration
+  ): Promise<IntuneAppResult> {
+    const config = this.asRecord(job.package_config);
+    const repair = config?.localConfigurationRepair === true;
+    const steps = repair ? storedRepairSteps(config) : null;
+    if (repair && !steps) throw new Error('Cannot identify pending configuration. Check the published app in Intune.');
+    if (beginConfiguration) {
+      try {
+        if (!validContentVersion(version)) throw new Error('Missing published content version');
+        await beginConfiguration(id, version);
+      } catch {
+        // Publication has succeeded. Without durable ownership even the first
+        // Graph write could repeat work performed by a different claim.
+        return { ...this.appResult(job, id), warnings: [unconfirmedConfiguration] };
+      }
+    }
+    const pending = (step: string) => !steps || steps.includes(step);
+    const warnings: string[] = [];
+    let configurationStopped = false;
+    const attempt = async (label: string, operation: () => Promise<unknown>) => {
+      if (configurationStopped) return false;
+      try {
+        await operation();
+        return true;
+      } catch (error) {
+        if (error instanceof ApprovalRequired) {
+          // Publication succeeded. Stop configuration and deliberately use a
+          // warning outside repairStepsFromWarnings so a retry cannot replay it.
+          configurationStopped = true;
+          const step = /^[a-zA-Z0-9 _-]{1,128}$/.test(label) ? label : 'App configuration';
+          warnings.push(`${step} requires Intune approval. Review the request and remaining configuration in Intune before making further changes.`);
+          return false;
+        }
+        if (error instanceof ConfigurationReviewRequired) {
+          configurationStopped = true;
+          warnings.push(error.message);
+          return false;
+        }
+        if (error instanceof AssignmentReviewRequired) {
+          // A later repair has no durable snapshot of either assignment list.
+          warnings.push(error.message);
+          return false;
+        }
+        const reason = error instanceof GraphError ? ` (Graph HTTP ${error.status})` : '';
+        warnings.push(`${label} could not be confirmed${reason}. Check the published app in Intune.`);
+        this.logger.warn(label, { appId: id, error: error instanceof Error ? error.message : String(error) });
+        return false;
+      }
     };
+    // Never target devices when the Update Only requirement is missing.
+    const ready = !pending('requirements') || await attempt('Requirement rules', () => this.addRequirementRules(graph, id, job, false, version));
+    let assigned = !pending('assignments');
+    if (!ready) {
+      warnings.push(skippedAssignments);
+    } else if (!assigned) {
+      assigned = await attempt('Assignments', async () => {
+        await this.applyAssignments(graph, id, job, !pending('requirements'), version);
+      });
+    }
+    for (const category of this.extractCategories(job)) {
+      if (pending(`category:${category.id}`)) {
+        await attempt(`Category ${category.id}`, () => this.applyCategory(graph, id, job, category.id));
+      }
+    }
+    if (pending('relationships')) await attempt('Relationships', () => this.applyRelationships(graph, id, job, version));
+    const profiles = config?.espProfiles;
+    if (Array.isArray(profiles)) {
+      const seen = new Set<string>();
+      for (const profile of profiles) {
+        const profileId = this.asRecord(profile)?.id;
+        if (typeof profileId === 'string') {
+          if (seen.has(profileId) || !pending(`esp:${profileId}`)) continue;
+          seen.add(profileId);
+        } else if (repair) continue;
+        await attempt(`Enrollment Status Page ${typeof profileId === 'string' ? profileId : ''}`, async () => {
+          if (!assigned || !this.hasRequired(await this.getGraphAssignmentsForApp(graph, id))) {
+            throw new Error('A confirmed required assignment is needed');
+          }
+          if (typeof profileId !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(profileId)) throw new Error('Invalid ESP profile ID');
+          await withEspLease(this.config, job.tenant_id, profileId,
+            (deadline, setWritePending) => this.addToEsp(graph, profileId, id, deadline, setWritePending));
+        });
+      }
+    }
+    return { ...this.appResult(job, id), warnings };
+  }
+
+  private async addToEsp(
+    graph: GraphClient, profileId: string, id: string, deadline: number,
+    setWritePending: (pending: boolean) => void
+  ): Promise<void> {
+    const path = `/deviceManagement/deviceEnrollmentConfigurations/${profileId}`;
+    const read = async () => {
+      const profile = await graph.get<Record<string, unknown>>(path, deadline);
+      if (profile['@odata.type'] !== '#microsoft.graph.windows10EnrollmentCompletionPageConfiguration') {
+        throw new Error('Unexpected ESP profile type');
+      }
+      const ids = profile.selectedMobileAppIds === null ? [] : profile.selectedMobileAppIds;
+      if (!Array.isArray(ids) || !ids.every(item => typeof item === 'string')) throw new Error('Missing ESP app list');
+      return { profile, ids };
+    };
+    const { profile, ids } = await read();
+    if (ids.includes(id) && profile.showInstallationProgress === true) return;
+    const body = { ...profile };
+    for (const key of ['id', 'createdDateTime', 'lastModifiedDateTime', 'version', 'priority',
+      'deviceEnrollmentConfigurationType', '@odata.context', '@odata.etag']) delete body[key];
+    const expected = [...new Set([...ids, id])];
+    let failure: unknown;
+    setWritePending(true);
+    try {
+      await graph.patch(path, { ...body, selectedMobileAppIds: expected, showInstallationProgress: true }, deadline);
+    } catch (error) {
+      if (error instanceof ApprovalRequired) throw error;
+      if (error instanceof GraphError && error.status >= 400 && error.status < 500 && error.status !== 408) {
+        setWritePending(false);
+        throw error;
+      }
+      failure = error;
+    }
+    const current = await read();
+    if (!current.profile.showInstallationProgress || !expected.every(item => current.ids.includes(item))) {
+      throw failure ?? new Error('ESP membership verification failed');
+    }
+    setWritePending(false);
   }
 
   /**
@@ -512,13 +703,13 @@ export class IntuneUploader {
   }
 
   /**
-   * Create Win32 LOB App in Intune
+   * Prepare the payload before any create request can be sent.
    */
-  private async createWin32App(
+  private async prepareWin32App(
     graphClient: GraphClient,
     job: PackagingJob,
     packageFileName: string
-  ): Promise<{ id: string }> {
+  ): Promise<Record<string, unknown>> {
     const commands = this.buildCommandLines(job);
     const baseDescription = extractPackageDescription(
       job.package_config,
@@ -536,6 +727,7 @@ export class IntuneUploader {
       '@odata.type': '#microsoft.graph.win32LobApp',
       displayName: this.getIntuneDisplayName(job),
       description,
+      notes: `IntuneGet job ${job.id}`,
       publisher: job.publisher,
       displayVersion: job.version,
       installCommandLine: commands.install,
@@ -575,8 +767,38 @@ export class IntuneUploader {
       appBody.allowAvailableUninstall = allowAvailableUninstall;
     }
 
-    const response = await graphClient.post<{ id: string }>('/deviceAppManagement/mobileApps', appBody);
-    return { id: response.id };
+    return appBody;
+  }
+
+  private async createWin32App(graphClient: GraphClient, job: PackagingJob, packageFileName: string): Promise<{ id: string }> {
+    const appBody = await this.prepareWin32App(graphClient, job, packageFileName).catch(error => {
+      if (error instanceof ApprovalRequired) throw error;
+      throw new NoAppCreatedError(error);
+    });
+    try {
+      const created = await graphClient.post<{ id: string }>('/deviceAppManagement/mobileApps', appBody);
+      if (typeof created.id !== 'string' || !created.id.trim()) throw new Error('Graph did not return an app ID');
+      return created;
+    } catch (error) {
+      if (error instanceof ApprovalRequired) throw error;
+      if (error instanceof GraphTokenError ||
+          (error instanceof GraphError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
+        throw new NoAppCreatedError(error);
+      }
+      // A failure of this reconciliation read says nothing about the POST.
+      try {
+        const matches = await this.readCollection<{ id: string; notes?: string }>(
+          graphClient, '/deviceAppManagement/mobileApps?$select=id,notes'
+        );
+        const created = matches.filter(app => app.notes === appBody.notes);
+        if (created.length === 1 && typeof created[0].id === 'string' && created[0].id.trim()) {
+          return { id: created[0].id };
+        }
+      } catch (readError) {
+        if (readError instanceof ApprovalRequired) throw readError;
+      }
+      throw new CreateUnconfirmed();
+    }
   }
 
   private async resolveAllowAvailableUninstall(
@@ -640,6 +862,7 @@ export class IntuneUploader {
       });
       return undefined;
     } catch (error) {
+      if (error instanceof ApprovalRequired) throw error;
       const message = error instanceof Error ? error.message : String(error);
       if (/^Graph API GET failed:\s*404\b/.test(message)) {
         this.logger.info('Resolved allowAvailableUninstall setting', {
@@ -679,7 +902,7 @@ export class IntuneUploader {
 
     try {
       const fetch = this.config.proxy?.fetch.bind(this.config.proxy) ?? (await import('node-fetch')).default;
-      const response = await fetch(iconUrl);
+      const response = await fetch(iconUrl, { signal: AbortSignal.timeout(30000) });
 
       if (!response.ok) {
         this.logger.warn('Failed to download app icon, creating app without icon', {
@@ -835,6 +1058,7 @@ export class IntuneUploader {
       try {
         file = await graphClient.get<ContentFileResponse>(filePath);
       } catch (error) {
+        if (error instanceof ApprovalRequired) throw error;
         if (isTransientGraphGetError(error) && attempt < maxAttempts - 1) {
           this.logger.warn('Transient Graph error while polling renewed Azure Storage URI', {
             appId,
@@ -974,6 +1198,7 @@ export class IntuneUploader {
             proactiveBackoffUntilMs = 0;
             return { session: currentSession, generation: currentGeneration };
           } catch (error) {
+            if (error instanceof ApprovalRequired) throw error;
             if (
               isProactive &&
               currentSession.expiresAtMs !== undefined &&
@@ -1009,6 +1234,7 @@ export class IntuneUploader {
           try {
             response = await fetch(requestUrl, {
               method: 'PUT',
+              signal: AbortSignal.timeout(120000),
               headers,
               body,
             });
@@ -1130,7 +1356,7 @@ export class IntuneUploader {
                 await progressChain;
               }
             } catch (error) {
-              fatalError ??= error;
+              if (error instanceof ApprovalRequired || !fatalError) fatalError = error;
               return;
             }
           }
@@ -1234,33 +1460,120 @@ export class IntuneUploader {
   private async commitContentVersion(
     graphClient: GraphClient,
     appId: string,
-    contentVersionId: string
+    contentVersionId: string,
+    jobId: string
   ): Promise<void> {
-    await graphClient.patch(`/deviceAppManagement/mobileApps/${appId}`, {
+    const path = `/deviceAppManagement/mobileApps/${appId}`;
+    const activate = () => graphClient.patch(path, {
       '@odata.type': '#microsoft.graph.win32LobApp',
       committedContentVersion: contentVersionId,
     });
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await activate();
+        return;
+      } catch (error) {
+        if (!(error instanceof GraphError) || error.status !== 429) throw error;
+        const delay = error.retryAfterMs ?? 1000;
+        const retry = attempt === 0 && delay <= 30000;
+        if (retry) await this.sleep(delay);
+
+        // Even when we cannot retry, verify ownership and publication before
+        // allowing the caller to clear this version's activation checkpoint.
+        const unconfirmed = new ActivationUnconfirmed('Activation was throttled. Verify the saved version in Intune.');
+        const current = await graphClient.get<Record<string, unknown>>(path).catch(cause => {
+          if (cause instanceof ApprovalRequired) throw cause;
+          throw unconfirmed;
+        });
+        if (current?.id !== appId || current.notes !== `IntuneGet job ${jobId}`) throw unconfirmed;
+        if (current.committedContentVersion === contentVersionId) return;
+        if (current.publishingState !== 'notPublished' ||
+            (current.committedContentVersion !== null && current.committedContentVersion !== '')) throw unconfirmed;
+        if (!retry) throw error;
+      }
+    }
   }
 
-  /**
-   * Append requirement rules to the detection rules supplied at creation time
-   */
+  private async replaceConfiguration(
+    graph: GraphClient, id: string, job: PackagingJob, version: string | undefined,
+    write: () => Promise<unknown>, unchanged: (app: Record<string, unknown>) => boolean | Promise<boolean>
+  ): Promise<void> {
+    try {
+      await write();
+    } catch (error) {
+      if (!(error instanceof GraphError) || error.status !== 429) throw error;
+      const delay = error.retryAfterMs ?? 1000;
+      try {
+        if (delay > 30000 || !validContentVersion(version)) throw error;
+        await this.sleep(delay);
+        const app = await graph.get<Record<string, unknown>>(`/deviceAppManagement/mobileApps/${id}`);
+        if (app.id !== id || app.notes !== `IntuneGet job ${job.id}` ||
+            app.committedContentVersion !== version || !(await unchanged(app))) throw error;
+      } catch (cause) {
+        if (cause instanceof ApprovalRequired) throw cause;
+        throw new ConfigurationReviewRequired(
+          'Configuration stopped after throttling. Review the published version, rules and relationships in Intune before making further changes.',
+          { cause }
+        );
+      }
+      await write();
+    }
+  }
+
+  private requiresInstalledApp(job: PackagingJob): boolean {
+    const config = this.asRecord(job.package_config);
+    if (config?.updateOnlyCompanion === true) return true;
+    return Array.isArray(config?.assignments)
+      ? config.assignments.some(item => item?.intent === 'updateOnly')
+      : Array.isArray(config?.assignedGroups) && config.assignedGroups.some(item => item?.assignmentType === 'updateOnly');
+  }
+
+  /** Append requirements at publication, or verify them without restoring an administrator's edits. */
   private async addRequirementRules(
     graphClient: GraphClient,
     appId: string,
-    job: PackagingJob
+    job: PackagingJob,
+    verifyOnly = false,
+    version?: string
   ): Promise<void> {
     const requirementRules = this.extractRequirementRules(job);
+    if ((requirementRules.length || verifyOnly) && this.requiresInstalledApp(job)) {
+      const msi = job.detection_rules?.map(item => this.asRecord(item)).find(rule => rule?.type === 'msi');
+      if (!hasUpdateOnlyRequirement(requirementRules, {
+        displayName: job.display_name,
+        intuneDisplayName: this.getIntuneDisplayName(job),
+        productCode: typeof msi?.productCode === 'string' ? msi.productCode :
+          /\bmsiexec(?:\.exe)?"?\s+\/[xi]\s*"?(\{[a-f0-9-]{36}\})/i.exec(job.uninstall_command)?.[1],
+        msixName: /^MSIX_UNINSTALL:([A-Za-z0-9.-]{3,50})$/.exec(job.uninstall_command)?.[1],
+      })) throw new Error('Update Only requires a managed app installation check');
+    }
 
     if (requirementRules.length > 0) {
       const app = await graphClient.get<{ rules?: unknown[] }>(
         `/deviceAppManagement/mobileApps/${appId}`
       );
-      const currentRules = app.rules || [];
-      await graphClient.patch(`/deviceAppManagement/mobileApps/${appId}`, {
-        '@odata.type': '#microsoft.graph.win32LobApp',
-        rules: [...currentRules, ...requirementRules],
-      });
+      if (!Array.isArray(app.rules)) throw new Error('Missing detection rules');
+      const existing = app.rules.filter(rule => this.asRecord(rule)?.ruleType === 'requirement');
+      if (existing.length) {
+        // Graph fills these defaults on a registry key existence check.
+        // Preserve every other field so a changed rule still stops repair.
+        const comparable = (value: unknown) => {
+          const rule = this.asRecord(value);
+          if (rule?.['@odata.type'] !== '#microsoft.graph.win32LobAppRegistryRule' ||
+              rule.operationType !== 'exists') return value;
+          return { ...rule, valueName: rule.valueName ?? null, comparisonValue: rule.comparisonValue ?? null,
+            operator: rule.operator ?? 'notConfigured' };
+        };
+        if (isDeepStrictEqual(existing.map(comparable), requirementRules.map(comparable))) return;
+        throw new Error('The app already has different requirement rules');
+      }
+      if (verifyOnly) throw new Error('The previously applied requirement rules are missing');
+      const original = app.rules;
+      await this.replaceConfiguration(graphClient, appId, job, version, () =>
+        graphClient.patch(`/deviceAppManagement/mobileApps/${appId}`, {
+          '@odata.type': '#microsoft.graph.win32LobApp',
+          rules: [...original, ...requirementRules],
+        }), current => isDeepStrictEqual(current.rules, original));
       this.logger.info('Added requirement rules for Update Only mode', {
         appId,
         requirementRuleCount: requirementRules.length,
@@ -1274,54 +1587,113 @@ export class IntuneUploader {
   private async applyAssignments(
     graphClient: GraphClient,
     newAppId: string,
-    job: PackagingJob
-  ): Promise<void> {
-    const explicitAssignments = this.extractExplicitAssignments(job);
-    const migrationConfig = this.extractAssignmentMigrationConfig(job);
-    let graphAssignments = this.toGraphAssignments(explicitAssignments);
-
-    if (
-      graphAssignments.length === 0 &&
-      migrationConfig.carryOverAssignments &&
-      migrationConfig.sourceIntuneAppId
-    ) {
-      graphAssignments = await this.getGraphAssignmentsForApp(
-        graphClient,
-        migrationConfig.sourceIntuneAppId
-      );
-      this.logger.info('Carried over assignments from previous app', {
-        sourceAppId: migrationConfig.sourceIntuneAppId,
-        assignmentCount: graphAssignments.length,
-      });
-    }
-
-    if (graphAssignments.length > 0) {
-      await this.assignApp(graphClient, newAppId, graphAssignments);
-      this.logger.info('Applied assignments to new app', {
-        newAppId,
-        assignmentCount: graphAssignments.length,
-      });
-    } else {
-      this.logger.debug('No assignments to apply', { newAppId });
-    }
-
-    if (
-      migrationConfig.carryOverAssignments &&
-      migrationConfig.removeAssignmentsFromPreviousApp &&
-      migrationConfig.sourceIntuneAppId
-    ) {
-      try {
-        await this.assignApp(graphClient, migrationConfig.sourceIntuneAppId, []);
-        this.logger.info('Removed assignments from previous app', {
-          sourceAppId: migrationConfig.sourceIntuneAppId,
-        });
-      } catch (error) {
-        this.logger.warn('Failed to remove assignments from previous app', {
-          sourceAppId: migrationConfig.sourceIntuneAppId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+    job: PackagingJob,
+    verifyRequirements = false,
+    version?: string
+  ): Promise<boolean> {
+    const migration = this.extractAssignmentMigrationConfig(job);
+    const source = migration.sourceIntuneAppId;
+    let desired = this.toGraphAssignments(this.extractExplicitAssignments(job));
+    // On a first install, carry-over is a preference for future updates.
+    const migrate = migration.carryOverAssignments && source !== undefined;
+    const move = migrate && migration.removeAssignmentsFromPreviousApp;
+    const copy = migrate && !desired.length;
+    let original: GraphMobileAppAssignment[] = [];
+    if (copy || move) {
+      if (!source || source.toLowerCase() === newAppId.toLowerCase() || !/^[a-zA-Z0-9_-]+$/.test(source)) {
+        throw new Error('Invalid assignment source');
       }
+      original = await this.getGraphAssignmentsForApp(graphClient, source);
+      // The original source snapshot is unavailable after a failed move.
+      // Never delete groups that may have been added since that attempt.
+      if (move && original.length && this.asRecord(job.package_config)?.localConfigurationRepair === true) {
+        throw new Error('Review the previous app assignments before completing the move');
+      }
+      if (copy) desired = original;
     }
+
+    if (!desired.length) {
+      // After a successful move, the source is empty on subsequent attempts.
+      if (job.intune_app_id && copy) desired = await this.getGraphAssignmentsForApp(graphClient, newAppId);
+      return this.hasRequired(desired);
+    }
+
+    const checkRequirements = async (retry: boolean) => {
+      if (verifyRequirements || this.requiresInstalledApp(job) || this.extractRequirementRules(job).length) {
+        await this.addRequirementRules(graphClient, newAppId, job, true);
+      }
+      if (retry && !this.extractRequirementRules(job).length) {
+        const app = await graphClient.get<{ rules?: unknown[] }>(`/deviceAppManagement/mobileApps/${newAppId}`);
+        if (!Array.isArray(app.rules) || app.rules.some(rule => this.asRecord(rule)?.ruleType === 'requirement')) {
+          throw new Error('Cannot confirm unchanged requirements');
+        }
+      }
+    };
+    const checkSource = async () => {
+      if (source && (copy || move) &&
+          !sameAssignments(original, await this.getGraphAssignmentsForApp(graphClient, source))) {
+        throw new Error('Source changed during migration');
+      }
+    };
+    // /assign replaces the entire list. Only a complete throttle response permits
+    // another attempt, and every attempt must validate the original snapshots.
+    const replace = async (id: string, rows: GraphMobileAppAssignment[], removing: boolean) => {
+      let attempted = false;
+      try {
+        for (let attempt = 0; ; attempt++) {
+          await checkRequirements(attempt > 0);
+          if (!removing && attempt) await checkSource();
+          const current = await this.getGraphAssignmentsForApp(graphClient, newAppId);
+          if (removing) {
+            if (!sameAssignments(desired, current)) throw new Error('Replacement assignments differ');
+            await checkSource();
+          } else {
+            if (sameAssignments(desired, current) && !attempt) return;
+            if (current.length) throw new Error('The published app already has different assignments');
+          }
+          // Matching assignments alone cannot identify the publication we
+          // are about to target or clear the previous app on behalf of.
+          if (removing || attempt > 0) {
+            if (!validContentVersion(version)) throw new Error('Missing published content version');
+            const app = await graphClient.get<Record<string, unknown>>(`/deviceAppManagement/mobileApps/${newAppId}`);
+            if (app.id !== newAppId || app.notes !== `IntuneGet job ${job.id}` ||
+                app.committedContentVersion !== version) throw new Error('Published app changed during assignment');
+          }
+          attempted = true;
+          let failure: unknown;
+          try {
+            await this.assignApp(graphClient, id, rows);
+          } catch (error) {
+            if (error instanceof ApprovalRequired) throw error;
+            if (error instanceof GraphError && error.status === 429) {
+              const delay = error.retryAfterMs ?? 1000 * 2 ** attempt;
+              if (attempt >= 2 || delay > 30000) throw error;
+              await this.sleep(delay);
+              continue;
+            }
+            failure = error;
+          }
+          const actual = await this.getGraphAssignmentsForApp(graphClient, id);
+          if (!sameAssignments(rows, actual)) throw failure ?? new Error('Replacement assignments differ');
+          return;
+        }
+      } catch (error) {
+        if (error instanceof ApprovalRequired || (!attempted && !removing)) throw error;
+        const step = removing ? 'Removal of previous app assignments' : 'Assignment of the published app';
+        throw new AssignmentReviewRequired(
+          `${step} could not be confirmed. Review assignments in Intune before making further changes.`,
+          { cause: error }
+        );
+      }
+    };
+    await replace(newAppId, desired, false);
+    if (move && source && original.length) await replace(source, [], true);
+    return this.hasRequired(desired);
+  }
+
+  private hasRequired(assignments: GraphMobileAppAssignment[]): boolean {
+    return assignments.some(item => item.intent === 'required' &&
+      item.target['@odata.type'] !== '#microsoft.graph.exclusionGroupAssignmentTarget');
   }
 
   private extractCategories(job: PackagingJob): IntuneAppCategorySelection[] {
@@ -1366,27 +1738,21 @@ export class IntuneUploader {
     });
   }
 
-  private async applyCategories(
+  private async applyCategory(
     graphClient: GraphClient,
     appId: string,
-    job: PackagingJob
+    job: PackagingJob,
+    categoryId: string
   ): Promise<void> {
-    const categories = this.extractCategories(job);
-    if (categories.length === 0) {
-      this.logger.debug('No categories to apply', { appId });
-      return;
-    }
-
-    for (const category of categories) {
-      await graphClient.post(`/deviceAppManagement/mobileApps/${appId}/categories/$ref`, {
-        '@odata.id': `https://graph.microsoft.com/beta/deviceAppManagement/mobileAppCategories/${category.id}`,
-      });
-    }
-
-    this.logger.info('Applied categories to app', {
-      appId,
-      categoryCount: categories.length,
-      categoryIds: categories.map((category) => category.id),
+    const path = `/deviceAppManagement/mobileApps/${appId}/categories`;
+    const existing = job.intune_app_id ? await this.readCollection<{ id: string }>(graphClient, path) : [];
+    if (existing.some(item => item.id === categoryId)) return;
+    await graphClient.post(`${path}/$ref`, {
+      '@odata.id': `https://graph.microsoft.com/beta/deviceAppManagement/mobileAppCategories/${categoryId}`,
+    }).catch(async error => {
+      if (error instanceof ApprovalRequired) throw error;
+      const actual = await this.readCollection<{ id: string }>(graphClient, path);
+      if (!actual.some(item => item.id === categoryId)) throw error;
     });
   }
 
@@ -1438,7 +1804,8 @@ export class IntuneUploader {
   private async applyRelationships(
     graphClient: GraphClient,
     appId: string,
-    job: PackagingJob
+    job: PackagingJob,
+    version?: string
   ): Promise<void> {
     const relationships = this.extractRelationships(job);
 
@@ -1479,24 +1846,17 @@ export class IntuneUploader {
       return;
     }
 
-    try {
-      // Documented Graph action: replaces the app's relationships in one call
-      await graphClient.post(
-        `/deviceAppManagement/mobileApps/${appId}/updateRelationships`,
-        { relationships: items }
-      );
-      this.logger.info('Applied relationships to app', {
-        appId,
-        relationshipCount: items.length,
-      });
-    } catch (err) {
-      // Non-fatal: log warning but don't fail the deployment
-      this.logger.warn('Failed to apply relationships', {
-        appId,
-        relationshipCount: items.length,
-        error: err instanceof Error ? err.message : String(err),
-      });
+    if (job.intune_app_id) {
+      const existing = await this.readCollection<Record<string, unknown>>(graphClient,
+        `/deviceAppManagement/mobileApps/${appId}/relationships`);
+      if (existing.length) {
+        if (items.every(item => existing.some(row => Object.keys(item).every(key => row[key] === item[key])))) return;
+        throw new Error('The published app already has different relationships');
+      }
     }
+    await this.replaceConfiguration(graphClient, appId, job, version, () =>
+      graphClient.post(`/deviceAppManagement/mobileApps/${appId}/updateRelationships`, { relationships: items }),
+      async () => (await this.readCollection(graphClient, `/deviceAppManagement/mobileApps/${appId}/relationships`)).length === 0);
   }
 
   private extractExplicitAssignments(job: PackagingJob): PackageAssignment[] {
@@ -1506,6 +1866,8 @@ export class IntuneUploader {
     }
 
     const assignments = packageConfig.assignments;
+    // Validate the raw stored values before normalization can discard a bad mode or ID.
+    assertAssignmentFilters(assignments);
     if (Array.isArray(assignments)) {
       return assignments
         .filter((item): item is PackageAssignment => {
@@ -1596,6 +1958,9 @@ export class IntuneUploader {
       (nested?.carryOverAssignments as boolean | undefined) ??
         packageConfig.carryOverAssignments
     );
+    if (carryOverAssignments && packageConfig.sourceIntuneAppId != null && sourceIntuneAppId === undefined) {
+      throw new Error('Invalid assignment source');
+    }
     // Automatic updates copy assignments, including jobs queued by older versions.
     // SQLite returns 1 while hosted storage returns true. Manual moves stay supported.
     const isAutomaticUpdate = job.is_auto_update === true || job.is_auto_update === 1;
@@ -1691,61 +2056,63 @@ export class IntuneUploader {
     graphClient: GraphClient,
     appId: string
   ): Promise<GraphMobileAppAssignment[]> {
-    const response = await graphClient.get<GraphAssignmentResponse>(
-      `/deviceAppManagement/mobileApps/${appId}/assignments`
+    const rows = await this.readCollection<GraphMobileAppAssignment>(
+      graphClient, `/deviceAppManagement/mobileApps/${encodeURIComponent(appId)}/assignments`
     );
-
-    const assignments = response.value || [];
-    const mapped: GraphMobileAppAssignment[] = [];
-
-    for (const assignment of assignments) {
-      const targetType = assignment.target?.['@odata.type'];
-      if (!targetType) {
-        continue;
+    return rows.map(({ intent, target, settings }) => {
+      const type = target?.['@odata.type'];
+      if (!['required', 'available', 'uninstall'].includes(intent) ||
+          !/^#microsoft\.graph\.(group|exclusionGroup|allDevices|allLicensedUsers)AssignmentTarget$/.test(type) ||
+          (/groupAssignmentTarget/i.test(type) && !target.groupId)) {
+        throw new Error('Unsupported assignment target or intent');
       }
-
-      let intent: GraphAssignmentIntent;
-      if (assignment.intent === 'required') {
-        intent = 'required';
-      } else if (assignment.intent === 'uninstall') {
-        intent = 'uninstall';
-      } else {
-        intent = 'available';
-      }
-
-      const target: GraphAssignmentTarget = {
-        '@odata.type': targetType,
+      const mapped: GraphMobileAppAssignment = {
+        '@odata.type': '#microsoft.graph.mobileAppAssignment', intent,
+        target: { '@odata.type': type },
       };
-      if (assignment.target?.groupId) {
-        target.groupId = assignment.target.groupId;
+      if (target.groupId) mapped.target.groupId = target.groupId;
+      const filter = target.deviceAndAppManagementAssignmentFilterType;
+      const filterId = target.deviceAndAppManagementAssignmentFilterId;
+      if (filter === 'include' || filter === 'exclude') {
+        if (typeof filterId !== 'string' || !filterId.trim()) throw new Error('Missing assignment filter ID');
+        mapped.target.deviceAndAppManagementAssignmentFilterId = filterId;
+        mapped.target.deviceAndAppManagementAssignmentFilterType = filter;
+      } else if (filterId != null || (filter != null && filter !== 'none')) {
+        throw new Error('Invalid assignment filter');
       }
-      if (assignment.target?.deviceAndAppManagementAssignmentFilterId) {
-        target.deviceAndAppManagementAssignmentFilterId =
-          assignment.target.deviceAndAppManagementAssignmentFilterId;
-        target.deviceAndAppManagementAssignmentFilterType =
-          (assignment.target.deviceAndAppManagementAssignmentFilterType as 'include' | 'exclude') || 'include';
-      }
-
-      const mappedAssignment: GraphMobileAppAssignment = {
-        '@odata.type': '#microsoft.graph.mobileAppAssignment',
-        intent,
-        target,
-      };
-
-      // Exclusion assignments do not support settings (Graph rejects them and
-      // stores settings: null), so only attach settings to non-exclusion targets.
-      if (targetType !== '#microsoft.graph.exclusionGroupAssignmentTarget') {
-        mappedAssignment.settings = {
+      if (type !== '#microsoft.graph.exclusionGroupAssignmentTarget' && settings != null) {
+        if (settings?.['@odata.type'] && settings['@odata.type'] !== '#microsoft.graph.win32LobAppAssignmentSettings') {
+          throw new Error('Unsupported assignment settings');
+        }
+        mapped.settings = {
           '@odata.type': '#microsoft.graph.win32LobAppAssignmentSettings',
-          notifications: 'showAll',
-          deliveryOptimizationPriority: 'notConfigured',
         };
+        for (const key of ['notifications', 'deliveryOptimizationPriority', 'installTimeSettings', 'restartSettings', 'autoUpdateSettings']) {
+          if (settings[key] != null) mapped.settings[key] = settings[key];
+        }
       }
+      return mapped;
+    });
+  }
 
-      mapped.push(mappedAssignment);
+  private async readCollection<T>(graph: GraphClient, path: string): Promise<T[]> {
+    const items: T[] = [];
+    const seen = new Set<string>();
+    const collection = path.split('?')[0];
+    while (true) {
+      if (seen.has(path) || seen.size >= 100) throw new Error('Graph pagination limit reached');
+      seen.add(path);
+      const page = await graph.get<{ value: T[]; '@odata.nextLink'?: string }>(path);
+      if (!Array.isArray(page.value)) throw new Error('Invalid Graph collection');
+      items.push(...page.value);
+      const next = page['@odata.nextLink'];
+      if (next == null) return items;
+      if (typeof next !== 'string' || !next) throw new Error('Invalid Graph next link');
+      const url = new URL(next, 'https://graph.microsoft.com');
+      if (url.origin !== 'https://graph.microsoft.com' ||
+          ![collection, '/beta' + collection].includes(url.pathname)) throw new Error('Unexpected Graph next link');
+      path = collection + url.search;
     }
-
-    return mapped;
   }
 
   private async assignApp(
@@ -1753,7 +2120,7 @@ export class IntuneUploader {
     appId: string,
     assignments: GraphMobileAppAssignment[]
   ): Promise<void> {
-    await graphClient.post(`/deviceAppManagement/mobileApps/${appId}/assign`, {
+    await graphClient.post(`/deviceAppManagement/mobileApps/${encodeURIComponent(appId)}/assign`, {
       mobileAppAssignments: assignments,
     });
   }

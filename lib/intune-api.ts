@@ -17,6 +17,7 @@ import type {
 } from '@/types/intune';
 import type { RulesCapableAppType } from '@/lib/intune-app-types';
 import type { PackageAssignment } from '@/types/upload';
+import { assertAssignmentFilters } from '@/packager/src/assignment-filter';
 
 const GRAPH_API_BASE = 'https://graph.microsoft.com/beta';
 
@@ -706,6 +707,7 @@ export async function deleteApp(
 export function convertToGraphAssignments(
   assignments: PackageAssignment[]
 ): Win32LobAppAssignment[] {
+  assertAssignmentFilters(assignments);
   return assignments.map((assignment) => {
     let target: Win32LobAppAssignment['target'];
 

@@ -55,6 +55,11 @@ PACKAGER_API_KEY=your-shared-packager-api-key
 # SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
 ```
 
+For direct Supabase mode, apply the database migrations shipped with the web app before starting workers.
+Schedule an authenticated GET to `/api/cron/cleanup-stale-jobs` every five minutes with
+`Authorization: Bearer <CRON_SECRET>` on the web server. The scheduled job reconciles deployment
+policies after local uploads and retries interrupted follow-up work. Keep the cron secret on the server.
+
 ### Optional Variables
 
 ```env
@@ -175,6 +180,31 @@ pm2 startup
 ```
 
 ## Troubleshooting
+
+### Interrupted Intune activation
+
+Update the web app before upgrading an HTTP worker. The worker checks that the
+server saved both the app ID and the intended content version before activating
+the upload. If the server cannot confirm the checkpoint, the worker stops.
+
+During a rolling upgrade, older workers can still take ordinary jobs. Interrupted
+uploads with a saved app ID and configuration repairs wait for a worker that
+supports recovery. If Uploads shows this wait, upgrade a worker connected to
+that queue. Leave the existing job in place so the worker can verify the app.
+
+If activation loses its response, check the original app in Intune. For manual
+jobs, **Retry safely** in Uploads checks that the job marker and committed
+version still match before finishing configuration. It cannot publish a
+replacement when that check fails. For automatic updates, an unresolved
+activation holds that release. A newer release remains eligible under the
+normal update policy.
+
+The worker also saves a checkpoint before configuring a published app. If the
+worker stops or loses its final report, recovery verifies the app and version
+and shows a configuration warning in Uploads. Check the destination and
+previous app assignments, pending approvals and remaining settings in Intune.
+Recovery leaves those settings untouched so it cannot undo later edits or
+submit another approval request.
 
 ### Common Issues
 

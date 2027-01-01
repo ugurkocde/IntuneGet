@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 const state = vi.hoisted(() => ({ job: {} as Record<string, unknown>, update: vi.fn(), get: vi.fn(), history: vi.fn(), completed: vi.fn(), cleanup: vi.fn(), policy: vi.fn(), chosenPolicy: vi.fn(), getPolicy: vi.fn(), updatePolicy: vi.fn(), rewire: vi.fn() }));
-vi.mock('@/lib/db', () => ({ getDatabase: () => ({ jobs: { getById: state.get, update: state.update }, uploadHistory: { create: state.history }, updatePolicies: { getByKey: state.getPolicy, update: state.updatePolicy } }) }));
+vi.mock('@/lib/db', () => ({ getDatabase: () => ({ jobs: { getById: state.get, update: state.update, getPendingPackagerPolicies: async () => [] }, uploadHistory: { create: state.history, hasForJob: async () => false }, updatePolicies: { getByKey: state.getPolicy, update: state.updatePolicy } }) }));
 vi.mock('@/lib/msp/batch-orchestrator', () => ({ onJobCompleted: state.completed }));
 vi.mock('@/lib/auto-update/cleanup', () => ({ handleAutoUpdateJobCompletion: state.cleanup }));
 vi.mock('@/lib/auto-update/parent-dependency-rewire', () => ({ rewireParentsAfterDeployment: state.rewire }));
@@ -11,7 +11,7 @@ vi.mock('@/lib/update-policies/ensure-policy', () => ({ ensureUpdatePolicy: stat
 import { toolCacheLoss } from '@/lib/__tests__/runner-loss-records.json';
 import { GET as cleanupStaleJobs } from '../../cron/cleanup-stale-jobs/route';
 
-const recovery = vi.hoisted(() => ({ from: vi.fn(), run: vi.fn() }));
+const recovery = vi.hoisted(() => ({ from: vi.fn(), run: vi.fn(), jobAttempt: 1 as number | undefined, receipt: '', steps: undefined as unknown[] | undefined }));
 vi.mock('@/lib/features', () => ({ getFeatureFlags: () => ({ localPackager: false }) }));
 vi.mock('@/lib/deployment-waiting-notices', () => ({ sendDeploymentWaitingNotices: async () => ({}) }));
 vi.mock('@/lib/github-actions', () => ({
@@ -19,10 +19,10 @@ vi.mock('@/lib/github-actions', () => ({
   getGitHubActionsConfig: () => ({ owner: 'org', workflowsRepo: 'repo', workflowFile: 'package.yml', ref: 'main' }),
   getWorkflowRun: recovery.run,
   getWorkflowRunAttemptJobs: async () => ({ total_count: 1, jobs: [{
-    ...toolCacheLoss.jobs[0], id: 101, run_id: 43, run_attempt: 1,
+    ...toolCacheLoss.jobs[0], ...(recovery.receipt ? { steps: recovery.steps } : {}), id: 101, run_id: 43, run_attempt: recovery.jobAttempt,
     check_run_url: 'https://api.github.com/repos/org/repo/check-runs/101',
   }] }),
-  getCheckRunAnnotations: async () => toolCacheLoss.annotations,
+  getCheckRunAnnotations: async () => recovery.receipt ? [{message: recovery.receipt}] : toolCacheLoss.annotations,
   WorkflowReadRateLimitError: class extends Error {},
 }));
 const upsert = vi.hoisted(() => vi.fn());
@@ -40,6 +40,9 @@ const send = (runId: string | undefined, attemptId?: string, status = 'packaging
 describe('retired customer run callback fences', () => {
   afterEach(() => vi.unstubAllEnvs());
   beforeEach(() => {
+    recovery.receipt = '';
+    recovery.jobAttempt = 1;
+    recovery.steps = [{ name: 'Upload to Intune', conclusion: 'success' }];
     vi.stubEnv('CALLBACK_SECRET', 'fixture-secret');
     state.job = { id: jobId, status: 'packaging', updated_at: '2026-11-10T10:00:00Z', github_run_id: '43', callback_run_id: '43', infrastructure_retry_run_id: '42' };
     state.get.mockReset().mockImplementation(async () => state.job);
@@ -51,7 +54,13 @@ describe('retired customer run callback fences', () => {
     state.chosenPolicy.mockReset().mockReturnValue(null);
     state.getPolicy.mockReset().mockResolvedValue(null);
     state.updatePolicy.mockReset().mockResolvedValue(null);
-    state.update.mockReset().mockImplementation(async (_id, patch) => ({ ...state.job, ...patch }));
+    state.update.mockReset().mockImplementation(async (_id, patch) => {
+      const row = { ...state.job, ...patch };
+      if (row.package_config?.pendingPackagerPolicy === 'unknown') {
+        row.package_config = { ...row.package_config, pendingPackagerPolicy: 'absent' };
+      }
+      return row;
+    });
   });
   const oldUpload = (run = '43') => send(run, undefined, 'uploading', {
     heartbeatAt: '2026-11-10T09:59:00Z', progress: 70,
@@ -78,18 +87,67 @@ describe('retired customer run callback fences', () => {
     expect(state.update).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('allows only one deployment across the cron and callback routes (upload first=%s)', async uploadFirst => {
+  it('awaits both follow-ups before acknowledging an older owning final result', async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    state.completed.mockReturnValueOnce(pending);
+    state.cleanup.mockReturnValueOnce(pending);
+    let acknowledged = false;
+    const response = send('43', '43-1', 'deployed', {
+      heartbeatAt: '2026-11-10T09:59:00Z', intuneAppId: 'one-app',
+    }).then(async r => { acknowledged = true; return r.json(); });
+    await vi.waitFor(() => expect(state.completed).toHaveBeenCalledOnce());
+    expect(acknowledged).toBe(false);
+    finish();
+    expect(await response).toMatchObject({ success: true, job: { intune_app_id: 'one-app' } });
+    expect(state.cleanup).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true, 'success', 'failure', 'missing dispatch', 'empty steps', 'missing steps',
+    'empty steps bad signature', 'missing steps bad signature', 'rerun create', 'rerun sameApp', 'rerun wrong job attempt'] as const)('allows one deployment across cron and callbacks (%s)', async uploadFirst => {
     vi.stubEnv('CRON_SECRET', 'cron');
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'http://localhost');
     vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'fixture');
-    const started = new Date(Date.now() - 20 * 60_000).toISOString();
+    const started = new Date(Date.now() - (uploadFirst === 'missing dispatch' ? 25 * 60 : 20) * 60_000).toISOString();
     const row = state.job;
+    const rerun = typeof uploadFirst === 'string' && uploadFirst.startsWith('rerun');
+    const appId = rerun ? '11111111-1111-4111-8111-111111111111' : 'one-app';
     Object.assign(row, { updated_at: started, packaging_started_at: started, infrastructure_retry_count: 0,
       infrastructure_retry_run_id: null, progress_percent: 5, qa_candidate_id: 'candidate',
       execution_profile_sha256: 'a'.repeat(64), package_config: { forceCreate: true } });
-    recovery.run.mockResolvedValue({ id: 43, status: 'completed', conclusion: 'failure', created_at: started,
+    if (typeof uploadFirst === 'string') {
+      if (uploadFirst.startsWith('empty steps')) recovery.steps = [];
+      if (uploadFirst.startsWith('missing steps')) recovery.steps = undefined;
+      row.status = 'uploading';
+      if (uploadFirst === 'missing dispatch') {
+        Object.assign(row, { status: 'queued', github_run_id: null, callback_run_id: null,
+          packaging_started_at: null, created_at: started });
+        state.update.mockImplementationOnce(async (_id, patch) => Object.assign(row, patch));
+        expect(await (await send('43', '43-1', 'packaging', { progress: 5 })).json()).toMatchObject({
+          success: true, job: { github_run_id: '43', callback_run_id: '43', packaging_started_at: null },
+        });
+        row.status = 'uploading';
+      }
+      if (rerun) {
+        recovery.jobAttempt = uploadFirst === 'rerun wrong job attempt' ? 2 : undefined;
+        row.package_config = uploadFirst === 'rerun sameApp'
+          ? { updateMode: 'sameApp', targetIntuneAppId: appId } : { updateMode: 'create' };
+        row.progress_percent = 95;
+        for (const status of ['packaging', 'uploading', 'failed', 'deployed']) {
+          expect(await (await send('43', '43-2', status, { progress: 5, intuneAppId: appId })).json())
+            .toMatchObject({ success: false, ignored: true });
+        }
+        expect(state.update).not.toHaveBeenCalled();
+        expect(state.history).not.toHaveBeenCalled();
+      }
+      const encoded = Buffer.from(JSON.stringify({ jobId, attemptId: '43-1', status: 'deployed', intuneAppId: appId,
+        warnings: ['Review assignments'] })).toString('base64');
+      const message = 'intuneget-result-v1:' + encoded;
+      recovery.receipt = message + ':' + createHmac('sha256', uploadFirst.endsWith('bad signature') ? 'wrong-key' : 'fixture-secret').update(message).digest('base64');
+    }
+    recovery.run.mockResolvedValue({ id: 43, status: 'completed', conclusion: uploadFirst === 'success' || uploadFirst === 'empty steps' ? 'success' : 'failure', created_at: started,
       updated_at: started, repository: { full_name: 'org/repo' }, path: '.github/workflows/package.yml',
-      event: 'repository_dispatch', run_attempt: 1, head_branch: 'main', display_title: 'Package ' + jobId });
+      event: 'repository_dispatch', run_attempt: rerun ? 2 : 1, head_branch: 'main', display_title: 'Package ' + jobId });
     state.get.mockImplementation(async () => ({ ...row }));
     state.update.mockImplementation(async (id, patch, guard) => {
       if (id !== row.id || !Object.entries(guard).every(([key, value]) => row[key] === value)) return null;
@@ -109,7 +167,7 @@ describe('retired customer run callback fences', () => {
         in: (k: string, values: unknown[]) => { filters.push(() => values.includes(row[k])); return query; },
         lt: (k: string, v: string) => { filters.push(() => String(row[k]) < v); return query; },
         then: async (resolve: (value: unknown) => void) => {
-          if (patch && uploadFirst) upload = await send('43', undefined, 'uploading', { progress: 70 });
+          if (patch && uploadFirst === true) upload = await send('43', undefined, 'uploading', { progress: 70 });
           const matches = filters.every(test => test());
           if (matches && patch) Object.assign(row, patch);
           resolve({ data: matches ? [{ ...row }] : [], count: Number(matches), error: null });
@@ -119,7 +177,26 @@ describe('retired customer run callback fences', () => {
     });
     const response = await cleanupStaleJobs(new Request('http://localhost/api/cron/cleanup-stale-jobs',
       { headers: { authorization: 'Bearer cron' } }));
-    expect(await response.json()).toMatchObject({ reconciled: uploadFirst ? 0 : 1 });
+    if (typeof uploadFirst === 'string' && (uploadFirst.endsWith('bad signature') || uploadFirst === 'rerun wrong job attempt')) {
+      expect(await response.json()).toMatchObject({ reconciled: 0 });
+      expect(row).toMatchObject({ status: 'uploading', infrastructure_retry_count: 0 });
+      expect(state.history).not.toHaveBeenCalled();
+      return;
+    }
+    expect(await response.json()).toMatchObject({ reconciled: uploadFirst === true ? 0 : 1 });
+    if (typeof uploadFirst === 'string') {
+      expect(row).toMatchObject({ status: 'deployed', intune_app_id: appId, warnings: ['Review assignments'] });
+      expect(await (await send('43', '43-1', 'deployed', { intuneAppId: appId })).json())
+        .toMatchObject({ success: true, ignored: true });
+      expect(await (await send('43', '43-1', 'deployed', { intuneAppId: 'other' })).json())
+        .toMatchObject({ success: false, ignored: true });
+      expect(await (await send('43', '43-2', 'deployed', { intuneAppId: appId })).json())
+        .toMatchObject({ success: false, ignored: true });
+      expect(state.history).toHaveBeenCalledOnce();
+      expect(state.completed).toHaveBeenCalledOnce();
+      expect(state.cleanup).toHaveBeenCalledOnce();
+      return;
+    }
     if (uploadFirst) {
       expect(await upload!.json()).toMatchObject({ success: true });
       expect(row).toMatchObject({ status: 'uploading', infrastructure_retry_count: 0 });
@@ -137,6 +214,28 @@ describe('retired customer run callback fences', () => {
     expect(row).toMatchObject({ status: 'deployed', intune_app_id: 'one-app', callback_run_id: winner });
     expect(state.history).toHaveBeenCalledOnce();
     expect(state.history).toHaveBeenCalledWith(expect.objectContaining({ id: jobId, intune_app_id: 'one-app' }));
+  });
+
+  it('retains the approval request for the job without logging private callback data', async () => {
+    const approvalRequestId = '8efed040-b5db-4145-a235-07d2eb6ed919';
+    const message = 'Intune requires approval for request ' + approvalRequestId;
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await send('43', '43-1', 'failed', {
+        message, errorStage: 'upload', errorCategory: 'approval', errorCode: 'INTUNE_APPROVAL_REQUIRED',
+        errorDetails: { approvalRequestId, errorDetail: 'private Graph response' }, retryable: false,
+      });
+      expect(await response.json()).toMatchObject({ success: true, job: {
+        error_message: message, error_details: { approvalRequestId, retryable: false },
+      } });
+      expect(JSON.stringify(log.mock.calls)).not.toContain(approvalRequestId);
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private Graph response');
+      expect(log).toHaveBeenCalledWith('[Callback] Job failed', {
+        jobId, stage: 'upload', category: 'approval', code: 'INTUNE_APPROVAL_REQUIRED',
+      });
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('logs only the database code when quarantine persistence fails', async () => {
@@ -185,8 +284,11 @@ describe('retired customer run callback fences', () => {
       const response = await send('43', undefined, 'deployed', { intuneAppId: 'standard-app' });
 
       expect(await response.json()).toMatchObject({ success: true });
-      expect(log.mock.calls).toEqual([[`[Callback] Failed to create upload history for ${jobId}:`, 'database error (code: 23505)']]);
-      expect(warn.mock.calls).toEqual([[`[Callback] Update policy not saved for ${jobId}:`,
+      expect(log.mock.calls[0]).toEqual([`[Packager Jobs API] History write failed for job ${jobId} (code: 23505)`]);
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private');
+      expect(state.policy).not.toHaveBeenCalled();
+      await send('43', undefined, 'deployed', { intuneAppId: 'standard-app' });
+      expect(warn.mock.calls).toEqual([[`[Packager Jobs API] Update policy not saved for job ${jobId}:`,
         { status: 'error', error: 'database error (code: 23505)' }]]);
     } finally {
       log.mockRestore();
@@ -240,7 +342,7 @@ describe('retired customer run callback fences', () => {
     } else {
       expect(state.policy).toHaveBeenCalledWith({
         userId: 'user-1', tenantId: 'tenant-1', wingetId: 'Vendor.App', deployedVersion: '1.0',
-        policyType: null, packagingJobId: jobId,
+        policyType: null, packagingJobId: jobId, expectedPolicy: 'absent',
       });
     }
   });
@@ -345,10 +447,10 @@ describe('retired customer run callback fences', () => {
     expect(state.completed).not.toHaveBeenCalled();
     expect(state.cleanup).not.toHaveBeenCalled();
   });
-  it('accepts a new attempt from the same authenticated callback owner', async () => {
-    state.job.callback_run_id = '43';
-    expect(await (await send('43', '43-2')).json()).toMatchObject({ success: true });
-    expect(state.update).toHaveBeenCalled();
+  it.each([undefined, '43'])('refuses a rerun before or after ownership is claimed (%s)', async owner => {
+    state.job.callback_run_id = owner;
+    expect(await (await send(undefined, '43-2')).json()).toMatchObject({ success: false, ignored: true });
+    expect(state.update).not.toHaveBeenCalled();
   });
   it.each([undefined, '22222222-2222-4222-8222-222222222222'])('fails a same app deployment with a different or missing target: %s', async intuneAppId => {
     state.job.package_config = { updateMode: 'sameApp', targetIntuneAppId: '11111111-1111-4111-8111-111111111111' };
@@ -483,7 +585,7 @@ describe('retired customer run callback fences', () => {
     expect(state.completed).not.toHaveBeenCalled();
   });
   it.each(['deployed', 'failed', 'duplicate_skipped'])('retries one eligible %s transition against a freshly read revision', async status => {
-    const fresh = { ...state.job, updated_at: '2026-11-10T10:00:05Z' };
+    const fresh: typeof state.job = { ...state.job, updated_at: '2026-11-10T10:00:05Z' };
     state.get.mockResolvedValueOnce({ ...state.job }).mockResolvedValueOnce(fresh);
     state.update.mockResolvedValueOnce(null).mockImplementationOnce(async (_id, patch) => ({ ...fresh, ...patch }));
     const response = await send('43', '43-1', status, { heartbeatAt: '2026-11-10T10:00:10Z', intuneAppId: 'fixture-app' });

@@ -80,6 +80,7 @@ export function shouldApplyCallback(
   incomingStatus: PackageCallback['status'],
   currentUpdatedAt: string,
   heartbeatAt?: string,
+  confirmedOwner = false,
 ): boolean {
   if (currentStatus === 'awaiting_qa') return false;
   const normalizedCurrent = packageJobStatuses.includes(currentStatus as PackageJobStatus)
@@ -89,7 +90,8 @@ export function shouldApplyCallback(
   if (terminalPackageStatuses.has(normalizedCurrent)) return false;
   if (statusRank[incomingStatus] < statusRank[normalizedCurrent]) return false;
 
-  if (heartbeatAt) {
+  // Runner clocks cannot order final results against database timestamps.
+  if (heartbeatAt && !(confirmedOwner && terminalPackageStatuses.has(incomingStatus))) {
     const incomingTime = Date.parse(heartbeatAt);
     const savedTime = Date.parse(currentUpdatedAt);
     if (Number.isFinite(incomingTime) && Number.isFinite(savedTime) && incomingTime < savedTime) {
@@ -132,9 +134,10 @@ export function callbackRunIdentity(
 ): string | undefined {
   const validId = (value: string) => /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value));
   const explicit = incomingRunId === undefined ? undefined : String(incomingRunId);
-  const attempt = attemptId?.match(/^([1-9]\d*)-([1-9]\d*)$/);
+  // Legacy callbacks carry only runId. A new infrastructure dispatch has its own runId.
+  const attempt = attemptId?.match(/^([1-9]\d*)-1$/);
   if (explicit !== undefined && !validId(explicit)) return undefined;
-  if (attemptId !== undefined && (!attempt || !validId(attempt[1]) || !validId(attempt[2]))) return undefined;
+  if (attemptId !== undefined && (!attempt || !validId(attempt[1]))) return undefined;
   const fromAttempt = attempt?.[1];
   if (explicit && fromAttempt && explicit !== fromAttempt) return undefined;
   return explicit ?? fromAttempt;

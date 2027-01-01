@@ -7,6 +7,7 @@
  * modify the needed fields, and send everything back.
  */
 
+import { withEspLease } from './esp-profile-lease';
 import type { EspProfileSummary } from '@/types/esp';
 import { fetchWithRetry } from '@/lib/intune/graph-client';
 
@@ -121,11 +122,14 @@ export async function listEspProfiles(
  */
 export async function getEspProfile(
   accessToken: string,
-  profileId: string
+  profileId: string,
+  signal?: AbortSignal
 ): Promise<EspProfileConfig> {
   const response = await fetch(
     `${GRAPH_API_BASE}/deviceManagement/deviceEnrollmentConfigurations/${profileId}`,
     {
+      signal,
+      cache: 'no-store',
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },
@@ -136,7 +140,15 @@ export async function getEspProfile(
     throw new Error(`Failed to get ESP profile ${profileId}`);
   }
 
-  return await response.json();
+  const profile = await response.json();
+  // Graph can explicitly return null for an empty list. An omitted or malformed
+  // list cannot establish which apps a full-profile PATCH must preserve.
+  const members: unknown = profile?.selectedMobileAppIds;
+  if (members === null) return { ...profile, selectedMobileAppIds: [] };
+  if (!Array.isArray(members) || !members.every(id => typeof id === 'string')) {
+    throw new Error('Could not verify ESP profile membership');
+  }
+  return profile;
 }
 
 /**
@@ -153,29 +165,41 @@ const READ_ONLY_FIELDS = [
   '@odata.context',
 ];
 
-/**
- * Add an app to an ESP profile's selectedMobileAppIds.
- * Reads the full profile, modifies selectedMobileAppIds (and enables
- * showInstallationProgress if needed), then PATCHes the complete object.
- * Returns { alreadyAdded: true } if the app was already present.
- *
- * Known limitation: The Graph API has no atomic append for selectedMobileAppIds.
- * Concurrent calls targeting the same profile can race (read-modify-write).
- * Callers that deploy multiple apps to the same ESP profile should serialize
- * their calls to this function per profile ID.
- */
+// Coalesce simultaneous additions. Later arrivals acquire their own lease and read
+// the previous writer's verified membership, including across server processes.
+const pending = new Map<string, { ids: Set<string>; result: Promise<Set<string>> }>();
+
 export async function addAppToEspProfile(
   accessToken: string,
   profileId: string,
-  appId: string
+  appId: string,
+  tenantId?: string
 ): Promise<{ alreadyAdded: boolean }> {
-  // Get full profile configuration
-  const profile = await getEspProfile(accessToken, profileId);
-  const currentAppIds = profile.selectedMobileAppIds || [];
-
-  if (currentAppIds.includes(appId)) {
-    return { alreadyAdded: true };
+  if (!tenantId) throw new Error('ESP profile updates require a tenant');
+  const key = JSON.stringify([tenantId.toLowerCase(), profileId.toLowerCase()]);
+  let batch = pending.get(key);
+  if (!batch) {
+    const ids = new Set<string>();
+    const result = Promise.resolve().then(() => {
+      pending.delete(key);
+      return withEspLease(key, (signal, setWritePending) =>
+        updateProfile(accessToken, profileId, ids, signal, setWritePending));
+    });
+    batch = { ids, result };
+    pending.set(key, batch);
   }
+  batch.ids.add(appId);
+  return { alreadyAdded: (await batch.result).has(appId) };
+}
+
+async function updateProfile(
+  accessToken: string, profileId: string, ids: Set<string>, signal: AbortSignal,
+  setWritePending: (pending: boolean) => void
+) {
+  const profile = await getEspProfile(accessToken, profileId, signal);
+  const original = new Set(profile.selectedMobileAppIds);
+  const expected = [...new Set([...original, ...ids])];
+  if (expected.length === original.size) return original;
 
   // Build the full PATCH body from the current profile
   const patchBody: Record<string, unknown> = { ...profile };
@@ -186,17 +210,19 @@ export async function addAppToEspProfile(
   }
 
   // Update selectedMobileAppIds with the new app
-  patchBody.selectedMobileAppIds = [...currentAppIds, appId];
+  patchBody.selectedMobileAppIds = expected;
 
   // Enable showInstallationProgress if it's off (required for blocking apps)
   if (!profile.showInstallationProgress) {
     patchBody.showInstallationProgress = true;
   }
 
+  setWritePending(true);
   const patchResponse = await fetch(
     `${GRAPH_API_BASE}/deviceManagement/deviceEnrollmentConfigurations/${profileId}`,
     {
       method: 'PATCH',
+      signal,
       headers: {
         Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
@@ -206,6 +232,10 @@ export async function addAppToEspProfile(
   );
 
   if (!patchResponse.ok) {
+    // A client rejection is conclusive. Timeouts and server errors can leave a write in flight.
+    if (patchResponse.status >= 400 && patchResponse.status < 500 && patchResponse.status !== 408) {
+      setWritePending(false);
+    }
     const errorBody = await patchResponse.text().catch(() => '');
     if (patchResponse.status === 403) {
       throw new Error(
@@ -222,5 +252,10 @@ export async function addAppToEspProfile(
     );
   }
 
-  return { alreadyAdded: false };
+  const verified = await getEspProfile(accessToken, profileId, signal);
+  if (!expected.every(id => verified.selectedMobileAppIds.includes(id))) {
+    throw new Error('Could not verify ESP profile membership');
+  }
+  setWritePending(false);
+  return original;
 }

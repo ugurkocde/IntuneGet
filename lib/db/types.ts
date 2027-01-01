@@ -27,6 +27,8 @@ export interface UploadHistoryFilter {
   /** null selects catalog-name deployments. Omit to include all names. */
   intuneDisplayName?: string | null;
   packagingJobId?: string;
+  /** Resolve an exact policy link, including Update Only uploads. */
+  uploadId?: string;
 }
 
 /**
@@ -109,6 +111,7 @@ export interface PackagingJob {
   callback_run_id?: string | null;
   is_auto_update?: boolean | null;
   auto_update_policy_id?: string | null;
+  packager_policy_order?: number | null;
   packager_id: string | null;
   packager_heartbeat_at: string | null;
   claimed_at: string | null;
@@ -192,6 +195,8 @@ export type AppDependencyRewire = Database['public']['Tables']['app_dependency_r
 export interface JobStats {
   /** Distinct workers observed through recent job heartbeats, when supported. */
   activePackagers?: number;
+  /** Subset of queued jobs requiring a checkpoint-capable worker. */
+  waitingForRecovery?: number;
   queued: number;
   packaging: number;
   uploading: number;
@@ -216,10 +221,13 @@ export interface DatabaseAdapter {
     delete(userId: string, tenantId: string, id: string): Promise<boolean>;
   };
   jobs: {
+    /** Oldest outstanding local HTTP or signed workflow completions, ordered by last attempt. */
+    getPendingPackagerPolicies(limit: number, hosted?: boolean): Promise<PackagingJob[]>;
+
     /**
      * Get jobs by status
      */
-    getByStatus(status: string, limit?: number, ascending?: boolean): Promise<PackagingJob[]>;
+    getByStatus(status: string, limit?: number, ascending?: boolean, recoverUploads?: boolean): Promise<PackagingJob[]>;
 
     /**
      * Get a job by ID
@@ -275,9 +283,9 @@ export interface DatabaseAdapter {
     update(id: string, data: Partial<PackagingJob>, conditions?: Record<string, unknown>): Promise<PackagingJob | null>;
 
     /**
-     * Claim a job atomically (only if status is 'queued')
+     * Atomically claim ordinary work or an upload matching the supplied checkpoint.
      */
-    claim(jobId: string, packagerId: string): Promise<PackagingJob | null>;
+    claim(jobId: string, packagerId: string, recoveryAppId?: string): Promise<PackagingJob | null>;
 
     /**
      * Release a job back to queued state
@@ -290,9 +298,9 @@ export interface DatabaseAdapter {
     forceRelease(jobId: string, observed: PackagingJob): Promise<PackagingJob | null>;
 
     /**
-     * Get stale jobs (packaging status with old heartbeat)
+     * Get stale packaging jobs and recoverable local uploads with an app checkpoint.
      */
-    getStaleJobs(staleThreshold: Date): Promise<PackagingJob[]>;
+    getStaleJobs(staleThreshold: Date, limit?: number): Promise<PackagingJob[]>;
 
     /**
      * Get job statistics
@@ -335,10 +343,10 @@ export interface DatabaseAdapter {
       filter?: UploadHistoryFilter,
     ): Promise<UploadHistoryRecord | null>;
 
-    /**
-     * Every recorded deployment, newest first. Used by the update check to scan
-     * the whole local fleet without knowing the user ids up front.
-     */
+    /** Complete scoped inventory for the SQLite scheduler. Newest upload per Intune object first. */
+    listForUpdateCheck?(userId?: string): Promise<Array<UploadHistoryRecord & { deployment_name: string }>>;
+
+    /** Recent deployment history, newest first. */
     listAll(limit?: number, excludeUpdateOnlyCompanions?: boolean): Promise<UploadHistoryRecord[]>;
   };
 

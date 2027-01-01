@@ -65,7 +65,11 @@ it.each([
       ? { status: 'deployed', error_message: null, error_stage: null, error_category: null, error_code: null,
         error_details: null, completed_at: expect.any(String), intune_app_id: 'app', intune_app_url: fields.intuneAppUrl }
       : {}),
-  }, { packager_id: 'worker', ...(fields.status ? { status: 'packaging' } : {}) });
+  }, {
+    packager_id: 'worker',
+    ...(fields.status ? { status: 'packaging' } : {}),
+    ...(fields.status === 'deployed' ? { intune_app_id: null } : {}),
+  });
   expect(state.history).toHaveBeenCalledTimes(fields.status === 'deployed' ? 1 : 0);
 });
 

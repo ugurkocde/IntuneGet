@@ -1,5 +1,5 @@
 import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
-import { getPackageCompatibilityBlock } from '@/lib/package-eligibility';
+import { getPackageCompatibilityCodes, packageCompatibilityKey } from '@/lib/package-eligibility';
 import { NextResponse } from 'next/server';
 import { isAuthorizedCronRequest } from '@/lib/cron-auth';
 import { createServerClient } from '@/lib/supabase';
@@ -99,12 +99,66 @@ async function countUncancellableQueuedRuns(
   }
 }
 
+// An empty *live* inventory does not rule out a completed workflow. Refund
+// at most two missed dispatches, only after the full dispatch window is empty.
+async function missedDispatchRetry(row: Database['public']['Tables']['qa_candidates']['Row'], now: Date) {
+  const dispatchedAt = Date.parse(row.dispatched_at || '');
+  if (row.status !== 'dispatched' || row.github_run_id || row.github_run_url || row.started_at || row.phase ||
+      row.attempts < 1 || row.attempts > MAX_ATTEMPTS ||
+      !Number.isFinite(dispatchedAt) || now.getTime() - dispatchedAt <= DISPATCH_TIMEOUT_MS ||
+      !Array.isArray(row.recovery_history)) return;
+  const history = row.recovery_history;
+  const missed = history.filter(event => event && typeof event === 'object' && !Array.isArray(event) &&
+    event.kind === 'dispatch_not_created').length;
+  if (missed >= 2) return;
+
+  try {
+    const { owner, workflowsRepo, token } = getGitHubActionsConfig();
+    const repo = encodeURIComponent(owner) + '/' + encodeURIComponent(workflowsRepo);
+    // Include all conclusions and allow for clock skew between GitHub and the database.
+    const params = new URLSearchParams({ created: '>=' + new Date(dispatchedAt - 60_000).toISOString(), per_page: '1' });
+    const response = await fetch('https://api.github.com/repos/' + repo +
+      '/actions/workflows/intune-qa.yml/runs?' + params, {
+      cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5_000),
+      headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28' },
+    });
+    if (response.status !== 200) return;
+    const runs = await response.json();
+    if (runs?.total_count !== 0 || !Array.isArray(runs.workflow_runs) || runs.workflow_runs.length !== 0) return;
+  } catch { return; }
+
+  const attempts = row.attempts - 1;
+  return {
+    ...qaTimeoutRecoveryUpdate({ ...row, attempts }, now.toISOString(), MAX_ATTEMPTS),
+    attempts,
+    next_retry_at: new Date(now.getTime() + (missed + 1) * DISPATCH_TIMEOUT_MS).toISOString(),
+    recovery_history: [...history, { kind: 'dispatch_not_created', at: now.toISOString(), dispatchedAt: row.dispatched_at }].slice(-20),
+  };
+}
+
 export async function GET(request: Request) {
   if (!isAuthorizedCronRequest(request)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  const startedAt = Date.now();
   const supabase = createServerClient();
+  type Candidate = Database['public']['Tables']['qa_candidates'];
+  // A heartbeat or a new claim can retain the same status and attempt number.
+  function updateOwned(row: Candidate['Row'], values: Candidate['Update']) {
+    const query = supabase.from('qa_candidates').update(values)
+      .eq('id', row.id).eq('status', row.status).eq('attempts', row.attempts)
+      .eq('updated_at', row.updated_at);
+    for (const column of ['dispatched_at', 'github_run_id', 'activity_updated_at', 'phase_updated_at'] as const) {
+      const value = row[column];
+      if (value == null) query.is(column, null);
+      else query.eq(column, value);
+    }
+    return query.select('id');
+  }
+  const lostOwnership = () => NextResponse.json({ success: true, dispatched: false, reason: 'claim_lost' });
+
   const control = await getQaPipelineControl(supabase);
   if (control.paused || isQaMaintenanceMode()) {
     return NextResponse.json({
@@ -153,9 +207,12 @@ export async function GET(request: Request) {
   // A queued GitHub owner can strand a newer pending dispatch indefinitely.
   // Repair the owner before burning the pending app's timeout/retry budget.
   // Healthy VM work never pays for GitHub inventory inspection.
-  const stalledDispatch = (active || []).some(candidate =>
-    candidate.status === 'dispatched' && !candidate.started_at &&
-    now.getTime() - Date.parse(candidate.dispatched_at || '') >= STALE_HEARTBEAT_MS);
+  const stalledDispatch = (active || []).some(candidate => {
+    const running = candidate.status === 'running';
+    const start = Date.parse((running ? candidate.started_at : candidate.dispatched_at) || '');
+    if (running) return !candidate.github_run_id && (!Number.isFinite(start) || now.getTime() - start > RUN_TIMEOUT_MS);
+    return !Number.isFinite(start) || now.getTime() - start >= STALE_HEARTBEAT_MS;
+  });
   let liveRunsAtStart: number | undefined;
   if (!active?.length || stalledDispatch) {
     const result = await readLiveQaInventory();
@@ -173,14 +230,19 @@ export async function GET(request: Request) {
       return NextResponse.json({ success: true, dispatched: false, reason: 'foreign_qa_run_active' });
     }
     liveRunsAtStart = result.inventory.total_count;
-    const cancelledWaitingRunIds = await cancelStaleWaitingQaRuns(now);
-    if (cancelledWaitingRunIds.length > 0) {
+    const { cancelledRunIds, conflictedRunIds } = await cancelStaleWaitingQaRuns(now);
+    if (cancelledRunIds.length > 0) {
       return NextResponse.json({ success: true, dispatched: false,
-        reason: 'stale_waiting_run_cancelled', cancelledRuns: cancelledWaitingRunIds.length });
+        reason: 'stale_waiting_run_cancelled', cancelledRuns: cancelledRunIds.length });
     }
-    // The cancel attempt removed nothing. Old queued runs that are still there
-    // cannot be cancelled by us; do not let them starve every lifecycle.
-    liveRunsAtStart -= await countUncancellableQueuedRuns(result.inventory.workflow_runs, foreign.runIds, now);
+    // An expired dispatch and a permanently jobless run can be the same age.
+    // Require a failed cancel for that exact run plus fresh evidence, even
+    // when an ambiguous POST never returned a run ID. Protect running owners.
+    if (!active?.some(row => !row.github_run_id && (row.status === 'running' || row.started_at))) {
+      liveRunsAtStart -= await countUncancellableQueuedRuns(
+        result.inventory.workflow_runs, foreign.runIds.filter(id => conflictedRunIds.includes(id)), now
+      );
+    }
   }
 
   let reconciled = 0;
@@ -203,6 +265,8 @@ export async function GET(request: Request) {
       if (latestHeartbeat === null || now.getTime() - latestHeartbeat <= STALE_HEARTBEAT_MS) continue;
       if (!candidate.github_run_id) continue;
     }
+    // A dispatch with a missing callback may own an unlinked queued run.
+    if (!candidate.github_run_id && liveRunsAtStart) continue;
     let completedWithoutCallback = false;
     if (candidate.github_run_id) {
       // Do not erase the only link to a workflow that still owns GitHub's
@@ -220,7 +284,8 @@ export async function GET(request: Request) {
       if (!completedWithoutCallback) continue;
     }
 
-    const recovery = completedWithoutCallback && candidate.phase === 'publishing' ? {
+    const missed = liveRunsAtStart === 0 ? await missedDispatchRetry(candidate, now) : undefined;
+    const recovery = missed ?? (completedWithoutCallback && candidate.phase === 'publishing' ? {
       // The cron may observe cancellation before the guardian's next tick.
       // Preserve the completed VM/run identity for publication-only recovery.
       status: 'error', finished_at: now.toISOString(), updated_at: now.toISOString(),
@@ -234,25 +299,20 @@ export async function GET(request: Request) {
         : candidate.status === 'dispatched' && !candidate.started_at
           ? 'The QA workflow did not start before the dispatch timeout.'
         : undefined
-    );
-    const { error } = await supabase
-      .from('qa_candidates')
-      .update(recovery)
-      .eq('id', candidate.id)
-      .eq('status', candidate.status);
+    ));
+    const { data: recovered, error } = await updateOwned(candidate, recovery);
+    if (!error && recovered?.length !== 1) return lostOwnership();
     if (error) {
       if (recovery.status !== 'queued' || error.code !== 'P0001' ||
         error.message !== 'Active VC++ authorization cannot be requeued') throw error;
       // The database rejected the retry before changing the row. Preserve the
       // single attempt and run identity, rather than aborting every cron tick.
       // Authorization finalization and result admission remain separate gates.
-      const { error: terminalError } = await supabase
-        .from('qa_candidates')
-        .update(qaTimeoutRecoveryUpdate(candidate, now.toISOString(), 0,
-          'Single-attempt VC++ dispatch ended without a terminal report; automatic retry is forbidden.'))
-        .eq('id', candidate.id)
-        .eq('status', candidate.status);
+      const { data: terminal, error: terminalError } = await updateOwned(candidate,
+        qaTimeoutRecoveryUpdate(candidate, now.toISOString(), 0,
+          'Single-attempt VC++ dispatch ended without a terminal report; automatic retry is forbidden.'));
       if (terminalError) throw terminalError;
+      if (terminal?.length !== 1) return lostOwnership();
     }
     reconciled++;
   }
@@ -287,6 +347,7 @@ export async function GET(request: Request) {
   const curated = await dispatchCuratedQueue(supabase, now);
   if (curated.handled) return NextResponse.json({ success: true, ...curated, reconciled });
   let scanned = 0;
+  let dispatchRejections = 0;
   let superseded = 0;
   let vtBudgetDeferred = 0;
   let lastInstallerQuarantine: { candidateId: string; code: string } | null = null;
@@ -304,7 +365,7 @@ export async function GET(request: Request) {
     let queueQuery = orderQaQueue(supabase
       .from('qa_candidates')
       .select(
-        'id, winget_id, version, architecture, installer_url, installer_sha256, package_profile_sha256, test_config, priority, enqueued_at, attempts, next_retry_at, status, test_level, demand_source, catalog_version_at_enqueue'
+        'id, winget_id, version, architecture, installer_url, installer_sha256, package_profile_sha256, test_config, priority, enqueued_at, attempts, updated_at, next_retry_at, status, test_level, demand_source, catalog_version_at_enqueue'
       )
       .eq('test_level', 'psadt-package')
       .eq('status', 'queued')
@@ -338,32 +399,30 @@ export async function GET(request: Request) {
       ids.push(id);
       invalidByReason.set(reason, ids);
     };
-    for (const candidate of page) {
+    const valid = page.filter(candidate => {
       const reason = qaQueueCandidateReason(candidate, now, securityHolds);
-      if (reason) {
-        if (reason !== 'source-retry-pending' && reason !== 'installer-security-hold') addInvalid(reason, candidate.id);
-        continue;
-      }
-      {
-        const compatibilityBlock = await getPackageCompatibilityBlock(supabase, {
-          wingetId: candidate.winget_id,
-          version: candidate.version,
-          architecture: candidate.architecture,
-          installerSha256: candidate.installer_sha256,
-        });
-        if (compatibilityBlock) {
-          const grant = compatibilityBlock.code === 'failed_managed_lifecycle'
-            ? await supabase.rpc('qa_retest_grant_eligible', { p_candidate_id: candidate.id })
-            : { data: false, error: null };
-          if (grant.error) throw grant.error;
-          if (grant.data !== true) {
-            addInvalid('package-compatibility-blocked', candidate.id);
-            continue;
-          }
+      if (!reason) return true;
+      if (reason !== 'source-retry-pending' && reason !== 'installer-security-hold') addInvalid(reason, candidate.id);
+      return false;
+    });
+    const tuples = valid.map(candidate => ({
+      wingetId: candidate.winget_id, version: candidate.version,
+      architecture: candidate.architecture, installerSha256: candidate.installer_sha256,
+    }));
+    const blocks = await getPackageCompatibilityCodes(supabase, tuples);
+    for (const [index, candidate] of valid.entries()) {
+      const code = blocks.get(packageCompatibilityKey(tuples[index]));
+      if (code) {
+        const grant = code === 'failed_managed_lifecycle'
+          ? await supabase.rpc('qa_retest_grant_eligible', { p_candidate_id: candidate.id })
+          : { data: false, error: null };
+        if (grant.error) throw grant.error;
+        if (grant.data !== true) {
+          addInvalid('package-compatibility-blocked', candidate.id);
+          continue;
         }
-        eligible.push(candidate);
-        continue;
       }
+      eligible.push(candidate);
     }
 
     const staleIds = await loadStaleQaCatalogCandidateIds(supabase, eligible);
@@ -417,10 +476,12 @@ export async function GET(request: Request) {
       const sourceKey = qaSourceKey(candidate);
       const sourceRetryAt = await qaSourceRetryAt(supabase, sourceKey);
       if (sourceRetryAt) {
-        const { error } = await supabase.from('qa_candidates')
+        const { data: delayed, error } = await supabase.from('qa_candidates')
           .update({ next_retry_at: sourceRetryAt })
-          .eq('id', candidate.id).eq('status', 'queued');
+          .eq('id', candidate.id).eq('status', 'queued')
+          .eq('attempts', candidate.attempts).eq('updated_at', candidate.updated_at).select('id');
         if (error) throw error;
+        if (delayed?.length !== 1) return lostOwnership();
         continue;
       }
       let vtRetryAt: string | null = null;
@@ -435,12 +496,19 @@ export async function GET(request: Request) {
         console.warn('Could not check the VirusTotal budget before QA dispatch');
       }
       if (vtRetryAt && Date.parse(vtRetryAt) > Date.now()) {
-        const { error } = await supabase.from('qa_candidates')
+        const { data: delayed, error } = await supabase.from('qa_candidates')
           .update({ next_retry_at: vtRetryAt })
-          .eq('id', candidate.id).eq('status', 'queued');
+          .eq('id', candidate.id).eq('status', 'queued')
+          .eq('attempts', candidate.attempts).eq('updated_at', candidate.updated_at).select('id');
         if (error) throw error;
+        if (delayed?.length !== 1) return lostOwnership();
         vtBudgetDeferred++;
         continue;
+      }
+      // Reserve the preflight's 240s wait plus room for dispatch and recovery.
+      if (Date.now() - startedAt >= 45_000) {
+        return NextResponse.json({ success: true, dispatched: false, reason: 'dispatch_deadline',
+          reconciled, scanned, superseded, vtBudgetDeferred });
       }
       const { data: claimData, error: claimError } = await supabase.rpc('claim_qa_work', {
         p_kind: 'ordinary', p_id: candidate.id, p_packager_commit: QA_PSADT_TOOLCHAIN.packagerCommit,
@@ -466,9 +534,11 @@ export async function GET(request: Request) {
           .update({ status: 'superseded', finished_at: supersededAt,
             failure_summary: 'Superseded before dispatch: package-compatibility-blocked.',
             updated_at: supersededAt })
-          .eq('id', candidate.id).eq('status', 'queued').select('id');
+          .eq('id', candidate.id).eq('status', 'queued')
+          .eq('attempts', candidate.attempts).eq('updated_at', candidate.updated_at).select('id');
         if (error) throw error;
-        superseded += updated?.length || 0;
+        if (updated?.length !== 1) return lostOwnership();
+        superseded++;
         continue;
       }
       // A lost compare-and-set means another dispatcher is already making
@@ -510,21 +580,17 @@ export async function GET(request: Request) {
           const quarantinedAt = new Date().toISOString();
           const summary = `Installer source quarantined before QA: ${error.code}. ${error.message}`
             .slice(0, 1000);
-          const { data: quarantinedRows, error: quarantineError } = await supabase
-            .from('qa_candidates')
-            .update({
-              status: 'superseded',
-              finished_at: quarantinedAt,
-              phase: 'preparing_package',
-              phase_started_at: claimed.dispatched_at || quarantinedAt,
-              phase_updated_at: quarantinedAt,
-              failure_summary: summary,
-              updated_at: quarantinedAt,
-            })
-            .in('id', [claimed.id])
-            .eq('status', 'dispatched')
-            .select('id');
+          const { data: quarantinedRows, error: quarantineError } = await updateOwned(claimed, {
+            status: 'superseded',
+            finished_at: quarantinedAt,
+            phase: 'preparing_package',
+            phase_started_at: claimed.dispatched_at || quarantinedAt,
+            phase_updated_at: quarantinedAt,
+            failure_summary: summary,
+            updated_at: quarantinedAt,
+          });
           if (quarantineError) throw quarantineError;
+          if (quarantinedRows?.length !== 1) return lostOwnership();
           superseded += quarantinedRows?.length || 0;
           lastInstallerQuarantine = {
             candidateId: claimed.id,
@@ -545,24 +611,21 @@ export async function GET(request: Request) {
             p_source_key: sourceKey, p_candidate_id: claimed.id, p_attempt: attempts,
           });
           if (backoffError) throw backoffError;
-          const { error: deferError } = await supabase
-            .from('qa_candidates')
-            .update({
-                  status: 'queued',
-                  attempts,
-                  next_retry_at: nextRetryAt,
-                  enqueued_at: deferredAt,
-                  dispatched_at: null,
-                  phase: null,
-                  phase_started_at: null,
-                  phase_updated_at: null,
-                  failure_summary:
-                    'Installer verification is blocked. The app was not tested. Automatic source rechecks remain scheduled.',
-                  updated_at: deferredAt,
-                })
-            .eq('id', claimed.id)
-            .eq('status', 'dispatched');
+          const { data: deferred, error: deferError } = await updateOwned(claimed, {
+            status: 'queued',
+            attempts,
+            next_retry_at: nextRetryAt,
+            enqueued_at: deferredAt,
+            dispatched_at: null,
+            phase: null,
+            phase_started_at: null,
+            phase_updated_at: null,
+            failure_summary:
+              'Installer verification is blocked. The app was not tested. Automatic source rechecks remain scheduled.',
+            updated_at: deferredAt,
+          });
           if (deferError) throw deferError;
+          if (deferred?.length !== 1) return lostOwnership();
           lastInstallerUnavailable = {
             candidateId: claimed.id,
             code: error.code,
@@ -586,20 +649,30 @@ export async function GET(request: Request) {
           // Persist an increasing cooldown on the same row and exact source.
           continue;
         }
-        await supabase
-          .from('qa_candidates')
-          .update({
-            status: 'queued',
-            attempts: candidate.attempts,
-            dispatched_at: null,
-            phase: null,
-            phase_started_at: null,
-            phase_updated_at: null,
-            failure_summary: 'The installation test could not start; retry scheduled.',
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', claimed.id)
-          .eq('status', 'dispatched');
+        // A 422 explicitly rejects the workflow inputs. Give peers a turn
+        // without spending an installation attempt or retrying an ambiguous POST.
+        const status = error instanceof Error && 'dispatchStatus' in error ? error.dispatchStatus : undefined;
+        const rejected = status === 422;
+        // Transport errors and server failures can follow an accepted POST.
+        // Leave the dispatch identity intact for callbacks and reconciliation.
+        // Explicit auth and quota refusals affect the whole workflow. Release
+        // this claim without consuming a test attempt or trying more POSTs.
+        if (!rejected && status !== 401 && status !== 403 && status !== 404 && status !== 429) throw error;
+        const { data: rolledBack, error: rollbackError } = await updateOwned(claimed, {
+          status: 'queued',
+          attempts: claimed.attempts - 1,
+          ...(rejected && { next_retry_at: new Date(Date.now() + 15 * 60_000).toISOString() }),
+          dispatched_at: null,
+          phase: null,
+          phase_started_at: null,
+          phase_updated_at: null,
+          failure_summary: 'The installation test could not start; retry scheduled.',
+          updated_at: new Date().toISOString(),
+        });
+        if (rollbackError) throw rollbackError;
+        if (rolledBack?.length !== 1) return lostOwnership();
+        // Repeated rejections may also indicate a global workflow configuration error.
+        if (rejected && ++dispatchRejections < 3) continue;
         throw error;
       }
     }
@@ -607,7 +680,9 @@ export async function GET(request: Request) {
     if (!plannedPages && page.length < QUEUE_SCAN_PAGE_SIZE) break;
   }
 
-  const reason = lastInstallerQuarantine
+  const reason = dispatchRejections > 0
+    ? 'workflow_rejected'
+    : lastInstallerQuarantine
       ? 'installer_quarantined'
       : lastInstallerUnavailable
         ? 'installer_unavailable'

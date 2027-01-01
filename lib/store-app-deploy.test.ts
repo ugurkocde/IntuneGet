@@ -8,7 +8,8 @@ vi.mock('@/lib/esp-api', () => ({
 }));
 
 import { deployStoreApp, isNotPublishedError, StoreDeployError, storeDeployErrorCode } from './store-app-deploy';
-import type { StoreCartItem } from '@/types/upload';
+import { addAppToEspProfile } from '@/lib/esp-api';
+import type { StoreCartItem, PackageAssignment } from '@/types/upload';
 
 const PUBLISHING_STATE_400 =
   "{\"error\":{\"code\":\"BadRequest\",\"message\":\"Invalid operation: app's PublishingState is not 'Published'.\"}}";
@@ -30,6 +31,13 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 describe('deployStoreApp publishing wait (#2231)', () => {
   const fetchMock = vi.fn();
+  it('rejects a missing exclusion filter before creating the Store app', async () => {
+    const item = makeItem();
+    item.assignments = [{ type: 'allDevices', intent: 'required', filterType: 'exclude' }];
+    await expect(deployStoreApp(item, 'test')).rejects.toThrow('Invalid assignment filter');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   let assignCalls: number;
   let callTimes: number[];
 
@@ -361,21 +369,142 @@ describe('deployStoreApp error codes (#2237)', () => {
     expect(await codeOf(deployStoreApp(makeItem(), 'token'))).toBe('STORE_APP_ASSIGN_FAILED');
   });
 
-  it('keeps the deployed app but returns a warning when an ESP profile update fails', async () => {
-    const { addAppToEspProfile } = await import('@/lib/esp-api');
-    vi.mocked(addAppToEspProfile).mockRejectedValueOnce(new Error('403'));
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    stubGraph({});
-    const item = { ...makeItem(), assignments: [], espProfiles: [{ id: 'esp-1', displayName: 'Autopilot ESP' }] } as unknown as StoreCartItem;
-    const settled = deployStoreApp(item, 'token');
-    await vi.advanceTimersByTimeAsync(10_000);
-    const result = await settled;
-    expect(result.intuneAppId).toBe('app-1');
-    expect(result.warnings).toEqual([expect.stringContaining('Enrollment Status Page')]);
-  });
-
   it('falls back to STORE_DEPLOY_FAILED for an unexpected error', () => {
     expect(storeDeployErrorCode(new Error('boom'))).toBe('STORE_DEPLOY_FAILED');
     expect(storeDeployErrorCode('boom')).toBe('STORE_DEPLOY_FAILED');
+  });
+});
+
+describe('deployStoreApp Enrollment Status Page eligibility', () => {
+  const espProfiles = [{ id: 'esp-1', displayName: 'Autopilot ESP' }];
+  const required = { intent: 'required', target: { '@odata.type': '#microsoft.graph.allLicensedUsersAssignmentTarget' } };
+  const excluded = { intent: 'required', target: { '@odata.type': '#microsoft.graph.exclusionGroupAssignmentTarget', groupId: 'private-group' } };
+  const options = { tenantId: 'tenant' };
+
+  function setup(readback = vi.fn(() => jsonResponse({ value: [required] }))) {
+    const assign = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/assign')) {
+        assign(JSON.parse(String(init?.body)).mobileAppAssignments);
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes('/app-1/assignments?')) return readback();
+      return jsonResponse({ id: 'app-1', publishingState: 'published' });
+    }));
+    return { assign, readback };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(addAppToEspProfile).mockReset();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it.each<[string, PackageAssignment[], number]>([
+    ['available only', [{ type: 'allUsers', intent: 'available' }], 1],
+    ['required exclusion only', [{ type: 'exclusionGroup', intent: 'required', groupId: 'private-group' }], 1],
+    ['no assignments', [], 0],
+    ['required group dropped from payload', [{ type: 'group', intent: 'required' }, { type: 'allUsers', intent: 'available' }], 1],
+  ])('skips profiles for %s', async (_label, assignments, count) => {
+    const { assign, readback } = setup();
+    const result = await deployStoreApp({ ...makeItem(), assignments, espProfiles }, 'token', options);
+    expect(assign).toHaveBeenCalledTimes(count);
+    expect(readback).not.toHaveBeenCalled();
+    expect(addAppToEspProfile).not.toHaveBeenCalled();
+    expect(result.intuneAppId).toBe('app-1');
+    expect(result.warnings).toEqual([expect.stringContaining('required assignment')]);
+    expect(JSON.stringify(result.warnings)).not.toContain('private-group');
+  });
+
+  it.each(['required', 'updateOnly'] as const)('uses the accepted %s payload and confirms it before updating', async (intent) => {
+    const { assign, readback } = setup();
+    const result = await deployStoreApp({ ...makeItem(), assignments: [{ type: 'allUsers', intent }], espProfiles }, 'token', options);
+    expect(assign).toHaveBeenCalledWith([expect.objectContaining(required)]);
+    expect(readback).toHaveBeenCalledTimes(1);
+    expect(addAppToEspProfile).toHaveBeenCalledWith('token', 'esp-1', 'app-1', 'tenant');
+    expect(result.warnings).toBeUndefined();
+  });
+
+  it('waits for stale reads to converge without replaying writes', async () => {
+    const { assign, readback } = setup();
+    readback.mockReturnValueOnce(jsonResponse({ value: [] })).mockReturnValueOnce(jsonResponse({ value: [excluded] }));
+    const deployment = deployStoreApp({ ...makeItem(), espProfiles }, 'token', options);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(readback).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(readback).toHaveBeenCalledTimes(2);
+    expect(addAppToEspProfile).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await deployment).warnings).toBeUndefined();
+    expect(readback).toHaveBeenCalledTimes(3);
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(addAppToEspProfile).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops if only an exclusion remains before the next profile', async () => {
+    const { assign, readback } = setup(vi.fn(() => jsonResponse({ value: [excluded] })));
+    readback.mockReturnValueOnce(jsonResponse({ value: [required] }));
+    const deployment = deployStoreApp({ ...makeItem(), espProfiles: [...espProfiles, { id: 'esp-2', displayName: 'Second' }] }, 'token', options);
+    await vi.advanceTimersByTimeAsync(3_000);
+    const result = await deployment;
+    expect(readback).toHaveBeenCalledTimes(4);
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(addAppToEspProfile).toHaveBeenCalledTimes(1);
+    expect(addAppToEspProfile).toHaveBeenCalledWith('token', 'esp-1', 'app-1', 'tenant');
+    expect(result.warnings).toEqual([expect.stringContaining('required assignment')]);
+  });
+
+  it.each([
+    ['failed request', jsonResponse({}, 503)],
+    ['invalid JSON', new Response('{')],
+    ['missing collection', jsonResponse({})],
+    ['malformed row', jsonResponse({ value: [required, {}] })],
+    ['partial page', jsonResponse({ value: [required], '@odata.nextLink': 'more' })],
+  ] as const)('does not retry or write after a %s', async (_label, response) => {
+    const { readback } = setup();
+    readback.mockReturnValueOnce(response);
+    const deployment = deployStoreApp({ ...makeItem(), espProfiles }, 'token', options);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect((await deployment).warnings).toHaveLength(1);
+    expect(readback).toHaveBeenCalledTimes(1);
+    expect(addAppToEspProfile).not.toHaveBeenCalled();
+  });
+
+  it('skips the retry when its wait would reach the caller deadline', async () => {
+    const { readback } = setup();
+    readback.mockReturnValueOnce(jsonResponse({ value: [] }));
+    const result = await deployStoreApp({ ...makeItem(), espProfiles }, 'token', { ...options, deadline: Date.now() + 1_000 });
+    expect(readback).toHaveBeenCalledTimes(1);
+    expect(addAppToEspProfile).not.toHaveBeenCalled();
+    expect(result.warnings).toEqual([expect.stringContaining('required assignment')]);
+  });
+
+  it('skips the write when assignment readback consumes the remaining budget', async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    setup(vi.fn(() => {
+      clock.mockReturnValue(now + 20_000);
+      return jsonResponse({ value: [required] });
+    }));
+    const result = await deployStoreApp({ ...makeItem(), espProfiles }, 'token', { ...options, deadline: now + 20_000 });
+    expect(addAppToEspProfile).not.toHaveBeenCalled();
+    expect(result.warnings).toEqual([expect.stringContaining('required assignment')]);
+  });
+
+  it('keeps the deployed app but returns a sanitized warning when an ESP profile update fails', async () => {
+    setup();
+    vi.mocked(addAppToEspProfile).mockRejectedValueOnce(new Error('private-detail'));
+    const result = await deployStoreApp({ ...makeItem(), espProfiles }, 'token', options);
+    expect(addAppToEspProfile).toHaveBeenCalledTimes(1);
+    expect(result.intuneAppId).toBe('app-1');
+    expect(result.warnings).toEqual([expect.stringContaining('Enrollment Status Page')]);
+    expect(JSON.stringify(result.warnings)).not.toContain('private-detail');
   });
 });

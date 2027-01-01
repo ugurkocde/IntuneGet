@@ -70,9 +70,9 @@ const json = (method: string, body?: unknown) => new NextRequest('http://localho
 
 const stored = (url: string) => ({
   id: 'msp-webhook', organization_id: 'org-1', name: 'Fixture', url, secret: null,
-  event_types: ['deployment.completed'], headers: {}, is_enabled: true, failure_count: 0,
+  event_types: ['batch.completed'], headers: {}, is_enabled: true, failure_count: 0,
 });
-const create = (url: string) => ({ name: 'Fixture', url, event_types: ['deployment.completed'] });
+const create = (url: string) => ({ name: 'Fixture', url, event_types: ['batch.completed'] });
 
 const refused: Array<[string, string]> = [
   ['loopback', 'https://127.0.0.1/hook'],
@@ -214,4 +214,14 @@ describe('testing an MSP webhook', () => {
     expect(text).not.toContain(BODY_MARKER);
     expect(requestMock).toHaveBeenCalledOnce();
   });
+});
+
+it.each(['deployment.completed', 'deployment.failed', 'member.joined', 'member.removed',
+  'consent.granted', 'consent.expired', 'consent.revoked'])('rejects unsupported %s on create and edit', async event => {
+  const url = 'https://hooks.example.com/hook';
+  const writes = storage(stored(url));
+  const body = { ...create(url), event_types: ['batch.completed', event] };
+  expect((await POST(json('POST', body))).status).toBe(400);
+  expect((await PUT(json('PUT', body), context)).status).toBe(400);
+  expect(writes).toEqual([]);
 });

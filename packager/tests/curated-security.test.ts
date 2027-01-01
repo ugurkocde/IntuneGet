@@ -19,7 +19,7 @@ vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ from: (table: s
   } }) };
   if (table !== 'packaging_jobs') throw new Error('Unexpected fixture table');
   const builder = { is: () => builder, eq: (...args: unknown[]) => { state.predicates.push(args); return builder; },
-    order: () => builder, limit: async () => ({ data: [state.job], error: null }),
+    or: () => builder, order: () => builder, limit: async () => ({ data: [state.job], error: null }),
     select: () => builder, single: async () => ({ data: state.job, error: null }),
     maybeSingle: async () => ({ data: state.writeError ? null : { id: state.job.id }, error: state.writeError ? { message: 'Synthetic write failure' } : null }) };
   return { select: () => builder, update: (value: Record<string, unknown>) => { state.writes.push(value); return builder; } };
@@ -62,6 +62,13 @@ describe('direct Supabase curated local claim', () => {
   it('cannot bypass a hold with a QA override or a disguised custom source', async () => {
     state.rows = [{ sha256: hash }]; state.job.package_config = { sourceType: 'custom', qaOverride: true };
     expect((await claim()).claimed).toBe(false);
+  });
+  it('keeps a held recovery out of the legacy QA release path', async () => {
+    state.rows = [{ sha256: hash }];
+    state.job.intune_app_id = 'original';
+    expect((await claim()).claimed).toBe(false);
+    expect(state.writes.map(write => write.status)).toEqual(['uploading', 'failed']);
+    expect(state.writes[1]).not.toHaveProperty('intune_app_id');
   });
   it('refuses execution even if recording the waiting state fails', async () => {
     state.rows = [{ sha256: hash }]; state.writeError = true;

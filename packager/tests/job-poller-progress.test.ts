@@ -24,7 +24,8 @@ it('maps progress and terminal messages to direct Supabase columns', async () =>
   const heartbeat = { packager_heartbeat_at: expect.any(String) };
   expect(update.mock.calls).toEqual([
     [{ ...heartbeat, progress_percent: 75, status_message: 'Uploading' }],
-    [{ ...heartbeat, status: 'deployed', completed_at: expect.any(String), progress_percent: 100, status_message: 'Done' }],
+    [{ ...heartbeat, status: 'deployed', completed_at: expect.any(String), progress_percent: 100, status_message: 'Done',
+      error_message: null, error_code: null, error_category: null, error_stage: null, error_details: null }],
     [{ ...heartbeat, status: 'duplicate_skipped', completed_at: expect.any(String), error_details: duplicate, status_message: 'Skipped' }],
   ]);
 });

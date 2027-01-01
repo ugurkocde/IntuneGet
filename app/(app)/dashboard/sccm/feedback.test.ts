@@ -3,11 +3,11 @@ import { act, createElement, Suspense, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ token: vi.fn(), success: vi.fn(), error: vi.fn(), push: vi.fn() }));
+const mocks = vi.hoisted(() => ({ token: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn(), push: vi.fn() }));
 vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ getAccessToken: mocks.token }) }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.push }) }));
 vi.mock('next/link', () => ({ default: ({ children }: { children: ReactNode }) => children }));
-vi.mock('sonner', () => ({ toast: { success: mocks.success, error: mocks.error } }));
+vi.mock('sonner', () => ({ toast: { success: mocks.success, warning: mocks.warning, error: mocks.error } }));
 vi.mock('gt-next', () => ({ T: ({ children }: { children: ReactNode }) => children }));
 vi.mock('framer-motion', () => ({ AnimatePresence: ({ children }: { children: ReactNode }) => children,
   motion: { div: ({ children }: { children: ReactNode }) => createElement('div', null, children) } }));
@@ -75,10 +75,17 @@ it.each([200, 400])('shows every numbered row error after an import HTTP %s', as
   await act(async () => root.render(createElement(ImportPage)));
   const input = node.querySelector('input[type="file"]') as HTMLInputElement;
   Object.defineProperty(input, 'files', { configurable: true,
-    value: [new File(['DisplayName\nFixture'], 'fixture.csv', { type: 'text/csv' })] });
+    value: [new File(['CI_ID,LocalizedDisplayName\n1,"Line\nTwo"\nbad\n2,'], 'fixture.csv', { type: 'text/csv' })] });
   await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })));
+  expect(node.textContent).toContain('1 application detected (2 invalid rows)');
   const button = [...node.querySelectorAll('button')].find(b => b.textContent?.includes('Import Applications'))!;
   await act(async () => button.click());
+  if (status === 200) {
+    expect(mocks.warning).toHaveBeenCalledOnce();
+    expect(mocks.success).not.toHaveBeenCalled();
+    expect(node.textContent).toContain('Partial Import');
+  }
+  expect(node.textContent).toContain('Download skipped rows');
   const items = node.querySelectorAll('ul[aria-label="Import errors"] li');
   expect(items).toHaveLength(2);
   expect(items[0].textContent).toBe('Row 2: Missing name');
@@ -138,7 +145,7 @@ it('clears previous row errors when an import retry fails before receiving a res
   await act(async () => root.render(createElement(ImportPage)));
   const input = node.querySelector('input[type="file"]') as HTMLInputElement;
   Object.defineProperty(input, 'files', { configurable: true,
-    value: [new File(['DisplayName\nFixture'], 'fixture.csv', { type: 'text/csv' })] });
+    value: [new File(['CI_ID,LocalizedDisplayName\n1,"Line\nTwo"\nbad\n2,'], 'fixture.csv', { type: 'text/csv' })] });
   await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })));
   const click = async (text: string) => {
     const button = [...node.querySelectorAll('button')].find(b => b.textContent?.includes(text));

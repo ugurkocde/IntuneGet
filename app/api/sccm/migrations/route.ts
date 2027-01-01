@@ -4,6 +4,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { ensureSccmProfile } from '@/lib/sccm/profile';
 import { createServerClient } from '@/lib/supabase';
 import { getAuthFromRequest } from '@/lib/auth/parse-token';
 import { logMigrationHistoryAsync, createSuccessEntry } from '@/lib/sccm/history-logger';
@@ -181,14 +182,7 @@ export async function POST(request: NextRequest) {
 
     const supabase = createServerClient();
 
-    // Ensure user profile exists
-    await supabase
-      .from('user_profiles')
-      .upsert({
-        id: auth.userId,
-        email: body.email || 'unknown@unknown.com',
-        updated_at: new Date().toISOString(),
-      }, { onConflict: 'id' });
+    await ensureSccmProfile(supabase, auth);
 
     // Create migration
     const { data: migration, error } = await supabase

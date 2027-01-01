@@ -2,7 +2,7 @@
 import { act, createElement, Suspense, startTransition } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const f = vi.hoisted(() => ({ user: { id: 'owner', tenantId: 'primary' }, tenant: 'customer-b', jobTenant: 'customer-b', jobOwner: 'owner', suspend: false, getToken: vi.fn(), fetch: vi.fn() }));
+const f = vi.hoisted(() => ({ patch: {} as Record<string, unknown>, user: { id: 'owner', tenantId: 'primary' }, tenant: 'customer-b', jobTenant: 'customer-b', jobOwner: 'owner', suspend: false, getToken: vi.fn(), fetch: vi.fn() }));
 vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ user: f.user, getAccessToken: f.getToken, signIn: vi.fn() }) }));
 vi.mock('@/hooks/useMspOptional', () => ({ useMspOptional: () => ({ isMspUser: true, selectedTenantId: f.tenant, managedTenants: [{ tenant_id: 'customer-b', display_name: 'Customer B' }] }) }));
 vi.mock('next/navigation', () => ({ useSearchParams: () => ({ get: () => null }), useRouter: () => ({ push: vi.fn() }) }));
@@ -22,8 +22,8 @@ import UploadsPage from './page';
 let root: Root;
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 beforeEach(() => {
- f.user = { id: 'owner', tenantId: 'primary' }; f.tenant = 'customer-b'; f.jobTenant = 'customer-b'; f.jobOwner = 'owner'; f.suspend = false;
- f.getToken.mockReset().mockResolvedValue('fixture-token'); f.fetch.mockReset().mockImplementation(async (_url: string, options?: RequestInit) => options?.method === 'POST' ? Response.json({ success: true, jobs: [{ id: 'new-job' }] }) : Response.json({ jobs: [{ id: 'job', user_id: f.jobOwner, tenant_id: f.jobTenant, display_name: 'Example app', publisher: 'Example', winget_id: 'Example.App', version: '1', architecture: 'x64', installer_type: 'msi', status: 'failed', progress_percent: 0, created_at: '2026-11-13T00:00:00Z', updated_at: '2026-11-13T00:00:00Z', package_config: { wingetId: 'Example.App', assignments: [] } }] }));
+ f.patch = {}; f.user = { id: 'owner', tenantId: 'primary' }; f.tenant = 'customer-b'; f.jobTenant = 'customer-b'; f.jobOwner = 'owner'; f.suspend = false;
+ f.getToken.mockReset().mockResolvedValue('fixture-token'); f.fetch.mockReset().mockImplementation(async (_url: string, options?: RequestInit) => options?.method === 'POST' ? Response.json({ success: true, jobs: [{ id: 'new-job' }] }) : Response.json({ jobs: [{ id: 'job', user_id: f.jobOwner, tenant_id: f.jobTenant, display_name: 'Example app', publisher: 'Example', winget_id: 'Example.App', version: '1', architecture: 'x64', installer_type: 'msi', status: 'failed', progress_percent: 0, created_at: '2026-11-13T00:00:00Z', updated_at: '2026-11-13T00:00:00Z', package_config: { wingetId: 'Example.App', assignments: [] }, ...f.patch }] }));
  vi.stubGlobal('fetch', f.fetch); const node = document.createElement('div'); document.body.append(node); root = createRoot(node);
 });
 afterEach(async () => { await act(async () => root.unmount()); document.body.innerHTML = ''; vi.unstubAllGlobals(); vi.clearAllMocks(); });
@@ -33,7 +33,7 @@ const posts = () => f.fetch.mock.calls.filter(([, options]) => options?.method =
 it('retries a customer job in its original tenant and names the destination', async () => {
  await render(); expect(document.body.textContent).toContain('Tenant: Customer B'); await act(async () => retry().click());
  expect(posts()).toHaveLength(1); expect(posts()[0][1].headers['X-MSP-Tenant-Id']).toBe('customer-b');
- expect(JSON.parse(posts()[0][1].body).items[0].wingetId).toBe('Example.App');
+ expect(JSON.parse(posts()[0][1].body)).toMatchObject({ retryJobId: 'job', items: [{ wingetId: 'Example.App' }] });
 });
 it('refuses a retry when the selected tenant differs from the job tenant', async () => {
  f.tenant = 'customer-a'; await render(); await act(async () => retry().click()); expect(posts()).toHaveLength(0); expect(document.body.textContent).toContain('Select the original tenant');
@@ -114,4 +114,79 @@ it('links each deployed member of a pair to its own Intune app', async () => {
     '/dashboard/apps?deploy=Example.App&intuneAppId=standard',
     '/dashboard/apps?deploy=Example.App&intuneAppId=companion',
   ]);
+});
+
+it.each(['failed', 'deployed', 'unknown'])('sends only the saved %s checkpoint for local recovery', async scenario => {
+ const status = scenario === 'unknown' ? 'failed' : scenario;
+ f.patch = { status, packager_id: 'worker', intune_app_id: 'app', warnings: ['Assignments could not be confirmed. Check the published app in Intune.'] };
+ if (scenario === 'unknown') Object.assign(f.patch, { error_code: 'WORKFLOW_RESULT_UNKNOWN',
+   error_details: { localActivationAppId: 'app', localActivationVersion: '9' } });
+ await render();
+ const label = status === 'failed' ? 'Retry safely' : 'Retry configuration on this app';
+ const button = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === label);
+ expect(button).toBeDefined();
+ await act(async () => button!.click());
+ expect(JSON.parse(posts()[0][1].body)).toEqual({ resumeLocal: { jobId: 'job', status, updatedAt: '2026-11-13T00:00:00Z' } });
+ expect(posts()[0][1].headers['X-MSP-Tenant-Id']).toBe('customer-b');
+});
+
+it.each(['retained_existing_app', 'activation_refused', 'committed_not_activated', 'activation_unconfirmed', 'content_commit_unconfirmed', 'retained_commit_outcome_uncertain'])(
+  'checks the content update outcome before offering a retry for %s', async intuneResourceState => {
+    const targetIntuneAppId = '11111111-1111-4111-8111-111111111111';
+    f.patch = { callback_run_id: '123', upload_started_at: 'earlier', progress_percent: 70,
+      package_config: { wingetId: 'Example.App', updateMode: 'sameApp', targetIntuneAppId, updateOnlyCompanion: true },
+      error_details: { intuneResourceState } };
+    await render();
+    if (intuneResourceState === 'retained_existing_app' || intuneResourceState === 'activation_refused') {
+      await act(async () => retry().click());
+      expect(JSON.parse(posts()[0][1].body)).toMatchObject({
+        retryCompanionJobId: 'job', items: [{ updateMode: 'sameApp', targetIntuneAppId }],
+      });
+    } else {
+      expect(document.body.textContent).toContain('may already exist in Intune');
+      expect(document.body.textContent).not.toContain('Retry safely');
+    }
+  });
+
+it.each([
+ { packager_id: 'worker', upload_started_at: 'earlier' },
+ { callback_run_id: '123', error_details: { intuneResourceState: 'content_commit_unconfirmed' } },
+ { callback_run_id: '123', progress_percent: 70 },
+])('holds ordinary uploads with uncertain publication %j', async evidence => {
+ f.patch = { ...evidence, package_config: { wingetId: 'Example.App', startOver: true, forceCreate: true } };
+ await render();
+ expect(document.body.textContent).toContain('Check Intune before deploying it again.');
+ expect(document.body.textContent).not.toContain('Retry safely');
+});
+
+it.each(['create_refused', 'retained_existing_app'])('sends the original job for a confirmed %s', async intuneResourceState => {
+ f.patch = { callback_run_id: '123', upload_started_at: 'earlier', error_details: { intuneResourceState },
+   package_config: { wingetId: 'Example.App', updateMode: intuneResourceState === 'create_refused' ? 'create' : 'sameApp' } };
+ await render();
+ await act(async () => retry().click());
+ expect(JSON.parse(posts()[0][1].body)).toMatchObject({ retryJobId: 'job', forceCreate: false });
+});
+
+it.each([{ is_auto_update: true }, { auto_update_policy_id: 'policy' }])(
+  'directs a failed automatic deployment to its policy instead of submitting a partial cart %j', async policy => {
+    f.patch = { ...policy, package_config: { assignments: [], autoUpdateHistoryId: 'history' } };
+    await render();
+    expect(document.body.textContent).not.toContain('Retry safely');
+    const link = [...document.links].find(a => a.textContent?.includes('Review in App Updates'));
+    expect(link?.getAttribute('href')).toBe('/dashboard/updates');
+    expect(posts()).toHaveLength(0);
+  });
+
+it('does not fall back to a new deployment for automatic checkpoints', async () => {
+ f.patch = { packager_id: 'worker', intune_app_id: 'app', is_auto_update: true };
+ await render();
+ expect(document.body.textContent).not.toContain('Retry safely');
+});
+
+it('asks for an Intune check before a fresh deployment when publication is uncertain', async () => {
+  f.patch = { status: 'failed', error_code: 'WORKFLOW_RESULT_UNKNOWN',
+    error_message: 'The app may already exist in Intune. Check Intune before redeploying.' };
+  await render();
+  expect(document.body.textContent).toContain('Check Intune before redeploying.');
+  expect(document.body.textContent).not.toContain('Retry safely');
 });

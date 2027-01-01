@@ -1,9 +1,10 @@
 'use client';
 
 import { StatusBadge } from '@/components/ui/status-badge';
-import { hasDeploymentEditLink, splitAppRole } from '@/lib/split-app';
+import { hasDeploymentEditLink, splitAppRole, splitResultUncertain } from '@/lib/split-app';
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
 import { installerSecurityReason } from '@/lib/qa/installer-security-holds';
+import { canResumeLocalJob, hasLocalCheckpoint } from '@/app/api/package/local-resume';
 import { isIntuneApprovalFailure } from '@/lib/intune-approval';
 import { isStoreDeployErrorCode, storeFailureAllowsRetry } from '@/lib/store-deploy-recovery';
 import { T, Var } from "gt-next";
@@ -97,6 +98,10 @@ interface PackagingJob {
   error_code?: string;
   error_details?: Record<string, unknown>;
   warnings?: string[];
+  packager_id?: string;
+  callback_run_id?: string;
+  is_auto_update?: boolean;
+  auto_update_policy_id?: string;
   github_run_id?: number;
   github_run_url?: string;
   intunewin_url?: string;
@@ -106,6 +111,7 @@ interface PackagingJob {
   updated_at: string;
   packaging_started_at?: string;
   packaging_completed_at?: string;
+  upload_started_at?: string | null;
   qa_candidate_id?: string | null;
   qa_requested_at?: string | null;
   qa_completed_at?: string | null;
@@ -508,12 +514,16 @@ export default function UploadsPage() {
           Authorization: `Bearer ${accessToken}`,
           ...(isMspUser ? { 'X-MSP-Tenant-Id': job.tenant_id! } : {}),
         },
-        body: JSON.stringify({
+        body: JSON.stringify(!forceCreate && hasLocalCheckpoint(job) ? {
+          resumeLocal: { jobId: job.id, status: job.status, updatedAt: job.updated_at },
+        } : {
           items: [job.package_config],
           forceCreate,
           ...(job.package_config.updateOnlyCompanion === true
             ? { retryCompanionJobId: job.id }
-            : job.package_config.separateUpdateOnlyApp === true ? { retrySplitStandardJobId: job.id } : {}),
+            : job.package_config.separateUpdateOnlyApp === true ? { retrySplitStandardJobId: job.id }
+              : !forceCreate && job.app_source !== 'store' && job.package_config.appSource !== 'store'
+                ? { retryJobId: job.id } : {}),
         }),
       });
 
@@ -526,7 +536,8 @@ export default function UploadsPage() {
         throw new Error(`Failed to redeploy (${response.status})`);
       }
 
-      // Refresh jobs to show the new job
+      // A highlighted older job may be cached as terminal. Fetch its new status.
+      progressJobs.current.delete(job.id);
       await fetchJobs();
       setFilter('active');
     } catch (err) {
@@ -1047,6 +1058,12 @@ function UploadJobCard({
     ? `/dashboard/apps?deploy=${encodeURIComponent(job.winget_id)}&intuneAppId=${encodeURIComponent(job.intune_app_id)}`
     : null;
   const canRemove = !!currentUserId && job.user_id === currentUserId && (isCancellable || isDismissable);
+  // Automatic jobs store policy settings, not a resubmittable cart item.
+  // Companions have a separate retry path that rebuilds their item from the job.
+  const policyRetry = !!(job.is_auto_update || job.auto_update_policy_id) &&
+    splitAppRole(job.package_config) !== 'companion';
+  const heldUpload = job.app_source !== 'store' && job.package_config?.appSource !== 'store' &&
+    !hasLocalCheckpoint(job) && splitResultUncertain(job);
 
   const itemVariants = {
     hidden: { opacity: 0, y: prefersReducedMotion ? 0 : 20 },
@@ -1370,6 +1387,12 @@ function UploadJobCard({
             </p>
           )}
 
+          {heldUpload && ['failed', 'qa_failed', 'cancelled'].includes(job.status) && (
+            <p className="mt-3 text-xs text-text-muted">
+              <T>This deployment may already exist in Intune. Check Intune before deploying it again.</T>
+            </p>
+          )}
+
           {newerVersion && (
             <p className="mt-3 text-sm text-text-primary">
               <T>Version <Var>{newerVersion}</Var> passed validation and can be deployed.</T>
@@ -1383,7 +1406,14 @@ function UploadJobCard({
                 </Link>
               </Button>
             </div>
-          ) : ['failed', 'qa_failed'].includes(job.status) &&
+          ) : ['failed', 'qa_failed'].includes(job.status) && !heldUpload && policyRetry ? (
+            <div className="mt-3">
+              <Link className="text-sm text-accent-cyan hover:underline" href="/dashboard/updates">
+                <T>Review in App Updates</T>
+              </Link>
+            </div>
+          ) : ['failed', 'qa_failed'].includes(job.status) && !heldUpload &&
+              (hasLocalCheckpoint(job) ? canResumeLocalJob(job) : job.error_code !== 'WORKFLOW_RESULT_UNKNOWN') &&
               !isIntuneApprovalFailure(job) && storeFailureAllowsRetry(job.error_code, job.package_config?.appSource) && (
             <div className="mt-3">
               <Button
@@ -1496,6 +1526,12 @@ function UploadJobCard({
                   {warnings.map((warning, i) => (
                     <p key={i} className={i > 0 ? 'mt-1' : ''}>{warning}</p>
                   ))}
+                  {canResumeLocalJob(job) && (
+                    <Button className="mt-2" size="sm" variant="outline" disabled={isRedeploying}
+                      onClick={() => onRedeploy(job, false)}>
+                      <T>Retry configuration on this app</T>
+                    </Button>
+                  )}
                 </div>
               </div>
             </div>
