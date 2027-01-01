@@ -978,7 +978,7 @@ describe('GET /api/cron/qa-resume', () => {
             return 0;
           }).slice(0, limit);
           reads.push({ inner, limit, returned: picked.map(job => String(job.id)) });
-          return { count: picked.length, data: picked.map(job => structuredClone(inner ? { ...job, qa_candidates: { status: candidateStatus(job) } } : { ...job, companion: valueOf(job, 'package_config->>updateOnlyCompanion'), uncertain: valueOf(job, 'error_details->>workflow_dispatch_unconfirmed_at') })), error: null };
+          return { count: picked.length, data: picked.map(job => structuredClone(inner ? { ...job, qa_candidates: { status: candidateStatus(job) } } : { ...job, standardId: valueOf(job, 'package_config->>updateOnlyCompanionOf'), companion: valueOf(job, 'package_config->>updateOnlyCompanion'), uncertain: valueOf(job, 'error_details->>workflow_dispatch_unconfirmed_at') })), error: null };
         };
         const write = () => {
           const targets = matching();
@@ -1183,6 +1183,10 @@ describe('GET /api/cron/qa-resume', () => {
               if (fault === 'lookup') return chain({ data: null, error: { message: 'unavailable' } });
               if (fault === 'capped') {
                 let offset = 0;
+                query.gt = (column: string, value: string) => {
+                  const ids = jobs.filter(job => String(job[column]) > value).map(job => job.id);
+                  return (query.in as (column: string, values: unknown[]) => unknown)('id', ids);
+                };
                 query.range = (start: number) => { offset = start; return query; };
                 const read = query.then as (resolve: (result: { data: Row[] }) => unknown) => unknown;
                 query.then = (resolve: (result: unknown) => unknown) => read(result =>
@@ -1195,6 +1199,89 @@ describe('GET /api/cron/qa-resume', () => {
         } });
         return { jobs, history, lookup, candidates, writes, sizes, run: () => GET(request()) };
       }
+
+      function companions(fault = '') {
+        const fixture = repeats({}, fault);
+        for (const job of fixture.jobs) {
+          Object.assign(job.package_config as Row, { updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard' });
+        }
+        return fixture;
+      }
+
+      it.each([true, false])('resumes one automatic companion across concurrent ticks (local %s)', async localPackager => {
+        getFeatureFlagsMock.mockReturnValue({ localPackager });
+        triggerPackagingWorkflowMock.mockResolvedValue({ runId: 123 });
+        const { jobs, history, run } = companions();
+        await Promise.all([run(), run()]);
+        expect(jobs.map(job => job.status)).toEqual(['duplicate_skipped', 'duplicate_skipped', localPackager ? 'queued' : 'packaging']);
+        expect(history.map(row => row.status)).toEqual(['cancelled', 'cancelled', 'pending']);
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(localPackager ? 0 : 1);
+        expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+      });
+
+      it.each(['queued', 'packaging', 'uploading', 'completed', 'deployed'])('skips companions covered by an older %s sibling', async status => {
+        const { jobs, run } = companions();
+        Object.assign(jobs[0], { status, completed_at: '2026-10-01', intune_app_id: 'prior' });
+        await run();
+        expect(jobs.map(job => job.status)).toEqual([status, 'duplicate_skipped', 'duplicate_skipped']);
+      });
+
+      it('finds pending activation on the next companion history page', async () => {
+        const { jobs, run } = companions('capped');
+        Object.assign(jobs[2], { status: 'deployed', directPolicy: { job_id: 'c' } });
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['duplicate_skipped', 'duplicate_skipped', 'deployed']);
+      });
+
+      it.each(['queued', 'uploading', 'deployed', 'earlier', 'failed'])('respects a %s manual companion during automatic QA resume', async state => {
+        const { jobs, run } = companions();
+        Object.assign(jobs[0], {
+          is_auto_update: false, auto_update_policy_id: null, status: state === 'earlier' ? 'deployed' : state,
+          completed_at: state === 'earlier' ? '2026-10-01' : '2026-10-03',
+          package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: 'manual' },
+        });
+        const saved = structuredClone(jobs[0]);
+        await run();
+        expect(jobs[0]).toEqual(saved);
+        expect(jobs.slice(1).map(job => job.status)).toEqual(
+          ['queued', 'uploading'].includes(state) ? ['awaiting_qa', 'awaiting_qa']
+            : ['duplicate_skipped', state === 'deployed' ? 'duplicate_skipped' : 'queued'],
+        );
+      });
+
+      it.each([{ tenant_id: 'other' }, { user_id: 'other' }, { winget_id: 'Other.App' },
+        { auto_update_policy_id: 'other' }, { version: '2' }])('isolates automatic companions by %j', async change => {
+        const { jobs, run } = companions();
+        Object.assign(jobs[2], change);
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['duplicate_skipped', 'queued', 'queued']);
+      });
+
+      it('keeps distinct companion pairs and legacy rows independent', async () => {
+        const { jobs, run } = companions();
+        delete (jobs[0].package_config as Row).updateOnlyCompanionOf;
+        (jobs[1].package_config as Row).updateOnlyCompanionOf = 'other';
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['queued', 'queued', 'queued']);
+      });
+
+      it('ignores a settled failure and waits for the winning legacy companion outside the due page', async () => {
+        const { jobs, run } = companions();
+        for (const job of jobs) delete (job.package_config as Row).updateOnlyCompanionOf;
+        jobs[0].status = 'qa_failed';
+        jobs[2].qa_resume_due_at = '2099-01-01';
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['qa_failed', 'duplicate_skipped', 'awaiting_qa']);
+        jobs[2].qa_resume_due_at = '2026-01-01';
+        await run();
+        expect(jobs[2].status).toBe('queued');
+      });
+
+      it('defers companion dispatch when a duplicate changes during retirement', async () => {
+        const { jobs, run } = companions('race');
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['awaiting_qa', 'duplicate_skipped', 'awaiting_qa']);
+      });
 
       it.each(['queued', 'packaging', 'uploading'])('defers a companion during %s and releases it after deployment', async status => {
         const { jobs, history, run } = repeats();
@@ -1424,16 +1511,18 @@ describe('GET /api/cron/qa-resume', () => {
         error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED',
         error_details: { workflow_dispatch_unconfirmed_at: '2026-01-01', workflow_dispatch_unconfirmed_identity: PROFILE },
       };
-      it('lets only the uncertain copy reconcile before closing the waiting copies next tick', async () => {
+      it.each([false, true])('lets only the uncertain copy reconcile before closing siblings (companion %s)', async companion => {
         getFeatureFlagsMock.mockReturnValue({ localPackager: false });
-        const { jobs, run } = repeats({ qa_resume_due_at: '2025-01-01' });
+        const { jobs, run } = companion ? companions() : repeats();
+        jobs[2].qa_resume_due_at = '2025-01-01';
         Object.assign(jobs[0], uncertain);
         triggerPackagingWorkflowMock.mockImplementation(async (_inputs, _config, options) => {
           await options?.beforeDispatch(PROFILE);
           return { runId: 123 };
         });
         await run();
-        expect(jobs.map(job => job.status)).toEqual(['packaging', 'awaiting_qa', 'awaiting_qa']);
+        // The companion history read for b already sees a's successful dispatch.
+        expect(jobs.map(job => job.status)).toEqual(['packaging', companion ? 'duplicate_skipped' : 'awaiting_qa', 'awaiting_qa']);
         vi.setSystemTime(Date.now() + 120_000);
         await run();
         expect(jobs.map(job => job.status)).toEqual(['packaging', 'duplicate_skipped', 'duplicate_skipped']);

@@ -130,14 +130,14 @@ it.each(['failed', 'deployed', 'unknown'])('sends only the saved %s checkpoint f
  expect(posts()[0][1].headers['X-MSP-Tenant-Id']).toBe('customer-b');
 });
 
-it.each(['retained_existing_app', 'activation_unconfirmed', 'content_commit_unconfirmed', 'retained_commit_outcome_uncertain'])(
+it.each(['retained_existing_app', 'activation_refused', 'committed_not_activated', 'activation_unconfirmed', 'content_commit_unconfirmed', 'retained_commit_outcome_uncertain'])(
   'checks the content update outcome before offering a retry for %s', async intuneResourceState => {
     const targetIntuneAppId = '11111111-1111-4111-8111-111111111111';
     f.patch = { callback_run_id: '123', upload_started_at: 'earlier', progress_percent: 70,
       package_config: { wingetId: 'Example.App', updateMode: 'sameApp', targetIntuneAppId, updateOnlyCompanion: true },
       error_details: { intuneResourceState } };
     await render();
-    if (intuneResourceState === 'retained_existing_app') {
+    if (intuneResourceState === 'retained_existing_app' || intuneResourceState === 'activation_refused') {
       await act(async () => retry().click());
       expect(JSON.parse(posts()[0][1].body)).toMatchObject({
         retryCompanionJobId: 'job', items: [{ updateMode: 'sameApp', targetIntuneAppId }],

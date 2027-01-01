@@ -47,8 +47,12 @@ export function splitUploadUncertain(job: SplitAttempt) {
     (state === 'create_refused' || state === 'deleted_uncommitted_app' || state === 'create_not_attempted');
   // An existing app is the expected target of a content update. The retry
   // endpoint verifies that target again. Never exempt an uncertain activation.
-  const unchangedTarget = signedFailure && config?.updateMode === 'sameApp' && state === 'retained_existing_app';
+  // Legacy committed_not_activated can follow an ambiguous PATCH and a stale
+  // read. Only a confirmed refusal rules out a delayed activation.
+  const unchangedTarget = signedFailure && job.error_code !== 'INTUNE_APPROVAL_REQUIRED' &&
+    config?.updateMode === 'sameApp' && (state === 'retained_existing_app' || state === 'activation_refused');
   const retainedApp = typeof state === 'string' && ((state.startsWith('retained_') && !unchangedTarget) ||
+    (state === 'activation_refused' && !unchangedTarget) || state === 'committed_not_activated' ||
     ['activated_new_content', 'activation_unconfirmed', 'content_commit_unconfirmed', 'reconciliation_failed'].includes(state));
   return !!(job.intune_app_id || job.intune_app_url || retainedApp ||
     ((job.upload_started_at || legacyUpload || state === 'not_applicable') && !confirmedNoApp && !unchangedTarget) ||

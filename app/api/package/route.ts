@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { sameAppScopeChangeMessage } from '@/lib/auto-update/stored-job-workflow-inputs';
+import { sameAppScopeChangeMessage, updateOnlyForDispatch } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { companionActive, companionAttempts, companionInProgress } from '@/lib/auto-update/companion-retry';
 import { mixesUpdateOnly, splitAssignments, splitAppRole, splitResultUncertain } from '@/lib/split-app';
 import { ACTIVE_DEPLOYMENT_STATUSES, SUCCEEDED_DEPLOYMENT_STATUSES } from '@/lib/deployment-status-groups';
@@ -1260,6 +1260,7 @@ export async function POST(request: NextRequest) {
 
         const pendingDispatches: {
           item: Win32CartItem;
+          updateOnly: boolean;
           jobId: string;
           createdAt: string;
         }[] = [];
@@ -1455,7 +1456,7 @@ export async function POST(request: NextRequest) {
 
             // Regenerate the installation check before either worker can map
             // Update Only to a required assignment, even for an older cart.
-            if (item.updateMode !== 'sameApp' && item.assignments?.some(assignment => assignment.intent === 'updateOnly')) {
+            if (item.updateMode !== 'sameApp' && (companionRetry || item.assignments?.some(assignment => assignment.intent === 'updateOnly'))) {
               item.requirementRules = refreshUpdateOnlyRequirementRules(
                 item.displayName, item.installerType, item.version, true, item.requirementRules, productCode, item,
               );
@@ -1489,13 +1490,25 @@ export async function POST(request: NextRequest) {
               const claimDispatch = variant && !isLocalPackagerMode && initialStatus === 'queued';
               let jobRecord: PackagingJob | null = null;
               let recovered = false;
+              let updateOnly: boolean;
               try {
+                updateOnly = updateOnlyForDispatch(item);
+                // A cart replay can advance the same retry chain as an explicit
+                // retry. Include automatic and archived attempts in both paths.
+                const history = variant === 'companion' && item.updateMode !== 'sameApp' && !companionRetry
+                  ? await companionAttempts(supabaseServerConfigured ? createServerClient() : null,
+                    { user_id: userId, tenant_id: tenantId, winget_id: item.wingetId }, item.version)
+                  : [];
                 for (let attempt = 0; ; attempt++) {
                   const insert = {
                     ...jobData, id: jobId, package_config: item as unknown as import('@/types/database').Json,
                     ...(claimDispatch ? { status_message: splitDispatchPending } : {}),
                   };
+                  const blocked = companionInProgress(history.filter(row => row.id !== jobId));
                   try {
+                    // Walk existing records to recover an exact acknowledgement,
+                    // but do not insert a replacement or take a new dispatch claim.
+                    if (blocked) throw new SplitRecoveryError(companionActive.skipReason);
                     jobRecord = await db.jobs.create(insert);
                     if (variant && jobRecord && !matchesSplitInsert(jobRecord, insert)) {
                       throw new SplitRecoveryError('Could not verify the saved split deployment.');
@@ -1523,6 +1536,7 @@ export async function POST(request: NextRequest) {
                     if (!succeeded && (saved.archived_at || saved.cancelled_at || !ACTIVE_DEPLOYMENT_STATUSES.includes(saved.status))) {
                       throw new SplitRecoveryError(splitUncertain);
                     }
+                    if (blocked && saved.status === 'queued' && saved.status_message === splitDispatchPending) throw error;
                     jobRecord = saved;
                     recovered = true;
                     break;
@@ -1593,6 +1607,7 @@ export async function POST(request: NextRequest) {
 
               pendingDispatches.push({
                 item,
+                updateOnly,
                 jobId,
                 createdAt: jobRecord?.created_at || new Date().toISOString(),
               });
@@ -1615,10 +1630,11 @@ export async function POST(request: NextRequest) {
         const dispatchIdentities = new Map<string, string>();
         const dispatchTimes = new Map<string, string>();
         const dispatchResults = await Promise.allSettled(
-          pendingDispatches.map(async ({ item, jobId, createdAt }) => {
+          pendingDispatches.map(async ({ item, updateOnly, jobId, createdAt }) => {
             const installerSha256 = item.installerSha256?.trim() || '';
             const workflowInputs: WorkflowInputs = {
               ...(item.updateMode === 'sameApp' ? { updateMode: 'sameApp', targetIntuneAppId: item.targetIntuneAppId } : {}),
+              ...(updateOnly ? { updateOnly } : {}),
               jobId,
               tenantId,
               wingetId: item.wingetId,

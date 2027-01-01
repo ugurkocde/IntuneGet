@@ -72,6 +72,7 @@ export interface WorkflowInputs {
   psadtConfig?: string; // JSON-serialized PSADTConfig
   detectionRules?: string; // JSON-serialized DetectionRule[]
   requirementRules?: string; // JSON-serialized RequirementRule[]
+  updateOnly?: boolean; // Require a verified installation rule before writing assignments.
   assignments?: string; // JSON-serialized PackageAssignment[]
   categories?: string; // JSON-serialized IntuneAppCategorySelection[]
   espProfiles?: string; // JSON-serialized EspProfileSelection[]
@@ -492,6 +493,7 @@ export async function triggerPackagingWorkflow(
           detectionRules:
             normalizedPackageInput?.detectionRulesJson || inputs.detectionRules || '[]',
           requirementRules: inputs.requirementRules || '[]',
+          ...(inputs.updateMode !== 'sameApp' && inputs.updateOnly ? { updateOnly: 'true' } : {}),
           assignments: inputs.updateMode === 'sameApp' ? '[]' : inputs.assignments || '[]',
           categories: inputs.updateMode === 'sameApp' ? '[]' : inputs.categories || '[]',
           espProfiles: inputs.updateMode === 'sameApp' ? '[]' : inputs.espProfiles || '[]',

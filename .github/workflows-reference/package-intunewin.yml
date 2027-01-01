@@ -43,6 +43,7 @@ jobs:
       PACKAGE_DEPENDENCY_SIGNATURE: ${{ github.event.client_payload.installer.dependencyBundleSignature }}
       UNINSTALL_COMMAND: ${{ github.event.client_payload.installer.uninstallCommand }}
       DETECTION_RULES: ${{ github.event.client_payload.config.detectionRules }}
+      UPDATE_ONLY: ${{ github.event.client_payload.config.updateOnly }}
       REQUIREMENT_RULES: ${{ github.event.client_payload.config.requirementRules }}
       ASSIGNMENTS: ${{ github.event.client_payload.config.assignments }}
       CATEGORIES: ${{ github.event.client_payload.config.categories }}
@@ -186,7 +187,7 @@ jobs:
                 $knownStates = @(
                   'create_not_attempted', 'create_refused', 'deleted_uncommitted_app', 'retained_existing_app',
                   'retained_pending_approval', 'retained_commit_outcome_uncertain', 'retained_committed_app',
-                  'retained_reconciliation_failed', 'activated_new_content', 'committed_not_activated',
+                  'retained_reconciliation_failed', 'activated_new_content', 'committed_not_activated', 'activation_refused',
                   'reconciliation_failed', 'content_commit_unconfirmed', 'activation_unconfirmed', 'not_applicable'
                 )
                 if ($state -is [string] -and [Array]::IndexOf($knownStates, $state) -ge 0) {
@@ -3302,6 +3303,7 @@ jobs:
           # Let the fallback step defer to receipt recovery if the runner stops here.
           "INTUNE_ACTIVATION_PENDING=true" >> $env:GITHUB_ENV
           $activationPending = $true
+          $activationRefused = $false
           $script:activationUncertain = $false
           $activationUri = "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId"
           try {
@@ -3310,6 +3312,7 @@ jobs:
             $activationStatus = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
             if (-not $script:activationUncertain -and $activationStatus -ge 400 -and $activationStatus -lt 500 -and $activationStatus -ne 408) {
               $activationPending = $false
+              $activationRefused = $true
               throw
             }
             $activated = $null
@@ -3391,7 +3394,16 @@ jobs:
               try {
                 $retainedApp = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId" -MaxRetries 2
                 Assert-AppReadBack $retainedApp $appId
-                $orphanCleanupState = if ([string]$retainedApp.committedContentVersion -eq [string]$contentVersionId) { 'activated_new_content' } else { 'committed_not_activated' }
+                $orphanCleanupState = if ([string]$retainedApp.committedContentVersion -eq [string]$contentVersionId) {
+                  'activated_new_content'
+                } elseif ($activationRefused -and -not $isApprovalRequired -and
+                    $app.committedContentVersion -is [string] -and -not [string]::IsNullOrWhiteSpace($app.committedContentVersion) -and
+                    $retainedApp.committedContentVersion -ceq $app.committedContentVersion) {
+                  # Distinguish a definite refusal with unchanged content from a stale or ambiguous read.
+                  'activation_refused'
+                } else {
+                  'committed_not_activated'
+                }
               } catch {
                 $orphanCleanupState = 'reconciliation_failed'
               }
@@ -3568,7 +3580,7 @@ jobs:
             return $Expected -ceq $Actual
           }
 
-          function Assert-Assignments([string]$AppId, $Expected, [switch]$RecheckSource) {
+          function Test-AssignmentsMatch([string]$AppId, $Expected, [switch]$RecheckSource) {
             $remaining = [Collections.ArrayList]@($Expected)
             foreach ($item in @(Get-AppAssignments $AppId)) {
               $actual = ConvertTo-Assignment $item
@@ -3584,9 +3596,97 @@ jobs:
                   break
                 }
               }
-              if (-not $found) { throw 'Unexpected assignment' }
+              if (-not $found) { return $false }
             }
-            if ($remaining.Count) { throw 'Missing assignments' }
+            return $remaining.Count -eq 0
+          }
+
+          # Compare all saved requirements, including custom prerequisites, independently
+          # of rule order. The dispatcher verifies the managed rule's package identity.
+          function Get-RequirementKey($Rule) {
+            if ($Rule -is [array]) { throw 'Nested requirement' }
+            $type = $Rule.'@odata.type'
+            if ($Rule.ruleType -isnot [string] -or $Rule.ruleType -cne 'requirement' -or
+                $type -isnot [string] -or $Rule.operationType -isnot [string]) { throw 'Invalid requirement' }
+            $key = [ordered]@{ type = $type; operation = $Rule.operationType }
+            switch -CaseSensitive ($type) {
+              '#microsoft.graph.win32LobAppPowerShellScriptRule' {
+                if ($Rule.operationType -cne 'boolean' -or ![object]::Equals($Rule.operator, 'equal') -or
+                    ![object]::Equals($Rule.comparisonValue, 'True') -or $Rule.runAsAccount -isnot [string] -or
+                    $Rule.runAsAccount -cnotin @('system','user') -or $Rule.runAs32Bit -isnot [bool] -or
+                    $Rule.enforceSignatureCheck -isnot [bool] -or $Rule.scriptContent -isnot [string] -or
+                    $Rule.displayName -isnot [string] -or [string]::IsNullOrWhiteSpace($Rule.displayName)) { throw 'Invalid script requirement' }
+                $bytes = [Convert]::FromBase64String($Rule.scriptContent)
+                if (!$bytes.Length -or [Convert]::ToBase64String($bytes) -cne $Rule.scriptContent) { throw 'Invalid script encoding' }
+                $key.name = $Rule.displayName
+                $key.content = $Rule.scriptContent
+                $key.account = $Rule.runAsAccount
+                $key.runAs32Bit = $Rule.runAs32Bit
+                $key.signature = $Rule.enforceSignatureCheck
+                $key.managed = !$Rule.runAs32Bit -and !$Rule.enforceSignatureCheck -and
+                  $Rule.displayName -cmatch '^Check if .+ is installed$' -and
+                  [Text.Encoding]::UTF8.GetString($bytes) -cmatch '^# (IntuneGet requirement rule: Update an older app installation|Requirement rule: Check if app is already installed on this device)\r?\n'
+              }
+              { $_ -cin @('#microsoft.graph.win32LobAppRegistryRule','#microsoft.graph.win32LobAppFileSystemRule') } {
+                # Graph fills in unused fields on existence checks.
+                if (($null -ne $Rule.operator -and ![object]::Equals($Rule.operator, 'notConfigured')) -or
+                    ($null -ne $Rule.comparisonValue -and ![object]::Equals($Rule.comparisonValue, '')) -or
+                    ($null -ne $Rule.check32BitOn64System -and $Rule.check32BitOn64System -isnot [bool])) { throw 'Invalid existence check' }
+                $key.check32 = [bool]$Rule.check32BitOn64System
+                if ($type.EndsWith('RegistryRule')) {
+                  if ($Rule.operationType -cne 'exists' -or $Rule.keyPath -isnot [string] -or
+                      [string]::IsNullOrWhiteSpace($Rule.keyPath) -or
+                      ($null -ne $Rule.valueName -and $Rule.valueName -isnot [string])) { throw 'Invalid registry requirement' }
+                  $key.path = $Rule.keyPath
+                  $key.value = [string]$Rule.valueName
+                  $key.managed = $Rule.check32BitOn64System -is [bool] -and !$key.check32 -and !$key.value -and
+                    $Rule.keyPath -match '^HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\\{[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\}\z'
+                } else {
+                  if ($Rule.operationType -cnotin @('exists','notExists') -or $Rule.path -isnot [string] -or
+                      [string]::IsNullOrWhiteSpace($Rule.path) -or $Rule.fileOrFolderName -isnot [string] -or
+                      [string]::IsNullOrWhiteSpace($Rule.fileOrFolderName)) { throw 'Invalid file requirement' }
+                  $key.path = $Rule.path
+                  $key.name = $Rule.fileOrFolderName
+                }
+              }
+              default { throw 'Unsupported requirement' }
+            }
+            return $key
+          }
+
+          $writeOptions = @{}
+          $rawUpdate = $false
+          function Assert-UpdateRequirements {
+            if ($env:UPDATE_ONLY -and $env:UPDATE_ONLY -cnotin @('true','false')) { throw 'Invalid update flag' }
+            $managed = $rawUpdate -or $env:UPDATE_ONLY -ceq 'true'
+            # Legacy callers may have already mapped updateOnly to required.
+            if (!$managed -and ($env:UPDATE_ONLY -ceq 'false' -or $graphAssignments.intent -notcontains 'required' -or
+                !$env:REQUIREMENT_RULES -or $env:REQUIREMENT_RULES -match '^\s*\[\s*\]\s*$')) { return }
+
+            $document = [System.Text.Json.JsonDocument]::Parse([string]$env:REQUIREMENT_RULES)
+            $document.Dispose()
+            $saved = ConvertFrom-Json -InputObject $env:REQUIREMENT_RULES -NoEnumerate -ErrorAction Stop
+            if ($saved -isnot [array] -or !$saved.Length) { throw 'Missing requirements' }
+            $remaining = [Collections.Generic.List[string]]::new()
+            $found = $false
+            foreach ($rule in $saved) {
+              $key = Get-RequirementKey $rule
+              if ($key.managed) { $found = $true }
+              $remaining.Add((ConvertTo-Json -InputObject $key -Compress))
+            }
+            if ($managed -and !$found) { throw 'Missing update requirement' }
+
+            $app = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$env:INTUNE_APP_ID" -Method GET
+            if ($app -is [array] -or [string]::IsNullOrWhiteSpace($env:INTUNE_APP_ID) -or $app.id -isnot [string] -or $app.id -ne $env:INTUNE_APP_ID -or
+                $app.rules -isnot [array] -or $app.error) { throw 'Invalid destination' }
+            foreach ($rule in $app.rules) {
+              if ([object]::Equals($rule.ruleType, 'detection')) { continue }
+              $key = Get-RequirementKey $rule
+              if (!$remaining.Remove((ConvertTo-Json -InputObject $key -Compress))) { throw 'Changed requirement' }
+            }
+            if ($remaining.Count) { throw 'Missing destination requirement' }
+            # Only the outer retry loop rechecks the rules before another write.
+            $writeOptions.MaxRetries = 0
           }
 
           $graphAssignments = @()
@@ -3631,11 +3731,11 @@ jobs:
                 $target['deviceAndAppManagementAssignmentFilterType'] = if ($null -eq $filterType) { 'include' } else { $filterType }
               }
 
-              # Map updateOnly to required for Graph, requirement rules handle the gating.
-              # Only map when the payload actually carries requirement rules; without them
-              # a required intent would install on every targeted device.
-              $hasRequirementRules = $env:REQUIREMENT_RULES -and $env:REQUIREMENT_RULES -ne '[]'
-              $intent = if ($assignment.intent -eq 'updateOnly' -and $hasRequirementRules) { 'required' } else { $assignment.intent }
+              $intent = $assignment.intent
+              if ($intent -eq 'updateOnly') {
+                $rawUpdate = $true
+                $intent = 'required'
+              }
 
               $graphAssignment = @{
                 '@odata.type' = '#microsoft.graph.mobileAppAssignment'
@@ -3689,7 +3789,14 @@ jobs:
 
           for ($assignAttempt = 1; $assignAttempt -le $assignMaxAttempts; $assignAttempt++) {
             try {
-              Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$env:INTUNE_APP_ID/assign" -Method POST -Body $body
+              Assert-UpdateRequirements
+            } catch {
+              Write-Host "::warning::Could not verify update requirements"
+              "ASSIGN_WARNING=Could not verify update requirements. Assignment processing stopped. Review assignments and requirements in Intune." >> $env:GITHUB_ENV
+              exit 0
+            }
+            try {
+              Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$env:INTUNE_APP_ID/assign" -Method POST -Body $body @writeOptions
               $assignSuccess = $true
               break
             } catch {
@@ -3746,13 +3853,22 @@ jobs:
 
           if ($assignSuccess) {
             try {
-              Assert-Assignments $env:INTUNE_APP_ID $graphAssignments
+              # Graph may briefly return the previous assignments after a successful POST.
+              # Retry only complete, mismatched destination reads. Read errors still abort.
+              for ($readAttempt = 1; $readAttempt -le 3; $readAttempt++) {
+                if (Test-AssignmentsMatch $env:INTUNE_APP_ID $graphAssignments) { break }
+                if ($readAttempt -eq 3) { throw 'Destination assignments did not match' }
+                Start-Sleep -Seconds 2
+              }
               if ($hasSourceApp -and $removeFromPrevious) {
                 if ($sourceAppId -eq $env:INTUNE_APP_ID) { throw 'Cannot clear the destination' }
                 # A source change while copying must not silently lose a group.
-                if (-not $hasExplicitAssignments) { Assert-Assignments $sourceAppId $graphAssignments -RecheckSource }
+                if (-not $hasExplicitAssignments -and -not (Test-AssignmentsMatch $sourceAppId $graphAssignments -RecheckSource)) {
+                  throw 'Source assignments changed'
+                }
+                Assert-UpdateRequirements
                 $emptyBody = @{ mobileAppAssignments = @() } | ConvertTo-Json -Depth 10
-                Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$sourceAppId/assign" -Method POST -Body $emptyBody
+                Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$sourceAppId/assign" -Method POST -Body $emptyBody @writeOptions
                 Write-Host "Removed assignments from previous app $sourceAppId"
               }
             } catch {

@@ -525,6 +525,9 @@ describe('POST /api/package (workflow dispatch)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     getLatestDeployedMock.mockResolvedValue(null);
+    // Keep fallback reads of companion history isolated from local deployments.
+    vi.stubEnv('DATABASE_PATH', ':memory:');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     hasX64OnlyDeploymentMock.mockResolvedValue(false);
     delete process.env.QA_MAINTENANCE_MODE;
     delete process.env.QA_DEFERRED_CUSTOMER_UPLOADS_UNTIL;
@@ -1466,6 +1469,25 @@ describe('POST /api/package (workflow dispatch)', () => {
         });
     }
 
+    it.each(['cart', 'sibling', 'absent'] as const)('checks other companion attempts before replay (%s)', async mode => {
+      const { db, create } = await setup();
+      if (mode === 'absent') {
+        create.mockImplementationOnce(db.create.bind(db)).mockRejectedValueOnce(new Error('not inserted'));
+      }
+      const pair = await submit();
+      expect(pair.jobs).toHaveLength(mode === 'absent' ? 1 : 2);
+      if (mode !== 'absent') await db.update(pair.jobs[1].id, { status: 'failed' });
+      const other = await db.create({ ...create.mock.calls[1][0], id: crypto.randomUUID(), is_auto_update: true });
+      await db.update(other.id, { status: 'failed', callback_run_id: '78',
+        error_details: { intuneResourceState: 'retained_committed_app' } });
+      triggerPackagingWorkflowMock.mockClear();
+      const result = await submit(mode === 'cart' ? item :
+        { ...item, splitSiblingJobId: pair.jobs[0].id, assignments: [companion] });
+      expect(result.errors).toMatchObject([{ variant: 'companion', error: expect.stringContaining('still in progress') }]);
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      expect(await db.getByUserId('user-1')).toHaveLength(pair.jobs.length + 1);
+    });
+
     it('replays a cancelled cart pair once and preserves its first standard ID across both chains', async () => {
       const { db } = await setup();
       const pair = await submit();
@@ -1767,7 +1789,7 @@ describe('POST /api/package (workflow dispatch)', () => {
     for (const [job] of createMock.mock.calls) expect(job.package_config).not.toHaveProperty('splitStandardJobId');
   });
 
-  it.each(['msix', 'exe', 'active', 'unresolved'])('checks for automatic jobs before an owned companion retry (%s)', async mode => {
+  it.each(['msix', 'exe', 'active', 'unresolved', 'normalized'])('checks for automatic jobs before an owned companion retry (%s)', async mode => {
     const msix = mode === 'msix';
     isSupabaseServerConfiguredMock.mockReturnValue(false);
     const { sqliteDeployedConfig } = await import('@/lib/db/sqlite');
@@ -1777,7 +1799,8 @@ describe('POST /api/package (workflow dispatch)', () => {
     onTestFinished(() => read.mockRestore());
     const item = makeWin32Item({
       ...(msix && customMsix),
-      intuneDisplayName: 'Test App (Update Only)', assignments: [{ type: 'allUsers', intent: 'updateOnly' }, excluded],
+      intuneDisplayName: 'Test App (Update Only)', assignments: mode === 'normalized'
+        ? [{ type: 'allDevices', intent: 'required' }] : [{ type: 'allUsers', intent: 'updateOnly' }, excluded],
       updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard-job', separateUpdateOnlyApp: true,
     });
     getDatabaseMock.mockReturnValue({
@@ -1811,6 +1834,13 @@ describe('POST /api/package (workflow dispatch)', () => {
     expect(createMock).toHaveBeenCalledOnce();
     if (msix) expect(createMock.mock.calls[0][0].package_config.requirementRules)
       .toEqual([expect.objectContaining({ runAsAccount: 'user' })]);
+    if (mode === 'normalized') {
+      const { hasUpdateOnlyRequirement } = await import('@/packager/src/update-only-requirement');
+      const inputs = triggerPackagingWorkflowMock.mock.calls[0][0];
+      expect(inputs.updateOnly).toBe(true);
+      expect(JSON.parse(inputs.assignments)).toEqual([{ type: 'allDevices', intent: 'required' }]);
+      expect(hasUpdateOnlyRequirement(JSON.parse(inputs.requirementRules), { displayName: item.displayName })).toBe(true);
+    }
     expect(createMock.mock.calls[0][0].package_config).toMatchObject({
       assignments: item.assignments,
       intuneDisplayName: 'Test App (Update Only)', updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard-job',
@@ -2024,6 +2054,7 @@ describe('POST /api/package (workflow dispatch)', () => {
       });
 
       it.each(['failed', 'qa_failed', 'active', 'archived', 'cancelled', 'activation_unconfirmed',
+        'activation_refused', 'committed_not_activated', 'approval',
         'content_commit_unconfirmed', 'retained_commit_outcome_uncertain', 'activated_new_content', 'reconciliation_failed',
       ])('checks the target and active jobs on a %s companion content retry', async status => {
         const retries = await import('@/lib/auto-update/companion-retry');
@@ -2043,14 +2074,15 @@ describe('POST /api/package (workflow dispatch)', () => {
           package_config: item,
           ...(!['qa_failed', 'active', 'archived', 'cancelled'].includes(status) && {
             callback_run_id: '123', upload_started_at: 'earlier', progress_percent: 70,
-            error_details: { intuneResourceState: status === 'failed' ? 'retained_existing_app' : status },
+            error_code: status === 'approval' ? 'INTUNE_APPROVAL_REQUIRED' : null,
+            error_details: { intuneResourceState: ['failed', 'approval'].includes(status) ? 'retained_existing_app' : status },
           }),
         }));
         const response = await POST(new NextRequest('http://localhost/api/package', {
           method: 'POST', headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
           body: JSON.stringify({ items: [item], retryCompanionJobId: 'failed' }),
         }));
-        if (!['failed', 'qa_failed', 'archived', 'cancelled'].includes(status)) {
+        if (!['failed', 'qa_failed', 'archived', 'cancelled', 'activation_refused'].includes(status)) {
           expect(response.status).toBe(409);
           expect(createMock).not.toHaveBeenCalled();
           return;
