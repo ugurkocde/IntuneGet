@@ -8,6 +8,7 @@ import {
 
 type ProfileWitness = Parameters<typeof validateRecordedQaPackageProfile>[0];
 export const REVIEWED_INSTALL_TIMEOUT_CORRECTION = 'reviewed-install-timeout@2362';
+export const REVIEWED_UNINSTALL_TIMEOUT_CORRECTION = 'reviewed-uninstall-timeout@2770';
 export interface RepairProfileCorrectionInput {
   contract: string;
   expectedOldProfile: string;
@@ -36,25 +37,26 @@ function legacyStrip1779(args: string): string {
 }
 
 function reviewedTimeoutCorrectionDenial(
+  uninstall: boolean,
   wingetId: unknown,
   old: Record<string, unknown>,
   current: Record<string, unknown>,
   oldConfig: Record<string, unknown>,
   currentConfig: Record<string, unknown>,
 ): string | null {
-  // This contract is scoped to the adapter change reviewed in #2362.
-  if (typeof wingetId !== 'string' || wingetId.toLowerCase() !== 'microsoft.office') {
+  const app = uninstall ? 'microsoft.powertoys' : 'microsoft.office';
+  if (typeof wingetId !== 'string' || wingetId.toLowerCase() !== app) {
     return 'correction_lineage_unproven';
   }
-  const key = 'reviewedInstallCompletionTimeoutMinutes';
+  const key = uninstall ? 'uninstallCompletionTimeoutMinutes' : 'reviewedInstallCompletionTimeoutMinutes';
   const reviewed = applyApplicationPackagingAdapter(wingetId, DEFAULT_PSADT_CONFIG)[key];
   const oldCanonicalPsadt = record(old.psadtConfig);
   const currentCanonicalPsadt = record(current.psadtConfig);
   const oldPsadt = record(oldConfig.psadtConfig);
   const currentPsadt = record(currentConfig.psadtConfig);
   if (!oldCanonicalPsadt || !currentCanonicalPsadt || !oldPsadt || !currentPsadt ||
-    typeof reviewed !== 'number' || !Number.isInteger(reviewed) || reviewed < 1 || reviewed > 60 ||
-    (oldPsadt[key] !== undefined && oldPsadt[key] !== 0) || oldCanonicalPsadt[key] !== oldPsadt[key] ||
+    typeof reviewed !== 'number' || !Number.isInteger(reviewed) || (uninstall ? reviewed !== 15 : reviewed < 1 || reviewed > 60) ||
+    (oldPsadt[key] !== undefined && oldPsadt[key] !== (uninstall ? 5 : 0)) || oldCanonicalPsadt[key] !== oldPsadt[key] ||
     currentPsadt[key] !== reviewed || currentCanonicalPsadt[key] !== reviewed) {
     return 'correction_lineage_unproven';
   }
@@ -67,6 +69,10 @@ function reviewedTimeoutCorrectionDenial(
   };
   const canonicalWitness = (profile: Record<string, unknown>, psadt: Record<string, unknown>) => {
     const { psadtConfigSha256: _psadtSha, ...rest } = profile;
+    if (uninstall) {
+      const { packagerCommit: _pin, ...toolchain } = record(profile.toolchain)!;
+      rest.toolchain = toolchain;
+    }
     return canonicalQaJson({ ...rest, psadtConfig: withoutTimeout(psadt) });
   };
   const workflowWitness = (config: Record<string, unknown>, psadt: Record<string, unknown>) => {
@@ -88,7 +94,8 @@ function reviewedTimeoutCorrectionDenial(
  * locked database transaction must independently enforce every admission gate.
  */
 export function proveRepairProfileCorrection(input: RepairProfileCorrectionInput): LineageProof {
-  if (input.contract !== 'exe-embedded-msi-target@1779' && input.contract !== REVIEWED_INSTALL_TIMEOUT_CORRECTION) {
+  const uninstall = input.contract === REVIEWED_UNINSTALL_TIMEOUT_CORRECTION;
+  if (input.contract !== 'exe-embedded-msi-target@1779' && input.contract !== REVIEWED_INSTALL_TIMEOUT_CORRECTION && !uninstall) {
     return denied('correction_contract_unknown');
   }
   if (!/^[A-F0-9]{64}$/.test(input.expectedOldProfile) || !/^[A-F0-9]{64}$/.test(input.expectedNewProfile) ||
@@ -106,8 +113,8 @@ export function proveRepairProfileCorrection(input: RepairProfileCorrectionInput
   if (!old || !current || !oldInstaller || !currentInstaller || !oldConfig || !currentConfig ||
     old.profileKind !== 'deployment-config' || current.profileKind !== 'deployment-config' ||
     toolchain?.packagerCommit !== input.requiredPackagerCommit) return denied('profile_kind_or_pin_invalid');
-  if (input.contract === REVIEWED_INSTALL_TIMEOUT_CORRECTION) {
-    const reason = reviewedTimeoutCorrectionDenial(input.current.candidateWingetId, old, current, oldConfig, currentConfig);
+  if (uninstall || input.contract === REVIEWED_INSTALL_TIMEOUT_CORRECTION) {
+    const reason = reviewedTimeoutCorrectionDenial(uninstall, input.current.candidateWingetId, old, current, oldConfig, currentConfig);
     return reason ? denied(reason) : {valid: true, oldProfile: before.packageProfileSha256, newProfile: after.packageProfileSha256};
   }
   const args = currentInstaller.silentArgs, oldArgs = oldInstaller.silentArgs;
