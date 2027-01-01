@@ -1,3 +1,4 @@
+import { automaticRetryMessages } from './automatic-retry-messages';
 import { infrastructureRetryPatch } from './checkout-retry';
 import { errorForLog } from '@/lib/db/error-log';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -8,7 +9,7 @@ import { classifyRunnerLoss, isExactPackagingRun, isOwnedReceiptRun, stoppedBefo
 import { handleAutoUpdateJobCompletion } from './auto-update/cleanup';
 
 function beforeIntuneMessage(retry: boolean, count: number | undefined): string {
-  if (retry) return 'The build machine was lost before the app reached Intune. Retrying once automatically.';
+  if (retry) return automaticRetryMessages.beforeIntune;
   if (count === 1) return 'The build machine was lost again before the app reached Intune. Nothing was changed in Intune. Deploy again to retry.';
   return 'The build machine was lost before the app reached Intune. Nothing was changed in Intune. No automatic retry was made.';
 }
@@ -97,8 +98,8 @@ export async function reconcileRunnerLosses(supabase: SupabaseClient, inspectedJ
         ? beforeIntuneMessage(retry, job.infrastructure_retry_count)
         : retry
           ? mayHaveStarted
-            ? 'The build runner lost contact. Retrying once automatically.'
-            : 'The build runner lost contact before any packaging step started. Retrying once automatically.'
+            ? automaticRetryMessages.runnerLost
+            : automaticRetryMessages.runnerNotStarted
           : mayHaveStarted
             ? 'The packaging run ended without reporting a result. No further automatic retry was made because it may have reached Intune. Check Intune before deploying again.'
             : exhausted ? 'The packaging run ended before any step started after one automatic retry. Deploy again to retry.'

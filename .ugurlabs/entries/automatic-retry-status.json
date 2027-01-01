@@ -1,0 +1,5 @@
+{
+  "title": "Uploads shows why a deployment will retry",
+  "summary": "When a deployment is scheduled to retry automatically, the Uploads page now shows the reason and the next scheduled check.",
+  "type": "fixed"
+}

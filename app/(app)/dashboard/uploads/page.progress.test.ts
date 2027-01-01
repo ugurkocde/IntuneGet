@@ -107,6 +107,16 @@ const confirmCancel = async () => {
  await act(async () => actionButtons('Cancel')[0].click());
  await act(async () => actionButtons('Cancel Upload')[0].click());
 };
+it('shows the automatic retry reason and scheduled time', async () => {
+ const message = 'Intune did not accept the new app yet. This can happen shortly after connecting a tenant. Nothing was created. Retrying once automatically in a few minutes.';
+ const nextEventAt = '2030-01-01T00:00:00.000Z';
+ f.fetch.mockResolvedValue(Response.json({ jobs: [{ ...job(1), status: 'awaiting_qa', progress_percent: 0,
+  qa_status: { category: 'automatic_retry', message, nextEventAt } }] }));
+ await render();
+ expect(document.body.textContent).toContain('Retry scheduled');
+ expect(document.body.textContent).toContain(message);
+ expect(document.querySelector('time[datetime="' + nextEventAt + '"]')?.textContent).toBe(new Date(nextEventAt).toLocaleString());
+});
 it('keeps waiting uploads cancellable when automated deployment is unavailable', async () => {
  const message = 'This version cannot be deployed automatically. Choose another version in the catalog.';
  f.fetch.mockResolvedValue(Response.json({ jobs: [{ ...job(1), status: 'awaiting_qa', progress_percent: 0,

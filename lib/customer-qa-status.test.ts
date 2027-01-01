@@ -38,6 +38,54 @@ beforeEach(() => {
     return q;
   });
 });
+describe('scheduled infrastructure retry', () => {
+  const messages = [
+    'The packaging files could not be downloaded. Nothing was changed in Intune. Retrying once automatically.',
+    'Intune did not accept the new app yet. This can happen shortly after connecting a tenant. Nothing was created. Retrying once automatically in a few minutes.',
+    'The build machine was lost before the app reached Intune. Retrying once automatically.',
+    'The build runner lost contact. Retrying once automatically.',
+    'The build runner lost contact before any packaging step started. Retrying once automatically.',
+  ];
+  const retry = { infrastructure_retry_count: 1, status_message: messages[0], qa_resume_due_at: '2030-01-01T00:00:00Z', error_code: null };
+  beforeEach(() => {
+    state.candidates = [candidate({ status: 'passed' })];
+    state.results = [{ ...candidate(), tested_version: '1.0', outcome: 'Passed', virustotal_status: 'clean' }];
+  });
+  it.each(messages)('shows the scheduled time for %s', async message => {
+    const [actual] = await enrichCustomerQaStatus([job({ ...retry, status_message: message })]);
+    expect(actual.qa_status).toEqual({ category: 'automatic_retry', message, nextEventAt: '2030-01-01T00:00:00.000Z' });
+  });
+  it.each([{ infrastructure_retry_count: 0 }, { infrastructure_retry_count: 2 },
+    { status_message: messages[0] + ' private detail' }, { status_message: 'Resuming validation' }])('ignores stale or unknown text %o', async patch => {
+    const [actual] = await enrichCustomerQaStatus([job({ ...retry, ...patch })]);
+    expect(actual.qa_status).toMatchObject({ category: 'unavailable', nextEventAt: null });
+    expect(actual.qa_status?.message).not.toContain('private detail');
+  });
+  it('uses the matching reputation result even without a candidate row', async () => {
+    state.candidates = [];
+    state.results[0].virustotal_status = 'unknown';
+    const [actual] = await enrichCustomerQaStatus([job({ ...retry, execution_profile_sha256: profile })]);
+    expect(actual.qa_status?.category).toBe('reputation_unknown');
+  });
+  it('keeps security holds ahead of a retry', async () => {
+    holds.mockResolvedValue(new Map([[hash, { reason: 'Installer flagged' }]]));
+    const [actual] = await enrichCustomerQaStatus([job(retry)]);
+    expect(actual.qa_status?.category).toBe('installer_security_hold');
+  });
+  it.each([['queued', 'queued'], ['running', 'testing'], ['dispatched', 'testing']])('prioritizes %s even with missing backoff evidence', async (status, category) => {
+    state.candidates = [candidate({ status })];
+    retries.mockRejectedValueOnce(Error('unavailable'));
+    const [actual] = await enrichCustomerQaStatus([job(retry)]);
+    expect(actual.qa_status?.category).toBe(category);
+  });
+  it.each([['unknown', 'reputation_unknown'], ['flagged', 'installer_security_hold']])('prioritizes the %s verdict', async (verdict, category) => {
+    state.results[0].virustotal_status = verdict;
+    retries.mockRejectedValueOnce(Error('unavailable'));
+    const [actual] = await enrichCustomerQaStatus([job(retry)]);
+    expect(actual.qa_status?.category).toBe(category);
+  });
+});
+
 describe('slow installer download', () => {
   const message = SLOW_INSTALLER_MESSAGE;
   const slow = { status_message: message, qa_resume_due_at: '2030-01-01T00:00:00Z', error_code: null };
