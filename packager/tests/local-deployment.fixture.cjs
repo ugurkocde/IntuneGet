@@ -10,6 +10,83 @@ const { JobPoller } = require('../dist/job-poller.js');
 const { repairStepsFromWarnings, skippedAssignments } = require('../dist/configuration-repair.js');
 
 for (const mode of ['api', 'supabase']) {
+  for (const step of ['Assignments', 'Enrollment Status Page P']) {
+    test(mode + ' keeps verified publication when approval blocks ' + step, async t => {
+      const id = '11111111-2222-3333-4444-555555555555';
+      const job = {
+        id: 'job', display_name: 'fixture', tenant_id: 'tenant', intune_app_id: id,
+        error_code: 'WORKFLOW_RESULT_UNKNOWN',
+        error_details: { localActivationAppId: id, localActivationVersion: '9' },
+        package_config: {
+          assignments: step === 'Assignments' ? [{ type: 'group', groupId: 'A', intent: 'required' }] : [],
+          espProfiles: [{ id: 'P' }, { id: 'Q' }],
+        },
+      };
+      const writes = [], history = [], calls = [];
+      const config = {
+        mode, packagerId: 'worker', polling: { staleJobTimeout: 300000 },
+        api: { url: 'https://fixture.invalid', key: 'fixture' },
+        supabase: { url: 'https://fixture.invalid', serviceRoleKey: 'fixture' },
+        azure: { useManagedIdentity: true },
+        proxy: {
+          enabled: true,
+          webFetch: async (url, init) => {
+            const path = new URL(url).pathname;
+            if (path.endsWith('/esp-lease')) return Response.json({ changed: true });
+            if (path.endsWith('/esp_profile_lease')) return Response.json(true);
+            if (path.endsWith('/upload_history')) {
+              if (init.method === 'POST') history.push(JSON.parse(init.body));
+              return Response.json([]);
+            }
+            const body = JSON.parse(init.body);
+            if (body.status) writes.push(body);
+            return Response.json(mode === 'api' ? { updated: true, job } : { ...job, ...body });
+          },
+          fetch: async (url, init) => {
+            const path = new URL(url).pathname;
+            calls.push(init.method + ' ' + path.split('/').pop());
+            if (init.method !== 'GET') return new Response('private diagnostic', {
+              status: 412, headers: { 'X-MSFT-Approval-Code': 'private header' },
+            });
+            if (path.endsWith('/' + id)) return Response.json({
+              id, notes: 'IntuneGet job job', publishingState: 'published', committedContentVersion: '9',
+            });
+            if (path.endsWith('/assignments')) return Response.json({ value: step === 'Assignments' ? [] : [
+              { intent: 'required', target: { '@odata.type': '#microsoft.graph.groupAssignmentTarget', groupId: 'A' } },
+            ] });
+            return Response.json({
+              '@odata.type': '#microsoft.graph.windows10EnrollmentCompletionPageConfiguration',
+              selectedMobileAppIds: [],
+            });
+          },
+        },
+      };
+      t.mock.method(GraphClient.prototype, 'getAccessToken', async () => 'fixture');
+      const poller = new JobPoller(config);
+      t.mock.method(poller, 'recoverStaleJobs', async () => {});
+      t.mock.method(poller, 'claimNextJob', async () => ({ claimed: true, job }));
+      const processor = new JobProcessor(config, poller);
+      await poller.poll(claim => processor.processJob(claim));
+      assert.deepEqual(calls, ['GET ' + id, 'GET assignments',
+        ...(step === 'Assignments' ? ['POST assign'] : ['GET P', 'PATCH P'])]);
+      assert.deepEqual(writes.map(body => body.status), ['deployed']);
+      const [body] = writes;
+      assert.equal(body.intuneAppId ?? body.intune_app_id, id);
+      assert.equal(body.progressPercent ?? body.progress_percent, 100);
+      assert.match(body.progressMessage ?? body.status_message, /configuration warnings/);
+      assert.equal(body.warnings.length, 1);
+      assert.ok(body.warnings[0].startsWith(step + ' requires Intune approval.'));
+      assert.doesNotMatch(JSON.stringify(body), /private|INTUNE_APPROVAL_REQUIRED|retained_existing_app|WORKFLOW_RESULT_UNKNOWN/);
+      assert.equal(repairStepsFromWarnings(job.package_config, body.warnings), null);
+      if (mode === 'supabase') {
+        assert.equal(body.error_code, null);
+        assert.equal(body.error_category, null);
+        assert.equal(body.error_details, null);
+        assert.deepEqual(history.map(row => row.intune_app_id), [id]);
+      }
+    });
+  }
+
   test(mode + ' worker proves no app only before create or on definite refusal', async t => {
     const fs = require('node:fs');
     const work = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'create-'));

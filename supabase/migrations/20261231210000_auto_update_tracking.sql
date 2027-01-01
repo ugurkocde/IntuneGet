@@ -63,7 +63,25 @@ BEGIN
   SELECT * INTO policy FROM app_update_policies
     WHERE id = NEW.auto_update_policy_id AND user_id = NEW.user_id
       AND tenant_id = NEW.tenant_id AND winget_id = NEW.winget_id FOR UPDATE;
-  IF NOT FOUND THEN RETURN NEW; END IF;
+  -- A new scheduler supplies its snapshot. Compare it while holding the policy
+  -- lock, before transferring history ownership. Legacy writers and terminal
+  -- reconciliation do not carry a revision and keep their original behavior.
+  IF TG_OP = 'INSERT' AND NEW.package_config ? 'autoUpdatePolicyRevision' THEN
+    IF policy.id IS NULL OR policy.updated_at IS DISTINCT FROM
+        (NEW.package_config->>'autoUpdatePolicyRevision')::timestamptz THEN
+      RAISE EXCEPTION 'Update policy changed before dispatch' USING ERRCODE = 'IG001';
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM packaging_jobs other
+      WHERE other.auto_update_policy_id = policy.id AND other.id <> NEW.id AND other.version = NEW.version
+        AND other.user_id = policy.user_id AND other.tenant_id = policy.tenant_id
+        AND other.archived_at IS NULL AND other.cancelled_at IS NULL
+        AND other.status IN ('blocked_upstream','awaiting_qa','queued','packaging','uploading')
+    ) THEN
+      RAISE EXCEPTION 'An update is already active' USING ERRCODE = 'IG002';
+    END IF;
+  END IF;
+  IF policy.id IS NULL THEN RETURN NEW; END IF;
 
   IF TG_OP = 'UPDATE' AND NEW.status = 'deployed' AND OLD.status = 'failed'
      AND OLD.packager_id IS NOT NULL AND NEW.packager_id = OLD.packager_id
@@ -81,7 +99,12 @@ BEGIN
       AND (status IN ('pending', 'packaging', 'deploying') OR
         (late_success AND status = 'failed' AND packaging_job_id = NEW.id AND error_message = OLD.error_message))
       AND (packaging_job_id IS NULL OR packaging_job_id = NEW.id) FOR UPDATE;
-  IF NOT FOUND THEN RETURN NEW; END IF;
+  IF NOT FOUND THEN
+    IF TG_OP = 'INSERT' AND NEW.package_config ? 'autoUpdatePolicyRevision' THEN
+      RAISE EXCEPTION 'Update history changed before dispatch' USING ERRCODE = 'IG001';
+    END IF;
+    RETURN NEW;
+  END IF;
 
   -- The QA guard retires redundant waiting jobs without contacting Intune.
   -- A real duplicate callback links the app and counts as a successful result.

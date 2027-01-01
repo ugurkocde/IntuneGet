@@ -150,7 +150,7 @@ describe('auto-update rate limits', () => {
     state.tables = { app_update_policies: [], auto_update_history: [] };
   });
 
-  it.each(['Update source could not be verified before dispatch.', 'Another request already started this update.'])(
+  it.each(['Update source could not be verified before dispatch.', 'Another request already started this update.', 'The update policy changed before dispatch.'])(
     'excludes pre-dispatch cancellation from hourly limits and cooldowns (%s)', async reason => {
       const [policy] = policies(1, { user_id: 'user-1' });
       state.tables.app_update_policies = [policy];

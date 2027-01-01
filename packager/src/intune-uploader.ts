@@ -529,12 +529,21 @@ export class IntuneUploader {
     if (repair && !steps) throw new Error('Cannot identify pending configuration. Check the published app in Intune.');
     const pending = (step: string) => !steps || steps.includes(step);
     const warnings: string[] = [];
+    let approvalPending = false;
     const attempt = async (label: string, operation: () => Promise<unknown>) => {
+      if (approvalPending) return false;
       try {
         await operation();
         return true;
       } catch (error) {
-        if (error instanceof ApprovalRequired) throw error;
+        if (error instanceof ApprovalRequired) {
+          // Publication succeeded. Stop configuration and deliberately use a
+          // warning outside repairStepsFromWarnings so a retry cannot replay it.
+          approvalPending = true;
+          const step = /^[a-zA-Z0-9 _-]{1,128}$/.test(label) ? label : 'App configuration';
+          warnings.push(`${step} requires Intune approval. Review the request and remaining configuration in Intune before making further changes.`);
+          return false;
+        }
         const reason = error instanceof GraphError ? ` (Graph HTTP ${error.status})` : '';
         warnings.push(`${label} could not be confirmed${reason}. Check the published app in Intune.`);
         this.logger.warn(label, { appId: id, error: error instanceof Error ? error.message : String(error) });

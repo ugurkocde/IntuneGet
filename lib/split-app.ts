@@ -78,6 +78,17 @@ export function unknownStandardResult(job: SplitAttempt & {
   if (job.status !== 'failed' && job.status !== 'cancelled') return false;
   if (job.companion === true || job.companion === 1 || splitAppRole(job.package_config) === 'companion' ||
       job.error_category === 'approval' || job.error_code === 'INTUNE_APPROVAL_REQUIRED') return false;
+  // Hosted workflows must acknowledge upload before writing to Graph. Only
+  // scheduled standard retries can disregard a timeout before that boundary.
+  if (job.error_code === 'WORKFLOW_UPLOAD_CALLBACK_TIMEOUT') return true;
+  if (job.error_code === 'WORKFLOW_START_UNCONFIRMED' ||
+      job.error_code === 'WORKFLOW_INITIAL_CALLBACK_TIMEOUT' ||
+      job.error_code === 'WORKFLOW_PACKAGING_CALLBACK_TIMEOUT') {
+    const details = job.error_details as Record<string, unknown> | null;
+    return !!job.upload_started_at || (job.progress_percent ?? 0) >= 70 ||
+      job.state != null || details?.intuneResourceState != null ||
+      splitResultUncertain({ ...job, error_code: null });
+  }
   if (!job.callback_run_id && job.intune_app_id) return false;
   return splitUploadUncertain({
     ...job,

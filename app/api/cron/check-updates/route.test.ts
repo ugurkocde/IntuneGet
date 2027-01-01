@@ -62,6 +62,7 @@ function query(table: string) {
   let single = false;
   let changes: Row | undefined;
   let limit: number | null = null;
+  let offset = 0;
   let ascending = true;
   let orderBy: string | null = null;
   let scanUsers: string[] | undefined;
@@ -110,7 +111,7 @@ function query(table: string) {
         return (ascending ? 1 : -1) * (left < right ? -1 : left > right ? 1 : 0);
       });
     }
-    const limited = matched.slice(0, Math.min(limit ?? state.maxRows, state.maxRows));
+    const limited = matched.slice(offset, offset + Math.min(limit ?? state.maxRows, state.maxRows));
     if (single && limited.length > 1) return { data: null, error: { code: 'PGRST116' } };
     const copies = limited.map(row => ({
       ...row,
@@ -266,6 +267,11 @@ function query(table: string) {
     },
     limit: (count: number) => {
       limit = count;
+      return builder;
+    },
+    range: (from: number, to: number) => {
+      offset = from;
+      limit = to - from + 1;
       return builder;
     },
     maybeSingle: () => {
@@ -1293,6 +1299,26 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       state.catalog[0].latest_version = '3.0.0';
       expect((await runCron()).autoUpdates.triggered).toBe(1);
       expect(jobs.slice(2).map(job => job.version)).toEqual(mode === 'standard' ? ['3.0.0'] : ['3.0.0', '3.0.0']);
+    });
+
+    it.each([
+      ['WORKFLOW_START_UNCONFIRMED', {}, true],
+      ['WORKFLOW_INITIAL_CALLBACK_TIMEOUT', { github_run_id: '123' }, true],
+      ['WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', { callback_run_id: '123', progress_percent: 50 }, true],
+      ['WORKFLOW_UPLOAD_CALLBACK_TIMEOUT', {}, false],
+      ['WORKFLOW_START_UNCONFIRMED', { progress_percent: 70 }, false],
+      ['WORKFLOW_INITIAL_CALLBACK_TIMEOUT', { intune_app_id: 'app' }, false],
+      ['WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', { intune_app_url: 'https://intune.microsoft.com/app' }, false],
+      ['WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', { upload_started_at: recent() }, false],
+      ['WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', { error_details: { intuneResourceState: 'retained_committed_app' } }, false],
+    ] as const)('checks standard retry admission after %s with %j', async (error_code, evidence, safe) => {
+      const policy = failedSplit();
+      delete (policy.deployment_config as Row).updateOnlyCompanion;
+      state.tables.upload_history[0].version = '1.0.0';
+      const jobs = state.tables.packaging_jobs;
+      Object.assign(jobs[0], { package_config: {}, error_code, ...evidence });
+      expect((await runCron()).autoUpdates.triggered).toBe(safe ? 1 : 0);
+      expect(jobs).toHaveLength(safe ? 2 : 1);
     });
 
     it.each(['user_id', 'tenant_id', 'winget_id'])('ignores unknown publications for another %s', async field => {

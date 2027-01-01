@@ -1927,7 +1927,7 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
         uploadHistoryId: 'prior', deployedVersion: '1.0.0',
       } } : {});
       await trigger['createPackagingJob'](policy, UPDATE_INFO, 'scheduled', undefined, true);
-      await trigger['createPackagingJob'](policy, UPDATE_INFO, 'manual');
+      await trigger['createPackagingJob']({ ...policy, updated_at: '2026-01-02T00:00:00Z' }, UPDATE_INFO, 'manual');
       await trigger['createPackagingJob']({ ...policy, last_auto_update_at: '2026-01-02T00:00:00.001234Z' }, UPDATE_INFO, 'retry');
       await trigger['createPackagingJob']({ ...policy, id: 'other' }, UPDATE_INFO, 'other');
       await trigger['createPackagingJob'](policy, { ...UPDATE_INFO, latestVersion: '3' }, 'next');

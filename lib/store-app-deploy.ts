@@ -20,6 +20,8 @@ const GRAPH_BETA = 'https://graph.microsoft.com/beta';
 const PUBLISH_WAIT_TIMEOUT_MS = 150_000;
 const PUBLISH_POLL_INTERVAL_MS = 3_000;
 const ASSIGN_RETRY_INTERVAL_MS = 5_000;
+const ASSIGNMENT_READ_ATTEMPTS = 3;
+const ASSIGNMENT_READ_INTERVAL_MS = 1_000;
 const TOTAL_PUBLISH_BUDGET_MS = 200_000;
 /** Time kept back from the publish wait so the first assign call still fits before the deadline. */
 const ASSIGN_CALL_RESERVE_MS = 10_000;
@@ -420,6 +422,37 @@ function isRequiredInclusion(row: unknown): boolean {
   }
 }
 
+function isCompleteAssignment(row: unknown): boolean {
+  const assignment = row as { intent?: unknown; target?: { '@odata.type'?: unknown; groupId?: unknown } } | null;
+  const type = assignment?.target?.['@odata.type'];
+  if (typeof assignment?.intent !== 'string' || !assignment.intent.trim() || typeof type !== 'string' || !type.trim()) return false;
+  if (type === '#microsoft.graph.groupAssignmentTarget' || type === '#microsoft.graph.exclusionGroupAssignmentTarget') {
+    const groupId = assignment.target?.groupId;
+    return typeof groupId === 'string' && groupId.trim().length > 0;
+  }
+  return true;
+}
+
+/** Graph can briefly return stale assignments after /assign. Retry only complete reads. */
+async function confirmRequiredAssignment(appId: string, accessToken: string, deadline: number): Promise<boolean> {
+  for (let attempt = 1; attempt <= ASSIGNMENT_READ_ATTEMPTS; attempt++) {
+    const remaining = remainingMs(deadline);
+    if (remaining <= 0) return false;
+    const response = await graphGet(
+      `/deviceAppManagement/mobileApps/${appId}/assignments?$select=intent,target`,
+      accessToken,
+      AbortSignal.timeout(remaining)
+    );
+    if (response.status !== 200) return false;
+    const data = await response.json();
+    if (!Array.isArray(data?.value) || '@odata.nextLink' in data || !data.value.every(isCompleteAssignment)) return false;
+    if (data.value.some(isRequiredInclusion)) return true;
+    if (attempt === ASSIGNMENT_READ_ATTEMPTS || remainingMs(deadline) <= ASSIGNMENT_READ_INTERVAL_MS) break;
+    await sleep(ASSIGNMENT_READ_INTERVAL_MS);
+  }
+  return false;
+}
+
 /** Recheck before each profile in case assignments changed since /assign. */
 async function applyEspProfiles(
   appId: string,
@@ -429,16 +462,7 @@ async function applyEspProfiles(
   tenantId?: string
 ): Promise<boolean> {
   for (const profile of espProfiles) {
-    const remaining = remainingMs(deadline);
-    if (remaining <= 0) return false;
-    const response = await graphGet(
-      `/deviceAppManagement/mobileApps/${appId}/assignments?$select=intent,target`,
-      accessToken,
-      AbortSignal.timeout(remaining)
-    );
-    if (!response.ok) return false;
-    const data = await response.json();
-    if (!Array.isArray(data?.value) || !data.value.some(isRequiredInclusion) || remainingMs(deadline) <= 0) return false;
+    if (!await confirmRequiredAssignment(appId, accessToken, deadline) || remainingMs(deadline) <= 0) return false;
     await addAppToEspProfile(accessToken, profile.id, appId, tenantId);
   }
   return true;

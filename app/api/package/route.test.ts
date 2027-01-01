@@ -736,6 +736,76 @@ describe('POST /api/package (workflow dispatch)', () => {
     }
   });
 
+  describe('ordinary Win32 retry', () => {
+    async function retry(patch: Partial<PackagingJob>, extra = {}, item = makeWin32Item()) {
+      const job = makeJob({ tenant_id: 'tenant-1', status: 'failed', package_config: item, ...patch });
+      getDatabaseMock().jobs.getById = vi.fn().mockResolvedValue(job);
+      return POST(new NextRequest('http://localhost/api/package', {
+        method: 'POST', headers: { Authorization: 'Bearer fixture' },
+        body: JSON.stringify({ retryJobId: 'job-1', items: [item], ...extra }),
+      }));
+    }
+
+    it.each([
+      { packager_id: 'worker', upload_started_at: 'earlier' },
+      { callback_run_id: '123', error_details: { intuneResourceState: 'content_commit_unconfirmed' } },
+      { callback_run_id: '123', progress_percent: 70 },
+      { packager_id: 'worker', intune_app_id: 'checkpoint' },
+      { status: 'deployed' as const },
+    ])('refuses uncertain or non-retryable jobs despite create overrides %j', async evidence => {
+      const response = await retry(evidence, { forceCreate: true }, makeWin32Item({ startOver: true, forceCreate: true }));
+      expect(response.status).toBe(409);
+      expect(createMock).not.toHaveBeenCalled();
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    });
+
+    it.each([{ user_id: 'other' }, { tenant_id: 'other' }, { id: 'other' }, { winget_id: 'Other.App' },
+      { is_auto_update: true }, { auto_update_policy_id: 'policy' },
+      { version: '2' }, { package_config: makeWin32Item({ separateUpdateOnlyApp: true }) }])(
+      'binds retry to the original ordinary deployment %j', async patch => {
+        expect((await retry(patch)).status).toBe(404);
+        expect(createMock).not.toHaveBeenCalled();
+      });
+
+    it.each([{ retryCompanionJobId: 'other' }, { retrySplitStandardJobId: 'other' },
+      { resumeLocal: {} }, { items: [makeWin32Item(), makeWin32Item()] }, { retryJobId: '' }])(
+      'rejects ambiguous retry intent %j', async extra => {
+        expect((await retry({}, extra)).status).toBe(400);
+        expect(createMock).not.toHaveBeenCalled();
+      });
+
+    it('revalidates a confirmed same-app refusal against the original target', async () => {
+      const target = '11111111-1111-4111-8111-111111111111';
+      getLatestDeployedMock.mockResolvedValue(makeJob({ tenant_id: 'tenant-1', intune_app_id: target, status: 'deployed' }));
+      vi.mocked(acquireGraphToken).mockResolvedValue({ accessToken: 'fixture' } as Awaited<ReturnType<typeof acquireGraphToken>>);
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ id: target, '@odata.type': '#microsoft.graph.win32LobApp' })));
+      try {
+        const response = await retry({ callback_run_id: '123', upload_started_at: 'earlier',
+          error_details: { intuneResourceState: 'activation_refused' } }, {},
+          makeWin32Item({ updateMode: 'sameApp', targetIntuneAppId: target }));
+        expect(response.status).toBe(200);
+        expect(createMock.mock.calls[0][0].package_config).toMatchObject({ updateMode: 'sameApp', targetIntuneAppId: target });
+      } finally { vi.unstubAllGlobals(); }
+    });
+
+    it('does not allow a confirmed same-app refusal to become a create', async () => {
+      const response = await retry({ callback_run_id: '123', upload_started_at: 'earlier',
+        error_details: { intuneResourceState: 'activation_refused' },
+        package_config: makeWin32Item({ updateMode: 'sameApp', targetIntuneAppId: 'original' }) });
+      expect(response.status).toBe(400);
+      expect(createMock).not.toHaveBeenCalled();
+    });
+
+    it('retries a confirmed refusal using the saved settings', async () => {
+      const response = await retry({ callback_run_id: '123', upload_started_at: 'earlier',
+        error_details: { intuneResourceState: 'create_refused' } },
+      { items: [makeWin32Item({ startOver: true, forceCreate: true })] });
+      expect(response.status).toBe(200);
+      expect(createMock).toHaveBeenCalledTimes(1);
+      expect(createMock.mock.calls[0][0].package_config.forceCreate).not.toBe(true);
+    });
+  });
+
   describe('checkpointed local retry', () => {
     beforeEach(() => {
       isSupabaseServerConfiguredMock.mockReturnValue(false);

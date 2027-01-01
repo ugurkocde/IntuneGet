@@ -63,6 +63,32 @@ async function finish(job: string, status: string, code: string | null = null) {
   await db.query('UPDATE packaging_jobs SET status=$2, error_code=$3 WHERE id=$1', [job, status, code]);
 }
 
+it('rejects stale first admissions and overlapping jobs before moving the policy owner', async () => {
+  const revision = async () => (await db.query<{ value: string }>(
+    'SELECT updated_at::text AS value FROM app_update_policies')).rows[0].value;
+  const makeHistory = async () => {
+    const id = randomUUID();
+    await db.query("INSERT INTO auto_update_history(id, policy_id, from_version, to_version, update_type) VALUES ($1,$2,'1','2','major')",
+      [id, policy]);
+    return id;
+  };
+  const submit = (attempt: string, snapshot: string) => db.query(
+    'INSERT INTO packaging_jobs(id,is_auto_update,auto_update_policy_id,package_config) VALUES ($1,true,$2,$3)',
+    [randomUUID(), policy, JSON.stringify({ autoUpdateHistoryId: attempt, autoUpdatePolicyRevision: snapshot })]);
+  const before = await revision();
+  await db.exec("UPDATE app_update_policies SET pinned_version='2'");
+  const after = await revision();
+  const first = await makeHistory(), second = await makeHistory();
+  await expect(submit(first, before)).rejects.toMatchObject({ code: 'IG001' });
+  await submit(second, after);
+  // Even a different primary key with an up-to-date snapshot must lose.
+  await expect(submit(first, await revision())).rejects.toMatchObject({ code: 'IG002' });
+  expect((await db.query('SELECT id FROM packaging_jobs')).rows).toHaveLength(1);
+  expect(await current()).toMatchObject({ active_update_history_id: second, consecutive_failures: 0 });
+  expect((await db.query('SELECT packaging_job_id FROM auto_update_history WHERE id=$1', [first])).rows)
+    .toEqual([{ packaging_job_id: null }]);
+});
+
 it('serializes competing ESP writers and prevents stale holders from releasing a newer lease', async () => {
   const acquire = async (id: string, release = false) => (await db.query<{ ok: boolean }>(
     "SELECT esp_profile_lease('tenant/profile', $1, $2) AS ok", [id, release])).rows[0].ok;

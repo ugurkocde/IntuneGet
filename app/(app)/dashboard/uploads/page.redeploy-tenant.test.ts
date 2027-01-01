@@ -33,7 +33,7 @@ const posts = () => f.fetch.mock.calls.filter(([, options]) => options?.method =
 it('retries a customer job in its original tenant and names the destination', async () => {
  await render(); expect(document.body.textContent).toContain('Tenant: Customer B'); await act(async () => retry().click());
  expect(posts()).toHaveLength(1); expect(posts()[0][1].headers['X-MSP-Tenant-Id']).toBe('customer-b');
- expect(JSON.parse(posts()[0][1].body).items[0].wingetId).toBe('Example.App');
+ expect(JSON.parse(posts()[0][1].body)).toMatchObject({ retryJobId: 'job', items: [{ wingetId: 'Example.App' }] });
 });
 it('refuses a retry when the selected tenant differs from the job tenant', async () => {
  f.tenant = 'customer-a'; await render(); await act(async () => retry().click()); expect(posts()).toHaveLength(0); expect(document.body.textContent).toContain('Select the original tenant');
@@ -146,6 +146,35 @@ it.each(['retained_existing_app', 'activation_refused', 'committed_not_activated
       expect(document.body.textContent).toContain('may already exist in Intune');
       expect(document.body.textContent).not.toContain('Retry safely');
     }
+  });
+
+it.each([
+ { packager_id: 'worker', upload_started_at: 'earlier' },
+ { callback_run_id: '123', error_details: { intuneResourceState: 'content_commit_unconfirmed' } },
+ { callback_run_id: '123', progress_percent: 70 },
+])('holds ordinary uploads with uncertain publication %j', async evidence => {
+ f.patch = { ...evidence, package_config: { wingetId: 'Example.App', startOver: true, forceCreate: true } };
+ await render();
+ expect(document.body.textContent).toContain('Check Intune before deploying it again.');
+ expect(document.body.textContent).not.toContain('Retry safely');
+});
+
+it.each(['create_refused', 'retained_existing_app'])('sends the original job for a confirmed %s', async intuneResourceState => {
+ f.patch = { callback_run_id: '123', upload_started_at: 'earlier', error_details: { intuneResourceState },
+   package_config: { wingetId: 'Example.App', updateMode: intuneResourceState === 'create_refused' ? 'create' : 'sameApp' } };
+ await render();
+ await act(async () => retry().click());
+ expect(JSON.parse(posts()[0][1].body)).toMatchObject({ retryJobId: 'job', forceCreate: false });
+});
+
+it.each([{ is_auto_update: true }, { auto_update_policy_id: 'policy' }])(
+  'directs a failed automatic deployment to its policy instead of submitting a partial cart %j', async policy => {
+    f.patch = { ...policy, package_config: { assignments: [], autoUpdateHistoryId: 'history' } };
+    await render();
+    expect(document.body.textContent).not.toContain('Retry safely');
+    const link = [...document.links].find(a => a.textContent?.includes('Review in App Updates'));
+    expect(link?.getAttribute('href')).toBe('/dashboard/updates');
+    expect(posts()).toHaveLength(0);
   });
 
 it('does not fall back to a new deployment for automatic checkpoints', async () => {

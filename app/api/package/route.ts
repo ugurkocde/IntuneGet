@@ -51,6 +51,7 @@ import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } f
 import { parsePackageAssignments } from '@/lib/update-policies/build-deployment-config';
 import type { IntuneWin32App, RequirementRule } from '@/types/intune';
 import { acquireGraphToken } from '@/lib/graph-token';
+import { isIntuneApprovalFailure } from '@/lib/intune-approval';
 import { findPendingApprovalBlocks } from '@/lib/intune-approval-guard';
 import { deployStoreApp, StoreDeployError, storeDeployErrorCode, storeDeployFailureFields } from '@/lib/store-app-deploy';
 import {
@@ -111,6 +112,7 @@ interface PackageRequestBody {
   items: CartItem[];
   forceCreate?: boolean;
   resumeLocal?: { jobId: string; status: string; updatedAt: string };
+  retryJobId?: string;
   retryCompanionJobId?: string;
   retrySplitStandardJobId?: string;
 }
@@ -332,10 +334,37 @@ export async function POST(request: NextRequest) {
     }
 
     // Parse request body
-    const { items: submittedItems, forceCreate, resumeLocal, retryCompanionJobId, retrySplitStandardJobId } =
+    const { items: submittedItems, forceCreate, resumeLocal, retryJobId, retryCompanionJobId, retrySplitStandardJobId } =
       (rawBody && typeof rawBody === 'object' ? rawBody : {}) as PackageRequestBody;
     let items = submittedItems;
     let checkpoint: PackagingJob | undefined;
+    if (retryJobId !== undefined) {
+      const item = Array.isArray(items) && items.length === 1 ? items[0] : undefined;
+      if (typeof retryJobId !== 'string' || !retryJobId.trim() || !item || !isWin32CartItem(item) ||
+          resumeLocal !== undefined || retryCompanionJobId !== undefined || retrySplitStandardJobId !== undefined) {
+        return NextResponse.json({ error: 'Invalid deployment retry.' }, { status: 400 });
+      }
+      const job = await getDatabase().jobs.getById(retryJobId);
+      const stored = job?.package_config as Partial<Win32CartItem> | null;
+      if (!job || job.id !== retryJobId || !tenantId || job.user_id !== userId || job.tenant_id !== tenantId ||
+          job.is_auto_update || job.auto_update_policy_id ||
+          (job.app_source && job.app_source !== 'win32') || !stored || splitAppRole(stored) ||
+          (stored.appSource && stored.appSource !== 'win32') || !job.winget_id || !job.version ||
+          item.wingetId !== job.winget_id || item.version !== job.version ||
+          stored.wingetId !== job.winget_id || stored.version !== job.version) {
+        return NextResponse.json({ error: 'Deployment not found.' }, { status: 404 });
+      }
+      if (!['failed', 'qa_failed'].includes(job.status) || isIntuneApprovalFailure(job) || splitResultUncertain(job)) {
+        return NextResponse.json({ error: 'Cannot retry this deployment. Refresh Deployments and check Intune.' }, { status: 409 });
+      }
+      // A retry cannot turn a content update into a create or change the original target.
+      // Only a separate, intentional deployment can override the saved settings.
+      if ((forceCreate !== undefined && forceCreate !== false) || item.updateMode !== stored.updateMode ||
+          item.targetIntuneAppId !== stored.targetIntuneAppId) {
+        return NextResponse.json({ error: 'Invalid deployment retry.' }, { status: 400 });
+      }
+      items = [structuredClone(stored) as Win32CartItem];
+    }
     if (resumeLocal !== undefined) {
       const features = getFeatureFlags();
       if (!features.pipeline || !features.localPackager || !resumeLocal ||

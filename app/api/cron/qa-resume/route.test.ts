@@ -1392,6 +1392,25 @@ describe('GET /api/cron/qa-resume', () => {
         if (expected === 'duplicate_skipped') expect(jobs[1].status_message).toContain('result was unknown');
       });
 
+      it.each([
+        ['WORKFLOW_START_UNCONFIRMED', {}, 'queued'],
+        ['WORKFLOW_INITIAL_CALLBACK_TIMEOUT', { github_run_id: '123' }, 'queued'],
+        ['WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', { callback_run_id: '123', progress_percent: 50 }, 'queued'],
+        ['WORKFLOW_UPLOAD_CALLBACK_TIMEOUT', {}, 'duplicate_skipped'],
+        ['WORKFLOW_START_UNCONFIRMED', { progress_percent: 70 }, 'duplicate_skipped'],
+        ['WORKFLOW_INITIAL_CALLBACK_TIMEOUT', { intune_app_id: 'app' }, 'duplicate_skipped'],
+        ['WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', { intune_app_url: 'https://intune.microsoft.com/app' }, 'duplicate_skipped'],
+        ['WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', { upload_started_at: 'earlier' }, 'duplicate_skipped'],
+        ['WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', { error_details: { intuneResourceState: 'activation_unconfirmed' } }, 'duplicate_skipped'],
+      ] as const)('checks standard QA resume after %s with %j', async (error_code, evidence, expected) => {
+        const { jobs, run } = repeats();
+        jobs.splice(1, 1);
+        Object.assign(jobs[0], { status: 'failed', archived_at: 'earlier', error_code, ...evidence });
+        await run();
+        expect(jobs[1].status).toBe(expected);
+        if (expected === 'duplicate_skipped') expect(jobs[1].status_message).toContain('result was unknown');
+      });
+
       it('resumes a lost update runner once and keeps its history open', async () => {
         getFeatureFlagsMock.mockReturnValue({ localPackager: false });
         triggerPackagingWorkflowMock.mockResolvedValue({ runId: 123 });

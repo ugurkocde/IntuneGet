@@ -395,12 +395,14 @@ describe('deployStoreApp Enrollment Status Page eligibility', () => {
   }
 
   beforeEach(() => {
+    vi.useFakeTimers();
     vi.mocked(addAppToEspProfile).mockReset();
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -430,11 +432,57 @@ describe('deployStoreApp Enrollment Status Page eligibility', () => {
     expect(result.warnings).toBeUndefined();
   });
 
-  it('stops if only an exclusion remains before the next profile', async () => {
-    const { readback } = setup();
-    readback.mockReturnValueOnce(jsonResponse({ value: [required] })).mockReturnValueOnce(jsonResponse({ value: [excluded] }));
-    const result = await deployStoreApp({ ...makeItem(), espProfiles: [...espProfiles, { id: 'esp-2', displayName: 'Second' }] }, 'token', options);
+  it('waits for stale reads to converge without replaying writes', async () => {
+    const { assign, readback } = setup();
+    readback.mockReturnValueOnce(jsonResponse({ value: [] })).mockReturnValueOnce(jsonResponse({ value: [excluded] }));
+    const deployment = deployStoreApp({ ...makeItem(), espProfiles }, 'token', options);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(readback).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(readback).toHaveBeenCalledTimes(2);
+    expect(addAppToEspProfile).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await deployment).warnings).toBeUndefined();
+    expect(readback).toHaveBeenCalledTimes(3);
+    expect(assign).toHaveBeenCalledTimes(1);
     expect(addAppToEspProfile).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops if only an exclusion remains before the next profile', async () => {
+    const { assign, readback } = setup(vi.fn(() => jsonResponse({ value: [excluded] })));
+    readback.mockReturnValueOnce(jsonResponse({ value: [required] }));
+    const deployment = deployStoreApp({ ...makeItem(), espProfiles: [...espProfiles, { id: 'esp-2', displayName: 'Second' }] }, 'token', options);
+    await vi.advanceTimersByTimeAsync(3_000);
+    const result = await deployment;
+    expect(readback).toHaveBeenCalledTimes(4);
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(addAppToEspProfile).toHaveBeenCalledTimes(1);
+    expect(addAppToEspProfile).toHaveBeenCalledWith('token', 'esp-1', 'app-1', 'tenant');
+    expect(result.warnings).toEqual([expect.stringContaining('required assignment')]);
+  });
+
+  it.each([
+    ['failed request', jsonResponse({}, 503)],
+    ['invalid JSON', new Response('{')],
+    ['missing collection', jsonResponse({})],
+    ['malformed row', jsonResponse({ value: [required, {}] })],
+    ['partial page', jsonResponse({ value: [required], '@odata.nextLink': 'more' })],
+  ] as const)('does not retry or write after a %s', async (_label, response) => {
+    const { readback } = setup();
+    readback.mockReturnValueOnce(response);
+    const deployment = deployStoreApp({ ...makeItem(), espProfiles }, 'token', options);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect((await deployment).warnings).toHaveLength(1);
+    expect(readback).toHaveBeenCalledTimes(1);
+    expect(addAppToEspProfile).not.toHaveBeenCalled();
+  });
+
+  it('skips the retry when its wait would reach the caller deadline', async () => {
+    const { readback } = setup();
+    readback.mockReturnValueOnce(jsonResponse({ value: [] }));
+    const result = await deployStoreApp({ ...makeItem(), espProfiles }, 'token', { ...options, deadline: Date.now() + 1_000 });
+    expect(readback).toHaveBeenCalledTimes(1);
+    expect(addAppToEspProfile).not.toHaveBeenCalled();
     expect(result.warnings).toEqual([expect.stringContaining('required assignment')]);
   });
 

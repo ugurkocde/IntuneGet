@@ -3535,7 +3535,9 @@ jobs:
               if (($next -cne $base -and -not $next.StartsWith("${base}?", [StringComparison]::Ordinal)) -or
                   -not $seen.Add($next) -or $seen.Count -gt 100) { throw 'Unexpected assignment page' }
               $page = Invoke-GraphRequest -Uri $next -Method GET
-              if ($page.value -isnot [array]) { throw 'Incomplete assignment page' }
+              if ($page -is [array] -or $page.error -or $page.value -isnot [array] -or
+                  ($null -ne $page.'@odata.nextLink' -and ($page.'@odata.nextLink' -isnot [string] -or
+                    [string]::IsNullOrWhiteSpace($page.'@odata.nextLink')))) { throw 'Incomplete assignment page' }
               foreach ($item in $page.value) {
                 if (-not $item.intent -or -not $item.target.'@odata.type') { throw 'Incomplete assignment' }
                 $item
@@ -3663,7 +3665,6 @@ jobs:
             return $key
           }
 
-          $writeOptions = @{}
           $rawUpdate = $false
           function Assert-UpdateRequirements {
             if ($env:UPDATE_ONLY -and $env:UPDATE_ONLY -cnotin @('true','false')) { throw 'Invalid update flag' }
@@ -3694,8 +3695,6 @@ jobs:
               if (!$remaining.Remove((ConvertTo-Json -InputObject $key -Compress))) { throw 'Changed requirement' }
             }
             if ($remaining.Count) { throw 'Missing destination requirement' }
-            # Only the outer retry loop rechecks the rules before another write.
-            $writeOptions.MaxRetries = 0
           }
 
           $graphAssignments = @()
@@ -3793,105 +3792,67 @@ jobs:
             mobileAppAssignments = $graphAssignments
           } | ConvertTo-Json -Depth 10
 
-          $assignMaxAttempts = 3
-          $assignSuccess = $false
-
-          for ($assignAttempt = 1; $assignAttempt -le $assignMaxAttempts; $assignAttempt++) {
-            try {
-              Assert-UpdateRequirements
-            } catch {
-              Write-Host "::warning::Could not verify update requirements"
-              "ASSIGN_WARNING=Could not verify update requirements. Assignment processing stopped. Review assignments and requirements in Intune." >> $env:GITHUB_ENV
-              exit 0
-            }
-            try {
-              Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$env:INTUNE_APP_ID/assign" -Method POST -Body $body @writeOptions
-              $assignSuccess = $true
-              break
-            } catch {
-              $assignErrorMessage = $_.Exception.Message
-              $assignErrorBody = $_.ErrorDetails.Message
-
-              if (-not $assignErrorBody -and $_.Exception.Response) {
-                try {
-                  if ($_.Exception.Response.Content) {
-                    $assignErrorBody = $_.Exception.Response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-                  } elseif ($_.Exception.Response -is [System.Net.WebResponse]) {
-                    $responseStream = $_.Exception.Response.GetResponseStream()
-                    $streamReader = [System.IO.StreamReader]::new($responseStream)
-                    $assignErrorBody = $streamReader.ReadToEnd()
-                    $streamReader.Dispose()
-                  }
-                } catch {
-                  Write-Host "::warning::Could not read Graph assignment error response."
-                }
-              }
-
-              if ($assignErrorBody) {
-                try {
-                  $graphError = $assignErrorBody | ConvertFrom-Json
-                  if ($graphError.error.code -or $graphError.error.message) {
-                    $assignErrorMessage = "Graph error $($graphError.error.code): $($graphError.error.message)"
-                  } else {
-                    $assignErrorMessage = "$assignErrorMessage. Response body: $assignErrorBody"
-                  }
-                } catch {
-                  $assignErrorMessage = "$assignErrorMessage. Response body: $assignErrorBody"
-                }
-              }
-
-              Write-Host "::warning::Assign attempt $assignAttempt/$assignMaxAttempts failed."
-              if ($assignAttempt -lt $assignMaxAttempts) {
-                $delay = 15 * $assignAttempt
-                Write-Host "Retrying assignment in ${delay}s..."
-                Start-Sleep -Seconds $delay
-              }
-            }
-          }
-
-          if (-not $assignSuccess) {
-            $errMsg = $assignErrorMessage
-            Write-Host "::warning::App was deployed to Intune but assignments could not be applied. The admin can apply them manually."
-            $warningMsg = "Assignments could not be applied automatically ($errMsg). You can apply them manually in the Intune portal."
-            $delimiter = [System.Guid]::NewGuid().ToString()
-            echo "ASSIGN_WARNING<<$delimiter`n$warningMsg`n$delimiter" >> $env:GITHUB_ENV
-          } else {
-            Write-Host "Applied $($graphAssignments.Count) assignment(s) to app"
-          }
-
-          if ($assignSuccess) {
-            try {
-              # Graph may briefly return the previous assignments after a successful POST.
-              # Retry only complete, mismatched destination reads. Read errors still abort.
-              for ($readAttempt = 1; $readAttempt -le 3; $readAttempt++) {
-                if (Test-AssignmentsMatch $env:INTUNE_APP_ID $graphAssignments) { break }
-                if ($readAttempt -eq 3) { throw 'Destination assignments did not match' }
-                Start-Sleep -Seconds 2
-              }
-              if ($hasSourceApp -and $removeFromPrevious) {
-                if ($sourceAppId -eq $env:INTUNE_APP_ID) { throw 'Cannot clear the destination' }
-                # A source change while copying must not silently lose a group.
-                if (-not $hasExplicitAssignments -and -not (Test-AssignmentsMatch $sourceAppId $graphAssignments -RecheckSource)) {
+          try {
+            # /assign replaces the entire set. Never let the Graph helper replay either POST.
+            for ($assignAttempt = 1; $assignAttempt -le 3; $assignAttempt++) {
+              if ($assignAttempt -gt 1) {
+                # The destination is newly created. Do not overwrite edits during backoff.
+                if (@(Get-AppAssignments $env:INTUNE_APP_ID).Count) { throw 'Destination assignments changed' }
+                if (!$hasExplicitAssignments -and !(Test-AssignmentsMatch $sourceAppId $graphAssignments -RecheckSource)) {
                   throw 'Source assignments changed'
                 }
-                Assert-UpdateRequirements
-                $emptyBody = @{ mobileAppAssignments = @() } | ConvertTo-Json -Depth 10
-                Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$sourceAppId/assign" -Method POST -Body $emptyBody @writeOptions
-                Write-Host "Removed assignments from previous app $sourceAppId"
               }
-              # Only a completed transfer with a verified required inclusion can authorize ESP.
-              foreach ($item in $graphAssignments) {
-                if ([object]::Equals($item.intent, 'required') -and $item.target.'@odata.type' -cin @(
-                    '#microsoft.graph.groupAssignmentTarget', '#microsoft.graph.allDevicesAssignmentTarget',
-                    '#microsoft.graph.allLicensedUsersAssignmentTarget')) {
-                  "required_app=$env:INTUNE_APP_ID" >> $env:GITHUB_OUTPUT
-                  break
+              Assert-UpdateRequirements
+              try {
+                Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$env:INTUNE_APP_ID/assign" -Method POST -Body $body -MaxRetries 0
+                break
+              } catch {
+                $status = [int]$_.Exception.Response.StatusCode
+                if ($script:_intuneApprovalCode -or "$($_.Exception.Message) $($_.ErrorDetails.Message)" -match 'approval') { throw }
+                if ($status -in @(401, 429)) {
+                  if ($assignAttempt -eq 3) { throw }
+                  if ($status -eq 401) { Get-GraphToken -Force | Out-Null }
+                  $delay = [Math]::Max(15 * $assignAttempt, [int]$_.Exception.Response.Headers.RetryAfter.Delta.TotalSeconds)
+                  Start-Sleep -Seconds $delay
+                  continue
                 }
+                if ($status -ge 400 -and $status -lt 500 -and $status -ne 408) { throw }
+                # A timeout or server failure can hide a committed write. Only read from here.
+                Write-Host "Assignment response uncertain. Checking live assignments."
+                break
               }
-            } catch {
-              Write-Host "::warning::Could not verify or finish assignment transfer"
-              "ASSIGN_WARNING=Assignment transfer could not be verified or completed. Review both apps in Intune." >> $env:GITHUB_ENV
             }
+
+            # Graph may briefly return the previous assignments after a successful POST.
+            # Retry only complete, mismatched destination reads. Read errors still abort.
+            for ($readAttempt = 1; $readAttempt -le 3; $readAttempt++) {
+              if (Test-AssignmentsMatch $env:INTUNE_APP_ID $graphAssignments) { break }
+              if ($readAttempt -eq 3) { throw 'Destination assignments did not match' }
+              Start-Sleep -Seconds 2
+            }
+            if ($hasSourceApp -and $removeFromPrevious) {
+              if ($sourceAppId -eq $env:INTUNE_APP_ID) { throw 'Cannot clear the destination' }
+              # A source change while copying must not silently lose a group.
+              if (-not $hasExplicitAssignments -and -not (Test-AssignmentsMatch $sourceAppId $graphAssignments -RecheckSource)) {
+                throw 'Source assignments changed'
+              }
+              Assert-UpdateRequirements
+              $emptyBody = @{ mobileAppAssignments = @() } | ConvertTo-Json -Depth 10
+              Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$sourceAppId/assign" -Method POST -Body $emptyBody -MaxRetries 0
+              Write-Host "Removed assignments from previous app $sourceAppId"
+            }
+            # Only a completed transfer with a verified required inclusion can authorize ESP.
+            foreach ($item in $graphAssignments) {
+              if ([object]::Equals($item.intent, 'required') -and $item.target.'@odata.type' -cin @(
+                  '#microsoft.graph.groupAssignmentTarget', '#microsoft.graph.allDevicesAssignmentTarget',
+                  '#microsoft.graph.allLicensedUsersAssignmentTarget')) {
+                "required_app=$env:INTUNE_APP_ID" >> $env:GITHUB_OUTPUT
+                break
+              }
+            }
+          } catch {
+            Write-Host "::warning::Could not verify or finish assignment transfer"
+            "ASSIGN_WARNING=Assignment transfer could not be verified or completed. Review both apps in Intune." >> $env:GITHUB_ENV
           }
 
       - name: Apply categories
