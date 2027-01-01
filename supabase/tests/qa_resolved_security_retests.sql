@@ -19,6 +19,9 @@ declare
     'app','{"wingetId":"Microsoft.PowerToys","version":"0.103.3622","architecture":"x64"}'::jsonb,
     'installer',jsonb_build_object('sourceType','exe','installScope','user','silentArgs','/silent','sha256',repeat('A',64)),
     'psadtConfig','{}'::jsonb,'detectionRules','[]'::jsonb);
+  baseline constant jsonb := old_canonical;
+  tuple_app text;
+  profile_app text;
   canonical jsonb;
   installer_url constant text := 'https://example.test/PowerToys.exe';
   old_profile text := upper(encode(extensions.digest(old_canonical::text,'sha256'),'hex'));
@@ -66,7 +69,27 @@ begin
   exception when sqlstate 'P9001' then null;
   end;
 
-  foreach drift in array array['wrong timeout','canonical drift','workflow drift','installer drift','none'] loop
+  foreach drift in array array['other app','other tuple app','other profile app','old timeout 10',
+      'old timeout mismatch','old timeout 5','wrong timeout','canonical drift','workflow drift','installer drift','none'] loop
+    -- Keep all tuple rows and both hashed profiles consistent within each group.
+    -- Vary the groups separately to exercise each PowerToys identity check.
+    tuple_app := case when drift in ('other app','other tuple app') then 'Example.App' else 'Microsoft.PowerToys' end;
+    profile_app := case when drift in ('other app','other profile app') then 'Example.App' else 'Microsoft.PowerToys' end;
+    old_canonical := jsonb_set(baseline,'{app,wingetId}',to_jsonb(profile_app));
+    if drift like 'other %' or drift like 'old timeout %' then
+      old_canonical := jsonb_set(old_canonical,array['psadtConfig',timeout_key],
+        case when drift='old timeout 10' then '10'::jsonb else '5'::jsonb end);
+    end if;
+    old_profile := upper(encode(extensions.digest(old_canonical::text,'sha256'),'hex'));
+    update qa_candidates set winget_id=tuple_app, package_profile_sha256=old_profile,
+      test_config=test_config || jsonb_build_object('packageProfileCanonicalJson',old_canonical::text,
+        'packageProfileSha256',old_profile,'psadtConfig',case when drift='old timeout mismatch'
+          then jsonb_build_object(timeout_key,10) else old_canonical->'psadtConfig' end)
+      where id=old_id;
+    update qa_repair_requests set winget_id=tuple_app where id=repair_id;
+    update qa_package_results set winget_id=tuple_app, package_profile_sha256=old_profile where installer_sha256=repeat('A',64);
+    update qa_package_blocks set winget_id=tuple_app where installer_sha256=repeat('A',64);
+
     canonical := jsonb_set(old_canonical,array['psadtConfig',timeout_key],
       case when drift='wrong timeout' then '30'::jsonb else '15'::jsonb end);
     canonical := jsonb_set(canonical,'{toolchain,packagerCommit}',to_jsonb(repeat('b',40)));
@@ -74,7 +97,7 @@ begin
       canonical := jsonb_set(canonical,'{installer,silentArgs}','"/other"');
     end if;
     new_profile := upper(encode(extensions.digest(canonical::text,'sha256'),'hex'));
-    candidate := jsonb_build_object('winget_id','Microsoft.PowerToys','version','0.103.3622',
+    candidate := jsonb_build_object('winget_id',tuple_app,'version','0.103.3622',
       'architecture','x64','installer_url',installer_url,'installer_sha256',repeat('A',64),
       'installer_type','exe','installer_file_name','PowerToys.exe','test_level','psadt-package',
       'package_profile_sha256',new_profile,'test_config',jsonb_build_object('profileKind','deployment-config',
@@ -84,7 +107,14 @@ begin
       when 'workflow drift' then jsonb_set(candidate,'{test_config,psadtConfig,removeExistingInstall}','true')
       when 'installer drift' then jsonb_set(candidate,'{installer_type}','"msi"')
       else candidate end;
-    if drift='none' then
+    if drift='old timeout 5' then
+      begin
+        adopted := adopt_qa_repair_corrected_candidate(repair_id,candidate,old_profile,new_profile,contract_name);
+        if adopted is null or adopted=old_id then raise exception 'Expected adoption from 5 minutes'; end if;
+        raise sqlstate 'P9001';
+      exception when sqlstate 'P9001' then null;
+      end;
+    elsif drift='none' then
       begin
         update qa_installer_security_holds set released_at=null where sha256=repeat('d',64);
         perform adopt_qa_repair_corrected_candidate(repair_id,candidate,old_profile,new_profile,contract_name);
@@ -117,7 +147,7 @@ begin
     raise exception 'Expected the separate retest grant to queue the correction';
   end if;
 
-  foreach repair_status in array array['pending','in_progress','blocked'] loop
+  foreach repair_status in array array['pending','in_progress','blocked',null] loop
     update qa_repair_requests set status=repair_status where candidate_id=historical_id;
     if qa_retest_grant_eligible(adopted) then raise exception 'Accepted % repair', repair_status; end if;
   end loop;
