@@ -59,6 +59,15 @@ describe('OneKey exact registry identity', () => {
 });
 
 describe('application packaging adapters', () => {
+  it('extends PowerToys uninstall completion while preserving caller settings', () => {
+    const config = { ...DEFAULT_PSADT_CONFIG, deferDays: 3, restartRequired: true };
+    expect(applyApplicationPackagingAdapter('Microsoft.PowerToys', config)).toMatchObject({
+      uninstallCompletionTimeoutMinutes: 15,
+      deferDays: 3,
+      restartRequired: true,
+    });
+  });
+
   it.each(['FunRoutine.WorkFlowy', 'GarboMuffin.TurboWarp'])(
     'keeps %s per-user registration out of the SYSTEM profile',
     (wingetId) => {
