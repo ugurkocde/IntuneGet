@@ -836,6 +836,7 @@ jobs:
               [int]$MaxRetries = 3,
               [switch]$Idempotent,
               [string]$ApprovalJustification,
+              [switch]$Activation,
               [Diagnostics.Stopwatch]$LeaseTimer
             )
 
@@ -906,6 +907,10 @@ jobs:
                 }
                 $errMsg = $_.Exception.Message
                 $errDetail = $_.ErrorDetails.Message
+                # A later rejection does not settle a previous ambiguous PATCH.
+                if ($Activation -and (-not $statusCode -or $statusCode -eq 408 -or $statusCode -ge 500)) {
+                  $script:activationUncertain = $true
+                }
                 # Auth and rate-limit text can trigger retries even without a status.
                 $only401 = $only401 -and $statusCode -eq 401
                 $isSafeMethod = @("GET", "PUT", "PATCH", "DELETE") -contains $normalizedMethod
@@ -2223,6 +2228,7 @@ jobs:
           $appId = $null
           $commitSuccess = $false
           $contentVersionId = $null
+          $activationPending = $false
           try {
           $jobResponse = Send-Callback -Body @{
             jobId = $env:JOB_ID
@@ -3216,7 +3222,30 @@ jobs:
           $updateHash.committedContentVersion = $contentVersionId
           $updateBody = $updateHash | ConvertTo-Json -Depth 10
 
-          Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId" -Method PATCH -Body $updateBody
+          # A lost response can mean Graph already made this exact version live.
+          # Let the fallback step defer to receipt recovery if the runner stops here.
+          "INTUNE_ACTIVATION_PENDING=true" >> $env:GITHUB_ENV
+          $activationPending = $true
+          $script:activationUncertain = $false
+          $activationUri = "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId"
+          try {
+            Invoke-GraphRequest -Uri $activationUri -Method PATCH -Body $updateBody -Activation
+          } catch {
+            $activationStatus = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+            if (-not $script:activationUncertain -and $activationStatus -ge 400 -and $activationStatus -lt 500 -and $activationStatus -ne 408) {
+              $activationPending = $false
+              throw
+            }
+            $activated = $null
+            try {
+              $activated = Invoke-GraphRequest -Uri $activationUri -MaxRetries 2
+            } catch {
+              Write-Warning 'Could not verify the activated content version.'
+            }
+            if (-not $appId -or -not $contentVersionId -or [string]$activated.id -ne [string]$appId -or
+                [string]$activated.committedContentVersion -cne [string]$contentVersionId) { throw }
+            Write-Host 'Confirmed the activated content version through the Intune app.'
+          }
 
           $intuneUrl = "https://intune.microsoft.com/#view/Microsoft_Intune_Apps/SettingsMenu/~/0/appId/$appId"
           echo "INTUNE_APP_URL=$intuneUrl" >> $env:GITHUB_ENV
@@ -3260,6 +3289,16 @@ jobs:
             Write-Host "::error::  Status code: $statusCode"
             Write-Host "::error::  Error: $errorMsg"
             if ($errorDetail) { Write-Host "::error::  Response body: $errorDetail" }
+
+            # An inconclusive read can be stale. Never delete or retry this app.
+            if ($activationPending -and -not $isApprovalRequired) {
+              if ($env:RESULT_RECORDED -ne 'true') {
+                Send-ErrorCallback -Stage 'upload' -Category 'system' -Code 'WORKFLOW_RESULT_UNKNOWN' `
+                  -Message 'The app may already exist in Intune. Check its content version before redeploying.' `
+                  -Retryable $false -Details @{ intuneAppId = $appId; intuneResourceState = 'activation_unconfirmed' }
+              }
+              throw
+            }
 
             # Remove an app only when Graph confirms that no content version was
             # committed. If reconciliation is unavailable, retain it for safety.
@@ -4025,6 +4064,10 @@ jobs:
         run: |
           if ($env:RESULT_RECORDED -eq 'true') {
             Write-Host 'Deployment result recorded for reconciliation. Skipping failure callback.'
+            return
+          }
+          if ($env:INTUNE_ACTIVATION_PENDING -eq 'true' -and $env:ERROR_SENT -ne 'true') {
+            Write-Host 'Activation may have completed. Deferring to deployment result reconciliation.'
             return
           }
           # Only send fallback error if a specific error callback wasn't already sent

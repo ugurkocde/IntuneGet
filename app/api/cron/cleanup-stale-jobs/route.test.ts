@@ -427,7 +427,7 @@ describe('cleanup stale jobs cron', () => {
     ['packaging', '43', null, 0, 'WORKFLOW_INITIAL_CALLBACK_TIMEOUT', 'unknown', 'first progress update'],
     ['packaging', '43', null, 25, 'WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', 'package', 'during packaging'],
     ['packaging', '43', '43', 25, 'WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', 'package', 'during packaging'],
-    ['uploading', '43', '43', 85, 'WORKFLOW_UPLOAD_CALLBACK_TIMEOUT', 'upload', 'during the Intune upload'],
+    ['uploading', null, null, 85, 'WORKFLOW_UPLOAD_CALLBACK_TIMEOUT', 'upload', 'during the Intune upload'],
   ])('records the stale stage for %s with run %s, owner %s and progress %s', async (status, run, owner, progress, code, stage, message) => {
     Object.assign(state.staleJobs[0], { status, github_run_id: run, callback_run_id: owner, progress_percent: progress, is_auto_update: true });
     state.getWorkflowRun.mockResolvedValue({ status: 'completed' });
@@ -595,18 +595,19 @@ describe('once-only runner recovery integration', () => {
     });
     expect(state.cleanup).toHaveBeenCalledTimes(count);
   });
-  it.each(['success', 'published then failed', 'duplicate', 'deleted'] as const)(
+  it.each(['success', 'published then failed', 'duplicate', 'deleted', 'interrupted', 'cancelled upload', 'missing steps'] as const)(
     'protects %s until the receipt deadline, then reports uncertainty once', async scenario => {
       const row = state.recentJobs[0];
       const run = await state.getWorkflowRun();
       run.conclusion = scenario === 'success' ? 'success' : 'failure';
       const duplicate = scenario === 'duplicate';
-      (await state.getWorkflowRunAttemptJobs()).jobs[0].steps = [duplicate
+      (await state.getWorkflowRunAttemptJobs()).jobs[0].steps = scenario === 'missing steps' ? [] : [duplicate
         ? { name: 'Check for duplicate app', conclusion: 'failure' }
-        : { name: 'Upload to Intune', conclusion: 'success' }];
+        : scenario === 'interrupted' ? { name: 'Upload to Intune', status: 'in_progress', conclusion: null }
+        : { name: 'Upload to Intune', conclusion: scenario === 'cancelled upload' ? 'cancelled' : 'success' }];
       if (scenario === 'deleted') state.getWorkflowRun.mockRejectedValue(new Error('404'));
       state.getCheckRunAnnotations.mockResolvedValue([{ message: 'invalid receipt' }]);
-      Object.assign(row, { callback_run_id: '42', status: duplicate ? 'packaging' : 'uploading' });
+      Object.assign(row, { callback_run_id: '42', status: duplicate || scenario === 'interrupted' ? 'packaging' : 'uploading' });
       state.staleJobs = [row];
       for (const hours of [23, 25]) {
         row.updated_at = row.packaging_started_at = run.created_at = new Date(Date.now() - hours * 3600_000).toISOString();

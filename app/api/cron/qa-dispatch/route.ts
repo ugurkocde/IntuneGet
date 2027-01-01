@@ -99,6 +99,44 @@ async function countUncancellableQueuedRuns(
   }
 }
 
+// An empty *live* inventory does not rule out a completed workflow. Refund
+// at most two missed dispatches, only after the full dispatch window is empty.
+async function missedDispatchRetry(row: Database['public']['Tables']['qa_candidates']['Row'], now: Date) {
+  const dispatchedAt = Date.parse(row.dispatched_at || '');
+  if (row.status !== 'dispatched' || row.github_run_id || row.github_run_url || row.started_at || row.phase ||
+      row.attempts < 1 || row.attempts > MAX_ATTEMPTS ||
+      !Number.isFinite(dispatchedAt) || now.getTime() - dispatchedAt <= DISPATCH_TIMEOUT_MS ||
+      !Array.isArray(row.recovery_history)) return;
+  const history = row.recovery_history;
+  const missed = history.filter(event => event && typeof event === 'object' && !Array.isArray(event) &&
+    event.kind === 'dispatch_not_created').length;
+  if (missed >= 2) return;
+
+  try {
+    const { owner, workflowsRepo, token } = getGitHubActionsConfig();
+    const repo = encodeURIComponent(owner) + '/' + encodeURIComponent(workflowsRepo);
+    // Include all conclusions and allow for clock skew between GitHub and the database.
+    const params = new URLSearchParams({ created: '>=' + new Date(dispatchedAt - 60_000).toISOString(), per_page: '1' });
+    const response = await fetch('https://api.github.com/repos/' + repo +
+      '/actions/workflows/intune-qa.yml/runs?' + params, {
+      cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5_000),
+      headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28' },
+    });
+    if (response.status !== 200) return;
+    const runs = await response.json();
+    if (runs?.total_count !== 0 || !Array.isArray(runs.workflow_runs) || runs.workflow_runs.length !== 0) return;
+  } catch { return; }
+
+  const attempts = row.attempts - 1;
+  return {
+    ...qaTimeoutRecoveryUpdate({ ...row, attempts }, now.toISOString(), MAX_ATTEMPTS),
+    attempts,
+    next_retry_at: new Date(now.getTime() + (missed + 1) * DISPATCH_TIMEOUT_MS).toISOString(),
+    recovery_history: [...history, { kind: 'dispatch_not_created', at: now.toISOString(), dispatchedAt: row.dispatched_at }].slice(-20),
+  };
+}
+
 export async function GET(request: Request) {
   if (!isAuthorizedCronRequest(request)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -246,7 +284,8 @@ export async function GET(request: Request) {
       if (!completedWithoutCallback) continue;
     }
 
-    const recovery = completedWithoutCallback && candidate.phase === 'publishing' ? {
+    const missed = liveRunsAtStart === 0 ? await missedDispatchRetry(candidate, now) : undefined;
+    const recovery = missed ?? (completedWithoutCallback && candidate.phase === 'publishing' ? {
       // The cron may observe cancellation before the guardian's next tick.
       // Preserve the completed VM/run identity for publication-only recovery.
       status: 'error', finished_at: now.toISOString(), updated_at: now.toISOString(),
@@ -260,7 +299,7 @@ export async function GET(request: Request) {
         : candidate.status === 'dispatched' && !candidate.started_at
           ? 'The QA workflow did not start before the dispatch timeout.'
         : undefined
-    );
+    ));
     const { data: recovered, error } = await updateOwned(candidate, recovery);
     if (!error && recovered?.length !== 1) return lostOwnership();
     if (error) {

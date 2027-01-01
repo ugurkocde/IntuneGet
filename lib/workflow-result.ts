@@ -30,11 +30,13 @@ export function workflowResult(
   return result;
 }
 
-/** Both publication and the duplicate exit can leave a signed terminal receipt. */
+/** A lost runner may have published the app before Checks records success. */
 export function mayHaveDeploymentResult(attempt: WorkflowAttemptJobs): boolean {
   return attempt.jobs.some(job => job.steps?.some(raw => {
-    const step = raw as { name?: string; conclusion?: string };
-    return (step?.name === 'Upload to Intune' && step.conclusion === 'success')
+    const step = raw as { name?: string; status?: string; conclusion?: string | null; started_at?: string | null };
+    // A queued or skipped step in a confirmed early failure never contacted Intune.
+    return (step?.name === 'Upload to Intune' && step.conclusion !== 'skipped' &&
+      (step.started_at != null || (step.status !== 'pending' && step.status !== 'queued')))
       || (step?.name === 'Check for duplicate app' && step.conclusion === 'failure');
   }));
 }

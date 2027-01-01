@@ -1627,6 +1627,42 @@ it('keeps an expired unlinked dispatch while a queued run may still own it', asy
   expect(stub.claimedIds).toEqual([]);
 });
 
+it.each([
+  { name: 'first confirmed miss', misses: 0, runs: { total_count: 0, workflow_runs: [] }, refund: true },
+  { name: 'second confirmed miss', misses: 1, runs: { total_count: 0, workflow_runs: [] }, refund: true },
+  { name: 'retry cap reached', misses: 2, runs: { total_count: 0, workflow_runs: [] }, refund: false },
+  { name: 'completed run', misses: 0, runs: { total_count: 1, workflow_runs: [{ status: 'completed' }] }, refund: false },
+  { name: 'incomplete history', misses: 0, runs: { total_count: 0 }, refund: false },
+  { name: 'history unavailable', misses: 0, runs: null, refund: false },
+])('protects the installation attempt budget on $name', async ({ misses, runs, refund }) => {
+  const dispatched = Date.now() - 20 * 60_000;
+  const active = { ...candidate('catalog-default'), status: 'dispatched', attempts: 2, github_run_id: null,
+    started_at: null, dispatched_at: new Date(dispatched).toISOString(),
+    recovery_history: [{ kind: 'publication' }, ...Array.from({ length: misses }, () => ({ kind: 'dispatch_not_created' }))] };
+  const stub = createSupabaseStub([], [], { activeCandidates: [active] });
+  createServerClientMock.mockReturnValue(stub.client);
+  const history = vi.fn(async (_url: string) => Response.json(runs, { status: runs ? 200 : 503 }));
+  vi.stubGlobal('fetch', history);
+  const before = Date.now();
+  expect(await (await GET(cronRequest())).json()).toMatchObject({ reconciled: 1 });
+  expect(history).toHaveBeenCalledTimes(misses >= 2 ? 0 : 1);
+  if (misses < 2) {
+    const url = new URL(history.mock.calls[0][0]);
+    expect(url.pathname).toBe('/repos/o/w/actions/workflows/intune-qa.yml/runs');
+    expect(url.searchParams.get('created')).toBe('>=' + new Date(dispatched - 60_000).toISOString());
+    expect(url.searchParams.has('status')).toBe(false);
+  }
+  if (refund) {
+    expect(stub.rollbackPayloads[0]).toMatchObject({ status: 'queued', attempts: 1, dispatched_at: null,
+      recovery_history: [...active.recovery_history, { kind: 'dispatch_not_created', dispatchedAt: active.dispatched_at }] });
+    expect(Date.parse(String(stub.rollbackPayloads[0].next_retry_at))).toBeGreaterThanOrEqual(before + (misses + 1) * 15 * 60_000);
+    expect(stub.terminalErrorIds).toEqual([]);
+  } else {
+    expect(stub.rollbackIds).toEqual([]);
+    expect(stub.terminalErrorIds).toEqual([active.id]);
+  }
+});
+
 it('leaves a possible accepted POST claimed after a gateway failure', async () => {
   const stub = createSupabaseStub([candidate('deployment-config'), candidate('catalog-default')]);
   createServerClientMock.mockReturnValue(stub.client);

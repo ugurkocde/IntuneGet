@@ -76,7 +76,9 @@ export async function reconcileRunnerLosses(supabase: SupabaseClient, inspectedJ
         if (saved.success && !saved.ignored) result.reconciled++;
         continue;
       }
-      if (!exact || run.conclusion === 'success' || mayHaveDeploymentResult(attempt)) continue;
+      // Only a signed terminal result can resolve an interrupted upload.
+      // Step data may be absent, incomplete or stale after the runner disappears.
+      if (!exact || job.status === 'uploading' || run.conclusion === 'success' || mayHaveDeploymentResult(attempt)) continue;
       const disposition = classifyRunnerLoss(job, run, attempt, annotations, expected, siblings.length);
       if (disposition === 'ambiguous' || disposition === 'pending') continue;
       if ((beforeIntune || disposition === 'terminal_steps_ran')

@@ -271,6 +271,16 @@ describe('GET /api/package (userId listing)', () => {
     expect(body.jobs[0].completed_at).toEqual(expect.any(String));
   });
 
+  it.each([2, 25])('leaves interrupted hosted uploads for receipt reconciliation after %i hours', async hours => {
+    const row = makeJob({ status: 'uploading', github_run_id: '43', callback_run_id: '43', updated_at: minutesAgo(hours * 60) });
+    isGitHubActionsConfiguredMock.mockReturnValueOnce(true);
+    getWorkflowRunMock.mockResolvedValueOnce({ status: 'completed', conclusion: 'cancelled' });
+    getByUserIdMock.mockResolvedValue([row]);
+    const body = await (await GET(new NextRequest('http://localhost/api/package'))).json();
+    expect(body.jobs[0].status).toBe('uploading');
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
   it('fails a stale Store job with a blocking outcome-unknown code (#2245)', async () => {
     const staleJob = makeJob({
       id: 'job-store-stale',

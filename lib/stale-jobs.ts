@@ -135,7 +135,7 @@ export async function keepActuallyStaleJobs<T extends ReconciliableJob>(
   jobs: T[],
   options: StaleJobOptions = {},
 ): Promise<Array<T & { workflowResultUnknown?: boolean }>> {
-  if (!isGitHubActionsConfigured()) return jobs;
+  const configured = isGitHubActionsConfigured();
 
   const now = Date.now();
   const doubleTimeoutMs = STALE_JOB_TIMEOUT_MINUTES * 2 * 60 * 1000;
@@ -146,10 +146,15 @@ export async function keepActuallyStaleJobs<T extends ReconciliableJob>(
     const mismatchedCapture = owner !== null && owner !== job.github_run_id;
     const unresolved = () => now - Date.parse(job.updated_at) >= MAX_RUNNER_WAIT_MS
       ? { ...job, workflowResultUnknown: true } : null;
+    // A persisted upload callback outlives the runner and its step records.
+    // Preserve the receipt window even if the workflow API becomes unavailable.
+    if (!configured) return job.status === 'uploading' ? unresolved() : job;
     try {
       const run = await getWorkflowRun(Number(runId));
       if (run.status === 'in_progress') return null;
-      if (run.conclusion === 'success') return unresolved();
+      // A retry or a result publisher can still be waiting for its runner.
+      if (job.status === 'uploading' && UNSTARTED_WORKFLOW_RUN_STATUSES.includes(run.status)) return null;
+      if (job.status === 'uploading' || run.conclusion === 'success') return unresolved();
       if (owner && run.status === 'completed' && run.conclusion) {
         const attempt = await getWorkflowRunAttemptJobs(Number(owner));
         if (mayHaveDeploymentResult(attempt)) return unresolved();
