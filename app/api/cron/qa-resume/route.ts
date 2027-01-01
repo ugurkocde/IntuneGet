@@ -45,7 +45,7 @@ import { CuratedCatalogError, CuratedEvidenceMismatchError, isCuratedPackageId }
 import type { Win32CartItem } from '@/types/upload';
 import type { Database, Json } from '@/types/database';
 import { holdCustomerUpstreamJob, reopenCustomerUpstreamJobs } from '@/lib/customer-upstream-recovery';
-import { RESUME_BATCH_SIZE, RESUME_PROBE_LIMIT, resumeProbeShares, loadDecidedResumeJobs, mergeResumeLanes } from '@/lib/qa/resume-lanes';
+import { RESUME_BATCH_SIZE, RESUME_PROBE_LIMIT, resumeProbeShares, loadDecidedResumeJobs, loadRelinkResumeJobs, mergeResumeLanes } from '@/lib/qa/resume-lanes';
 
 const MANIFEST_FAILURE_MESSAGE = 'The selected package could not be validated. Review your selection before trying again.';
 const TERMINAL_MANIFEST_CODES = new Set(['MANIFEST_UNAVAILABLE', 'INSTALLER_TYPE_UNAVAILABLE', 'INSTALL_SCOPE_UNAVAILABLE', 'SILENT_INSTALL_UNAVAILABLE']);
@@ -81,6 +81,7 @@ export async function GET(request: Request) {
   const supabase = createServerClient();
   const dueBefore = new Date(startedAt).toISOString();
   const decidedRead = loadDecidedResumeJobs(supabase, dueBefore);
+  const relinkRead = loadRelinkResumeJobs(supabase, dueBefore);
   const { data: dueJobs, error: jobsError } = await supabase
     .from('packaging_jobs')
     .select('*')
@@ -90,9 +91,11 @@ export async function GET(request: Request) {
     .order('id', { ascending: true })
     .limit(RESUME_BATCH_SIZE);
   if (jobsError) throw new Error(`Could not read QA-waiting jobs: ${jobsError.message}`);
-  // Issue 2239: interleave decided candidates with due order so they never wait a full rotation.
-  const decidedLane = await decidedRead;
-  const { jobs, decidedSelected, priorityIds } = mergeResumeLanes(decidedLane.rows as unknown as NonNullable<typeof dueJobs>, dueJobs || []);
+  const [decidedLane, relinkLane] = await Promise.all([decidedRead, relinkRead]);
+  type DueJobs = NonNullable<typeof dueJobs>;
+  const { jobs, decidedSelected, priorityIds, relinkIds } = mergeResumeLanes(
+    decidedLane.rows as unknown as DueJobs, dueJobs || [], relinkLane.rows as unknown as DueJobs,
+  );
   const repeats = automaticUpdateGuard(supabase, jobs);
   let approvalWriteFailed = false;
 
@@ -1447,7 +1450,11 @@ export async function GET(request: Request) {
   const reschedules = await Promise.allSettled(jobs.map(async (job, index) => {
     if (repeats.retired.has(job.id)) return;
     const keepDue = keepDueIds.has(job.id);
-    if ((keepDue || index >= visited) && (cutoffSeconds === null || priorityIds.has(job.id))) return;
+    // Unvisited relinks keep their place. A deferred relink on a priority turn
+    // keeps it for the next due turn, when even a deferred visit rotates.
+    if (relinkIds.has(job.id)) {
+      if (index >= visited || (keepDue && probeShares.turn === 'priority')) return;
+    } else if ((keepDue || index >= visited) && (cutoffSeconds === null || priorityIds.has(job.id))) return;
     // Let deferred due jobs retry ahead of jobs that completed this tick's checks.
     const rotationTime = keepDue || index >= timeDeferredFrom ? startedAt : Date.now();
     const error = await rotateObservedJob(job, new Date(rotationTime + 60_000).toISOString());
@@ -1482,7 +1489,9 @@ export async function GET(request: Request) {
     recoveryDeferred = true;
   }
   const tickCounts = { visited, cutoffSeconds, rotationsAttempted, rotationsMatched,
-    dueLaneRotationsAttempted, dueLaneRotationsMatched };
+    dueLaneRotationsAttempted, dueLaneRotationsMatched,
+    ...(relinkIds.size ? { relinkSelected: relinkIds.size } : {}),
+    ...(relinkLane.deferred ? { relinkLaneDeferred: true } : {}) };
   console.info('[QA Resume] tick', tickCounts);
   return NextResponse.json({ success: true, scanned: jobs?.length || 0, resumed, failed, waiting,
     held, deferred, budgetExhausted, ...tickCounts,
