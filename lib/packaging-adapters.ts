@@ -1705,6 +1705,12 @@ export const APPLICATION_PACKAGING_ADAPTERS: readonly ApplicationPackagingAdapte
     reviewedUninstallArguments: ['/uninstall', '/quiet', '/norestart'],
   },
   {
+    // PowerToys 0.103.3622 still had its Burn registration at the five-minute
+    // deadline in QA. Allow longer for that exact registration to disappear.
+    wingetId: 'Microsoft.PowerToys',
+    uninstallCompletionTimeoutMinutes: 15,
+  },
+  {
     // The RMS client uses a Burn bootstrapper whose uninstall parent exits
     // before the bundle registration is removed. The default five-minute
     // registry-aware completion window can expire even though the vendor child
