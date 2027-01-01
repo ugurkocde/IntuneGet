@@ -1058,6 +1058,52 @@ describe('sqlite auto-update trigger safety', () => {
     expect(await db.jobs.getByStatus('queued')).toHaveLength(2);
   });
 
+  it.each(['user_id', 'intune_tenant_id', 'winget_id', 'intune_app_id', 'version', 'removed_at'] as const)(
+    'holds a split when the latest local companion upload has conflicting %s', async field => {
+      const { db, child, policy, run } = await failedSplit('deployed', true);
+      await db.jobs.update(child.id, { packager_id: 'worker', intune_app_id: 'replacement',
+        completed_at: '2026-01-01T00:00:00Z' });
+      await db.uploadHistory.create({ id: 'replacement-upload', packaging_job_id: child.id, user_id: 'u1',
+        intune_tenant_id: 't1', winget_id: child.winget_id, version: child.version,
+        display_name: 'Updates', intune_app_id: 'replacement' });
+      const { getDb } = await import('@/lib/db/sqlite');
+      getDb().prepare(`UPDATE upload_history SET ${field} = ? WHERE id = 'replacement-upload'`)
+        .run(field === 'removed_at' ? '2026-02-01T00:00:00Z' : 'different');
+      expect(await run()).toMatchObject({ triggered: 0, errors: 0 });
+      expect(await db.jobs.getByStatus('queued')).toEqual([]);
+      expect((await db.updatePolicies.getById(policy.id, 'u1'))?.deployment_config?.updateOnlyCompanion)
+        .toMatchObject({ currentIntuneAppId: 'second', deployedVersion: '1.0.0' });
+    });
+
+  it.for(['upgrade', 'disabled', 'ahead'])('uses the latest scoped companion without rollback (%s)', async (mode, { onTestFinished }) => {
+    vi.stubEnv('DATABASE_MODE', 'sqlite');
+    onTestFinished(() => vi.unstubAllEnvs());
+    const { db, child, policy, run } = await failedSplit('deployed', true);
+    for (const [index, app] of ['first', 'latest'].entries()) {
+      const job = index ? await db.jobs.create({ ...child, id: crypto.randomUUID() }) : child;
+      await db.jobs.update(job.id, { packager_id: 'worker', intune_app_id: app,
+        completed_at: `2027-01-0${index + 1}T00:00:00Z` });
+      await db.uploadHistory.create({ id: app + '-history', packaging_job_id: job.id, user_id: 'u1',
+        intune_tenant_id: 't1', winget_id: child.winget_id, version: child.version,
+        display_name: 'Updates', intune_app_id: app });
+    }
+    const current = (await db.updatePolicies.getById(policy.id, 'u1'))!.deployment_config!;
+    if (mode === 'disabled') await db.updatePolicies.update(policy.id, 'u1', { is_enabled: false });
+    if (mode === 'ahead') await db.updatePolicies.update(policy.id, 'u1', { deployment_config: {
+      ...current, updateOnlyCompanion: { ...current.updateOnlyCompanion!, deployedVersion: '1.3.0' },
+    } });
+    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: child.winget_id, latest_version: '1.2.0' }]);
+    getLatestInstallerInfoMock.mockResolvedValue({ ok: true, info: { ...installerResolution().info, latestVersion: '1.2.0' } });
+    expect(await run()).toMatchObject({ triggered: mode === 'upgrade' ? 1 : 0, errors: 0 });
+    const saved = await db.updatePolicies.getById(policy.id, 'u1');
+    expect(saved?.deployment_config?.updateOnlyCompanion).toMatchObject(mode === 'upgrade'
+      ? { currentIntuneAppId: 'latest', uploadHistoryId: 'latest-history', deployedVersion: child.version }
+      : { currentIntuneAppId: 'second', deployedVersion: mode === 'ahead' ? '1.3.0' : '1.0.0' });
+    if (mode === 'upgrade') expect(await db.jobs.getByStatus('queued')).toContainEqual(expect.objectContaining({
+      package_config: expect.objectContaining({ updateOnlyCompanion: true, sourceIntuneAppId: 'latest' }),
+    }));
+  });
+
   it.each(['queued', 'deployed'])('handles a %s companion during standard retry', async status => {
     const { db, run } = await failedSplit(status, true);
     expect((await run()).triggered).toBe(status === 'queued' ? 0 : 1);
@@ -1491,7 +1537,7 @@ describe('SQLite update history across scheduled checks', () => {
       .toEqual(['current', 'pilot']);
   });
 
-  it('only retries the standard app after a failed split with an interrupted companion write', async ({ onTestFinished }) => {
+  it.for([false, true])('only retries the standard app after an interrupted companion write (edited = %s)', async (edited, { onTestFinished }) => {
     vi.stubEnv('DATABASE_MODE', 'sqlite');
     vi.stubEnv('PACKAGER_MODE', 'local');
     vi.stubEnv('PACKAGER_API_KEY', 'fixture');
@@ -1522,6 +1568,15 @@ describe('SQLite update history across scheduled checks', () => {
     }));
     vi.spyOn(db.uploadHistory, 'create').mockRejectedValueOnce(new Error('interrupted'));
     expect((await report(child.id, { status: 'deployed', intuneAppId: 'new-child' })).status).toBe(500);
+    const choices = { intuneDisplayName: 'Edited updates',
+      assignments: [{ type: 'group', groupId: 'edited', intent: 'updateOnly' } as const] };
+    if (edited) {
+      const current = (await db.updatePolicies.getById(policy.id, 'u1'))!.deployment_config!;
+      await db.updatePolicies.update(policy.id, 'u1', {
+        updated_at: '2099-01-01T00:00:00.000Z',
+        deployment_config: { ...current, updateOnlyCompanion: { ...current.updateOnlyCompanion!, ...choices } },
+      });
+    }
     expect((await report(standard.id, { status: 'failed', error: 'Packaging failed' })).status).toBe(200);
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 24 * 60 * 60 * 1000 });
     // The scheduler can wake up before the worker that repairs the companion.
@@ -1529,11 +1584,16 @@ describe('SQLite update history across scheduled checks', () => {
     for (let i = 0; i < 2; i++) expect((await GET(new NextRequest(url, { headers }))).status).toBe(200);
     expect(await db.updatePolicies.getById(policy.id, 'u1')).toMatchObject({
       consecutive_failures: 1, last_auto_update_version: null,
-      deployment_config: { updateOnlyCompanion: { currentIntuneAppId: 'new-child',
+      deployment_config: { updateOnlyCompanion: edited ? { ...choices, currentIntuneAppId: 'old' } :
+        { currentIntuneAppId: 'new-child', deployedVersion: '1.1.0', uploadHistoryId: child.id } },
+    });
+    expect(await runSqliteUpdateCheck(db)).toMatchObject({ triggered: 1 });
+    expect(await db.updatePolicies.getById(policy.id, 'u1')).toMatchObject({
+      consecutive_failures: 1,
+      deployment_config: { updateOnlyCompanion: { ...(edited ? choices : {}), currentIntuneAppId: 'new-child',
         uploadHistoryId: child.id, deployedVersion: '1.1.0' } },
     });
     expect(await db.uploadHistory.listAll()).toHaveLength(2);
-    expect(await runSqliteUpdateCheck(db)).toMatchObject({ triggered: 1 });
     expect(await db.jobs.getByStatus('queued')).toMatchObject([{
       version: '1.1.0', package_config: { sourceIntuneAppId: 'app-1', separateUpdateOnlyApp: true },
     }]);

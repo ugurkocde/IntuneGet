@@ -1,7 +1,10 @@
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { createClient } from '@supabase/supabase-js';
+import { getPackageCompatibilityBlock } from '@/lib/package-eligibility';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
-  getPackageCompatibilityBlockMock,
   cancelStaleWaitingQaRunsMock,
   createServerClientMock,
   dispatchQaCandidateMock,
@@ -11,7 +14,6 @@ const {
   dispatchCuratedQueueMock,
   readLiveQaInventoryMock,
 } = vi.hoisted(() => ({
-  getPackageCompatibilityBlockMock: vi.fn(),
   cancelStaleWaitingQaRunsMock: vi.fn(),
   createServerClientMock: vi.fn(),
   dispatchQaCandidateMock: vi.fn(),
@@ -23,7 +25,6 @@ const {
 }));
 
 vi.mock('@/lib/supabase', () => ({ createServerClient: createServerClientMock }));
-vi.mock('@/lib/package-eligibility', () => ({ getPackageCompatibilityBlock: getPackageCompatibilityBlockMock }));
 vi.mock('@/lib/qa/dispatch', () => ({ dispatchQaCandidate: dispatchQaCandidateMock, dispatchReaderStaticScan: dispatchReaderStaticScanMock }));
 vi.mock('@/lib/qa/curated-queue', () => ({ dispatchCuratedQueue: dispatchCuratedQueueMock }));
 vi.mock('@/lib/github-actions', () => ({
@@ -48,6 +49,7 @@ import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 
 type QueryResult = {
   data: unknown;
+  count?: number;
   error: { message: string; code?: string } | null;
 };
 
@@ -106,6 +108,7 @@ function candidate(profileKind: 'catalog-default' | 'deployment-config', install
     priority: profileKind === 'deployment-config' ? 1000 : 0,
     enqueued_at: '2026-08-08T12:00:00.000Z',
     next_retry_at: '-infinity',
+    updated_at: '2026-08-08T12:00:00.000Z',
     attempts: 0,
     status: 'queued',
     test_level: 'psadt-package',
@@ -116,7 +119,11 @@ function createSupabaseStub(
   queued: Array<ReturnType<typeof candidate>>,
   additionalPages: Array<Array<ReturnType<typeof candidate>>> = [],
   options: {
+    compatibilityClient?: Pick<import('@supabase/supabase-js').SupabaseClient, 'from'>;
     legacyQueue?: boolean;
+    block?: string;
+    compatibilityError?: boolean;
+    lostOwnership?: boolean;
     paused?: boolean;
     requiredPackagerCommit?: string | null;
     claimNullIds?: string[];
@@ -138,6 +145,7 @@ function createSupabaseStub(
   const claimAttemptIds: string[] = [];
   const retryUpdates: Array<{ values: Record<string, unknown>; filters: Record<string, string> }> = [];
   const rollbackIds: string[] = [];
+  const ownershipFilters: Record<string, unknown> = {};
   const rollbackPayloads: Array<Record<string, unknown>> = [];
   const terminalErrorIds: string[] = [];
   const terminalErrorPayloads: Array<Record<string, unknown>> = [];
@@ -174,6 +182,12 @@ function createSupabaseStub(
       return { data: row ? { row: { ...row, status: 'dispatched', attempts: row.attempts + 1, dispatched_at: new Date().toISOString() } } : null, error: null };
     }),
     from: vi.fn((table: string) => {
+      if (table === 'qa_package_blocks') {
+        if (options.compatibilityClient) return options.compatibilityClient.from(table);
+        const data = options.block ? [{ ...queued[0], block_code: options.block }] : [];
+        return query({ data, count: data.length, error: options.compatibilityError
+          ? { message: 'Compatibility gate unavailable' } : null });
+      }
       if (table === 'qa_installer_security_holds') return query({ data: [], error: null });
       if (table === 'qa_source_backoff') return query({ data: null, error: null });
       if (table === 'qa_pipeline_control') {
@@ -209,6 +223,14 @@ function createSupabaseStub(
           throw new Error(`Unexpected select: ${columns}`);
         }),
         update: vi.fn((values: Record<string, unknown>) => {
+          if (options.lostOwnership) {
+            const builder = query({ data: [], error: null });
+            builder.eq = builder.is = vi.fn((column: string, value: unknown) => {
+              ownershipFilters[column] = value;
+              return builder;
+            });
+            return builder;
+          }
           if (values.status === 'superseded') {
             supersedePayloads.push(values);
             let ids: string[] = [];
@@ -252,7 +274,7 @@ function createSupabaseStub(
 
           if (values.status === 'queued') {
             rollbackPayloads.push(values);
-            const builder = query({ data: null, error: options.timeoutRequeueError || null }) as Record<string, unknown>;
+            const builder = query({ data: [{ id: true }], error: options.timeoutRequeueError || null }) as Record<string, unknown>;
             builder.eq = vi.fn((column: string, value: string) => {
               if (column === 'id' && !options.timeoutRequeueError) {
                 rollbackIds.push(value);
@@ -265,7 +287,7 @@ function createSupabaseStub(
 
           if (values.status === 'error') {
             terminalErrorPayloads.push(values);
-            const builder = query({ data: null, error: options.terminalRecoveryError || null }) as Record<string, unknown>;
+            const builder = query({ data: [{ id: true }], error: options.terminalRecoveryError || null }) as Record<string, unknown>;
             builder.eq = vi.fn((column: string, value: string) => {
               if (column === 'id' && !options.terminalRecoveryError) {
                 terminalErrorIds.push(value);
@@ -279,7 +301,7 @@ function createSupabaseStub(
           if ('next_retry_at' in values) {
             const filters: Record<string, string> = {};
             retryUpdates.push({ values, filters });
-            const builder = query({ data: null, error: null });
+            const builder = query({ data: [{ id: true }], error: null });
             builder.eq = vi.fn((column: string, value: string) => {
               filters[column] = value;
               return builder;
@@ -300,6 +322,7 @@ function createSupabaseStub(
     claimAttemptIds,
     retryUpdates,
     rollbackIds,
+    ownershipFilters,
     rollbackPayloads,
     terminalErrorIds,
     terminalErrorPayloads,
@@ -313,11 +336,12 @@ function cronRequest(): Request {
   });
 }
 
+const originalFetch = globalThis.fetch;
+
 beforeEach(() => {
   vi.clearAllMocks();
   // No test may reach api.github.com.
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 503, json: async () => ({}) }));
-  getPackageCompatibilityBlockMock.mockReset().mockResolvedValue(null);
   process.env.CRON_SECRET = 'test-cron-secret';
   dispatchQaCandidateMock.mockResolvedValue(undefined);
   dispatchReaderStaticScanMock.mockReset().mockResolvedValue(false);
@@ -613,26 +637,18 @@ describe('GET /api/cron/qa-dispatch', () => {
   it('supersedes an exact held payload before claiming and dispatches an unaffected payload', async () => {
     const held = candidate('deployment-config');
     const allowed = candidate('catalog-default', 'B'.repeat(64));
-    const { client, claimedIds, supersededIds } = createSupabaseStub([held, allowed]);
+    const { client, claimedIds, supersededIds } = createSupabaseStub([held, allowed], [], { block: 'failed_managed_lifecycle' });
     createServerClientMock.mockReturnValue(client);
-    getPackageCompatibilityBlockMock.mockImplementation(async (_client, tuple) =>
-      tuple.installerSha256 === held.installer_sha256 ? { code: 'failed_managed_lifecycle' } : null
-    );
     const response = await GET(cronRequest());
     expect(response.status).toBe(200);
     expect(supersededIds).toContain(held.id);
     expect(claimedIds).toEqual([allowed.id]);
     expect(dispatchQaCandidateMock).toHaveBeenCalledTimes(1);
-    expect(getPackageCompatibilityBlockMock).toHaveBeenCalledWith(client, {
-      wingetId: held.winget_id, version: held.version,
-      architecture: held.architecture, installerSha256: held.installer_sha256,
-    });
   });
 
   it('fails closed without claiming when the compatibility lookup fails', async () => {
-    const { client, claimedIds } = createSupabaseStub([candidate('catalog-default')]);
+    const { client, claimedIds } = createSupabaseStub([candidate('catalog-default')], [], { compatibilityError: true });
     createServerClientMock.mockReturnValue(client);
-    getPackageCompatibilityBlockMock.mockRejectedValueOnce(new Error('Compatibility gate unavailable'));
     await expect(GET(cronRequest())).rejects.toThrow('Compatibility gate unavailable');
     expect(claimedIds).toEqual([]);
     expect(dispatchQaCandidateMock).not.toHaveBeenCalled();
@@ -640,9 +656,8 @@ describe('GET /api/cron/qa-dispatch', () => {
 
   it('dispatches a managed failure only with an exact eligible diagnostic grant', async () => {
     const row = candidate('catalog-default');
-    const { client, claimedIds, supersededIds } = createSupabaseStub([row], [], { grantEligibleIds: [row.id] });
+    const { client, claimedIds, supersededIds } = createSupabaseStub([row], [], { block: 'failed_managed_lifecycle', grantEligibleIds: [row.id] });
     createServerClientMock.mockReturnValue(client);
-    getPackageCompatibilityBlockMock.mockResolvedValue({ code: 'failed_managed_lifecycle' });
     await GET(cronRequest());
     expect(claimedIds).toEqual([row.id]);
     expect(supersededIds).toEqual([]);
@@ -652,9 +667,8 @@ describe('GET /api/cron/qa-dispatch', () => {
 
   it('never uses a diagnostic grant for another compatibility block', async () => {
     const row = candidate('catalog-default');
-    const { client, claimedIds, supersededIds } = createSupabaseStub([row], [], { grantEligibleIds: [row.id] });
+    const { client, claimedIds, supersededIds } = createSupabaseStub([row], [], { block: 'unsupported_dependency_shape', grantEligibleIds: [row.id] });
     createServerClientMock.mockReturnValue(client);
-    getPackageCompatibilityBlockMock.mockResolvedValue({ code: 'unsupported_managed_uninstall' });
     await GET(cronRequest());
     expect(client.rpc).not.toHaveBeenCalledWith('qa_retest_grant_eligible', expect.anything());
     expect(claimedIds).toEqual([]);
@@ -663,9 +677,8 @@ describe('GET /api/cron/qa-dispatch', () => {
 
   it('fails closed when diagnostic grant eligibility cannot be verified', async () => {
     const row = candidate('catalog-default');
-    const { client, claimedIds } = createSupabaseStub([row], [], { grantError: { message: 'Grant gate unavailable' } });
+    const { client, claimedIds } = createSupabaseStub([row], [], { block: 'failed_managed_lifecycle', grantError: { message: 'Grant gate unavailable' } });
     createServerClientMock.mockReturnValue(client);
-    getPackageCompatibilityBlockMock.mockResolvedValue({ code: 'failed_managed_lifecycle' });
     await expect(GET(cronRequest())).rejects.toEqual({ message: 'Grant gate unavailable' });
     expect(claimedIds).toEqual([]);
     expect(dispatchQaCandidateMock).not.toHaveBeenCalled();
@@ -675,11 +688,9 @@ describe('GET /api/cron/qa-dispatch', () => {
     const held = candidate('deployment-config');
     const next = candidate('catalog-default', 'B'.repeat(64));
     const { client, claimedIds, supersededIds } = createSupabaseStub([held, next], [], {
-      grantEligibleIds: [held.id], claimBlockedIds: [held.id],
+      block: 'failed_managed_lifecycle', grantEligibleIds: [held.id], claimBlockedIds: [held.id],
     });
     createServerClientMock.mockReturnValue(client);
-    getPackageCompatibilityBlockMock.mockImplementation(async (_client, tuple) =>
-      tuple.installerSha256 === held.installer_sha256 ? { code: 'failed_managed_lifecycle' } : null);
     await GET(cronRequest());
     expect(supersededIds).toContain(held.id);
     expect(claimedIds).toEqual([next.id]);
@@ -1127,7 +1138,7 @@ describe('GET /api/cron/qa-dispatch', () => {
 
     expect(await response.json()).toMatchObject({ dispatched: true, candidateId: second.id, vtBudgetDeferred: 1 });
     expect(retryUpdates).toEqual([
-      { values: { next_retry_at: retryAt }, filters: { id: first.id, status: 'queued' } },
+      { values: { next_retry_at: retryAt }, filters: { id: first.id, status: 'queued', attempts: first.attempts, updated_at: first.updated_at } },
     ]);
     expect(claimAttemptIds).toEqual([second.id]);
     expect(dispatchQaCandidateMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: second.id }));
@@ -1226,7 +1237,18 @@ describe('GET /api/cron/qa-dispatch', () => {
     expect(Date.parse(String(rollbackPayloads[0].next_retry_at))).toBeGreaterThan(before);
   });
 
-  it('rolls a claim back to queued when workflow dispatch fails', async () => {
+  it.each([401, 403, 404, 429])('releases the claim without charging an attempt or sending another POST on %i', async dispatchStatus => {
+    const row = { ...candidate('deployment-config'), attempts: 1 };
+    const stub = createSupabaseStub([row, candidate('catalog-default')]);
+    createServerClientMock.mockReturnValue(stub.client);
+    const refusal = Object.assign(new Error('GitHub refused dispatch'), { dispatchStatus });
+    dispatchQaCandidateMock.mockRejectedValueOnce(refusal);
+    await expect(GET(cronRequest())).rejects.toBe(refusal);
+    expect(stub.rollbackPayloads).toMatchObject([{ attempts: 1, status: 'queued', dispatched_at: null }]);
+    expect(stub.claimedIds).toEqual([row.id]);
+  });
+
+  it('retains the dispatch identity when GitHub acceptance is unknown', async () => {
     const row = candidate('catalog-default');
     const { client, rollbackIds } = createSupabaseStub([row]);
     createServerClientMock.mockReturnValue(client);
@@ -1234,7 +1256,7 @@ describe('GET /api/cron/qa-dispatch', () => {
 
     await expect(GET(cronRequest())).rejects.toThrow('GitHub unavailable');
 
-    expect(rollbackIds).toEqual([row.id]);
+    expect(rollbackIds).toEqual([]);
   });
 
   it.each([0, 8].flatMap(earlierAttempts => [
@@ -1446,4 +1468,132 @@ describe('GET /api/cron/qa-dispatch', () => {
     });
     expect(claimAttemptIds).toEqual([]);
   });
+});
+
+it('serves an authenticated HTTP tick with 100 exact tuples and bounded PostgREST requests', async () => {
+  const page = Array.from({ length: 100 }, (_, i) => ({
+    ...candidate('catalog-default', i.toString(16).padStart(64, '0').toUpperCase()), id: testUuid(i + 100),
+  }));
+  const requests: URL[] = [];
+  const db = createClient('https://fixture.invalid', 'fixture', { global: {
+    fetch: async input => {
+      const url = new URL(String(input));
+      requests.push(url);
+      const batch = url.searchParams.get('installer_sha256')?.startsWith('in.');
+      return Response.json([], { headers: batch ? { 'Content-Range': '*/0' } : {} });
+    },
+  } });
+  for (const row of page) {
+    await getPackageCompatibilityBlock(db as never, {
+      wingetId: row.winget_id, version: row.version, architecture: row.architecture,
+      installerSha256: row.installer_sha256,
+    });
+  }
+  expect(requests).toHaveLength(100);
+  requests.length = 0;
+  const stub = createSupabaseStub(page, [], { compatibilityClient: db });
+  createServerClientMock.mockReturnValue(stub.client);
+  const server = createServer(async (req, res) => {
+    try {
+      const response = await GET(new Request('http://localhost' + req.url, {
+        headers: { authorization: req.headers.authorization || '' },
+      }));
+      res.writeHead(response.status).end(await response.text());
+    } catch (error) {
+      res.writeHead(500).end(String(error));
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing fixture port');
+    const url = 'http://127.0.0.1:' + address.port + '/api/cron/qa-dispatch';
+    const localFetch = originalFetch;
+    expect((await localFetch(url)).status).toBe(401);
+    expect(requests).toHaveLength(0);
+    const response = await localFetch(url, { headers: cronRequest().headers });
+    expect(await response.json()).toMatchObject({ dispatched: true, scanned: 100, candidateId: page[0].id });
+    expect(requests).toHaveLength(2);
+    expect(requests.every(url => url.href.length < 4096)).toBe(true);
+    expect(stub.claimedIds).toEqual([page[0].id]);
+    expect(dispatchQaCandidateMock).toHaveBeenCalledOnce();
+  } finally {
+    server.close();
+  }
+});
+
+it.each([
+  Object.assign(new Error('Rejected'), { dispatchStatus: 422 }),
+  new InstallerPreflightError('HASH_MISMATCH', 'changed', false),
+  new InstallerPreflightError('PREFLIGHT_UNAVAILABLE', 'offline', true),
+])('stops after losing ownership during $message', async error => {
+  const stub = createSupabaseStub([candidate('deployment-config'), candidate('catalog-default')], [], { lostOwnership: true });
+  createServerClientMock.mockReturnValue(stub.client);
+  dispatchQaCandidateMock.mockRejectedValueOnce(error);
+  expect(await (await GET(cronRequest())).json()).toMatchObject({ dispatched: false, reason: 'claim_lost' });
+  expect(stub.claimedIds).toEqual([DEPLOYMENT_ID]);
+  expect(stub.ownershipFilters).toMatchObject({
+    id: DEPLOYMENT_ID, status: 'dispatched', attempts: 1, github_run_id: null,
+    dispatched_at: expect.any(String), updated_at: expect.any(String),
+    phase_updated_at: null, activity_updated_at: null,
+  });
+  expect(dispatchReaderStaticScanMock).not.toHaveBeenCalled();
+});
+
+it('stops reconciliation when a heartbeat wins the update', async () => {
+  const active = { ...candidate('catalog-default'), status: 'running', attempts: 1,
+    started_at: '2026-01-01T00:00:00Z', github_run_id: '123' };
+  const stub = createSupabaseStub([candidate('deployment-config')], [], { activeCandidates: [active], lostOwnership: true });
+  createServerClientMock.mockReturnValue(stub.client);
+  isQaWorkflowRunCompletedMock.mockResolvedValue(true);
+  expect(await (await GET(cronRequest())).json()).toMatchObject({ reason: 'claim_lost' });
+  expect(stub.claimedIds).toEqual([]);
+  expect(stub.ownershipFilters).toMatchObject({
+    id: active.id, status: active.status, github_run_id: active.github_run_id,
+    attempts: active.attempts, updated_at: active.updated_at,
+  });
+});
+
+it('keeps an expired unlinked dispatch while a queued run may still own it', async () => {
+  const active = { ...candidate('catalog-default'), status: 'dispatched', attempts: 1,
+    dispatched_at: '2026-01-01T00:00:00Z', github_run_id: null };
+  const stub = createSupabaseStub([candidate('deployment-config')], [], { activeCandidates: [active] });
+  createServerClientMock.mockReturnValue(stub.client);
+  readLiveQaInventoryMock.mockResolvedValue({ state: 'complete', inventory: { total_count: 1, workflow_runs: [
+    { id: 777, status: 'queued', event: 'workflow_dispatch', head_branch: 'main', path: '.github/workflows/intune-qa.yml' },
+  ] } });
+  expect(await (await GET(cronRequest())).json()).toMatchObject({ reason: 'qa_active' });
+  expect(stub.rollbackIds).toEqual([]);
+  expect(stub.claimedIds).toEqual([]);
+});
+
+it('leaves a possible accepted POST claimed after a gateway failure', async () => {
+  const stub = createSupabaseStub([candidate('deployment-config'), candidate('catalog-default')]);
+  createServerClientMock.mockReturnValue(stub.client);
+  const failure = Object.assign(new Error('Gateway failure'), { dispatchStatus: 503 });
+  dispatchQaCandidateMock.mockRejectedValueOnce(failure);
+  await expect(GET(cronRequest())).rejects.toBe(failure);
+  expect(stub.rollbackIds).toEqual([]);
+  expect(stub.claimedIds).toEqual([DEPLOYMENT_ID]);
+  expect(dispatchReaderStaticScanMock).not.toHaveBeenCalled();
+});
+
+it('stops before claiming a peer when preflight would exceed the remaining window', async () => {
+  const stub = createSupabaseStub([candidate('deployment-config'), candidate('catalog-default')]);
+  createServerClientMock.mockReturnValue(stub.client);
+  const start = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  try {
+    dispatchQaCandidateMock.mockImplementationOnce(async () => {
+      clock.mockReturnValue(start + 60_000);
+      throw Object.assign(new Error('Invalid inputs'), { dispatchStatus: 422 });
+    });
+    expect(await (await GET(cronRequest())).json()).toMatchObject({ reason: 'dispatch_deadline' });
+    expect(stub.rollbackIds).toEqual([DEPLOYMENT_ID]);
+    expect(stub.claimedIds).toEqual([DEPLOYMENT_ID]);
+    expect(dispatchReaderStaticScanMock).not.toHaveBeenCalled();
+  } finally {
+    clock.mockRestore();
+  }
 });

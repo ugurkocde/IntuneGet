@@ -33,7 +33,7 @@ export function curatedQueueInputs(row: QueueRow): Record<string, string> {
   return inputs;
 }
 
-/** Runs once per minute with the ordinary dispatcher; never builds a GitHub backlog. */
+/** Share the ordinary dispatcher's single VM slot without creating a GitHub backlog. */
 export async function dispatchCuratedQueue(supabase: SupabaseClient<Database>, now = new Date(), fetchImpl = fetch) {
   const config = getGitHubActionsConfig();
   const base = `https://api.github.com/repos/${config.owner}/${config.workflowsRepo}/actions`;
@@ -71,21 +71,22 @@ export async function dispatchCuratedQueue(supabase: SupabaseClient<Database>, n
     const hold = failedConfig ? { schemaVersion: 2, holdType: 'failed_config_requires_classification',
       runId: String(run.id), attempt: run.run_attempt, configVerificationId: active.verification_key.slice('config:'.length),
       conclusion: run.conclusion, reason: `GitHub run concluded ${run.conclusion}; classification required before another verification.` } : null;
-    const { error } = await supabase.from('curated_verification_queue').update({ status: failedConfig ? 'held' : run ? 'completed' : 'queued',
+    const { data: reconciled, error } = await supabase.from('curated_verification_queue').update({ status: failedConfig ? 'held' : run ? 'completed' : 'queued',
       ...(hold ? { hold } : {}),
       github_run_id: run ? String(run.id) : null, finished_at: run ? now.toISOString() : null,
-      dispatched_at: run ? active.dispatched_at : null, updated_at: now.toISOString() }).eq('id', active.id).eq('status', 'dispatched');
+      dispatched_at: run ? active.dispatched_at : null, updated_at: now.toISOString() }).eq('id', active.id).eq('status', 'dispatched')
+      .eq('dispatched_at', active.dispatched_at!).eq('updated_at', active.updated_at).select('id').maybeSingle();
     if (error) throw new Error('Could not reconcile the curated QA claim.');
+    if (!reconciled) return { handled: true, dispatched: false, reason: 'claim_lost' };
     if (failedConfig) return { handled: false, dispatched: false, reason: 'failed_config_requires_classification' };
   }
   const { data: nextData, error: queueError } = await supabase.rpc('next_qa_curated_security_eligible', {});
   const next = nextData as QueueRow | null;
   if (queueError) throw new Error('Could not inspect queued curated QA.');
   if (!next) return { handled: false, dispatched: false };
-  let inputs: Record<string, string>;
-  try { inputs = curatedQueueInputs(next); } catch {
+  try { curatedQueueInputs(next); } catch {
     const { error } = await supabase.from('curated_verification_queue').update({ status: 'superseded', finished_at: now.toISOString(), updated_at: now.toISOString() })
-      .eq('id', next.id).eq('status', 'queued');
+      .eq('id', next.id).eq('status', 'queued').eq('updated_at', next.updated_at);
     if (error) throw new Error('Could not retire invalid curated QA inputs.');
     return { handled: false, dispatched: false };
   }
@@ -101,24 +102,41 @@ export async function dispatchCuratedQueue(supabase: SupabaseClient<Database>, n
   }
   const claim = data as { row?: QueueRow; reason?: string; queue?: string } | null;
   if (!claim?.row) return { handled: claim?.reason !== 'higher_priority_work' || claim.queue !== 'ordinary', dispatched: false, reason: claim?.reason || 'claim_lost' };
+  // The head may have changed between the eligibility read and the lock.
+  // Send only the payload returned by the claim, validated against its identity.
+  const claimed = claim.row;
+  if (claimed.id !== next.id || !claimed.dispatched_at) throw new Error('Invalid curated QA claim.');
+  const release = async (invalid: boolean) => {
+    const { data: released, error } = await supabase.from('curated_verification_queue').update({
+      ...(invalid ? { status: 'superseded' as const, finished_at: now.toISOString() }
+        : { status: 'queued' as const, dispatched_at: null }),
+      updated_at: now.toISOString(),
+    }).eq('id', claimed.id).eq('status', 'dispatched').eq('dispatched_at', claimed.dispatched_at!)
+      .eq('updated_at', claimed.updated_at).select('id').maybeSingle();
+    if (error) throw new Error('Could not release a rejected curated QA dispatch.');
+    return !!released;
+  };
+  let inputs: Record<string, string>;
+  try { inputs = curatedQueueInputs(claimed); } catch {
+    return { handled: !await release(true), dispatched: false };
+  }
   // Network failures and server errors may hide an accepted workflow. Keep
   // those claims until inventory reconciliation establishes what happened.
   const response = await fetchImpl(`${base}/workflows/${WORKFLOW}/dispatches`, {
-    method: 'POST', headers, body: JSON.stringify({ ref: config.ref, inputs }), signal: AbortSignal.timeout(10_000),
+    method: 'POST', redirect: 'error', headers, body: JSON.stringify({ ref: config.ref, inputs }), signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) {
-    if (response.status >= 400 && response.status < 500) {
-      // GitHub definitively rejected this request. Retire it immediately so
-      // ordinary uploads and other updates can progress on the next tick.
-      const { error } = await supabase.from('curated_verification_queue').update({
-        status: 'superseded', finished_at: now.toISOString(), updated_at: now.toISOString(),
-      }).eq('id', next.id).eq('status', 'dispatched');
-      if (error) throw new Error('Could not release a rejected curated QA dispatch.');
+    if ([401, 403, 404, 422, 429].includes(response.status)) {
+      // Invalid inputs apply to this request. Credential and quota refusals
+      // apply to every request and must not permanently retire a valid app.
+      const invalid = response.status === 422;
+      if (!await release(invalid)) return { handled: true, dispatched: false, reason: 'claim_lost' };
+      if (invalid) return { handled: false, dispatched: false, reason: 'workflow_rejected' };
     }
     throw new Error(`Curated QA dispatch failed (${response.status}).`);
   }
-  if (next.kind === 'config') {
-    const id = next.verification_key.slice('config:'.length);
+  if (claimed.kind === 'config') {
+    const id = claimed.verification_key.slice('config:'.length);
     const { error } = await supabase.from('curated_config_verifications').update({ status: 'verifying', updated_at: now.toISOString() }).eq('id', id).eq('status', 'requested');
     if (error) console.warn('Curated settings status update will be reconciled on the next poll.');
   }

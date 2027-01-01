@@ -15,7 +15,7 @@ const row = (patch: Partial<Row> = {}): Row => ({
   priority: 2000, status: 'queued', enqueued_at: now.toISOString(), dispatched_at: now.toISOString(),
   finished_at: null, github_run_id: null, hold: null, updated_at: now.toISOString(), ...patch,
 });
-function client(active: Row | null, next: Row | null, claim: unknown = { row: next }, claimError: { code: string; message: string; details: string } | null = null) {
+function client(active: Row | null, next: Row | null, claim: unknown = { row: next }, claimError: { code: string; message: string; details: string } | null = null, lostClaim = false) {
   const updates: unknown[] = [];
   let reads = 0;
   const stub = { rpc: vi.fn(async (name: string) => name === 'next_qa_curated_security_eligible'
@@ -28,7 +28,7 @@ function client(active: Row | null, next: Row | null, claim: unknown = { row: ne
     },
     update: (patch: unknown) => {
       updates.push(patch);
-      const query = { eq: () => query, then: (resolve: (result: unknown) => unknown) => Promise.resolve({ error: null }).then(resolve) };
+      const query = { eq: () => query, select: () => query, maybeSingle: async () => ({ data: lostClaim ? null : { id: row().id }, error: null }), then: (resolve: (result: unknown) => unknown) => Promise.resolve({ error: null }).then(resolve) };
       return query;
     },
   })) };
@@ -72,16 +72,39 @@ describe('curated priority dispatch', () => {
     expect(mock.rpc).toHaveBeenCalledWith('claim_qa_work', expect.objectContaining({ p_kind: 'curated', p_id: row().id }));
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ ref: 'main', inputs: { candidate: JSON.stringify(candidate) } });
   });
+  it('retires changed invalid inputs under the claim without sending the earlier payload', async () => {
+    const mock = client(null, row(), { row: row({ inputs: {} }) });
+    const post = vi.fn();
+    expect(await dispatchCuratedQueue(mock.supabase, now, post)).toMatchObject({ handled: false, dispatched: false });
+    expect(mock.updates).toMatchObject([{ status: 'superseded' }]);
+    expect(post).not.toHaveBeenCalled();
+  });
   it('keeps ambiguous network failures claimed rather than duplicating a VM run', async () => {
     const mock = client(null, row());
     await expect(dispatchCuratedQueue(mock.supabase, now, vi.fn(async () => { throw new Error('timeout'); }))).rejects.toThrow('timeout');
     expect(mock.updates).toEqual([]);
   });
-  it.each([401, 403, 404, 422, 429])('releases a definitively rejected dispatch (%s) so other QA is not blocked', async (status) => {
+  it.each([401, 403, 404, 429])('releases a definitively rejected dispatch (%s) so other QA is not blocked', async (status) => {
     const mock = client(null, row());
     await expect(dispatchCuratedQueue(mock.supabase, now, vi.fn(async () => new Response(null, { status }))))
       .rejects.toThrow(`Curated QA dispatch failed (${status})`);
+    expect(mock.updates).toEqual([expect.objectContaining({ status: 'queued', dispatched_at: null })]);
+  });
+  it('yields the same tick after a confirmed invalid payload', async () => {
+    const mock = client(null, row());
+    const result = await dispatchCuratedQueue(mock.supabase, now, async () => new Response(null, { status: 422 }));
+    expect(result).toMatchObject({ handled: false, dispatched: false, reason: 'workflow_rejected' });
     expect(mock.updates).toEqual([expect.objectContaining({ status: 'superseded', finished_at: now.toISOString() })]);
+  });
+  it('does not continue when another owner wins the release', async () => {
+    const mock = client(null, row(), undefined, null, true);
+    const result = await dispatchCuratedQueue(mock.supabase, now, async () => new Response(null, { status: 422 }));
+    expect(result).toMatchObject({ handled: true, dispatched: false, reason: 'claim_lost' });
+  });
+  it('preserves ownership on a timeout response', async () => {
+    const mock = client(null, row());
+    await expect(dispatchCuratedQueue(mock.supabase, now, async () => new Response(null, { status: 408 }))).rejects.toThrow('408');
+    expect(mock.updates).toEqual([]);
   });
   it('keeps server errors claimed because a run may have been accepted', async () => {
     const mock = client(null, row());

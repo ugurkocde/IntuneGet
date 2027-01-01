@@ -213,10 +213,10 @@ export const supabaseDb: DatabaseAdapter = {
     },
   },
   jobs: {
-    async getPendingPackagerPolicies(limit) {
+    async getPendingPackagerPolicies(limit, hosted = false) {
       const { data, error } = await getPackagingJobsQuery(createServerClient()).select('*')
         .eq('status', 'deployed')
-        .not('packager_id', 'is', null)
+        .not(hosted ? 'callback_run_id' : 'packager_id', 'is', null)
         .not('tenant_id', 'is', null)
         .not('intune_app_id', 'is', null)
         .not('package_config->>pendingPackagerPolicy', 'is', null)

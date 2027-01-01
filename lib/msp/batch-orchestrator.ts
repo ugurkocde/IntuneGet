@@ -136,6 +136,80 @@ export async function processPendingBatches(): Promise<BatchSummary> {
   return summary;
 }
 
+type BatchClient = ReturnType<typeof createServerClient>;
+type StaleItem = { id: string; batch_id: string; packaging_job_id: string | null };
+
+async function recoverStaleItems(
+  supabase: BatchClient, staleItems: StaleItem[], staleThreshold: string, summary: RecoverySummary,
+) {
+  const changed = new Set<string>();
+  // Dispatch time includes runner waits. Let the job lifecycle enforce its own timeouts.
+  if (staleItems.length > 0) {
+    const linkedIds = staleItems.flatMap(item => item.packaging_job_id ? [item.packaging_job_id] : []);
+    const linked = linkedIds.length ? await supabase.from('packaging_jobs')
+      .select('id, status, error_message, completed_at').in('id', linkedIds) : { data: [], error: null };
+    if (linked.error) {
+      throw new Error('Could not verify held batch jobs');
+    }
+    const jobs = new Map(linked.data?.map(job => [job.id, job]));
+    for (const item of staleItems) {
+      const job = item.packaging_job_id ? jobs.get(item.packaging_job_id) : undefined;
+      if (job && !TERMINAL_DEPLOYMENT_STATUSES.includes(job.status)) continue;
+
+      const succeeded = job && SUCCEEDED_DEPLOYMENT_STATUSES.includes(job.status);
+      const failure = job?.status === 'cancelled' ? 'Packaging was cancelled'
+        : job?.status === 'qa_failed' ? 'QA failed' : 'Packaging failed';
+      const recovery = supabase.from('msp_batch_deployment_items')
+        .update({
+          status: succeeded ? 'completed' : 'failed',
+          error_message: succeeded ? null : job ? job.error_message || failure : 'Timed out waiting for packaging',
+          completed_at: job?.completed_at ?? new Date().toISOString(),
+        })
+        .eq('batch_id', item.batch_id).eq('id', item.id)
+        .eq('status', 'in_progress').lt('started_at', staleThreshold);
+      const { data: recovered, error } = await (item.packaging_job_id
+        ? recovery.eq('packaging_job_id', item.packaging_job_id)
+        : recovery.is('packaging_job_id', null)).select('id').maybeSingle();
+      if (error) summary.errors.push(`Could not recover batch item ${item.id}`);
+      else if (recovered) {
+        summary.staleItemsRecovered++;
+        changed.add(item.batch_id);
+      }
+    }
+  }
+
+  return changed;
+}
+
+async function recoverCancelledItems(supabase: BatchClient, staleThreshold: string, summary: RecoverySummary) {
+  // Start from outstanding items, never the history of cancelled headers. Seek
+  // past active jobs without using offsets that shift when a repair succeeds.
+  const pageSize = 100;
+  let cursor: string | undefined;
+  while (true) {
+    const query = supabase.from('msp_batch_deployment_items')
+      .select('id, batch_id, packaging_job_id, msp_batch_deployments!inner(status)')
+      .eq('msp_batch_deployments.status', 'cancelled')
+      .eq('status', 'in_progress').order('id').limit(pageSize);
+    if (cursor) query.gt('id', cursor);
+    const { data: items, error } = await query.lt('started_at', staleThreshold);
+    if (error) throw error;
+    if (!items.length) return;
+
+    const changed = await recoverStaleItems(supabase, items, staleThreshold, summary);
+    for (const batchId of changed) {
+      try {
+        const { counters } = await readBatchProgress(supabase, batchId);
+        await saveBatchCounters(supabase, batchId, counters, ['cancelled']);
+      } catch {
+        summary.errors.push(`Could not recount cancelled batch ${batchId}`);
+      }
+    }
+    if (items.length < pageSize) return;
+    cursor = items[items.length - 1].id;
+  }
+}
+
 /**
  * Advance in-progress batches: recover stale items and check for completion.
  * Called by the cron endpoint.
@@ -156,18 +230,14 @@ export async function advanceInProgressBatches(deferredBatchIds: ReadonlySet<str
       return summary;
     }
 
-    if (!batches || batches.length === 0) {
-      return summary;
-    }
-
     const staleThreshold = new Date(Date.now() - STALE_TIMEOUT_MINUTES * 60 * 1000).toISOString();
 
-    for (const batch of batches) {
+    for (const batch of batches ?? []) {
       try {
         // Find stale items (in_progress for too long)
         const { data: staleItems, error: staleError } = await supabase
           .from('msp_batch_deployment_items')
-          .select('id, packaging_job_id')
+          .select('id, batch_id, packaging_job_id')
           .eq('batch_id', batch.id)
           .eq('status', 'in_progress')
           .lt('started_at', staleThreshold);
@@ -177,37 +247,7 @@ export async function advanceInProgressBatches(deferredBatchIds: ReadonlySet<str
           continue;
         }
 
-        // Dispatch time includes runner waits. Let the job lifecycle enforce its own timeouts.
-        if (staleItems && staleItems.length > 0) {
-          const linkedIds = staleItems.flatMap(item => item.packaging_job_id ? [item.packaging_job_id] : []);
-          const linked = linkedIds.length ? await supabase.from('packaging_jobs')
-            .select('id, status, error_message, completed_at').in('id', linkedIds) : { data: [], error: null };
-          if (linked.error) {
-            summary.errors.push(`Could not verify held batch jobs for ${batch.id}`);
-            continue;
-          }
-          const jobs = new Map(linked.data?.map(job => [job.id, job]));
-          for (const item of staleItems) {
-            const job = item.packaging_job_id ? jobs.get(item.packaging_job_id) : undefined;
-            if (job && !TERMINAL_DEPLOYMENT_STATUSES.includes(job.status)) continue;
-
-            const succeeded = job && SUCCEEDED_DEPLOYMENT_STATUSES.includes(job.status);
-            const failure = job?.status === 'cancelled' ? 'Packaging was cancelled'
-              : job?.status === 'qa_failed' ? 'QA failed' : 'Packaging failed';
-            const recovery = supabase.from('msp_batch_deployment_items')
-              .update({
-                status: succeeded ? 'completed' : 'failed',
-                error_message: succeeded ? null : job ? job.error_message || failure : 'Timed out waiting for packaging',
-                completed_at: job?.completed_at ?? new Date().toISOString(),
-              })
-              .eq('id', item.id).eq('status', 'in_progress');
-            const { data: recovered, error } = await (item.packaging_job_id
-              ? recovery.eq('packaging_job_id', item.packaging_job_id)
-              : recovery.is('packaging_job_id', null)).select('id').maybeSingle();
-            if (error) summary.errors.push(`Could not recover batch item ${item.id}`);
-            else if (recovered) summary.staleItemsRecovered++;
-          }
-        }
+        await recoverStaleItems(supabase, staleItems, staleThreshold, summary);
 
         // Try to start more items and check completion
         // Cron also visits newly started batches here. Avoid retrying an outage twice.
@@ -223,6 +263,8 @@ export async function advanceInProgressBatches(deferredBatchIds: ReadonlySet<str
         summary.errors.push(`Recovery for batch ${batch.id}: ${msg}`);
       }
     }
+
+    await recoverCancelledItems(supabase, staleThreshold, summary);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unknown error';
     summary.errors.push(`advanceInProgressBatches: ${msg}`);

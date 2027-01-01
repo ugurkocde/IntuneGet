@@ -40,7 +40,7 @@ CREATE TRIGGER defer_packager_backfill BEFORE UPDATE OF scheduler_backfill ON pu
   FOR EACH ROW WHEN (NEW.scheduler_backfill) EXECUTE FUNCTION public.defer_packager_backfill();
 
 -- A cleanup lease, worker clock or configuration repair can change timestamp
--- order. Number local completions once, across both transports.
+-- order. Number completions once across all deployment transports.
 ALTER TABLE public.packaging_jobs ADD COLUMN IF NOT EXISTS packager_policy_order bigint;
 CREATE SEQUENCE IF NOT EXISTS public.packager_policy_order_seq;
 GRANT USAGE ON SEQUENCE public.packager_policy_order_seq TO service_role;
@@ -60,7 +60,7 @@ CREATE TRIGGER lock_initial_packager_policy BEFORE INSERT ON public.app_update_p
 DROP TRIGGER IF EXISTS lock_initial_packager_policy ON public.packaging_jobs;
 CREATE TRIGGER lock_initial_packager_policy BEFORE UPDATE OF status ON public.packaging_jobs
   FOR EACH ROW WHEN (NEW.status = 'deployed' AND OLD.status IS DISTINCT FROM NEW.status
-    AND NEW.packager_id IS NOT NULL AND NEW.callback_run_id IS NULL AND NEW.is_auto_update IS NOT TRUE)
+    AND (NEW.packager_id IS NOT NULL OR NEW.callback_run_id IS NOT NULL) AND NEW.is_auto_update IS NOT TRUE)
   EXECUTE FUNCTION public.lock_initial_packager_policy();
 
 CREATE OR REPLACE FUNCTION public.order_packager_policy()
@@ -85,7 +85,7 @@ $$;
 DROP TRIGGER IF EXISTS order_packager_policy ON public.packaging_jobs;
 CREATE TRIGGER order_packager_policy BEFORE UPDATE OF status ON public.packaging_jobs
   FOR EACH ROW WHEN (NEW.status = 'deployed' AND OLD.status IS DISTINCT FROM NEW.status
-    AND NEW.packager_id IS NOT NULL AND NEW.callback_run_id IS NULL AND NEW.intune_app_id IS NOT NULL
+    AND (NEW.packager_id IS NOT NULL OR NEW.callback_run_id IS NOT NULL) AND NEW.intune_app_id IS NOT NULL
     AND NEW.packager_policy_order IS NULL
     AND (NEW.package_config @> '{"localConfigurationRepair":true}') IS NOT TRUE)
   EXECUTE FUNCTION public.order_packager_policy();

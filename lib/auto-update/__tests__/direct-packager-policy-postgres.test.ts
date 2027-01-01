@@ -1,9 +1,11 @@
 import { PGlite } from '@electric-sql/pglite';
 import { createClient } from '@supabase/supabase-js';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { POST as signedCallback } from '@/app/api/package/callback/route';
+import { reconcileDeployments } from '../finish-deployment';
 import { GET, PATCH } from '@/app/api/packager/jobs/route';
 import { supabaseDb } from '@/lib/db/supabase-adapter';
 import { rewireParentsAfterDeployment } from '../parent-dependency-rewire';
@@ -20,6 +22,8 @@ vi.mock('@/lib/supabase', () => ({
 vi.mock('@/lib/db', () => ({
   isSqliteMode: () => false, getDatabase: () => supabaseDb, verifyPackagerApiKey: (key: string) => key === 'fixture',
 }));
+vi.mock('@/lib/msp/batch-orchestrator', () => ({ onJobCompleted: vi.fn(async () => {}) }));
+vi.mock('@/lib/auto-update/cleanup', () => ({ handleAutoUpdateJobCompletion: vi.fn(async () => {}) }));
 vi.mock('@/lib/features', () => ({ getFeatureFlags: () => ({ localPackager: true }) }));
 vi.mock('../parent-dependency-rewire', () => ({ rewireParentsAfterDeployment: vi.fn() }));
 
@@ -83,7 +87,7 @@ beforeAll(async () => {
       BEGIN NEW.updated_at := now(); RETURN NEW; END $$;
     CREATE TABLE packaging_jobs(id uuid PRIMARY KEY, user_id text DEFAULT 'user', tenant_id text DEFAULT 'tenant',
       winget_id text DEFAULT 'App', version text DEFAULT '2', package_config jsonb, status text DEFAULT 'queued',
-      completed_at timestamptz, callback_run_id text, packager_id text DEFAULT 'direct', intune_app_id text,
+      status_message text, progress_percent integer, completed_at timestamptz, callback_run_id text, packager_id text DEFAULT 'direct', intune_app_id text,
       packager_heartbeat_at timestamptz, error_stage text, error_category text,
       display_name text DEFAULT 'App', publisher text, intune_app_url text, installer_type text DEFAULT 'msi',
       install_command text DEFAULT 'setup /quiet', error_code text, error_details jsonb, error_message text,
@@ -537,4 +541,34 @@ it('holds a direct companion both during recovery and after recovery with an old
   expect(await check(fresh)).toBeUndefined();
   expect(companionAlreadyDeployed(fresh.deployment_config?.updateOnlyCompanion, '2')).toBe(true);
   expect(fresh.consecutive_failures).toBe(1);
+});
+
+it.each([false, true])('recovers a signed deployment after a policy outage and respects a later edit (%s)', async edited => {
+  vi.stubEnv('CALLBACK_SECRET', 'signed-test');
+  try {
+    await db.query(`INSERT INTO packaging_jobs(id,status,callback_run_id,github_run_id,packager_id,package_config)
+      VALUES ($1,'uploading','43','43',NULL,$2)`, [standard, { updatePolicy: 'auto_update' }]);
+    await db.exec("ALTER TABLE app_update_policies ADD CONSTRAINT simulate_outage CHECK (false)");
+    const body = JSON.stringify({ jobId: standard, status: 'deployed', runId: '43', intuneAppId: standard });
+    const send = () => signedCallback(new NextRequest('http://localhost/api/package/callback', {
+      method: 'POST', body, headers: { 'X-Signature': createHmac('sha256', 'signed-test').update(body).digest('base64') },
+    }));
+    expect(await (await send()).json()).toMatchObject({ success: true });
+    const pending = () => supabaseDb.jobs.getPendingPackagerPolicies(5, true);
+    expect(await pending()).toMatchObject([{ id: standard, status: 'deployed', package_config: { pendingPackagerPolicy: 'absent' } }]);
+    expect(await supabaseDb.jobs.getPendingPackagerPolicies(5)).toEqual([]);
+    await db.exec('ALTER TABLE app_update_policies DROP CONSTRAINT simulate_outage');
+    if (edited) await db.exec(`INSERT INTO app_update_policies(user_id,tenant_id,winget_id,policy_type)
+      VALUES ('user','tenant','App','ignore')`);
+    await reconcileDeployments(supabaseDb, true);
+    expect(await pending()).toEqual([]);
+    expect(await (await send()).json()).toMatchObject({ ignored: true, success: true });
+    await reconcileDeployments(supabaseDb, true);
+    expect((await db.query('SELECT id FROM upload_history')).rows).toEqual([{ id: standard }]);
+    expect((await db.query('SELECT policy_type, original_upload_history_id FROM app_update_policies')).rows)
+      .toEqual([{ policy_type: edited ? 'ignore' : 'auto_update', original_upload_history_id: edited ? null : standard }]);
+  } finally {
+    vi.unstubAllEnvs();
+    await db.exec('ALTER TABLE app_update_policies DROP CONSTRAINT IF EXISTS simulate_outage');
+  }
 });

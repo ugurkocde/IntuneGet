@@ -489,7 +489,7 @@ export const MIGRATIONS: SqliteMigration[] = [
           WHERE packager_policy_order IS NOT NULL;
         CREATE TRIGGER order_packager_policy AFTER UPDATE OF status ON packaging_jobs
         WHEN NEW.status = 'deployed' AND OLD.status IS NOT NEW.status
-          AND NEW.packager_id IS NOT NULL AND NEW.intune_app_id IS NOT NULL AND NEW.callback_run_id IS NULL
+          AND (NEW.packager_id IS NOT NULL OR NEW.callback_run_id IS NOT NULL) AND NEW.intune_app_id IS NOT NULL
           AND NEW.packager_policy_order IS NULL
           AND json_extract(NEW.package_config, '$.localConfigurationRepair') IS NOT 1
         BEGIN

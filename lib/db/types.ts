@@ -219,8 +219,8 @@ export interface DatabaseAdapter {
     delete(userId: string, tenantId: string, id: string): Promise<boolean>;
   };
   jobs: {
-    /** Oldest outstanding HTTP deployment completions, ordered by last attempt. */
-    getPendingPackagerPolicies(limit: number): Promise<PackagingJob[]>;
+    /** Oldest outstanding local HTTP or signed workflow completions, ordered by last attempt. */
+    getPendingPackagerPolicies(limit: number, hosted?: boolean): Promise<PackagingJob[]>;
 
     /**
      * Get jobs by status

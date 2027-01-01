@@ -62,7 +62,7 @@ function fixture() {
       if (name === 'qa_vt_candidate_lookup_retry_at') return { data: vtRetryAtByHash.get(args.p_sha256!) ?? null, error: null };
       if (name !== 'claim_qa_work') throw new Error('Unexpected RPC');
       if (control.claimReason) return { data: { reason: control.claimReason, queue: 'ordinary' }, error: null };
-      claimed.push(args.p_id!); return { data: { row: rows.find(r => r.id === args.p_id) ?? control.curated }, error: null };
+      claimed.push(args.p_id!); return { data: { row: rows.find(r => r.id === args.p_id) ?? { ...control.curated, status: 'dispatched', dispatched_at: new Date().toISOString() } }, error: null };
     }),
     from(table: string) {
       if (table === 'qa_package_blocks') compatibilityReads++;

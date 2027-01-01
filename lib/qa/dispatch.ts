@@ -136,7 +136,7 @@ export async function dispatchQaCandidate(candidate: QaDispatchCandidate): Promi
   const config = getGitHubActionsConfig();
   const url = `https://api.github.com/repos/${config.owner}/${config.workflowsRepo}/actions/workflows/intune-qa.yml/dispatches`;
   const response = await fetch(url, {
-    method: 'POST',
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
     headers: {
       Authorization: `Bearer ${config.token}`,
       Accept: 'application/vnd.github+json',
@@ -170,8 +170,9 @@ export async function dispatchQaCandidate(candidate: QaDispatchCandidate): Promi
   });
 
   if (!response.ok) {
-    const detail = (await response.text().catch(() => '')).slice(0, 1000);
-    throw Object.assign(new Error(`QA workflow dispatch failed (${response.status}): ${detail}`), {
+    // The status proves rejection even if the body stalls or contains input details.
+    void response.body?.cancel().catch(() => {});
+    throw Object.assign(new Error(`QA workflow dispatch failed (${response.status})`), {
       dispatchStatus: response.status,
     });
   }

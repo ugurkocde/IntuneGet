@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 const state = vi.hoisted(() => ({ job: {} as Record<string, unknown>, update: vi.fn(), get: vi.fn(), history: vi.fn(), completed: vi.fn(), cleanup: vi.fn(), policy: vi.fn(), chosenPolicy: vi.fn(), getPolicy: vi.fn(), updatePolicy: vi.fn(), rewire: vi.fn() }));
-vi.mock('@/lib/db', () => ({ getDatabase: () => ({ jobs: { getById: state.get, update: state.update }, uploadHistory: { create: state.history, hasForJob: async () => false }, updatePolicies: { getByKey: state.getPolicy, update: state.updatePolicy } }) }));
+vi.mock('@/lib/db', () => ({ getDatabase: () => ({ jobs: { getById: state.get, update: state.update, getPendingPackagerPolicies: async () => [] }, uploadHistory: { create: state.history, hasForJob: async () => false }, updatePolicies: { getByKey: state.getPolicy, update: state.updatePolicy } }) }));
 vi.mock('@/lib/msp/batch-orchestrator', () => ({ onJobCompleted: state.completed }));
 vi.mock('@/lib/auto-update/cleanup', () => ({ handleAutoUpdateJobCompletion: state.cleanup }));
 vi.mock('@/lib/auto-update/parent-dependency-rewire', () => ({ rewireParentsAfterDeployment: state.rewire }));
@@ -52,7 +52,13 @@ describe('retired customer run callback fences', () => {
     state.chosenPolicy.mockReset().mockReturnValue(null);
     state.getPolicy.mockReset().mockResolvedValue(null);
     state.updatePolicy.mockReset().mockResolvedValue(null);
-    state.update.mockReset().mockImplementation(async (_id, patch) => ({ ...state.job, ...patch }));
+    state.update.mockReset().mockImplementation(async (_id, patch) => {
+      const row = { ...state.job, ...patch };
+      if (row.package_config?.pendingPackagerPolicy === 'unknown') {
+        row.package_config = { ...row.package_config, pendingPackagerPolicy: 'absent' };
+      }
+      return row;
+    });
   });
   const oldUpload = (run = '43') => send(run, undefined, 'uploading', {
     heartbeatAt: '2026-11-10T09:59:00Z', progress: 70,
@@ -229,8 +235,11 @@ describe('retired customer run callback fences', () => {
       const response = await send('43', undefined, 'deployed', { intuneAppId: 'standard-app' });
 
       expect(await response.json()).toMatchObject({ success: true });
-      expect(log.mock.calls).toEqual([[`[Callback] Failed to create upload history for ${jobId}:`, 'database error (code: 23505)']]);
-      expect(warn.mock.calls).toEqual([[`[Callback] Update policy not saved for ${jobId}:`,
+      expect(log.mock.calls[0]).toEqual([`[Packager Jobs API] History write failed for job ${jobId} (code: 23505)`]);
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private');
+      expect(state.policy).not.toHaveBeenCalled();
+      await send('43', undefined, 'deployed', { intuneAppId: 'standard-app' });
+      expect(warn.mock.calls).toEqual([[`[Packager Jobs API] Update policy not saved for job ${jobId}:`,
         { status: 'error', error: 'database error (code: 23505)' }]]);
     } finally {
       log.mockRestore();
@@ -284,7 +293,7 @@ describe('retired customer run callback fences', () => {
     } else {
       expect(state.policy).toHaveBeenCalledWith({
         userId: 'user-1', tenantId: 'tenant-1', wingetId: 'Vendor.App', deployedVersion: '1.0',
-        policyType: null, packagingJobId: jobId,
+        policyType: null, packagingJobId: jobId, expectedPolicy: 'absent',
       });
     }
   });

@@ -3,8 +3,8 @@ import { getDatabase } from '@/lib/db';
 import { errorForLog } from '@/lib/db/error-log';
 import { onJobCompleted } from '@/lib/msp/batch-orchestrator';
 import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
-import { rewireParentsAfterDeployment } from '@/lib/auto-update/parent-dependency-rewire';
-import { ensureUpdatePolicy, parseCartUpdatePolicy } from '@/lib/update-policies/ensure-policy';
+import { finishDeployment, POLICY_LEASE_MS } from '@/lib/auto-update/finish-deployment';
+import { parseCartUpdatePolicy } from '@/lib/update-policies/ensure-policy';
 import { quarantineInstaller } from '@/lib/installer-preflight';
 import {
   type PackageCallback,
@@ -147,9 +147,21 @@ export async function applyPackageCallback(data: PackageCallback, recovery?: { u
     });
   }
 
+  // Write the recovery marker with the winning transition. The deployment
+  // trigger replaces "unknown" with the policy revision under the row lock.
+  const deploymentPatch = (job: typeof currentJob) => {
+    if (!job?.tenant_id || data.status !== 'deployed' || !data.intuneAppId) return {};
+    const config = job.package_config;
+    const variant = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
+    const savePolicy = !sameApp && (!job.is_auto_update || parseCartUpdatePolicy(config) ||
+      variant.separateUpdateOnlyApp === true || variant.updateOnlyCompanion === true);
+    return { package_config: { ...variant, pendingPackagerPolicy: savePolicy ? 'unknown' : 'history',
+      pendingPackagerReportUntil: Date.now() + POLICY_LEASE_MS } };
+  };
+
   // Optimistic status condition prevents a cancellation or another terminal
   // callback from being overwritten between the read and the update.
-  let updatedJob = await db.jobs.update(data.jobId, updateData, { status: currentJob.status, updated_at: currentJob.updated_at,
+  let updatedJob = await db.jobs.update(data.jobId, { ...updateData, ...deploymentPatch(currentJob) }, { status: currentJob.status, updated_at: currentJob.updated_at,
     callback_run_id: currentJob.callback_run_id ?? null });
 
   if (!updatedJob) {
@@ -169,7 +181,7 @@ export async function applyPackageCallback(data: PackageCallback, recovery?: { u
       && !isRetiredRunCallback(latestJob.infrastructure_retry_run_id, data.runId, data.attemptId)
       && shouldApplyCallback(latestJob.status, data.status, latestJob.updated_at)) {
       updatedJob = await db.jobs.update(data.jobId, {
-        ...updateData,
+        ...updateData, ...deploymentPatch(latestJob),
         status_message: data.message ?? latestJob.status_message,
       }, { status: latestJob.status, updated_at: latestJob.updated_at, callback_run_id: latestJob.callback_run_id ?? null });
       if (updatedJob) currentJob = latestJob;
@@ -220,61 +232,13 @@ export async function applyPackageCallback(data: PackageCallback, recovery?: { u
     }
   }
 
-  // Side effects run only after the state transition succeeds, making callback
-  // retries idempotent and preventing duplicate history rows.
+  // A failed follow-up cannot undo Intune's successful deployment. The
+  // cleanup sweep will reclaim the checkpoint without replaying the callback.
   if (data.status === 'deployed' && data.intuneAppId) {
     try {
-      // Hosted storage commits the history row with the job. Older and
-      // SQLite deployments still require an explicit insert.
-      if (!(await db.uploadHistory.hasForJob(data.jobId))) await db.uploadHistory.create({
-        id: currentJob.id,
-        packaging_job_id: data.jobId,
-        user_id: currentJob.user_id,
-        winget_id: currentJob.winget_id,
-        version: currentJob.version,
-        display_name: currentJob.display_name,
-        publisher: currentJob.publisher,
-        intune_app_id: data.intuneAppId,
-        intune_app_url: data.intuneAppUrl,
-        intune_tenant_id: currentJob.tenant_id,
-      });
-    } catch (historyError) {
-      console.error(`[Callback] Failed to create upload history for ${data.jobId}:`, errorForLog(historyError));
-    }
-
-    await rewireParentsAfterDeployment(db, updatedJob);
-
-    // Materialize an update policy chosen in the cart, now that the
-    // upload_history row exists to anchor original_upload_history_id.
-    const chosenPolicy = sameApp ? null : parseCartUpdatePolicy(currentJob.package_config);
-    const variant = currentJob.package_config as {
-      separateUpdateOnlyApp?: true; updateOnlyCompanion?: true; startOver?: true;
-      updateOnlyCompanionOf?: string; splitStandardJobId?: string;
-    } | null;
-    if (!sameApp && currentJob.tenant_id && (!currentJob.is_auto_update || chosenPolicy ||
-        variant?.separateUpdateOnlyApp === true || variant?.updateOnlyCompanion === true)) {
-      const policyResult = await ensureUpdatePolicy({
-        userId: currentJob.user_id,
-        tenantId: currentJob.tenant_id,
-        wingetId: currentJob.winget_id,
-        policyType: chosenPolicy,
-        deployedVersion: currentJob.version,
-        packagingJobId: currentJob.id,
-        ...(currentJob.is_auto_update ? { isAutoUpdate: true } : {}),
-        ...(!currentJob.is_auto_update && variant?.startOver === true ? {
-          startOver: true,
-          ...(typeof variant.splitStandardJobId === 'string' ? { splitStandardJobId: variant.splitStandardJobId } : {}),
-          ...(variant.updateOnlyCompanion === true && typeof variant.updateOnlyCompanionOf === 'string'
-            ? { updateOnlyCompanionOf: variant.updateOnlyCompanionOf } : {}),
-        } : {}),
-        ...(variant?.separateUpdateOnlyApp === true ? { separateUpdateOnlyApp: true } : {}),
-        ...(variant?.updateOnlyCompanion === true ? { updateOnlyCompanion: true, intuneAppId: data.intuneAppId } : {}),
-      });
-      if (policyResult.status !== 'saved' &&
-          !(policyResult.status === 'skipped' && policyResult.reason === 'no_policy_change')) {
-        console.warn(`[Callback] Update policy not saved for ${data.jobId}:`,
-          policyResult.status === 'error' ? { ...policyResult, error: errorForLog(policyResult.error) } : policyResult);
-      }
+      await finishDeployment(db, updatedJob, 'initial');
+    } catch (error) {
+      console.error(`[Callback] Deployment follow-up deferred for ${data.jobId}:`, errorForLog(error));
     }
   }
 

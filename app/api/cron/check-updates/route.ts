@@ -417,6 +417,8 @@ export async function GET(request: Request) {
   // packager. Schedule this route externally (see the self-hosting docs).
   if (isSqliteMode()) {
     try {
+      const { reconcileDeployments } = await import('@/lib/auto-update/finish-deployment');
+      await reconcileDeployments(getDatabase(), true);
       const summary = await runSqliteUpdateCheck(getDatabase());
       return NextResponse.json({ success: !summary.catalogErrors?.length, mode: 'sqlite', ...summary });
     } catch (error) {

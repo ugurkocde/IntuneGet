@@ -183,6 +183,8 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       return { success: false, error: 'No deployment configuration saved for this policy' };
     }
     const retryId = options?.retryStandardJobId;
+    const deployed = config.updateOnlyCompanion?.deployedVersion;
+    if (deployed && compareVersions(deployed, updateInfo.latestVersion) > 0) return companionHeld;
     if (retryId && !await companionRetryDue(null, policy, updateInfo.latestVersion)) return companionHeld;
     if (!(await repairSavedSettings(null, policy, updateInfo.currentIntuneAppId))) {
       return savedSettingsUnverified;
@@ -624,6 +626,20 @@ export async function runSqliteUpdateCheck(
 
     const latestVersion = latestVersionByWinget.get(policy.winget_id);
     if (!latestVersion) continue;
+    // Replay leaves an edited policy untouched. Reconcile its identity before
+    // deciding whether to retry a companion or reuse it for a standard retry.
+    if (policy.deployment_config?.updateOnlyCompanion) {
+      try {
+        const { sqliteDeployedConfig } = await import('@/lib/db/sqlite');
+        if (!sqliteDeployedConfig.refreshCompanion(policy)) {
+          skipped += 1;
+          continue;
+        }
+      } catch {
+        errors += 1;
+        continue;
+      }
+    }
     const retryFrom = companionRetryVersion(policy, latestVersion);
     if (!retryFrom && policy.last_auto_update_version === latestVersion) continue;
     if (shouldSkipUpdate(policy, latestVersion)) continue;

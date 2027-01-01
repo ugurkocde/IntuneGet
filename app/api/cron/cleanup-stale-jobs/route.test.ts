@@ -38,6 +38,8 @@ vi.mock('@/lib/github-actions', () => ({
   cancelWorkflowRun: state.cancelWorkflowRun,
   UNSTARTED_WORKFLOW_RUN_STATUSES: ['queued', 'waiting', 'pending', 'requested'],
 }));
+vi.mock('@/lib/db', () => ({ getDatabase: () => ({}) }));
+vi.mock('@/lib/auto-update/finish-deployment', () => ({ reconcileDeployments: vi.fn() }));
 vi.mock('@/lib/auto-update/direct-packager-policy', () => ({ repairDirectPackagerPolicies: vi.fn(async () => ({ scanned: 0, settled: 0 })) }));
 vi.mock('@/lib/auto-update/cleanup', () => ({ handleAutoUpdateJobCompletion: state.cleanup }));
 vi.mock('@supabase/supabase-js', () => ({

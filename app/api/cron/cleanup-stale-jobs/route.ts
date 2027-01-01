@@ -10,6 +10,8 @@ import { createClient } from '@supabase/supabase-js';
 import { isAuthorizedCronRequest } from '@/lib/cron-auth';
 import { sendDeploymentWaitingNotices } from '@/lib/deployment-waiting-notices';
 import { repairDirectPackagerPolicies } from '@/lib/auto-update/direct-packager-policy';
+import { getDatabase } from '@/lib/db';
+import { reconcileDeployments } from '@/lib/auto-update/finish-deployment';
 import { runStaleCleanup } from '@/lib/run-stale-cleanup';
 
 export async function GET(request: Request) {
@@ -31,6 +33,7 @@ export async function GET(request: Request) {
   const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
   const cleanup = await runStaleCleanup(supabase);
+  await reconcileDeployments(getDatabase(), true);
   const directPolicies = await repairDirectPackagerPolicies(supabase).catch(() => ({
     error: 'Direct packager policy scan unavailable',
   }));

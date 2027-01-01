@@ -55,6 +55,7 @@ describe('dispatchQaCandidate', () => {
 
     const [url, request] = fetchMock.mock.calls[0];
     expect(url).toContain('/actions/workflows/intune-qa.yml/dispatches');
+    expect(request).toMatchObject({ redirect: 'error', signal: expect.any(AbortSignal) });
     const body = JSON.parse(String((request as RequestInit).body));
     expect(body.inputs).toMatchObject({
       app_definition: 'qa/apps/example.app.json',

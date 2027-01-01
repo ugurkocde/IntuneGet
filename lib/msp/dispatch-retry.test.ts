@@ -143,7 +143,8 @@ describe('MSP dispatch admission retries', () => {
         then: (resolve: (r: unknown) => unknown) => Promise.resolve({ error: null, count: 1,
           data: table === 'msp_batch_deployments' ? [{ id: 'batch' }]
             : table === 'packaging_jobs' ? status === 'missing' ? [] : [{ id: 'job', status, packaging_started_at: status === 'queued' ? null : new Date(Date.now() - (old ? 60 * 60_000 : 0)).toISOString() }]
-              : stale ? [{ id: 'item', packaging_job_id: status === 'unlinked' ? null : 'job' }] : [{ id: 'item', status: 'in_progress' }],
+              : filters.has('msp_batch_deployments.status') ? []
+              : stale ? [{ id: 'item', batch_id: 'batch', packaging_job_id: status === 'unlinked' ? null : 'job' }] : [{ id: 'item', status: 'in_progress' }],
         }).then(resolve),
       };
       return builder;

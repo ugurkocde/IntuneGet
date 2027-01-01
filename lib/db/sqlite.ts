@@ -1,4 +1,5 @@
 import { SOURCE_CHECK_CANCELLED } from '@/lib/auto-update/source-check';
+import { compareVersions } from '@/lib/version-compare';
 import { saveAssignmentList } from '@/lib/intune/assignment-settings';
 import { localRemoved } from './stop-tracking';
 import type { AppRelationship } from '@/types/intune';
@@ -167,6 +168,53 @@ export const sqliteDeployedConfig = {
         AND json_extract(package_config, '$.updateOnlyCompanion') = 1`)
       .all(policy.winget_id, policy.user_id, policy.tenant_id, version) as Record<string, unknown>[];
     return rows.map(row => ({ ...parseJobRow(row), pendingPackagerPolicy: row.pendingPackagerPolicy as string | null }));
+  },
+
+  refreshCompanion(policy: AppUpdatePolicy): boolean {
+    const config = policy.deployment_config;
+    const child = config?.updateOnlyCompanion;
+    if (!config || !child || config.pendingStandard) return true;
+    const database = getDb();
+    const scope = [policy.user_id, policy.tenant_id, policy.winget_id];
+    return database.transaction(() => {
+      // Order jobs before checking history. An interrupted or removed latest
+      // deployment must never expose an earlier app as the current one.
+      const job = database.prepare(`
+        SELECT id, version, intune_app_id, coalesce(packager_id, callback_run_id) AS owner, auto_update_policy_id, ${afterRemoval} AS active,
+          json_extract(package_config, '$.sourceIntuneAppId') AS source,
+          json_extract(package_config, '$.pendingPackagerPolicy') AS pending
+        FROM packaging_jobs WHERE user_id = ? AND tenant_id = ? AND winget_id = ?
+          AND status = 'deployed' AND json_type(package_config, '$.updateOnlyCompanion') = 'true'
+          AND (auto_update_policy_id = ? OR auto_update_policy_id IS NULL)
+        ORDER BY julianday(completed_at) DESC, created_at DESC, id DESC LIMIT 1
+      `).get(...scope, policy.id) as {
+        id: string; version: string; intune_app_id: string | null; owner: string | null;
+        auto_update_policy_id: string | null; source: string | null; pending: string | null; active: number;
+      } | undefined;
+      if (!job?.owner || compareVersions(job.version, child.deployedVersion || '0') <= 0) return true;
+      // A manual retry has no policy ID. Require its source to identify this app.
+      if (!job.active || job.pending || !job.intune_app_id || (!job.auto_update_policy_id && !job.source) ||
+          (job.source && job.source !== child.currentIntuneAppId)) return false;
+      const upload = database.prepare(`SELECT id FROM upload_history
+        WHERE user_id = ? AND intune_tenant_id = ? AND winget_id = ? AND packaging_job_id = ?
+          AND intune_app_id = ? AND version = ? AND removed_at IS NULL
+        ORDER BY deployed_at DESC, id DESC LIMIT 1`)
+        .get(...scope, job.id, job.intune_app_id, job.version) as { id: string } | undefined;
+      if (!upload) return false;
+      const current = database.prepare(`SELECT * FROM app_update_policies
+        WHERE user_id = ? AND tenant_id = ? AND winget_id = ? AND id = ? AND updated_at = ?
+          AND policy_type = 'auto_update' AND is_enabled = 1`)
+        .get(...scope, policy.id, policy.updated_at) as Record<string, unknown> | undefined;
+      if (!current || current.deployment_config !== JSON.stringify(config)) return false;
+      const next = { ...config, updateOnlyCompanion: { ...child,
+        currentIntuneAppId: job.intune_app_id, deployedVersion: job.version, uploadHistoryId: upload.id,
+      } };
+      const updatedAt = new Date(Math.max(Date.now(), Date.parse(policy.updated_at) + 1)).toISOString();
+      if (!sqliteDeployedConfig.savePolicySettings(policy, next, updatedAt)) return false;
+      policy.deployment_config = next;
+      policy.updated_at = updatedAt;
+      return true;
+    }).immediate();
   },
 
   uploadJob(policy: AppUpdatePolicy, uploadId: string, appId: string) {
@@ -361,10 +409,10 @@ export const sqliteDb: DatabaseAdapter = {
     },
   },
   jobs: {
-    async getPendingPackagerPolicies(limit) {
+    async getPendingPackagerPolicies(limit, hosted = false) {
       const rows = getDb().prepare(`
         SELECT * FROM packaging_jobs
-        WHERE status = 'deployed' AND packager_id IS NOT NULL
+        WHERE status = 'deployed' AND ${hosted ? 'callback_run_id' : 'packager_id'} IS NOT NULL
           AND tenant_id IS NOT NULL AND intune_app_id IS NOT NULL
           AND json_type(package_config, '$.pendingPackagerPolicy') = 'text'
         ORDER BY updated_at, id LIMIT ?
