@@ -198,14 +198,12 @@ jobs:
                 if (-not $Body.intuneAppId) { throw 'Missing Intune app ID' }
                 if ($CheckpointOnly) { $receipt.phase = 'checkpoint' }
                 $receipt.intuneAppId = $Body.intuneAppId
-                $receipt.intuneAppUrl = $Body.intuneAppUrl
-                $receipt.message = $Body.message
+                # Check annotations are readable outside the authenticated callback.
+                # Build the link from the app ID and never copy diagnostic text.
+                $receipt.intuneAppUrl = "https://intune.microsoft.com/#view/Microsoft_Intune_Apps/SettingsMenu/~/0/appId/$($Body.intuneAppId)"
+                $receipt.message = if ($Body.status -eq 'duplicate_skipped') { 'The app already exists in Intune.' } else { 'Deployed to Intune.' }
                 if ($Body.warnings) {
-                  # Keep the annotation small even with long, escaped or multibyte names.
-                  $receipt.warnings = $Body.warnings
-                  if ([Text.Encoding]::UTF8.GetByteCount(($receipt | ConvertTo-Json -Compress -Depth 5)) -gt 3000) {
-                    $receipt.warnings = @('Deployment completed with warnings. Review the workflow and confirm the app configuration in Intune.')
-                  }
+                  $receipt.warnings = @('Follow-up configuration could not be confirmed. Review the app in Intune.')
                 }
                 $env:RESULT_RECORDED = 'true'
                 if ($env:GITHUB_ENV) { "RESULT_RECORDED=true" >> $env:GITHUB_ENV }
@@ -1053,13 +1051,10 @@ jobs:
                   continue
                 }
 
-                # Log detailed error info before throwing
+                # Keep Graph response text out of GitHub annotations.
                 Write-Host "::error::Graph API request failed after $($attempt + 1) attempt(s)"
-                Write-Host "::error::  URI: $Uri"
                 Write-Host "::error::  Method: $Method"
                 if ($statusCode) { Write-Host "::error::  Status: $statusCode" }
-                Write-Host "::error::  Error: $errMsg"
-                if ($errDetail) { Write-Host "::error::  Response body: $errDetail" }
                 if ($statusCode -eq 400 -and $Body) {
                   try {
                     $lines = [Collections.Generic.List[string]]::new()
@@ -2258,7 +2253,7 @@ jobs:
               $delimiter = [System.Guid]::NewGuid().ToString()
               echo "SOURCE_APP_WARNING<<$delimiter`n$warningMsg`n$delimiter" >> $env:GITHUB_ENV
             } else {
-              Write-Host "::warning::Could not verify source app ${sourceAppId} (status $statusCode) - continuing: $($_.Exception.Message)"
+              Write-Host "::warning::Could not verify the source app (status $statusCode)."
             }
           }
 
@@ -2565,7 +2560,7 @@ jobs:
               }
               Write-Host "Requirement rules appended: $requirementRuleCount rule(s)"
             } catch {
-              Write-Host "::warning::Could not parse requirement rules: $($_.Exception.Message)"
+              Write-Host "::warning::Could not parse requirement rules."
             }
           }
 
@@ -3363,11 +3358,9 @@ jobs:
               $isApprovalRequired = $true
             }
 
-            # Log full error details for GitHub Actions visibility
+            # Report diagnostics only through the authenticated callback.
             Write-Host "::error::Upload step failed"
             Write-Host "::error::  Status code: $statusCode"
-            Write-Host "::error::  Error: $errorMsg"
-            if ($errorDetail) { Write-Host "::error::  Response body: $errorDetail" }
 
             # An inconclusive read can be stale. Never delete or retry this app.
             if ($activationPending -and -not $isApprovalRequired) {
@@ -3484,6 +3477,7 @@ jobs:
 
       - name: Apply assignments
         if: success() && env.DUPLICATE_FOUND != 'true' && env.UPDATE_MODE != 'sameApp'
+        id: assignments
         env:
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
@@ -3814,7 +3808,7 @@ jobs:
                     $streamReader.Dispose()
                   }
                 } catch {
-                  Write-Host "::warning::Could not read Graph assignment error response: $($_.Exception.Message)"
+                  Write-Host "::warning::Could not read Graph assignment error response."
                 }
               }
 
@@ -3831,7 +3825,7 @@ jobs:
                 }
               }
 
-              Write-Host "::warning::Assign attempt $assignAttempt/$assignMaxAttempts failed: $assignErrorMessage"
+              Write-Host "::warning::Assign attempt $assignAttempt/$assignMaxAttempts failed."
               if ($assignAttempt -lt $assignMaxAttempts) {
                 $delay = 15 * $assignAttempt
                 Write-Host "Retrying assignment in ${delay}s..."
@@ -3842,7 +3836,6 @@ jobs:
 
           if (-not $assignSuccess) {
             $errMsg = $assignErrorMessage
-            Write-Host "::warning::All $assignMaxAttempts assign attempts failed: $errMsg"
             Write-Host "::warning::App was deployed to Intune but assignments could not be applied. The admin can apply them manually."
             $warningMsg = "Assignments could not be applied automatically ($errMsg). You can apply them manually in the Intune portal."
             $delimiter = [System.Guid]::NewGuid().ToString()
@@ -3870,6 +3863,15 @@ jobs:
                 $emptyBody = @{ mobileAppAssignments = @() } | ConvertTo-Json -Depth 10
                 Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$sourceAppId/assign" -Method POST -Body $emptyBody @writeOptions
                 Write-Host "Removed assignments from previous app $sourceAppId"
+              }
+              # Only a completed transfer with a verified required inclusion can authorize ESP.
+              foreach ($item in $graphAssignments) {
+                if ([object]::Equals($item.intent, 'required') -and $item.target.'@odata.type' -cin @(
+                    '#microsoft.graph.groupAssignmentTarget', '#microsoft.graph.allDevicesAssignmentTarget',
+                    '#microsoft.graph.allLicensedUsersAssignmentTarget')) {
+                  "required_app=$env:INTUNE_APP_ID" >> $env:GITHUB_OUTPUT
+                  break
+                }
               }
             } catch {
               Write-Host "::warning::Could not verify or finish assignment transfer"
@@ -3918,7 +3920,7 @@ jobs:
 
               Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$env:INTUNE_APP_ID/categories/`$ref" -Method POST -Body $refBody
             } catch {
-              Write-Host "::warning::Failed to apply category $categoryId : $($_.Exception.Message)"
+              Write-Host "::warning::Failed to apply a category."
               $failedCategories += $categoryId
             }
           }
@@ -3938,6 +3940,7 @@ jobs:
       - name: Apply ESP profiles
         if: success() && env.DUPLICATE_FOUND != 'true' && env.UPDATE_MODE != 'sameApp'
         env:
+          VERIFIED_REQUIRED_APP: ${{ steps.assignments.outputs.required_app }}
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
         run: |
@@ -3969,6 +3972,43 @@ jobs:
             }
           }
 
+          if ([string]::IsNullOrWhiteSpace($env:INTUNE_APP_ID) -or $env:VERIFIED_REQUIRED_APP -cne $env:INTUNE_APP_ID) {
+            $warningMsg = "Skipped ESP profiles because a required assignment was not confirmed for this app. Review assignments in Intune."
+            Write-Host "::warning::$warningMsg"
+            "ESP_WARNING=$warningMsg" >> $env:GITHUB_ENV
+            exit 0
+          }
+
+          # Categories run between these steps. Confirm the assignment is still live before each lease.
+          function Assert-EspAssignment {
+            $base = "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$env:INTUNE_APP_ID/assignments"
+            $next = $base
+            $seen = [Collections.Generic.HashSet[string]]::new()
+            $required = $false
+            while ($next) {
+              if (($next -cne $base -and -not $next.StartsWith("${base}?", [StringComparison]::Ordinal)) -or
+                  -not $seen.Add($next) -or $seen.Count -gt 100) { throw 'Unexpected assignment page' }
+              $page = Invoke-GraphRequest -Uri $next -Method GET
+              if ($page -is [array] -or $page.error -or $page.value -isnot [array]) { throw 'Incomplete assignment page' }
+              foreach ($item in $page.value) {
+                $target = $item.target
+                $type = $target.'@odata.type'
+                if (![object]::Equals($item.intent, 'required') -or $target -is [array] -or $type -isnot [string]) { continue }
+                if ($type -ceq '#microsoft.graph.groupAssignmentTarget') {
+                  if ($target.groupId -isnot [string] -or [string]::IsNullOrWhiteSpace($target.groupId)) { continue }
+                } elseif ($type -cnotin @('#microsoft.graph.allDevicesAssignmentTarget', '#microsoft.graph.allLicensedUsersAssignmentTarget')) { continue }
+                $filter = $target.deviceAndAppManagementAssignmentFilterId
+                $mode = $target.deviceAndAppManagementAssignmentFilterType
+                if (($null -eq $filter -and ($null -eq $mode -or [object]::Equals($mode, 'none'))) -or
+                    ($filter -is [string] -and ![string]::IsNullOrWhiteSpace($filter) -and $mode -is [string] -and $mode -cin @('include','exclude'))) {
+                  $required = $true
+                }
+              }
+              $next = $page.'@odata.nextLink'
+            }
+            if (!$required) { throw 'Missing required assignment' }
+          }
+
           $espProfiles = @($espJson | ConvertFrom-Json)
           $failedProfiles = @()
 
@@ -3978,6 +4018,7 @@ jobs:
             $pendingWrite = $false
             try {
               if ($profile.id -isnot [string] -or $profile.id -cnotmatch '\A[a-zA-Z0-9_-]{1,512}\z') { throw 'Invalid ESP profile' }
+              Assert-EspAssignment
               $wait = [Diagnostics.Stopwatch]::StartNew()
               do {
                 # Count the acquisition round trip against the 45 second lease.
@@ -4001,7 +4042,7 @@ jobs:
 
               # Skip if app already in the list
               if ($currentAppIds -contains $env:INTUNE_APP_ID) {
-                Write-Host "App already in ESP profile '$($profile.displayName)', skipping..."
+                Write-Host "App already in ESP profile, skipping..."
                 continue
               }
 
@@ -4033,7 +4074,7 @@ jobs:
               }
 
               if (-not $profileData.showInstallationProgress) {
-                Write-Host "Enabling showInstallationProgress on ESP profile '$($profile.displayName)'"
+                Write-Host "Enabling showInstallationProgress on ESP profile"
               }
 
               $patchJson = $patchBody | ConvertTo-Json -Depth 5
@@ -4057,7 +4098,7 @@ jobs:
                 }
               }
               $pendingWrite = $false
-              Write-Host "Added app to ESP profile '$($profile.displayName)'"
+              Write-Host "Added app to ESP profile"
             } catch {
               Write-Host "::warning::Could not coordinate or verify the ESP profile update."
               $failedProfiles += $profile.displayName
@@ -4073,7 +4114,7 @@ jobs:
 
           if ($failedProfiles.Count -gt 0) {
             $warningMsg = "Some ESP profiles could not be updated ($($failedProfiles.Count)/$($espProfiles.Count) failed: $($failedProfiles -join ', ')). You can add the app manually in the Intune portal."
-            Write-Host "::warning::$warningMsg"
+            Write-Host "::warning::Some ESP profiles could not be updated. Review the configuration in Intune."
             $delimiter = [System.Guid]::NewGuid().ToString()
             echo "ESP_WARNING<<$delimiter`n$warningMsg`n$delimiter" >> $env:GITHUB_ENV
           }
@@ -4131,7 +4172,7 @@ jobs:
               }
             } catch {
               if ($sameAppRelationships) { throw }
-              Write-Host "::warning::Could not parse relationships JSON: $($_.Exception.Message)"
+              Write-Host "::warning::Could not parse relationships JSON."
             }
 
             foreach ($relationship in $relationships) {
@@ -4203,7 +4244,7 @@ jobs:
             # The app itself is already deployed at this point. Failing the run here
             # would report a false failure to the user, so surface a warning instead.
             $errMsg = $_.Exception.Message
-            Write-Host "::warning::App deployed, but requested relationships could not be applied: $errMsg"
+            Write-Host "::warning::App deployed, but requested relationships could not be applied."
             $warningMsg = "App relationships (supersedence/dependency) could not be applied automatically. You can configure them manually in the Intune portal."
             $delimiter = [System.Guid]::NewGuid().ToString()
             echo "RELATIONSHIP_WARNING<<$delimiter`n$warningMsg`n$delimiter" >> $env:GITHUB_ENV

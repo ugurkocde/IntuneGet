@@ -1,24 +1,16 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/types/database';
 import { isUpdateOnlyCompanion } from './update-only-companion';
-import { companionAttempts, companionInProgress, companionUploadUncertain } from './companion-retry';
+import { companionAttempts, companionInProgress, companionUploadUncertain, redundantCompanion } from './companion-retry';
 
 type Job = Database['public']['Tables']['packaging_jobs']['Row'];
 const waiting = ['awaiting_qa', 'blocked_upstream'];
-const columns = 'id, winget_id, standardId:package_config->>updateOnlyCompanionOf, auto_update_policy_id, user_id, tenant_id, version, status, updated_at, completed_at, archived_at, cancelled_at, github_run_id, callback_run_id, intune_app_id, error_code, uncertain:error_details->workflow_dispatch_unconfirmed_at, companion:package_config->updateOnlyCompanion';
+const columns = 'id, winget_id, auto_update_policy_id, user_id, tenant_id, version, status, updated_at, completed_at, archived_at, cancelled_at, github_run_id, callback_run_id, intune_app_id, error_code, uncertain:error_details->workflow_dispatch_unconfirmed_at, companion:package_config->updateOnlyCompanion';
 const uncertain = (row: Pick<Job, 'error_code'> & { uncertain?: unknown }) =>
   row.uncertain != null || row.error_code === 'WORKFLOW_DISPATCH_UNCONFIRMED' || row.error_code === 'WORKFLOW_DISPATCH_UNRECONCILED';
 const linked = (row: Pick<Job, 'github_run_id' | 'callback_run_id' | 'intune_app_id'>) =>
   Boolean(row.github_run_id || row.callback_run_id || row.intune_app_id);
 const active = ['queued', 'packaging', 'uploading'];
-const main = (job: Job) => job.is_auto_update && job.auto_update_policy_id && !isUpdateOnlyCompanion(job.package_config);
-
-// Legacy companions form a separate group and cannot cover an explicitly linked pair.
-function standardId(job: Job) {
-  const config = job.package_config;
-  return config && typeof config === 'object' && 'updateOnlyCompanionOf' in config
-    ? config.updateOnlyCompanionOf || null : null;
-}
 
 // A run ID proves dispatch, not whether Intune was changed. Search before
 // limiting so archived jobs, manual retries and replaced policies all count.
@@ -48,7 +40,8 @@ function after(end: string, start: string) {
 }
 
 async function loadSiblings(client: SupabaseClient<Database>, jobs: Job[]) {
-  const updates = jobs.filter(main);
+  // A page can contain only companions. Their standards still decide which pair wins.
+  const updates = jobs.filter(job => job.is_auto_update && job.auto_update_policy_id);
   const query = () => client.from('packaging_jobs')
     .select(columns, { count: 'exact' })
     .eq('is_auto_update', true)
@@ -75,6 +68,14 @@ async function loadSiblings(client: SupabaseClient<Database>, jobs: Job[]) {
 export function automaticUpdateGuard(client: SupabaseClient<Database>, jobs: Job[]) {
   let snapshot: ReturnType<typeof loadSiblings> | undefined;
   const retired = new Set<string>();
+  async function standardsFor(job: Job) {
+    const siblings = await (snapshot ??= loadSiblings(client, jobs));
+    return siblings?.filter(row => row.auto_update_policy_id === job.auto_update_policy_id &&
+      row.user_id === job.user_id && row.tenant_id === job.tenant_id && row.version === job.version &&
+      row.winget_id === job.winget_id && row.companion !== true &&
+      (!waiting.includes(row.status) || (!row.archived_at && !row.cancelled_at)) &&
+      (!['failed', 'qa_failed'].includes(row.status) || (uncertain(row) && !row.github_run_id && !row.callback_run_id)));
+  }
   async function allowOutcome(job: Job) {
     if (!job.is_auto_update || !job.auto_update_policy_id) return true;
     try {
@@ -104,27 +105,29 @@ export function automaticUpdateGuard(client: SupabaseClient<Database>, jobs: Job
           await retire([job.id], job, 'covered');
           return false;
         }
-        // Reuse the complete, app-scoped history, including siblings outside this QA page.
-        // A deployed companion covers its pair even while policy activation is pending.
-        const pair = standardId(job);
-        const matches = attempts.filter(row => row.is_auto_update && row.auto_update_policy_id === job.auto_update_policy_id &&
-          (row.standardId || null) === pair && (
-            ['completed', 'deployed'].includes(row.status) ||
-            (!row.archived_at && !row.cancelled_at && (waiting.includes(row.status) || active.includes(row.status))) ||
-            (['failed', 'qa_failed'].includes(row.status) && uncertain(row) && !row.github_run_id && !row.callback_run_id)))
+        // Concurrent admissions generate different parent IDs for the same update.
+        // Use the entire policy/version for coverage, including unlinked legacy rows.
+        const matches = attempts.filter(row => row.is_auto_update && row.auto_update_policy_id === job.auto_update_policy_id && (
+          ['completed', 'deployed'].includes(row.status) ||
+          (!row.archived_at && !row.cancelled_at && (waiting.includes(row.status) || active.includes(row.status))) ||
+          (['failed', 'qa_failed'].includes(row.status) && uncertain(row) && !row.github_run_id && !row.callback_run_id)))
           .sort((a, b) => after(a.created_at, b.created_at) ? -1 : after(b.created_at, a.created_at) ? 1 : b.id.localeCompare(a.id));
+        if (new Set(matches.map(row => row.standardId ?? null)).size > 1) {
+          // The two inserts can interleave. Prefer the selected standard's companion
+          // even if a losing standard inserted its own child last.
+          const standards = await standardsFor(job);
+          if (!standards) return false;
+          const parent = standards.find(row => active.includes(row.status) || (waiting.includes(row.status) && linked(row)))
+            ?? standards.find(row => waiting.includes(row.status) && uncertain(row))
+            ?? standards[0];
+          if (parent) matches.sort((a, b) => Number(b.standardId === parent.id) - Number(a.standardId === parent.id));
+        }
         return decide(job, matches);
       }
     } catch {
       return false;
     }
-    if (!main(job)) return true;
-    const siblings = await (snapshot ??= loadSiblings(client, jobs));
-    const matches = siblings?.filter(row => row.auto_update_policy_id === job.auto_update_policy_id &&
-      row.user_id === job.user_id && row.tenant_id === job.tenant_id && row.version === job.version &&
-      row.companion !== true && (!waiting.includes(row.status) || (!row.archived_at && !row.cancelled_at)) &&
-      (!['failed', 'qa_failed'].includes(row.status) || (uncertain(row) && !row.github_run_id && !row.callback_run_id)));
-    return decide(job, matches);
+    return decide(job, await standardsFor(job));
   }
 
   async function decide(job: Job, matches: (Pick<Job, 'id' | 'status' | 'github_run_id' | 'callback_run_id' |
@@ -132,7 +135,7 @@ export function automaticUpdateGuard(client: SupabaseClient<Database>, jobs: Job
     const index = matches?.findIndex(row => row.id === job.id && row.status === job.status) ?? -1;
     if (!matches || index < 0 || linked(matches[index])) return false;
     // A prior unresolved failure still blocks dispatch, just as it does at admission.
-    // Standards require overlap. A linked companion covers the pair regardless of timing.
+    // Standards require overlap. A deployed companion covers the version regardless of timing.
     const companion = isUpdateOnlyCompanion(job.package_config);
     const covered = matches.some((row, i) => active.includes(row.status) || ['failed', 'qa_failed'].includes(row.status) ||
       (waiting.includes(row.status) && linked(row)) ||
@@ -164,7 +167,7 @@ export function automaticUpdateGuard(client: SupabaseClient<Database>, jobs: Job
     if (targets.some(row => row.auto_update_policy_id !== job.auto_update_policy_id ||
       row.user_id !== job.user_id || row.tenant_id !== job.tenant_id || row.version !== job.version ||
       (row.companion === true) !== isUpdateOnlyCompanion(job.package_config) ||
-      (row.companion === true && (row.winget_id !== job.winget_id || (row.standardId || null) !== standardId(job))) ||
+      row.winget_id !== job.winget_id ||
       !waiting.includes(row.status) || row.archived_at || row.cancelled_at ||
       linked(row) || (uncertain(row) && reason === 'superseded'))) return false;
 
@@ -172,6 +175,9 @@ export function automaticUpdateGuard(client: SupabaseClient<Database>, jobs: Job
     // Retain dispatch evidence when another deployment already covers an uncertain copy.
     const { data, error } = await client.from('packaging_jobs').update({
       status: 'duplicate_skipped', completed_at: now, archived_at: now,
+      // An unstarted copy must not consume the winning companion's retry budget.
+      ...(reason !== 'unknown' && isUpdateOnlyCompanion(job.package_config) &&
+        targets.every(row => !row.error_code && !uncertain(row)) ? { error_code: redundantCompanion } : {}),
       status_message: reason === 'unknown'
         ? 'Skipped because the earlier deployment result was unknown. Check Intune before redeploying.'
         : 'Skipped because another automatic update covers this version.',

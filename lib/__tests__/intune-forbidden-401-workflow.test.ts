@@ -11,7 +11,10 @@ function section(first: string, last: string) {
 }
 const request = section('function Invoke-GraphRequest {', "\n          '@");
 const upload = section('$errorMsg = $_.Exception.Message', '      - name: Apply assignments');
-const classify = upload.slice(upload.lastIndexOf('$errorMsg = $_.Exception.Message'), upload.lastIndexOf('# Log full error details'));
+const classificationStart = upload.lastIndexOf('$errorMsg = $_.Exception.Message');
+const classificationEnd = upload.lastIndexOf('Write-Host "::error::Upload step failed"');
+if (classificationStart < 0 || classificationEnd <= classificationStart) throw new Error('Missing upload error classification');
+const classify = upload.slice(classificationStart, classificationEnd);
 const callbacks = upload.slice(upload.lastIndexOf('# Only send error callback'), upload.lastIndexOf('throw'));
 
 const escaped = String.raw`{"error":{"code":"UnknownError","message":"{\u0022ErrorCode\u0022:\u0022Forbidden\u0022,\u0022Message\u0022:\u0022{\\r\\n  \\\u0022_version\\\u0022: 3, ...}\u0022}"}}`;

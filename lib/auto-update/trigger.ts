@@ -76,8 +76,22 @@ import {
   type AllowAvailableUninstallSource,
 } from '@/lib/allow-available-uninstall';
 
-// A cancelled verification attempt never reached dispatch. Preserve the limits for other cancellations.
-const countableHistory = `status.neq.cancelled,error_message.is.null,error_message.neq."${SOURCE_CHECK_CANCELLED}"`;
+const overlappingUpdate = 'Another request already started this update.';
+// Neither a cancelled verification nor a lost admission race reached dispatch.
+const countableHistory = `status.neq.cancelled,error_message.is.null,error_message.not.in.("${SOURCE_CHECK_CANCELLED}","${overlappingUpdate}")`;
+
+// The tracking trigger advances last_auto_update_at in the same transaction
+// as the standard insert. Concurrent callers of the same split update must
+// compete for one primary key, including manual requests that bypass QA resume.
+function splitStandardId(policy: AppUpdatePolicy, version: string) {
+  const attempt = policy.last_auto_update_at ?? `initial:${policy.updated_at}`;
+  const bytes = createHash('sha256').update(JSON.stringify(['split-standard', policy.id, version, attempt])).digest();
+  // RFC 9562 UUIDv8 with an application-defined payload.
+  bytes[6] = (bytes[6] & 0x0f) | 0x80;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.subarray(0, 16).toString('hex');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
 
 interface TriggerResult {
   success: boolean;
@@ -251,6 +265,7 @@ const RATE_LIMIT_PAGE_SIZE = 1000;
 const RATE_LIMIT_ID_CHUNK_SIZE = 100;
 
 class PolicyChangedError extends Error {}
+class UpdateAlreadyStartedError extends Error {}
 
 /**
  * Main service for triggering auto-updates
@@ -694,6 +709,15 @@ export class AutoUpdateTrigger {
       };
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+
+      if (error instanceof UpdateAlreadyStartedError && historyId) {
+        // Never cancel the winning history, even if a response was lost.
+        const { error: closeError } = await this.supabase.from('auto_update_history')
+          .update({ status: 'cancelled', completed_at: new Date().toISOString(), error_message: overlappingUpdate })
+          .eq('id', historyId).eq('policy_id', policy.id).eq('status', 'pending').is('packaging_job_id', null);
+        if (closeError) console.error('Could not close overlapping update history:', databaseErrorCode(closeError.code));
+        return { success: false, skipped: true, code: 'UPDATE_IN_PROGRESS', skipReason: overlappingUpdate };
+      }
 
       if (error instanceof PolicyChangedError) {
         return { success: false, skipped: true, code: 'POLICY_CHANGED', skipReason: 'The policy changed. Try again.' };
@@ -1411,13 +1435,15 @@ export class AutoUpdateTrigger {
       auto_update_policy_id: policy.id,
     };
 
+    const standardId = companion && !retryStandardJobId ? splitStandardId(policy, updateInfo.latestVersion) : undefined;
     const { data, error } = retryStandardJobId ? { data: { id: retryStandardJobId }, error: null } : await this.supabase
       .from('packaging_jobs')
-      .insert(jobData)
+      .insert({ ...jobData, ...(standardId ? { id: standardId } : {}) })
       .select('id')
       .single();
 
     if (error) {
+      if (standardId && error.code === '23505') throw new UpdateAlreadyStartedError();
       throw databaseOperationError('Failed to create packaging job', error);
     }
 

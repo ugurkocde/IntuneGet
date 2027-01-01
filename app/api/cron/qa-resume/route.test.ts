@@ -1263,12 +1263,55 @@ describe('GET /api/cron/qa-resume', () => {
         expect(jobs.map(job => job.status)).toEqual(['duplicate_skipped', 'queued', 'queued']);
       });
 
-      it('keeps distinct companion pairs and legacy rows independent', async () => {
+      it('elects a single companion across distinct pairs and legacy rows', async () => {
         const { jobs, run } = companions();
         delete (jobs[0].package_config as Row).updateOnlyCompanionOf;
         (jobs[1].package_config as Row).updateOnlyCompanionOf = 'other';
         await run();
-        expect(jobs.map(job => job.status)).toEqual(['queued', 'queued', 'queued']);
+        expect(jobs.map(job => job.status)).toEqual(['duplicate_skipped', 'duplicate_skipped', 'queued']);
+        expect(jobs.slice(0, 2).map(job => job.error_code)).toEqual(['QA_REDUNDANT_COMPANION', 'QA_REDUNDANT_COMPANION']);
+      });
+
+      it.each(['standards first', 'companions first', 'concurrent', 'deployed', 'uploading'])(
+        'preserves one matching standard and companion across overlapping pairs (%s)', async mode => {
+          const { jobs, run } = repeats();
+          const [first, second] = jobs;
+          jobs.pop();
+          // Interleave inserts. The older standard got its companion last.
+          const child = (parent: Row, id: string, created_at: string) => ({
+            ...parent, id, created_at, package_config: {
+              ...(parent.package_config as Row), autoUpdateHistoryId: undefined,
+              updateOnlyCompanion: true, updateOnlyCompanionOf: parent.id,
+            },
+            qa_resume_due_at: mode === 'companions first' ? '2025-12-01' : '2026-01-02',
+          });
+          const oldChild = child(first, 'd', '2026-10-04');
+          const newChild = child(second, 'e', '2026-10-03');
+          jobs.push(oldChild, newChild);
+          const covered = mode === 'deployed' || mode === 'uploading';
+          if (covered) {
+            for (const job of [first, oldChild]) Object.assign(job, {
+              status: mode, intune_app_id: 'prior-' + job.id, completed_at: mode === 'deployed' ? '2026-10-05' : null,
+            });
+          }
+          if (mode === 'concurrent') await Promise.all([run(), run()]);
+          else await run();
+          expect(jobs.map(job => job.status)).toEqual(covered
+            ? [mode, 'duplicate_skipped', mode, 'duplicate_skipped']
+            : ['duplicate_skipped', 'queued', 'duplicate_skipped', 'queued']);
+        },
+      );
+
+      it('finds the winning standard outside the current companion page', async () => {
+        const { jobs, run } = repeats();
+        const [first, second, child] = jobs;
+        Object.assign(second, { qa_resume_due_at: '2099-01-01' });
+        Object.assign(first, { qa_resume_due_at: '2099-01-01' });
+        Object.assign(child.package_config as Row, { updateOnlyCompanion: true, updateOnlyCompanionOf: second.id });
+        jobs.push({ ...child, id: 'later', created_at: '2026-10-03',
+          package_config: { ...(child.package_config as Row), updateOnlyCompanionOf: first.id } });
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['awaiting_qa', 'awaiting_qa', 'queued', 'duplicate_skipped']);
       });
 
       it('ignores a settled failure and waits for the winning legacy companion outside the due page', async () => {

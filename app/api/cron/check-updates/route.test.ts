@@ -25,6 +25,7 @@ function trackJob(job: Row) {
     history.status = job.status === 'queued' ? 'packaging' : 'pending';
     policy.active_update_history_id = history.id;
     policy.last_auto_update_version = job.version;
+    policy.last_auto_update_at = new Date().toISOString();
   }
 }
 
@@ -155,9 +156,10 @@ function query(table: string) {
     single: () => builder.maybeSingle(),
     or: (expression: string) => {
       if (table === 'auto_update_history') {
-        const excluded = expression.match(/^status\.neq\.cancelled,error_message\.is\.null,error_message\.neq\."(.+)"$/)?.[1];
-        expect(excluded).toBeTruthy();
-        filters.push(row => row.status !== 'cancelled' || row.error_message !== excluded);
+        const values = expression.match(/^status\.neq\.cancelled,error_message\.is\.null,error_message\.not\.in\.\((.*)\)$/)?.[1];
+        expect(values).toBeTruthy();
+        const excluded = JSON.parse(`[${values}]`) as string[];
+        filters.push(row => row.status !== 'cancelled' || !excluded.includes(String(row.error_message)));
         return builder;
       }
       expect(expression).toContain('archived_at.is.null,cancelled_at.is.null,status.in.');
@@ -194,6 +196,10 @@ function query(table: string) {
       return builder;
     },
     is: (column: string, value: null) => {
+      if (table === 'auto_update_history' && column === 'packaging_job_id') {
+        filters.push(row => row.packaging_job_id == null);
+        return builder;
+      }
       if (column === 'removed_at' || table === 'packaging_jobs' || table === 'app_update_policies') { filters.push(row => row[column] == null); return builder; }
       if (column === 'content_job') {
         expect(value).toBeNull();
@@ -725,7 +731,8 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       expect(state.tables.auto_update_history[0].status).toBe('cancelled');
       expect(state.dispatch).not.toHaveBeenCalled();
       if (failure) {
-        expect(state.tables.app_update_policies[0]).toEqual({ ...before, last_auto_update_version: null, active_update_history_id: null });
+        expect(state.tables.app_update_policies[0]).toEqual({ ...before, last_auto_update_at: expect.any(String),
+          last_auto_update_version: null, active_update_history_id: null });
         state.afterSelect = null;
         state.failQuery = null;
         expect((await runCron()).autoUpdates.triggered).toBe(1);
@@ -1046,6 +1053,32 @@ describe('check-updates cron stale cleanup (hosted)', () => {
         expect(state.tables.packaging_jobs).toHaveLength(1);
       });
 
+      it('admits one pair when two manual requests both pass the active-job check', async () => {
+        const policy = state.tables.app_update_policies[0];
+        Object.assign(policy.deployment_config as Row, { detectionRules: [], uninstallCommand: '',
+          updateOnlyCompanion: { ...companion, allowAvailableUninstall: false } });
+        let release!: () => void;
+        const both = new Promise<void>(resolve => { release = resolve; });
+        state.demand.mockImplementation(async () => {
+          if (state.demand.mock.calls.length === 2) release();
+          await both;
+          return { state: 'passed', candidateId: 'candidate', identity: {} };
+        });
+        const results = await Promise.all([manual(), manual()].map(async request => (await request).json()));
+        expect(results.map(r => r.triggered).sort()).toEqual([0, 1]);
+        expect(results.find(r => !r.triggered)).toMatchObject({ failed: 0, results: [{ code: 'UPDATE_IN_PROGRESS' }] });
+        const [standard, child] = state.tables.packaging_jobs;
+        expect(state.tables.packaging_jobs).toHaveLength(2);
+        expect(child.package_config).toMatchObject({ updateOnlyCompanionOf: standard.id });
+        expect(state.dispatch).toHaveBeenCalledTimes(2);
+        const history = state.tables.auto_update_history;
+        expect(history).toHaveLength(2);
+        expect(history.find(h => h.id === policy.active_update_history_id)?.packaging_job_id).toBe(standard.id);
+        expect(history.find(h => h.id !== policy.active_update_history_id)).toMatchObject({ status: 'cancelled',
+          error_message: 'Another request already started this update.' });
+        expect(policy.consecutive_failures).toBe(0);
+      });
+
       it('reports the version as already requested after a thrown dispatch is deferred for retry', async () => {
         state.dispatch.mockImplementationOnce(async (_inputs, _token, options) => {
           await options.beforeDispatch();
@@ -1153,6 +1186,14 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       failedSplit('queued');
       Object.assign(state.tables.packaging_jobs[0], { cancelled_at: recent(), cancelled_by: actor });
       expect((await runCron()).autoUpdates.triggered).toBe(actor ? 0 : 1);
+    });
+
+    it.each([null, '123'])('only ignores pre-dispatch redundant companions with no run (%s)', async runId => {
+      failedSplit();
+      const jobs = state.tables.packaging_jobs;
+      for (const id of ['sibling-a', 'sibling-b']) jobs.push({ ...jobs[0], id, archived_at: recent(),
+        status: 'duplicate_skipped', error_code: 'QA_REDUNDANT_COMPANION', github_run_id: runId });
+      expect((await runCron()).autoUpdates.triggered).toBe(runId ? 0 : 1);
     });
 
     it('retries the companion alone after a manual duplicate skip', async () => {

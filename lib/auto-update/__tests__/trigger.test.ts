@@ -1919,6 +1919,28 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
         sourceIntuneAppId: 'old-companion', assignments: [...assignments, excluded], requirementRules: [expect.anything()],
       } });
       expect(companion.package_config).not.toHaveProperty('autoUpdateHistoryId');
+      expect(standard.id).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+      expect(companion).not.toHaveProperty('id');
+    });
+
+    it('uses the same standard job key for manual and scheduled copies until the next admission', async () => {
+      const ids: string[] = [];
+      const trigger = makeTrigger(createSupabaseMock({ packaging_jobs: {
+        insertSpy: vi.fn(job => { if (!job.package_config.updateOnlyCompanion) ids.push(job.id); }),
+        singleResult: { data: { id: 'standard-job' }, error: null },
+      } }));
+      const policy = makePolicy({ updateOnlyCompanion: {
+        intuneDisplayName: 'Updates', assignments: [], currentIntuneAppId: 'old-companion',
+        uploadHistoryId: 'prior', deployedVersion: '1.0.0',
+      } });
+      await trigger['createPackagingJob'](policy, UPDATE_INFO, 'scheduled', undefined, true);
+      await trigger['createPackagingJob'](policy, UPDATE_INFO, 'manual');
+      await trigger['createPackagingJob']({ ...policy, last_auto_update_at: '2026-01-02T00:00:00.001234Z' }, UPDATE_INFO, 'retry');
+      await trigger['createPackagingJob']({ ...policy, id: 'other' }, UPDATE_INFO, 'other');
+      await trigger['createPackagingJob'](policy, { ...UPDATE_INFO, latestVersion: '3' }, 'next');
+      expect(ids).toHaveLength(5);
+      expect(ids[0]).toBe(ids[1]);
+      expect(new Set(ids)).toHaveLength(4);
     });
 
     it('stores psadtConfig and nested installer info on the new job package_config', async () => {

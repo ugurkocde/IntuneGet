@@ -86,22 +86,39 @@ it('keeps the previous assignments when the source gains restart settings', () =
   `);
 });
 
+it.each(['', 'wrong-app'])('skips all ESP calls without assignment evidence for this app (%s)', verified => {
+  checkTemplateStep('Apply ESP profiles', 'function Assert-EspProfile', `
+    $env:VERIFIED_REQUIRED_APP = '${verified}'
+    $espJson = '[{"id":"profile","displayName":"Test"}]'
+    $script:calls = 0
+    function Set-EspLease { $script:calls++ }
+    function Invoke-GraphRequest { $script:calls++ }
+  `, `
+    if ($script:calls -or $warnings -notmatch 'ESP_WARNING') { throw 'Expected no ESP calls and a warning' }
+  `);
+});
+
 it('keeps the ESP lease when verification returns a scalar instead of the membership list', () => {
   checkTemplateStep('Apply ESP profiles', 'function Assert-EspProfile', `
+    $env:VERIFIED_REQUIRED_APP = 'new'
     $espJson = '[{"id":"profile","displayName":"Test"}]'
     $script:events = @()
     function Set-EspLease($ProfileId, $Holder, $Release) {
       $script:events += $(if ($Release) { 'release' } else { 'acquire' })
       return $true
     }
-    function Invoke-GraphRequest($Method) {
+    function Invoke-GraphRequest($Uri, $Method) {
+      if ($Uri -like '*/mobileApps/new/assignments' -and $Method -eq 'GET') {
+        $script:events += 'assignments'
+        return @{value=@(@{intent='required';target=@{'@odata.type'='#microsoft.graph.allDevicesAssignmentTarget'}})}
+      }
       $script:events += $Method
       if ($Method -eq 'PATCH') { return }
       if ('PATCH' -in $script:events) { return [pscustomobject]@{id='profile';selectedMobileAppIds='new'} }
       return [pscustomobject]@{id='profile';selectedMobileAppIds=@()}
     }
   `, `
-    if (($script:events -join ' ') -ne 'acquire GET PATCH GET' -or $warnings -notmatch 'ESP_WARNING') {
+    if (($script:events -join ' ') -ne 'assignments acquire GET PATCH GET' -or $warnings -notmatch 'ESP_WARNING') {
       throw "Unexpected ESP verification: $script:events"
     }
   `);

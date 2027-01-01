@@ -64,6 +64,7 @@ export async function companionAttempts(client: SupabaseClient | null, scope: Sc
 }
 
 export const companionHeld = { success: false, skipped: true, skipReason: 'No Update Only retry is due.' };
+export const redundantCompanion = 'QA_REDUNDANT_COMPANION';
 export const companionActive = {
   success: false, skipped: true, code: 'UPDATE_IN_PROGRESS' as const,
   skipReason: 'An Update Only deployment of this version is still in progress. Check Deployments for its status.',
@@ -108,6 +109,8 @@ export async function companionRetryDue(client: SupabaseClient | null, policy: A
   // The cancel route's fallback writes only the status. System cancellations have a timestamp but no actor.
   if (rows.some(row => row.cancelled_by || (row.status === 'cancelled' && !row.cancelled_at))) return false;
   const attempts = rows.filter(row => row.auto_update_policy_id === policy.id &&
+    !(row.status === 'duplicate_skipped' && row.error_code === redundantCompanion && row.archived_at &&
+      !row.intune_app_id && !row.github_run_id && !row.callback_run_id && !row.upload_started_at) &&
     !(row.status === 'cancelled' && row.error_code === SOURCE_CHECK_ERROR));
   return attempts.length > 0 && attempts.length < DEFAULT_SAFETY_CONFIG.maxConsecutiveFailures &&
     attempts.every(row => row.status === 'cancelled' || FAILED_DEPLOYMENT_STATUSES.includes(attemptStatus(row)));
