@@ -1,8 +1,8 @@
 {
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": "2026-12-31T22:15:37.857Z",
-    "expiresAt": "2027-01-07T22:15:37.857Z",
+    "generatedAt": "2027-01-01T15:42:52.574Z",
+    "expiresAt": "2027-01-08T15:42:52.574Z",
     "definitionsSha256": "077a12a8a8e02d3632ed6d63e5842387c704b0c1e7fcbcf443daae41bd1dacec",
     "releases": [
       {
@@ -19324,6 +19324,95 @@
             "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/zoom/a733c8f4fae312bc6930a99b.json"
           }
         }
+      },
+      {
+        "id": "cmake:6f8d444d77572f28893be948",
+        "candidate": {
+          "appId": "cmake",
+          "version": "4.5.2",
+          "installerUrl": "https://github.com/Kitware/CMake/releases/download/v4.5.2/cmake-4.5.2-windows-x86_64.msi",
+          "vendorSha256": "87e40df3f28ab18e12f01e5baa9e76664a6ad2ac0d3d8aa5fd8ec4534676d69e",
+          "releaseNotesUrl": "https://github.com/Kitware/CMake/releases/tag/v4.5.2",
+          "discoveredAt": "2026-12-25T19:11:45.737Z",
+          "id": "6f8d444d77572f28893be948"
+        },
+        "installerSha256": "87e40df3f28ab18e12f01e5baa9e76664a6ad2ac0d3d8aa5fd8ec4534676d69e",
+        "executionProfileSha256": "96B21B48B04874493757EF4D6F9D4CB4DA15C23D3D44F82F2FDE5EE8BAAAA2C2",
+        "preparedBy": "github-actions:ugurkocde/IntuneGet-Workflows/.github/workflows/curated-catalog-verification.yml",
+        "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+        "approvedAt": "2027-01-01T15:42:52.574Z",
+        "evidence": {
+          "verifiedAt": "2027-01-01T15:32:15.0275665Z",
+          "installerSha256": "87e40df3f28ab18e12f01e5baa9e76664a6ad2ac0d3d8aa5fd8ec4534676d69e",
+          "installerVersion": "4.5.2",
+          "architecture": "x64",
+          "sourceReviewedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+          "sourceReportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/cmake/6f8d444d77572f28893be948.json",
+          "signature": {
+            "publisher": "Kitware, Inc.",
+            "status": "valid"
+          },
+          "provenance": {
+            "repository": "ugurkocde/IntuneGet-Workflows",
+            "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+            "workflowCommit": "b30fe285ccf75252f518a249e457b6506e0a60a8",
+            "websiteCommit": "0c959af65b3a8e6ffb7591ca9d2bd3a379652343",
+            "runId": "53154813050",
+            "runAttempt": 1,
+            "artifactId": "164615927861",
+            "artifactSha256": "b78a9de1aff7936352fcb20b0c715a71159aa05cdd4920182c65037eca5897c4",
+            "source": "job-log"
+          },
+          "security": {
+            "signatureVersion": "1.469.72.0",
+            "engineVersion": "1.1.26110.12",
+            "scannedAt": "2027-01-01T15:14:31.8842894Z",
+            "scanner": "defender",
+            "malicious": 0,
+            "status": "clean",
+            "suspicious": 0,
+            "installerSha256": "87e40df3f28ab18e12f01e5baa9e76664a6ad2ac0d3d8aa5fd8ec4534676d69e",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/cmake/6f8d444d77572f28893be948.json"
+          },
+          "qa": {
+            "testLevel": "psadt-package",
+            "executionContext": "LocalSystem",
+            "previousInstallerSha256": "0041a25845bc8c399b42d20f836616cb0b7020a8605348c089563bbc0c023356",
+            "phases": {
+              "upgrade": {
+                "exitCode": 0,
+                "passed": true
+              },
+              "detectionAfterUpgrade": {
+                "passed": true
+              },
+              "install": {
+                "exitCode": 0,
+                "passed": true
+              },
+              "detectionAfterInstall": {
+                "passed": true
+              },
+              "uninstall": {
+                "finalUninstallExitCode": 0,
+                "cleanUninstallExitCode": 0,
+                "passed": true
+              },
+              "detectionAfterUninstall": {
+                "passed": true
+              }
+            },
+            "executionProfileSha256": "96B21B48B04874493757EF4D6F9D4CB4DA15C23D3D44F82F2FDE5EE8BAAAA2C2",
+            "testedAt": "2027-01-01T15:32:04.5337937Z",
+            "candidateId": "6f8d444d77572f28893be948",
+            "installerVersion": "4.5.2",
+            "packagerCommit": "86349804c98d0410cd7e49d4a83b2cbb7599d64d",
+            "upgradeFromVersion": "4.5.1",
+            "architecture": "x64",
+            "installerSha256": "87e40df3f28ab18e12f01e5baa9e76664a6ad2ac0d3d8aa5fd8ec4534676d69e",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/cmake/6f8d444d77572f28893be948.json"
+          }
+        }
       }
     ],
     "withdrawnReleaseIds": [
@@ -19333,5 +19422,5 @@
     ]
   },
   "keyId": "curated-2026-10-03-1791049821613",
-  "signature": "ZaWR8QQn5Awwv09iI/nUFueYTqqQ4z5yHHCr7th3a7+22sHo5RPgt45tzxOFpRaZwPu3XluO7liZY9l0eDiqDA=="
+  "signature": "3sxtHJXJFh+rv6Z9q/ft9fDppo/izRgWqs54FsXixuCuzbJ4ONMohszUrbd7dXwLsc6FRPTd9EUGF2qxtw9YCw=="
 }
