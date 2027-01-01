@@ -18,7 +18,7 @@ import type { PackagedWingetDependency } from '@/lib/winget-dependencies';
 
 export const QA_PSADT_TOOLCHAIN = {
   packagerRepository: 'ugurkocde/IntuneGet',
-  packagerCommit: '921077e6621e18106790698220833c360299c631',
+  packagerCommit: '43e161a5eb94d6b47a49baf8d7c4b458541fb8d7',
   packagerScriptPath: '.github/scripts/Create-PSADTPackage.ps1',
   psadtVersion: '4.1.8',
   templateUrl:
@@ -664,6 +664,7 @@ export const QA_PACKAGER_RELEASE_HISTORY = [
   '804a9d58c3b7baad6282c01a524a837d979a6250',
   'c527fd9f8831bf6d6e5e101912b39f4358342e3e',
   '4b775c4f6e508f9c3323b1a7efd4777b126c95d4',
+  '921077e6621e18106790698220833c360299c631',
   QA_PSADT_TOOLCHAIN.packagerCommit,
 ] as const;
 
@@ -883,6 +884,15 @@ function passingProfileCompatibilityReason(
     : [];
 
   for (const release of QA_PACKAGER_RELEASE_HISTORY.slice(priorIndex + 1, currentIndex + 1)) {
+    if (
+      release === '43e161a5eb94d6b47a49baf8d7c4b458541fb8d7' &&
+      Array.isArray(installer.packageDependencies) &&
+      installer.packageDependencies.some(dependency =>
+        lowerTextValue(record(dependency)?.packageIdentifier) === 'microsoft.windowsappruntime.2'
+      )
+    ) {
+      return 'compatible-windows-app-runtime-changed';
+    }
     if (release === '921077e6621e18106790698220833c360299c631') {
       if (psadtConfig.restartRequired === true) return 'compatible-required-restart-changed';
       if (textValue(psadtConfig.postInstallPowerShell) || textValue(psadtConfig.postUninstallPowerShell)) {

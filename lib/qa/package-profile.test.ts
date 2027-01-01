@@ -895,7 +895,7 @@ describe('PSADT QA package identity', () => {
     expect(normalized.uninstallCommand).toBe(exact);
     const profile = normalized.identity.profile as { installer: { uninstallCommand: string }; toolchain: { packagerCommit: string } };
     expect(profile.installer.uninstallCommand).toBe(exact);
-    expect(profile.toolchain.packagerCommit).toBe('921077e6621e18106790698220833c360299c631');
+    expect(profile.toolchain.packagerCommit).toBe('43e161a5eb94d6b47a49baf8d7c4b458541fb8d7');
     const oldProfile = structuredClone(normalized.identity.profile) as typeof profile;
     oldProfile.installer.uninstallCommand = workflow.uninstallCommand;
     expect(qaSha256(canonicalQaJson(oldProfile))).not.toBe(normalized.identity.packageProfileSha256);
@@ -3574,6 +3574,29 @@ describe('current catalog QA package validation', () => {
       prior, currentCanonicalJson: current.canonicalJson,
       currentPackageProfileSha256: current.packageProfileSha256,
     })).toEqual({ valid: false, reason: 'compatible-execution-profile-changed' });
+  });
+
+  it('requires fresh coverage only for packages bundling Windows App Runtime 2', () => {
+    const previousPin = '921077e6621e18106790698220833c360299c631';
+    const dependency = {
+      packageIdentifier: 'Microsoft.VCRedist.2015+.x64', version: '14.0', architecture: 'x64',
+      installerUrl: 'https://example.com/runtime.exe', installerSha256: 'b'.repeat(64),
+      installerType: 'exe', silentArgs: '/quiet', successCodes: [0], rebootCodes: [], fileName: 'runtime.exe',
+      order: 1, depth: 1,
+    } satisfies import('@/lib/winget-dependencies').PackagedWingetDependency;
+    const runtime = {
+      ...dependency, packageIdentifier: 'microsoft.WindowsAppRuntime.2', version: '2.0.1',
+      installerType: 'portable', silentArgs: '--quiet', order: 2, fileName: 'app-runtime.exe',
+      installerUrl: 'https://aka.ms/windowsappsdk/2.0/2.0.1/windowsappruntimeinstall-x64.exe',
+      packageFamilyName: 'Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe',
+    } as const;
+    function check(packageDependencies: import('@/lib/winget-dependencies').PackagedWingetDependency[], pin = previousPin) {
+      const identity = buildQaPackageIdentity({ ...input, packageDependencies });
+      return validateCompatiblePassedCatalogQaProfile(candidateFromIdentity(identityWithPackagerCommit(identity, pin)));
+    }
+    expect(check([dependency, runtime])).toEqual({ valid: false, reason: 'compatible-windows-app-runtime-changed' });
+    expect(check([dependency])).toMatchObject({ valid: true });
+    expect(check([dependency, runtime], QA_PSADT_TOOLCHAIN.packagerCommit)).toMatchObject({ valid: true });
   });
 
   describe('verified exit code compatibility', () => {
