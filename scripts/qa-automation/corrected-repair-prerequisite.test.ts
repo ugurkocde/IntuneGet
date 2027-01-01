@@ -59,7 +59,15 @@ it.each(fixtures)('prepares only the approved corrected profile without seeding 
       await pg.exec(fixtureMigration);
     }
     await pg.exec(read('20261219010000_qa_reviewed_install_timeout_repair.sql'));
+    await pg.exec(read('20261226090000_qa_unsettled_retest_grant.sql'));
+    const attributes = async () => (await pg.query(`select oid,proowner,proacl,prosecdef,proconfig,provolatile
+      from pg_proc where proname in ('qa_retest_grant_eligible','adopt_qa_repair_current_candidate',
+        'adopt_qa_repair_corrected_candidate') order by oid`)).rows;
+    const before = await attributes();
+    await pg.exec(read('20270101010000_qa_resolved_security_retests.sql'));
+    expect(await attributes()).toEqual(before);
     await pg.exec(fs.readFileSync(new URL('../../supabase/tests/qa_reviewed_install_timeout_repair.sql', import.meta.url), 'utf8'));
+    await pg.exec(fs.readFileSync(new URL('../../supabase/tests/qa_resolved_security_retests.sql', import.meta.url), 'utf8'));
     const oldCanonical = f.oldCanonicalJson;
     const corrected = JSON.parse(oldCanonical);
     corrected.installer.silentArgs = '/Q /C:"msiexec /i ""vcredist.msi"" /quiet /norestart"';
