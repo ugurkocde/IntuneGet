@@ -1,8 +1,8 @@
 {
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": "2027-01-01T22:14:46.035Z",
-    "expiresAt": "2027-01-08T22:14:46.035Z",
+    "generatedAt": "2027-01-01T22:41:55.604Z",
+    "expiresAt": "2027-01-08T22:41:55.604Z",
     "definitionsSha256": "077a12a8a8e02d3632ed6d63e5842387c704b0c1e7fcbcf443daae41bd1dacec",
     "releases": [
       {
@@ -19502,6 +19502,95 @@
             "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/dbeaver/021577d0c243d1f2590f7866.json"
           }
         }
+      },
+      {
+        "id": "starship:6303c327078053f77334136d",
+        "candidate": {
+          "appId": "starship",
+          "version": "1.28.1",
+          "installerUrl": "https://github.com/starship/starship/releases/download/v1.28.1/starship-x86_64-pc-windows-msvc.msi",
+          "vendorSha256": "32ac4690fceee61cb7d8e66232d6f8d8cc11fde13e26443fc291729cff371bc9",
+          "releaseNotesUrl": "https://github.com/starship/starship/releases/tag/v1.28.1",
+          "discoveredAt": "2026-12-25T19:11:48.62Z",
+          "id": "6303c327078053f77334136d"
+        },
+        "installerSha256": "32ac4690fceee61cb7d8e66232d6f8d8cc11fde13e26443fc291729cff371bc9",
+        "executionProfileSha256": "D20AD5520E4D0490B47B4114088A4C90EA2534C5B088958C4F0AE2F6FFE1F285",
+        "preparedBy": "github-actions:ugurkocde/IntuneGet-Workflows/.github/workflows/curated-catalog-verification.yml",
+        "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+        "approvedAt": "2027-01-01T22:41:55.604Z",
+        "evidence": {
+          "verifiedAt": "2027-01-01T22:24:34.3681936Z",
+          "installerSha256": "32ac4690fceee61cb7d8e66232d6f8d8cc11fde13e26443fc291729cff371bc9",
+          "installerVersion": "1.28.1",
+          "architecture": "x64",
+          "sourceReviewedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+          "sourceReportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/starship/6303c327078053f77334136d.json",
+          "signature": {
+            "status": "valid",
+            "publisher": "SignPath Foundation"
+          },
+          "provenance": {
+            "repository": "ugurkocde/IntuneGet-Workflows",
+            "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+            "workflowCommit": "76922fa3ba7cd4abe9869884d772d3a0c9414221",
+            "websiteCommit": "e35421329a65a58b7755a751df0839a971fcb986",
+            "runId": "53206699063",
+            "runAttempt": 1,
+            "artifactId": "164773202869",
+            "artifactSha256": "c4ef4a62488353c6e66e25867006d77e1bf35c3ac5cdf0def9babd398c6a332a",
+            "source": "job-log"
+          },
+          "security": {
+            "engineVersion": "1.1.26110.12",
+            "scannedAt": "2027-01-01T22:22:48.0328125Z",
+            "scanner": "defender",
+            "suspicious": 0,
+            "signatureVersion": "1.469.76.0",
+            "malicious": 0,
+            "installerSha256": "32ac4690fceee61cb7d8e66232d6f8d8cc11fde13e26443fc291729cff371bc9",
+            "status": "clean",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/starship/6303c327078053f77334136d.json"
+          },
+          "qa": {
+            "testedAt": "2027-01-01T22:24:24.935808Z",
+            "installerSha256": "32ac4690fceee61cb7d8e66232d6f8d8cc11fde13e26443fc291729cff371bc9",
+            "previousInstallerSha256": "6b88a3f6fdc9950b9cb38a074bc45da8dbb799f24727596a02ac83faef2d0250",
+            "executionContext": "LocalSystem",
+            "upgradeFromVersion": "1.28.0",
+            "installerVersion": "1.28.1",
+            "packagerCommit": "86349804c98d0410cd7e49d4a83b2cbb7599d64d",
+            "candidateId": "6303c327078053f77334136d",
+            "executionProfileSha256": "D20AD5520E4D0490B47B4114088A4C90EA2534C5B088958C4F0AE2F6FFE1F285",
+            "architecture": "x64",
+            "phases": {
+              "upgrade": {
+                "passed": true,
+                "exitCode": 0
+              },
+              "detectionAfterUpgrade": {
+                "passed": true
+              },
+              "install": {
+                "passed": true,
+                "exitCode": 0
+              },
+              "detectionAfterInstall": {
+                "passed": true
+              },
+              "uninstall": {
+                "passed": true,
+                "finalUninstallExitCode": 0,
+                "cleanUninstallExitCode": 0
+              },
+              "detectionAfterUninstall": {
+                "passed": true
+              }
+            },
+            "testLevel": "psadt-package",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/starship/6303c327078053f77334136d.json"
+          }
+        }
       }
     ],
     "withdrawnReleaseIds": [
@@ -19511,5 +19600,5 @@
     ]
   },
   "keyId": "curated-2026-10-03-1791049821613",
-  "signature": "ahJsdXFhn2ivUVqTg2SX7W04gyEJwfNibT77LiCqS67Aty9qqxT6XEhykL5rru/yOzKiX2V04nu3dENpUKSVDw=="
+  "signature": "891e6+7INBp6MpMySIcVjB6KVZ/fsS1mECiHgJ+B+QIhbb+tODRLZQv/Nd51sObtUyqRzMMoyYVXCW/bglh1Dw=="
 }
