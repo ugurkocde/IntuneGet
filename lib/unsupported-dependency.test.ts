@@ -25,7 +25,7 @@ describe('unsupported dependency customer wording', () => {
       .toBe('This app requires a dependency that is not supported yet. Automated deployment is blocked.');
   });
   it('round trips the real resolver error without changing its policy or executing dependencies', async () => {
-    const packageIdentifier = 'Microsoft.WindowsAppRuntime.2';
+    const packageIdentifier = 'Microsoft.WindowsAppRuntime.1.6';
     const installer: NormalizedInstaller = { architecture: 'x64', url: 'https://example.test/setup.exe',
       sha256: 'A'.repeat(64), type: 'exe', silentArgs: '/S',
       packageDependencies: [{ packageIdentifier }] };
