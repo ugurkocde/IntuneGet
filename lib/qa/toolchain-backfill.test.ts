@@ -17,8 +17,15 @@ describe('QA toolchain targeted retries', () => {
   });
   const nitroPin = '4b775c4f6e508f9c3323b1a7efd4777b126c95d4';
 
-  it('carries only the previous retry targets across the exit code release', () => {
+  const exitCodePin = '921077e6621e18106790698220833c360299c631';
+
+  it('preserves retry targets across the Windows App Runtime release', () => {
     expect(terminalToolchainRetryTargets(QA_PSADT_TOOLCHAIN.packagerCommit))
+      .toEqual(terminalToolchainRetryTargets(exitCodePin));
+  });
+
+  it('carries only the previous retry targets across the exit code release', () => {
+    expect(terminalToolchainRetryTargets(exitCodePin))
       .toEqual(terminalToolchainRetryTargets(nitroPin));
   });
 
