@@ -1,4 +1,4 @@
-import { checkoutRetryPatch } from '@/lib/checkout-retry';
+import { checkoutRetryPatch, refusedCreateRetryPatch } from '@/lib/checkout-retry';
 import { NextResponse } from 'next/server';
 import { getDatabase } from '@/lib/db';
 import { errorForLog } from '@/lib/db/error-log';
@@ -56,21 +56,24 @@ export async function applyPackageCallback(data: PackageCallback, recovery?: { u
     return JSON.stringify([job.user_id, job.tenant_id, job.winget_id,
       config?.updateMode, config?.targetIntuneAppId]);
   };
-  let retry = checkoutRetryPatch(currentJob, data, incomingRun, new Date().toISOString());
+  const retryPatch = data.errorCode === 'INTUNE_SERVICE_TRANSIENT' ? refusedCreateRetryPatch : checkoutRetryPatch;
+  let retry = retryPatch(currentJob, data, incomingRun, new Date().toISOString());
   if (retry) {
     // A lost retry claim must never fall through to a terminal failure write.
     for (let attempt = 0; attempt < 2; attempt++) {
       const job = await db.jobs.update(data.jobId, retry, { status: currentJob.status,
         updated_at: currentJob.updated_at, callback_run_id: currentJob.callback_run_id ?? null, infrastructure_retry_count: 0 });
       if (job) {
-        console.warn('[Callback] Packaging checkout failed. Scheduled one automatic retry.');
+        console.warn(retryPatch === refusedCreateRetryPatch
+          ? '[Callback] Intune refused app creation. Scheduled one automatic retry.'
+          : '[Callback] Packaging checkout failed. Scheduled one automatic retry.');
         return NextResponse.json({ success: true, job });
       }
       const latest = await db.jobs.getById(data.jobId);
       if (!latest || binding(latest) !== binding(currentJob)
         || latest.infrastructure_retry_run_id !== currentJob.infrastructure_retry_run_id
         || !shouldApplyCallback(latest.status, data.status, latest.updated_at)) break;
-      retry = checkoutRetryPatch(latest, data, incomingRun, new Date().toISOString());
+      retry = retryPatch(latest, data, incomingRun, new Date().toISOString());
       if (!retry) break;
       // Receipts are bound to one revision. HTTP callbacks can retry one write locally.
       if (attempt || recovery) {
