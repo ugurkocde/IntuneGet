@@ -127,6 +127,51 @@ describe('resolveWingetPackageDependencies', () => {
     ]);
   });
 
+  describe('RProject.R', () => {
+    const id = 'RProject.R';
+    const base = 'https://cloud.r-project.org/bin/windows/base/';
+    const url = base + 'old/4.6.2/R-4.6.2-win.exe';
+    function resolve(overrides: Partial<NormalizedInstaller> = {}, packageIdentifier = id,
+      minimumVersion = '3.3.0', installScope = 'machine') {
+      return resolveWingetPackageDependencies({
+        wingetId: 'Posit.RStudio', version: '1', architecture: 'x64', installerSha256: ROOT_SHA, installScope,
+      }, fixtureIo({
+        'Posit.RStudio@1': (['user', 'machine'] as const).map(scope =>
+          installer({ scope, packageDependencies: [{ packageIdentifier, minimumVersion }] })),
+        [packageIdentifier + '@4.6.2']: [installer({ url, type: 'inno', scope: 'machine', ...overrides })],
+      }, { [packageIdentifier]: ['4.6.2'] }));
+    }
+
+    it('accepts an empty nested installer list', async () => {
+      const metadata = { type: 'inno', nestedInstallerFiles: [] } as const;
+      await expect(resolve(metadata)).resolves.toHaveLength(1);
+    });
+    it.each([url, base + 'R-4.6.2-win.exe'])('bundles %s', async url => {
+      await expect(resolve({ url })).resolves.toMatchObject([{
+        packageIdentifier: id, minimumVersion: '3.3.0', version: '4.6.2', architecture: 'x64',
+        installerType: 'inno', silentArgs: '/ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS="recordversion,!desktopicon"',
+        successCodes: [0], rebootCodes: [1641, 3010],
+      }]);
+    });
+    it('rejects unreviewed sources and metadata', async () => {
+      for (const host of ['user@cloud.r-project.org', 'cloud.r-project.org:443', 'cloud.r-project.org/extra/..', 'evil.invalid']) {
+        await expect(resolve({ url: url.replace('cloud.r-project.org', host) })).rejects.toThrow();
+      }
+      for (const bad of [url + '?q', url + '#frag', url + '/', url.replace('https:', 'http:'),
+        url.replace('old/', 'other/'), url.replace('4.6.2/', '4.6.1/'), url.replace('R-4.6.2', 'R-4.6.1')]) {
+        await expect(resolve({ url: bad })).rejects.toThrow();
+      }
+      for (const change of [{ type: 'exe' }, { architecture: 'x86' }, { architecture: 'neutral' },
+        { scope: 'user' }, { sha256: '' }, { sha256: 'bad' }, { nestedInstallerType: 'exe' },
+        { nestedInstallerPath: 'nested' }] as const) await expect(resolve(change)).rejects.toThrow();
+      const nested = { type: 'inno', nestedInstallerFiles: ['bad'] } as const;
+      await expect(resolve(nested)).rejects.toThrow();
+      for (const other of ['RProject.Rtools', 'rproject.r']) await expect(resolve({}, other)).rejects.toThrow();
+      for (const min of ['4.6.3', '3.3-preview', '3.2147483648']) await expect(resolve({}, id, min)).rejects.toThrow();
+      await expect(resolve({}, id, '3.3.0', 'user')).rejects.toThrow(/machine install/i);
+    });
+  });
+
   describe('Windows App Runtime', () => {
     const id = 'Microsoft.WindowsAppRuntime.2';
     const url = 'https://aka.ms/windowsappsdk/2.7/2.7.2/windowsappruntimeinstall-x64.exe';

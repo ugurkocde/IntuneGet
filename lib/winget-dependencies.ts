@@ -28,6 +28,8 @@ const DOTNET_ASPNETCORE_RUNTIME_PACKAGE_PATTERN =
   /^Microsoft\.DotNet\.AspNetCore\.\d+$/i;
 const EDGE_WEBVIEW2_RUNTIME_PACKAGE_PATTERN =
   /^Microsoft\.EdgeWebView2Runtime$/i;
+const R_PROJECT = /^RProject\.R$/;
+const R_INSTALL_ARGS = '/ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS="recordversion,!desktopicon"';
 const WINDOWS_APP_RUNTIME_2 = /^Microsoft\.WindowsAppRuntime\.2$/i;
 const VCLIBS_PACKAGE_PATTERN = /^Microsoft\.VCLibs\.(?:Desktop\.)?14$/i;
 const REVIEWED_VCLIBS_14 = {
@@ -73,6 +75,10 @@ const REVIEWED_DEPENDENCY_POLICIES: readonly ReviewedDependencyPolicy[] = [
     installerTypes: new Set<WingetInstallerType>(['exe', 'burn']),
   },
   {
+    packagePattern: R_PROJECT,
+    installerTypes: new Set<WingetInstallerType>(['inno']),
+  },
+  {
     packagePattern: WINDOWS_APP_RUNTIME_2,
     installerTypes: new Set<WingetInstallerType>(['portable']),
   },
@@ -105,7 +111,8 @@ export class WingetDependencyCompatibilityError extends Error {
       | 'user_scope_elevation_required'
       | 'trusted_installer_tuple_unavailable'
       | 'unsupported_dependency_shape'
-      | 'unreviewed_dependency' = 'user_scope_machine_dependencies'
+      | 'unreviewed_dependency' = 'user_scope_machine_dependencies',
+    readonly hasMachineInstaller = false
   ) {
     super(message);
     this.name = 'WingetDependencyCompatibilityError';
@@ -251,10 +258,10 @@ function highestMinimum(left?: string, right?: string): string | undefined {
 }
 
 function validateRuntimeMinimum(id: string, minimum?: string) {
-  if (WINDOWS_APP_RUNTIME_2.test(id) && minimum &&
+  if ((WINDOWS_APP_RUNTIME_2.test(id) || R_PROJECT.test(id)) && minimum &&
       (!/^[0-9]+(?:\.[0-9]+){1,3}$/.test(minimum) ||
        minimum.split('.').some(part => Number(part) > 2147483647))) {
-    throw new Error('Invalid Windows App Runtime minimumVersion');
+    throw new Error(R_PROJECT.test(id) ? 'Invalid RProject.R minimumVersion' : 'Invalid Windows App Runtime minimumVersion');
   }
 }
 
@@ -336,11 +343,18 @@ export async function resolveWingetPackageDependencies(
     rootInstaller.packageDependencies
   );
   if (
-    input.installScope?.trim().toLowerCase() === 'user' &&
+    (input.installScope?.trim().toLowerCase() === 'user' ||
+      (rootScope === 'user' && rootDependencies.some(dep => R_PROJECT.test(dep.packageIdentifier)))) &&
     rootDependencies.length > 0
   ) {
+    const hasMachineInstaller = rootCandidates.some(candidate =>
+      candidate.scope === 'machine' && candidate.architecture === rootInstaller.architecture
+    );
     throw new WingetDependencyCompatibilityError(
-      `${input.wingetId} declares machine-wide package dependencies that cannot be installed safely in user scope.`
+      `${input.wingetId} declares machine-wide package dependencies that cannot be installed safely in user scope.` +
+        (hasMachineInstaller ? ' Select a machine install.' : ''),
+      'user_scope_machine_dependencies',
+      hasMachineInstaller
     );
   }
 
@@ -385,6 +399,7 @@ export async function resolveWingetPackageDependencies(
       existing &&
       (!effectiveMinimum || compareVersions(existing.version, effectiveMinimum) >= 0)
     ) {
+      if (R_PROJECT.test(packageIdentifier) && effectiveMinimum) existing.minimumVersion = effectiveMinimum;
       return;
     }
     if (!existing && resolved.size >= MAX_PACKAGE_DEPENDENCIES) {
@@ -449,6 +464,21 @@ export async function resolveWingetPackageDependencies(
         throw new Error(
           `WinGet dependency ${packageIdentifier} is missing a trusted HTTPS URL or SHA-256.`
         );
+      }
+      if (R_PROJECT.test(packageIdentifier)) {
+        const base = 'https://cloud.r-project.org/bin/windows/base/';
+        const file = 'R-' + selectedVersion + '-win.exe';
+        if (!/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(selectedVersion) ||
+            selectedVersion.split('.').some(part => Number(part) > 2147483647) ||
+            ![base + file, base + 'old/' + selectedVersion + '/' + file].includes(selectedInstaller.url) ||
+            selectedInstaller.architecture !== 'x64' || selectedInstaller.scope !== 'machine' ||
+            ('nestedInstallerFiles' in selectedInstaller && selectedInstaller.nestedInstallerFiles != null &&
+              (!Array.isArray(selectedInstaller.nestedInstallerFiles) || selectedInstaller.nestedInstallerFiles.length > 0)) ||
+            selectedInstaller.nestedInstallerType || selectedInstaller.nestedInstallerPath ||
+            selectedInstaller.sha256.trim() !== selectedInstaller.sha256) {
+          throw new Error('Unreviewed RProject.R metadata');
+        }
+        selectedInstaller = { ...selectedInstaller, silentArgs: R_INSTALL_ARGS, installerSuccessCodes: [0] };
       }
       if (WINDOWS_APP_RUNTIME_2.test(packageIdentifier)) {
         const channel = selectedVersion.match(/^(2\.(?:0|[1-9]\d*))\.(?:0|[1-9]\d*)$/)?.[1];
