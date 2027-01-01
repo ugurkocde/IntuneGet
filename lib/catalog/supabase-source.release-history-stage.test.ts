@@ -1,5 +1,5 @@
 vi.mock('./history-transport', () => ({ isolatedHistoryFetch: (...args: Parameters<typeof fetch>) => globalThis.fetch(...args) }));
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { SupabaseCatalogSource } from './supabase-source';
 import type { ReleaseHistoryFilters } from './release-history';
 
@@ -11,7 +11,7 @@ const row = (suffix: string) => ({ winget_id: `Secret.App.Sentinel.${suffix}`, v
 const rpcResult = { rows: [row('A'), row('B')], total: 2 };
 let clock: number;
 let timers: { ms: number; controller: AbortController }[];
-let warn: ReturnType<typeof vi.spyOn>;
+let warn: MockInstance<typeof console.warn>;
 let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
@@ -147,6 +147,26 @@ describe('release history stage diagnostics', () => {
     const entries = logged('Catalog history RPC timing');
     expect(entries.map(entry => [entry.rpc, entry.inflightAtStart, entry.inflightAtSettle])).toEqual([['count', 0, 1], ['count', 1, 0]]);
     expect(entries[1].seq).toBeGreaterThan(entries[0].seq);
-    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/2044/);
+    const calls = warn.mock.calls.map(([message, timing, ...rest]) => {
+      if (message !== 'Catalog history RPC timing') return [message, timing, ...rest];
+      // Clock readings and correlation identifiers can contain the same digits as a filter.
+      expect(timing.inst).toMatch(/^[0-9a-f]{8}$/);
+      expect(Number.isSafeInteger(timing.seq)).toBe(true);
+      expect(timing.seq).toBeGreaterThan(0);
+      const searchable = { ...timing };
+      for (const key of ['entryMs', 'dispatchMs', 'headersMs', 'settledMs', 'startedAt', 'emittedAt', 'wallMinusMonoMs']) {
+        expect(Number.isFinite(timing[key])).toBe(true);
+        delete searchable[key];
+      }
+      expect(timing.abortFiredMs).toBeNull();
+      if (timing.elu !== null) {
+        expect(Number.isFinite(timing.elu)).toBe(true);
+        delete searchable.elu;
+      }
+      delete searchable.inst;
+      delete searchable.seq;
+      return [message, searchable, ...rest];
+    });
+    expect(JSON.stringify(calls)).not.toMatch(/2044/);
   });
 });
