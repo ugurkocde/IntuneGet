@@ -124,6 +124,7 @@ export class GraphClient {
 
   private async request<T>(method: string, path: string, body?: unknown, deadline?: number): Promise<T> {
     if (!path.startsWith('/')) throw new Error('Invalid Graph path');
+    const assignment = method === 'POST' && /\/assign\/?(?:\?|$)/i.test(path);
     const fetch = this.config.proxy?.fetch.bind(this.config.proxy) ?? (await import('node-fetch')).default;
     for (let attempt = 0; ; attempt++) {
       const remaining = deadline === undefined ? 30000 : deadline - Date.now();
@@ -150,7 +151,7 @@ export class GraphClient {
             const ms = /^\d+$/.test(guidance) ? Number(guidance) * 1000 : Date.parse(guidance) - Date.now();
             if (!Number.isNaN(ms)) delay = Math.max(0, ms);
           }
-          throw new GraphError(method, response.status);
+          throw new GraphError(method, response.status, guidance ? delay : undefined);
         }
         const text = await response.text();
         return (text ? JSON.parse(text) : {}) as T;
@@ -163,7 +164,7 @@ export class GraphClient {
           }, Math.min(30000, remaining));
         })]);
       } catch (error) {
-        if (error instanceof ApprovalRequired) throw error;
+        if (assignment || error instanceof ApprovalRequired) throw error;
         const status = error instanceof GraphError ? error.status : 0;
         // A throttle explicitly refused the request. Never replay ambiguous writes.
         // ESP patches must rebuild their list from a fresh read even after throttling.
@@ -195,7 +196,7 @@ export class GraphClient {
 }
 
 export class GraphError extends Error {
-  constructor(method: string, readonly status: number) {
+  constructor(method: string, readonly status: number, readonly retryAfterMs?: number) {
     super(`Graph API ${method} failed: ${status}`);
   }
 }

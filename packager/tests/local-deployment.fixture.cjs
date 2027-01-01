@@ -9,7 +9,103 @@ const { JobProcessor } = require('../dist/job-processor.js');
 const { JobPoller } = require('../dist/job-poller.js');
 const { repairStepsFromWarnings, skippedAssignments } = require('../dist/configuration-repair.js');
 
+test('assignment retries require a definitive throttle and unchanged requirements', async t => {
+  t.mock.method(GraphClient.prototype, 'getAccessToken', async () => 'fixture');
+  for (const outcome of ['auth text', 'ambiguous', 'approval', 'changed rules', 'limit', 'long delay']) {
+    let writes = 0;
+    const job = { package_config: { assignments: [{ type: 'group', groupId: 'A', intent: 'required' }] } };
+    const config = { azure: { useManagedIdentity: true }, proxy: { fetch: async (url, init) => {
+      if (init.method === 'GET') return Response.json(url.endsWith('/assignments') ? { value: [] } :
+        { rules: outcome === 'changed rules' ? [{ ruleType: 'requirement' }] : [] });
+      writes++;
+      if (outcome === 'auth text') throw new Error('401 Unauthorized InvalidAuthenticationToken');
+      if (outcome === 'ambiguous') return new Response('', { status: 503 });
+      return new Response(outcome === 'approval' ? 'ApprovalRequired' : '', {
+        status: 429, headers: { 'Retry-After': outcome === 'long delay' ? '31' : '0' },
+      });
+    } } };
+    const result = await new IntuneUploader(config).configurePublished(new GraphClient(config, 'tenant'), job, 'app');
+    assert.equal(writes, outcome === 'limit' ? 3 : 1, outcome);
+    assert.equal(result.warnings.length, 1);
+    assert.match(result.warnings[0], outcome === 'approval' ? /requires Intune approval/ : /Review assignments/);
+    assert.equal(repairStepsFromWarnings(job.package_config, result.warnings), null);
+  }
+});
+
 for (const mode of ['api', 'supabase']) {
+  for (const target of ['destination', 'source']) {
+    test(mode + ' preserves a concurrent ' + target + ' assignment after throttling', async t => {
+      const id = '11111111-2222-3333-4444-555555555555';
+      const rule = { ruleType: 'requirement', path: 'original' };
+      const job = {
+        id: 'job', display_name: 'fixture', tenant_id: 'tenant', intune_app_id: id,
+        error_code: 'WORKFLOW_RESULT_UNKNOWN',
+        error_details: { localActivationAppId: id, localActivationVersion: '9' },
+        package_config: { sourceIntuneAppId: 'old', carryOverAssignments: true,
+          removeAssignmentsFromPreviousApp: true, requirementRules: [rule] },
+      };
+      const group = groupId => ({ intent: 'required',
+        target: { '@odata.type': '#microsoft.graph.groupAssignmentTarget', groupId } });
+      const lists = { source: [group('A')], destination: [] };
+      const reports = [], posts = [], reads = [];
+      let refused = false;
+      const config = {
+        mode, packagerId: 'worker', polling: { staleJobTimeout: 300000 },
+        api: { url: 'https://fixture.invalid', key: 'fixture' },
+        supabase: { url: 'https://fixture.invalid', serviceRoleKey: 'fixture' },
+        azure: { useManagedIdentity: true },
+        proxy: {
+          enabled: true,
+          webFetch: async (url, init) => {
+            if (new URL(url).pathname.endsWith('/upload_history')) return Response.json([]);
+            const body = JSON.parse(init.body);
+            if (body.status) reports.push(body);
+            return Response.json(mode === 'api' ? { updated: true, job } : { ...job, ...body });
+          },
+          fetch: async (url, init) => {
+            const { pathname, search } = new URL(url);
+            if (pathname.endsWith('/' + id)) {
+              if (refused) reads.push('rules');
+              return Response.json({ id, notes: 'IntuneGet job job', publishingState: 'published',
+                committedContentVersion: '9', rules: [rule] });
+            }
+            const app = pathname.includes('/old/') ? 'source' : 'destination';
+            if (init.method === 'GET') {
+              if (refused) reads.push(app + search);
+              const rows = lists[app];
+              if (refused && app === target && !search) return Response.json({
+                value: rows.slice(0, -1), '@odata.nextLink': url + '?page=2',
+              });
+              return Response.json({ value: search ? rows.slice(-1) : rows });
+            }
+            posts.push(app);
+            if (!refused && app === target) {
+              refused = true;
+              lists[app].push(group('B'));
+              return new Response('', { status: 429, headers: { 'Retry-After': '0' } });
+            }
+            lists[app] = JSON.parse(init.body).mobileAppAssignments;
+            return new Response(null, { status: 204 });
+          },
+        },
+      };
+      t.mock.method(GraphClient.prototype, 'getAccessToken', async () => 'fixture');
+      const poller = new JobPoller(config);
+      t.mock.method(poller, 'recoverStaleJobs', async () => {});
+      t.mock.method(poller, 'claimNextJob', async () => ({ claimed: true, job }));
+      const processor = new JobProcessor(config, poller);
+      await poller.poll(claim => processor.processJob(claim));
+      assert.deepEqual(posts, target === 'source' ? ['destination', 'source'] : ['destination']);
+      assert.deepEqual(reads, ['rules', target === 'source' ? 'destination' : 'source', target, target + '?page=2']);
+      assert.deepEqual(lists.source.map(row => row.target.groupId), target === 'source' ? ['A', 'B'] : ['A']);
+      assert.deepEqual(lists.destination.map(row => row.target.groupId), target === 'source' ? ['A'] : ['B']);
+      assert.deepEqual(reports.map(row => row.status), ['deployed']);
+      assert.equal(reports[0].warnings.length, 1);
+      assert.match(reports[0].warnings[0], target === 'source' ? /Removal of previous/ : /Assignment of the published/);
+      assert.equal(repairStepsFromWarnings(job.package_config, reports[0].warnings), null);
+    });
+  }
+
   for (const step of ['Assignments', 'Enrollment Status Page P']) {
     test(mode + ' keeps verified publication when approval blocks ' + step, async t => {
       const id = '11111111-2222-3333-4444-555555555555';
@@ -318,7 +414,7 @@ test('assignment transfer refuses an incomplete source filter before writing eit
 test('checkpoint, interrupted commits, paged move, throttling, warning and configuration-only resume', async t => {
   const calls = [];
   const reports = [];
-  const app = { id: 'new' };
+  const app = { id: 'new', rules: [] };
   const profile = {
     '@odata.type': '#microsoft.graph.windows10EnrollmentCompletionPageConfiguration',
     id: 'esp', selectedMobileAppIds: ['other'], showInstallationProgress: false,

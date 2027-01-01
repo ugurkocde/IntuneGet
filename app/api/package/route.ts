@@ -128,15 +128,16 @@ function splitJobId(...scope: string[]) {
 }
 
 const splitDispatchPending = 'Waiting to start split deployment';
-const splitUncertain = 'This split deployment may already have reached Intune. Check its status in Deployments and Intune before retrying.';
+const retryDispatchPending = 'Waiting to start deployment retry';
+const deploymentUncertain = 'This deployment may already have reached Intune. Check its status in Deployments and Intune before retrying.';
 
-class SplitRecoveryError extends Error {}
+class DeploymentRecoveryError extends Error {}
 
-function splitRetryId(user: string, tenant: string, winget: string, version: string, previous: string, role: string) {
+function retryJobKey(user: string, tenant: string, winget: string, version: string, previous: string, role: string) {
   return splitJobId(user, tenant, winget, version, 'retry', previous, role);
 }
 
-function matchesSplitInsert(row: PackagingJob, expected: Partial<PackagingJob>) {
+function matchesJobInsert(row: PackagingJob, expected: Partial<PackagingJob>) {
   if (row.id !== expected.id || row.user_id !== expected.user_id || row.tenant_id !== expected.tenant_id ||
       row.winget_id !== expected.winget_id || row.version !== expected.version ||
       splitAppRole(row.package_config) !== splitAppRole(expected.package_config)) return false;
@@ -147,7 +148,7 @@ function matchesSplitInsert(row: PackagingJob, expected: Partial<PackagingJob>) 
     if (splitAppRole(config) === 'standard' && config.splitStandardJobId === row.id) delete config.splitStandardJobId;
     // A retry from Deployments fills in optional cart defaults. Recognize the
     // same replacement on a later cart replay without ignoring real overrides.
-    if (config && row.status_message !== splitDispatchPending) {
+    if (config && row.status_message !== splitDispatchPending && row.status_message !== retryDispatchPending) {
       delete config.addedAt;
       if (config.appSource === 'win32') delete config.appSource;
       if (Array.isArray(config.relationships) && !config.relationships.length) delete config.relationships;
@@ -170,8 +171,8 @@ function matchesSplitInsert(row: PackagingJob, expected: Partial<PackagingJob>) 
   return isDeepStrictEqual(saved, requested);
 }
 
-async function claimSplitDispatch(
-  jobs: ReturnType<typeof getDatabase>['jobs'], job: PackagingJob, message: string | null,
+async function claimJobDispatch(
+  jobs: ReturnType<typeof getDatabase>['jobs'], job: PackagingJob, pending: string, message: string | null,
 ) {
   const claim = { splitDispatchClaim: crypto.randomUUID() };
   const guards = {
@@ -182,7 +183,7 @@ async function claimSplitDispatch(
   };
   const updated = await jobs.update(job.id, {
     status_message: message, error_details: claim,
-  }, { ...guards, status_message: splitDispatchPending, error_details: null }).catch(() => null);
+  }, { ...guards, status_message: pending, error_details: null }).catch(() => null);
   // A committed write may throw or return no row. Never issue a second
   // dispatch on the strength of the pending marker having disappeared.
   const read = () => jobs.getById(job.id).catch(() => null);
@@ -190,18 +191,18 @@ async function claimSplitDispatch(
   if (!stored) {
     // Nothing was dispatched by this request. Restore retryability only if
     // this exact claim is still intact, never release a concurrent winner.
-    await jobs.update(job.id, { status_message: splitDispatchPending, error_details: null },
+    await jobs.update(job.id, { status_message: pending, error_details: null },
       { ...guards, status_message: message, error_details: JSON.stringify(claim) }).catch(() => null);
   }
-  if (!stored || !matchesSplitInsert(stored, job) || stored.archived_at || stored.cancelled_at ||
-      stored.status_message === splitDispatchPending ||
+  if (!stored || !matchesJobInsert(stored, job) || stored.archived_at || stored.cancelled_at ||
+      stored.status_message === pending ||
       (!ACTIVE_DEPLOYMENT_STATUSES.includes(stored.status) && !SUCCEEDED_DEPLOYMENT_STATUSES.includes(stored.status))) {
-    throw new SplitRecoveryError('Could not verify the split dispatch claim. Refresh Deployments before retrying.');
+    throw new DeploymentRecoveryError('Could not verify the dispatch claim. Refresh Deployments before retrying.');
   }
   const details = stored.error_details;
   const owned = details && typeof details === 'object' && !Array.isArray(details) && details.splitDispatchClaim === claim.splitDispatchClaim;
   if (!SUCCEEDED_DEPLOYMENT_STATUSES.includes(stored.status) && splitResultUncertain(stored)) {
-    throw new SplitRecoveryError(splitUncertain);
+    throw new DeploymentRecoveryError(deploymentUncertain);
   }
   return { stored, owned: owned && stored.status === 'queued' && stored.status_message === message &&
     !stored.github_run_id && !stored.github_run_url && !stored.callback_run_id && !stored.packager_id && !stored.error_code };
@@ -316,7 +317,7 @@ export async function POST(request: NextRequest) {
       const errorMessage = isPermissionError
         ? 'Admin consent was granted but Intune permissions (DeviceManagementApps.ReadWrite.All) are missing. Please have a Global Administrator re-grant admin consent.'
         : consentResult.error === 'network_error'
-          ? "We couldn't reach Microsoft to verify your tenant's consent right now. This is usually a transient issue — please try again in a moment."
+          ? "We couldn't reach Microsoft to verify your tenant's consent right now. This is usually a transient issue â€” please try again in a moment."
           : consentResult.error === 'missing_credentials'
             ? 'Server configuration issue. Please contact your administrator.'
             : 'Admin consent has not been granted for your organization. Please complete the onboarding process.';
@@ -354,7 +355,8 @@ export async function POST(request: NextRequest) {
           stored.wingetId !== job.winget_id || stored.version !== job.version) {
         return NextResponse.json({ error: 'Deployment not found.' }, { status: 404 });
       }
-      if (!['failed', 'qa_failed'].includes(job.status) || isIntuneApprovalFailure(job) || splitResultUncertain(job)) {
+      if (!['failed', 'qa_failed'].includes(job.status) || job.archived_at || job.cancelled_at ||
+          isIntuneApprovalFailure(job) || splitResultUncertain(job)) {
         return NextResponse.json({ error: 'Cannot retry this deployment. Refresh Deployments and check Intune.' }, { status: 409 });
       }
       // A retry cannot turn a content update into a create or change the original target.
@@ -412,7 +414,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'The standard deployment could not be found for retry.' }, { status: 404 });
       }
       if (job.status !== 'duplicate_skipped' && splitResultUncertain(job)) {
-        return NextResponse.json({ error: splitUncertain }, { status: 409 });
+        return NextResponse.json({ error: deploymentUncertain }, { status: 409 });
       }
       item.separateUpdateOnlyApp = true;
       // The companion refers to the first standard job across every retry,
@@ -436,7 +438,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'The Update Only deployment could not be found for retry.' }, { status: 404 });
       }
       if (job.status !== 'duplicate_skipped' && splitResultUncertain(job)) {
-        return NextResponse.json({ error: splitUncertain }, { status: 409 });
+        return NextResponse.json({ error: deploymentUncertain }, { status: 409 });
       }
       const attempts = await companionAttempts(supabaseServerConfigured ? createServerClient() : null,
         { user_id: userId, tenant_id: tenantId, winget_id: job.winget_id }, job.version);
@@ -1493,10 +1495,14 @@ export async function POST(request: NextRequest) {
 
             const retryId = retrySplitStandardJobId ?? retryCompanionJobId;
             const splitId = (role: string) => retryId
-              ? splitRetryId(userId, tenantId, item.wingetId, item.version, retryId, role)
+              ? retryJobKey(userId, tenantId, item.wingetId, item.version, retryId, role)
               : splitJobId(userId, tenantId, item.wingetId, item.version, 'cart', item.id, role);
-            const jobId = item.separateUpdateOnlyApp || companionRetry
-              ? splitId(companionRetry ? 'companion' : 'standard') : crypto.randomUUID();
+            // One replacement per failed job. A repeated request can recover that
+            // replacement, but only a retry naming the replacement can advance it.
+            const jobId = retryJobId
+              ? retryJobKey(userId, tenantId, item.wingetId, item.version, retryJobId, 'ordinary')
+              : item.separateUpdateOnlyApp || companionRetry
+                ? splitId(companionRetry ? 'companion' : 'standard') : crypto.randomUUID();
             const variants = split || siblingStandardId || siblingCompanionOf ? [
               { id: jobId, item: { ...item, ...(siblingCompanionOf ? { splitStandardJobId: siblingCompanionOf } : {}), assignments: standardAssignments,
                 requirementRules: removeUpdateOnlyRequirementRules(item.requirementRules, productCode) } },
@@ -1516,7 +1522,9 @@ export async function POST(request: NextRequest) {
             for (const variantJob of variants) {
               let { id: jobId, item } = variantJob;
               const variant = splitAppRole(item);
-              const claimDispatch = variant && !isLocalPackagerMode && initialStatus === 'queued';
+              const recoverable = !!variant || !!retryJobId;
+              const pending = variant ? splitDispatchPending : retryDispatchPending;
+              const claimDispatch = recoverable && !isLocalPackagerMode && initialStatus === 'queued';
               let jobRecord: PackagingJob | null = null;
               let recovered = false;
               let updateOnly: boolean;
@@ -1531,41 +1539,44 @@ export async function POST(request: NextRequest) {
                 for (let attempt = 0; ; attempt++) {
                   const insert = {
                     ...jobData, id: jobId, package_config: item as unknown as import('@/types/database').Json,
-                    ...(claimDispatch ? { status_message: splitDispatchPending } : {}),
+                    ...(claimDispatch ? { status_message: pending } : {}),
                   };
                   const blocked = companionInProgress(history.filter(row => row.id !== jobId));
                   try {
                     // Walk existing records to recover an exact acknowledgement,
                     // but do not insert a replacement or take a new dispatch claim.
-                    if (blocked) throw new SplitRecoveryError(companionActive.skipReason);
+                    if (blocked) throw new DeploymentRecoveryError(companionActive.skipReason);
                     jobRecord = await db.jobs.create(insert);
-                    if (variant && jobRecord && !matchesSplitInsert(jobRecord, insert)) {
-                      throw new SplitRecoveryError('Could not verify the saved split deployment.');
+                    if (recoverable && jobRecord && !matchesJobInsert(jobRecord, insert)) {
+                      throw new DeploymentRecoveryError('Could not verify the saved deployment.');
                     }
-                    if (jobRecord || !variant) break;
+                    if (jobRecord || !recoverable) break;
                     throw new Error('Failed to create job record');
                   } catch (error) {
-                    if (!variant) throw error;
+                    if (!recoverable) throw error;
                     const saved = await db.jobs.getById(jobId);
-                    if (!saved || !matchesSplitInsert(saved, insert)) throw error;
+                    if (!saved || !matchesJobInsert(saved, insert)) throw error;
                     const succeeded = SUCCEEDED_DEPLOYMENT_STATUSES.includes(saved.status);
-                    if (!succeeded && splitResultUncertain(saved)) throw new SplitRecoveryError(splitUncertain);
+                    if (!succeeded && splitResultUncertain(saved)) throw new DeploymentRecoveryError(deploymentUncertain);
                     // Retrying the replacement directly must reserve the same ID
                     // as walking here from the original job or cart.
                     if (['failed', 'qa_failed', 'cancelled'].includes(saved.status)) {
-                      if (initialStatus === 'failed' || initialStatus === 'qa_failed') {
-                        throw new SplitRecoveryError(jobData.status_message || 'Installation validation failed.');
+                      if (!variant) {
+                        throw new DeploymentRecoveryError('This retry already finished. Refresh Deployments and check the latest attempt.');
                       }
-                      if (attempt >= 20) throw new SplitRecoveryError('Split retry limit reached. Check Deployments.');
+                      if (initialStatus === 'failed' || initialStatus === 'qa_failed') {
+                        throw new DeploymentRecoveryError(jobData.status_message || 'Installation validation failed.');
+                      }
+                      if (attempt >= 20) throw new DeploymentRecoveryError('Split retry limit reached. Check Deployments.');
                       if (variant === 'standard') item = { ...item,
                         splitStandardJobId: splitStandardJobId ?? siblingCompanionOf ?? variantJob.id };
-                      jobId = splitRetryId(userId, tenantId, item.wingetId, item.version, jobId, variant);
+                      jobId = retryJobKey(userId, tenantId, item.wingetId, item.version, jobId, variant);
                       continue;
                     }
                     if (!succeeded && (saved.archived_at || saved.cancelled_at || !ACTIVE_DEPLOYMENT_STATUSES.includes(saved.status))) {
-                      throw new SplitRecoveryError(splitUncertain);
+                      throw new DeploymentRecoveryError(deploymentUncertain);
                     }
-                    if (blocked && saved.status === 'queued' && saved.status_message === splitDispatchPending) throw error;
+                    if (blocked && saved.status === 'queued' && saved.status_message === pending) throw error;
                     jobRecord = saved;
                     recovered = true;
                     break;
@@ -1580,21 +1591,26 @@ export async function POST(request: NextRequest) {
                 // Both the inserter and a concurrent replay may see a queued
                 // row without run IDs. Only one can consume the pending marker.
                 let dispatchOwned = false;
-                if (claimDispatch && jobRecord.status === 'queued' && jobRecord.status_message === splitDispatchPending) {
-                  const claim = await claimSplitDispatch(db.jobs, jobRecord, jobData.status_message ?? null);
+                if (claimDispatch && jobRecord.status === 'queued' && jobRecord.status_message === pending) {
+                  const claim = await claimJobDispatch(db.jobs, jobRecord, pending, jobData.status_message ?? null);
                   jobRecord = claim.stored;
                   dispatchOwned = !!claim.owned;
                 }
-                if (variant && (claimDispatch ? !dispatchOwned : recovered)) {
+                if (recoverable && (claimDispatch ? !dispatchOwned : recovered)) {
                   jobs.push({ id: jobId, user_id: userId, tenant_id: tenantId, winget_id: item.wingetId,
                     version: item.version, display_name: item.displayName, publisher: item.publisher,
                     status: jobRecord.status, package_config: item, created_at: jobRecord.created_at });
                   continue;
                 }
               } catch (error) {
+                if (retryJobId) {
+                  const message = error instanceof DeploymentRecoveryError ? error.message
+                    : 'Could not verify this retry. Refresh Deployments before trying again.';
+                  return NextResponse.json({ error: message }, { status: error instanceof DeploymentRecoveryError ? 409 : 503 });
+                }
                 if (!variant) throw error;
                 const failure: typeof errors[number] = { wingetId: item.wingetId, itemId: item.id, variant,
-                  error: error instanceof SplitRecoveryError ? error.message : 'Failed to create job record' };
+                  error: error instanceof DeploymentRecoveryError ? error.message : 'Failed to create job record' };
                 const text = databaseErrorText(error);
                 if (text) databaseFailures.set(failure, text);
                 errors.push(failure);

@@ -24,7 +24,7 @@ On self-hosted Supabase installations, schedule an authenticated `GET /api/cron/
 | `AZURE_CLIENT_ID` | Variables or Secrets | Application (client) ID from Entra. If both exist, the secret takes precedence. |
 | `RUNNER_WINDOWS` | Variables, optional | Leave unset for GitHub's `windows-2025` runner. Overrides must be JSON, such as `"windows-latest"` or `["self-hosted","Windows","X64"]`. |
 
-For your own runner, register a dedicated Windows machine under **Settings > Actions > Runners**. Install Git and PowerShell 7 (`pwsh`), match the labels above and allow outbound access to GitHub, installer sites, Microsoft services and your callback API. Keep other files out of the runner workspace because the workflow cleans it.
+For your own runner, register a dedicated Windows machine under **Settings > Actions > Runners**. Install Git and PowerShell 7.4 or later (`pwsh`, required to encrypt approval details in recovery receipts), match the labels above and allow outbound access to GitHub, installer sites, Microsoft services and your callback API. Keep other files out of the runner workspace because the workflow cleans it.
 
 ## Connect the server
 

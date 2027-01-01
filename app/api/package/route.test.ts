@@ -1391,7 +1391,7 @@ describe('POST /api/package (workflow dispatch)', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
-  describe('split insert acknowledgements', () => {
+  describe('deployment insert acknowledgements', () => {
     const standard = { type: 'allDevices', intent: 'required' };
     const companion = { type: 'allUsers', intent: 'updateOnly' };
     const item = { ...makeWin32Item({ startOver: true, separateUpdateOnlyApp: true,
@@ -1410,6 +1410,79 @@ describe('POST /api/package (workflow dispatch)', () => {
       getDatabaseMock.mockReturnValue({ ...sqliteDb, jobs: { ...sqliteDb.jobs, create, getById: read } });
       return { db: sqliteDb.jobs, create, read };
     }
+
+    async function ordinaryRetry(localPackager: boolean) {
+      const fixture = await setup();
+      getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager });
+      const config = makeWin32Item({ startOver: true, forceCreate: true });
+      const original = await fixture.db.create(makeJob({
+        tenant_id: 'tenant-1', status: 'failed', package_config: config,
+        installer_type: config.installerType, installer_url: config.installerUrl,
+      }));
+      const retry = (job = original) => POST(new NextRequest('http://localhost/api/package', {
+        method: 'POST', headers: { Authorization: 'Bearer test-token' },
+        body: JSON.stringify({ retryJobId: job.id, items: [job.package_config] }),
+      }));
+      return { ...fixture, original, retry };
+    }
+
+    it.each([true, false])('deduplicates ordinary retries through dispatch and publication (local %s)', async local => {
+      const { db, original, retry } = await ordinaryRetry(local);
+      const responses = await Promise.all([retry(), retry()]);
+      expect(responses.map(r => r.status)).toEqual([200, 200]);
+      const [first, second] = await Promise.all(responses.map(r => r.json()));
+      const id = first.jobs[0].id;
+      expect(id).not.toBe(original.id);
+      expect(second.jobs).toMatchObject([{ id }]);
+      expect((await (await retry()).json()).jobs).toMatchObject([{ id }]);
+      expect((await db.getById(id))?.package_config).toMatchObject({ startOver: true, forceCreate: true });
+      if (local) {
+        expect((await db.claim(id, 'worker'))?.id).toBe(id);
+        expect(await db.claim(id, 'other-worker')).toBeNull();
+      }
+      await db.update(id, { status: 'deployed', intune_app_id: 'app' });
+      expect((await (await retry()).json()).jobs).toMatchObject([{ id, status: 'deployed' }]);
+      expect(await db.getByUserId('user-1')).toHaveLength(2);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(local ? 0 : 1);
+    });
+
+    it.each(['insert', 'claim', 'read'])('recovers lost ordinary retry %s acknowledgements without another dispatch', async lost => {
+      const { db, create, read, retry, original } = await ordinaryRetry(false);
+      if (lost === 'claim') {
+        getDatabaseMock().jobs.update = vi.fn(async (...args: Parameters<typeof db.update>) => {
+          const saved = await db.update(...args);
+          if (saved && args[1].error_details) throw new Error('lost claim response');
+          return saved;
+        });
+      } else {
+        create.mockImplementationOnce(async data => { await db.create(data); throw new Error('lost insert response'); });
+        if (lost === 'read') read.mockResolvedValueOnce(original).mockResolvedValueOnce(null);
+      }
+      const result = await retry();
+      if (lost === 'read') expect(result.ok).toBe(false);
+      else expect((await result.json()).jobs).toHaveLength(1);
+      const replacement = (await (await retry()).json()).jobs[0];
+      expect(replacement.id).not.toBe(original.id);
+      expect(await db.getByUserId('user-1')).toHaveLength(2);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('requires an explicit retry of the latest confirmed failure before creating another ordinary job', async () => {
+      const { db, retry } = await ordinaryRetry(false);
+      const { id } = (await (await retry()).json()).jobs[0];
+      await db.update(id, { status: 'failed', upload_started_at: 'earlier', callback_run_id: '123' });
+      expect((await retry()).status).toBe(409);
+      expect((await retry((await db.getById(id))!)).status).toBe(409);
+      await db.update(id, { error_details: { intuneResourceState: 'create_refused' } });
+      expect((await retry()).status).toBe(409);
+      const failed = (await db.getById(id))!;
+      const [a, b] = await Promise.all([retry(failed), retry(failed)]);
+      const next = (await a.json()).jobs[0];
+      expect((await b.json()).jobs).toMatchObject([{ id: next.id }]);
+      expect(next.id).not.toBe(id);
+      expect(await db.getByUserId('user-1')).toHaveLength(3);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(2);
+    });
 
     it.each(['standard', 'companion'])('reports both jobs when the %s insert commits then throws', async half => {
       const { db, create } = await setup();

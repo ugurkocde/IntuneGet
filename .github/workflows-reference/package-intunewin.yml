@@ -197,16 +197,21 @@ jobs:
                   $retainedId = $Body.errorDetails.intuneAppId
                   if ($Body.errorCode -ceq 'INTUNE_APPROVAL_REQUIRED' -and $Body.errorCategory -ceq 'approval' -and
                       $retainedId -is [string] -and $retainedId -cmatch '\A[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}\z') {
-                    $context = "intuneget-approval-v1:$($Body.jobId):$($Body.attemptId)"
-                    $key = $hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($context))
-                    $nonce = [Security.Cryptography.RandomNumberGenerator]::GetBytes(12)
-                    $ciphertext = [byte[]]::new(36)
-                    $tag = [byte[]]::new(16)
-                    $aes = [Security.Cryptography.AesGcm]::new($key, 16)
                     try {
-                      $aes.Encrypt($nonce, [Text.Encoding]::ASCII.GetBytes($retainedId), $ciphertext, $tag)
-                      $receipt.errorDetails.approvalTarget = [Convert]::ToBase64String($nonce + $ciphertext + $tag)
-                    } finally { $aes.Dispose() }
+                      $context = "intuneget-approval-v1:$($Body.jobId):$($Body.attemptId)"
+                      $key = $hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($context))
+                      $nonce = [Security.Cryptography.RandomNumberGenerator]::GetBytes(12)
+                      $ciphertext = [byte[]]::new(36)
+                      $tag = [byte[]]::new(16)
+                      $aes = [Security.Cryptography.AesGcm]::new($key, 16)
+                      try {
+                        $aes.Encrypt($nonce, [Text.Encoding]::ASCII.GetBytes($retainedId), $ciphertext, $tag)
+                        $receipt.errorDetails.approvalTarget = [Convert]::ToBase64String($nonce + $ciphertext + $tag)
+                      } finally { $aes.Dispose() }
+                    } catch {
+                      # Older runtimes may lack AES-GCM support. Keep the signed state and private callback.
+                      $receipt.errorDetails.Remove('approvalTarget')
+                    }
                   }
                 }
                 $receipt.message = 'Packaging failed. Review the workflow for details.'
@@ -980,6 +985,10 @@ jobs:
                     throw
                   }
                 }
+
+                # A replay can overwrite a newer content version. Let the caller
+                # reconcile by GET or report a definite refusal after one PATCH.
+                if ($Activation) { throw }
 
                 # The Intune backend sometimes returns HTTP 401 with an internal
                 # Forbidden response. Cached tokens may predate new permissions.
@@ -3811,8 +3820,16 @@ jobs:
                 if ($script:_intuneApprovalCode -or "$($_.Exception.Message) $($_.ErrorDetails.Message)" -match 'approval') { throw }
                 if ($status -in @(401, 429)) {
                   if ($assignAttempt -eq 3) { throw }
+                  $retryAfter = $_.Exception.Response.Headers.RetryAfter
+                  $seconds = if ($null -ne $retryAfter.Date) {
+                    ($retryAfter.Date - [DateTimeOffset]::UtcNow).TotalSeconds
+                  } else {
+                    $retryAfter.Delta.TotalSeconds
+                  }
+                  # Abort instead of retrying earlier than Graph permits or delaying the final callback.
+                  if ($seconds -gt 60) { throw }
+                  $delay = [Math]::Max(15 * $assignAttempt, [int][Math]::Ceiling([double]$seconds))
                   if ($status -eq 401) { Get-GraphToken -Force | Out-Null }
-                  $delay = [Math]::Max(15 * $assignAttempt, [int]$_.Exception.Response.Headers.RetryAfter.Delta.TotalSeconds)
                   Start-Sleep -Seconds $delay
                   continue
                 }

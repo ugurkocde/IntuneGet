@@ -337,6 +337,8 @@ function sameAssignments(left: GraphMobileAppAssignment[], right: GraphMobileApp
   return left.length === right.length && assignmentKeys(left).every((key, index) => key === keys[index]);
 }
 
+class AssignmentReviewRequired extends Error {}
+
 export class ActivationRejected extends Error {}
 
 export class IntuneUploader {
@@ -542,6 +544,11 @@ export class IntuneUploader {
           approvalPending = true;
           const step = /^[a-zA-Z0-9 _-]{1,128}$/.test(label) ? label : 'App configuration';
           warnings.push(`${step} requires Intune approval. Review the request and remaining configuration in Intune before making further changes.`);
+          return false;
+        }
+        if (error instanceof AssignmentReviewRequired) {
+          // A later repair has no durable snapshot of either assignment list.
+          warnings.push(error.message);
           return false;
         }
         const reason = error instanceof GraphError ? ` (Graph HTTP ${error.status})` : '';
@@ -1526,32 +1533,68 @@ export class IntuneUploader {
       return this.hasRequired(desired);
     }
 
-    // A successful PATCH alone is insufficient. Confirm the gate on the live
-    // app before assigning it or removing assignments from the previous app.
-    if (verifyRequirements || this.requiresInstalledApp(job)) {
-      await this.addRequirementRules(graphClient, newAppId, job, true);
-    }
-    const current = job.intune_app_id ? await this.getGraphAssignmentsForApp(graphClient, newAppId) : [];
-    if (!sameAssignments(desired, current)) {
-      if (current.length) throw new Error('The published app already has different assignments');
-      let failure: unknown;
-      try {
-        await this.assignApp(graphClient, newAppId, desired);
-      } catch (error) {
-        if (error instanceof ApprovalRequired) throw error;
-        failure = error;
+    const checkRequirements = async (retry: boolean) => {
+      if (verifyRequirements || this.requiresInstalledApp(job) || this.extractRequirementRules(job).length) {
+        await this.addRequirementRules(graphClient, newAppId, job, true);
       }
-      const actual = await this.getGraphAssignmentsForApp(graphClient, newAppId);
-      if (!sameAssignments(desired, actual)) throw failure ?? new Error('Replacement assignments differ');
-    }
-    if (move && source && original.length) {
-      const latest = await this.getGraphAssignmentsForApp(graphClient, source);
-      if (!sameAssignments(original, latest)) throw new Error('Source changed during migration');
-      await this.assignApp(graphClient, source, []).catch(async error => {
-        if (error instanceof ApprovalRequired) throw error;
-        if ((await this.getGraphAssignmentsForApp(graphClient, source)).length) throw error;
-      });
-    }
+      if (retry && !this.extractRequirementRules(job).length) {
+        const app = await graphClient.get<{ rules?: unknown[] }>(`/deviceAppManagement/mobileApps/${newAppId}`);
+        if (!Array.isArray(app.rules) || app.rules.some(rule => this.asRecord(rule)?.ruleType === 'requirement')) {
+          throw new Error('Cannot confirm unchanged requirements');
+        }
+      }
+    };
+    const checkSource = async () => {
+      if (source && (copy || move) &&
+          !sameAssignments(original, await this.getGraphAssignmentsForApp(graphClient, source))) {
+        throw new Error('Source changed during migration');
+      }
+    };
+    // /assign replaces the entire list. Only a complete throttle response permits
+    // another attempt, and every attempt must validate the original snapshots.
+    const replace = async (id: string, rows: GraphMobileAppAssignment[], removing: boolean) => {
+      let attempted = false;
+      try {
+        for (let attempt = 0; ; attempt++) {
+          await checkRequirements(attempt > 0);
+          if (!removing && attempt) await checkSource();
+          const current = await this.getGraphAssignmentsForApp(graphClient, newAppId);
+          if (removing) {
+            if (!sameAssignments(desired, current)) throw new Error('Replacement assignments differ');
+            await checkSource();
+          } else {
+            if (sameAssignments(desired, current) && !attempt) return;
+            if (current.length) throw new Error('The published app already has different assignments');
+          }
+          attempted = true;
+          let failure: unknown;
+          try {
+            await this.assignApp(graphClient, id, rows);
+          } catch (error) {
+            if (error instanceof ApprovalRequired) throw error;
+            if (error instanceof GraphError && error.status === 429) {
+              const delay = error.retryAfterMs ?? 1000 * 2 ** attempt;
+              if (attempt >= 2 || delay > 30000) throw error;
+              await this.sleep(delay);
+              continue;
+            }
+            failure = error;
+          }
+          const actual = await this.getGraphAssignmentsForApp(graphClient, id);
+          if (!sameAssignments(rows, actual)) throw failure ?? new Error('Replacement assignments differ');
+          return;
+        }
+      } catch (error) {
+        if (error instanceof ApprovalRequired || (!attempted && !removing)) throw error;
+        const step = removing ? 'Removal of previous app assignments' : 'Assignment of the published app';
+        throw new AssignmentReviewRequired(
+          `${step} could not be confirmed. Review assignments in Intune before making further changes.`,
+          { cause: error }
+        );
+      }
+    };
+    await replace(newAppId, desired, false);
+    if (move && source && original.length) await replace(source, [], true);
     return this.hasRequired(desired);
   }
 

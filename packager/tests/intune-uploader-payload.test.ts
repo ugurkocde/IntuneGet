@@ -281,23 +281,25 @@ describe('IntuneUploader legacy automatic assignment copies', () => {
 
   it('still applies explicit assignments on a first deployment with a future move preference', async () => {
     const graph = graphMock();
-    graph.get.mockImplementation(async () => ({ value: graph.post.mock.calls[0][1].mobileAppAssignments }));
+    graph.get.mockImplementation(async () => ({ value: graph.post.mock.calls[0]?.[1].mobileAppAssignments ?? [] }));
     const uploader = new IntuneUploader(config) as unknown as TestableUploader;
     const job = packagingJob({ package_config: { carryOverAssignments: true, removeAssignmentsFromPreviousApp: true,
       assignments: [{ type: 'group', groupId: 'target', intent: 'required' }] } });
     expect((await uploader.configurePublished(graph, job, 'new')).warnings).toEqual([]);
     expect(graph.post).toHaveBeenCalledOnce();
     expect(graph.post.mock.calls[0][0]).toBe('/deviceAppManagement/mobileApps/new/assign');
-    expect(graph.get).toHaveBeenCalledOnce();
+    expect(graph.get).toHaveBeenCalledTimes(2);
   });
 
   for (const marker of [true, 1, false, 0, undefined] as const) {
     for (const nested of [true, false, 'marked'] as const) {
       it(`preserves source assignments only for automatic jobs marker=${marker} nested=${nested}`, async () => {
         const graph = graphMock();
-        graph.get.mockResolvedValue({ value: [{ intent: 'available', target: {
+        graph.get.mockImplementation(async (path: string) => ({ value:
+          (path.includes('/new-app/') ? !graph.post.mock.calls.length : graph.post.mock.calls.length === 2)
+            ? [] : [{ intent: 'available', target: {
           '@odata.type': '#microsoft.graph.groupAssignmentTarget', groupId: 'fixture-group',
-        } }] });
+        } }] }));
         const uploader = new IntuneUploader(config) as unknown as TestableUploader;
         const job = packagingJob({
           ...({ is_auto_update: marker } as Partial<PackagingJob>),
@@ -354,10 +356,12 @@ describe('assignment move verification', () => {
   it.each(['changed settings', 'changed source', 'missing replacement'])('retains the original on %s', async mode => {
     const graph = graphMock();
     graph.get.mockResolvedValueOnce({ value: [row] })
+      .mockResolvedValueOnce({ value: [] })
       .mockResolvedValueOnce({ value: mode === 'missing replacement' ? [] :
         [mode === 'changed settings' ? { ...row, settings: { notifications: 'showAll' } } : row] })
+      .mockResolvedValueOnce({ value: [row] })
       .mockResolvedValueOnce({ value: [row, row] });
-    await expect(uploader.applyAssignments(graph, 'new', job)).rejects.toThrow(/differ|changed/);
+    await expect(uploader.applyAssignments(graph, 'new', job)).rejects.toThrow(/could not be confirmed/);
     expect(graph.post).toHaveBeenCalledTimes(1);
     expect(graph.post.mock.calls[0][0]).toContain('/new/assign');
   });
