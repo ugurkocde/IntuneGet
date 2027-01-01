@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import json
 import runpy
 import uuid
 
@@ -29,6 +30,7 @@ def contracts(sql, transaction):
                      '20261223070000_qa_vt_background_budget',
                      '20261224070000_qa_vt_claim_analysis_prefilter'):
             run(migration(name))
+        check_analysis_history(sql, database, migration)
         before = run(TEST.read_text(), check=False)
         assert before.returncode and 'Demand lookup refused at 300' in before.stderr, before.stderr
         print('Before migration: Demand lookup refused at 300')
@@ -60,3 +62,36 @@ def contracts(sql, transaction):
             sql, database, transaction)
     finally:
         sql('drop database ' + database + ' with (force)', database='postgres', role=None)
+
+
+def check_analysis_history(sql, database, migration):
+    fixture = runpy.run_path(str(Path(__file__).with_name('qa-vt-metadata-claim-postgres.py')))
+    mixed = fixture['FIXTURE'].read_text()
+    history = TEST.with_name('qa_vt_metadata_analysis_history.sql').read_text()
+
+    def sample(size, timing, extra, calls):
+        setup = f"begin; set local role fixture_owner;\n\\set fixture_size {size}\n\\set timing {timing}\n"
+        scans = """select coalesce(idx_scan,0) from pg_stat_xact_user_tables
+                   where relid='public.qa_vt_requests'::regclass;"""
+        claim = "select public.claim_qa_vt_metadata_recheck('local-fixture-only',true);\n"
+        output = sql(setup + mixed + '\n' + extra + scans
+                     + "set local role anon; set local statement_timeout='3s';"
+                     + claim * calls + "reset role;" + scans + "rollback;",
+                     database=database, role=None).stdout
+        start, *offers, end = map(json.loads, output.splitlines())
+        return [fixture['normalize'](offer) for offer in offers], end - start
+
+    def compare_offers():
+        mixed_offers, _ = sample(15, 'false', '', 5)
+        analysis, scans = sample(530, 'true', history, 1)
+        assert analysis[0]['nextAnalysis']['candidateId'] == fixture['candidate_id'](4), analysis
+        return mixed_offers + analysis, scans
+
+    before, old_scans = compare_offers()
+    sql(migration('20261231170000_qa_vt_metadata_analysis_history'), database=database)
+    after, new_scans = compare_offers()
+    assert before == after, (before, after)
+    # Six unresolved analyses plus the rolling budget check. Allow headroom
+    # for other fixed-cost probes, but never scan per resolved submission.
+    assert old_scans > 500 and new_scans < 20, (old_scans, new_scans)
+    print('PASS metadata claim parity, ledger index scans:', old_scans, '->', new_scans)
