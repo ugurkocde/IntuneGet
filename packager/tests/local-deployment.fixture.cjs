@@ -9,6 +9,13 @@ const { JobProcessor } = require('../dist/job-processor.js');
 const { JobPoller } = require('../dist/job-poller.js');
 const { repairStepsFromWarnings, skippedAssignments } = require('../dist/configuration-repair.js');
 
+function checkpointResponse(job, body) {
+  const marker = body.configurationClaim
+    ? require('../dist/activation-checkpoint.js').configurationCheckpoint(body.intuneAppId, body.configurationClaim)
+    : {};
+  return { ...job, ...marker };
+}
+
 test('assignment retries require a definitive throttle and unchanged requirements', async t => {
   t.mock.method(GraphClient.prototype, 'getAccessToken', async () => 'fixture');
   for (const outcome of ['auth text', 'ambiguous', 'approval', 'changed rules', 'limit', 'long delay']) {
@@ -33,12 +40,94 @@ test('assignment retries require a definitive throttle and unchanged requirement
 });
 
 for (const mode of ['api', 'supabase']) {
+  for (const interruption of ['approval', 'destination', 'source', 'missing acknowledgement']) {
+    test(mode + ' never repeats configuration after lost report at ' + interruption, async t => {
+      const job = {
+        id: 'job', display_name: 'fixture', tenant_id: 'tenant', intune_app_id: 'new',
+        status: 'uploading', claimed_at: new Date().toISOString(), error_code: 'WORKFLOW_RESULT_UNKNOWN',
+        error_details: { localActivationAppId: 'new', localActivationVersion: '9' },
+        package_config: { sourceIntuneAppId: 'old', carryOverAssignments: true, removeAssignmentsFromPreviousApp: true },
+      };
+      const group = groupId => ({ intent: 'required',
+        target: { '@odata.type': '#microsoft.graph.groupAssignmentTarget', groupId } });
+      const lists = { old: [group('A')], new: [] };
+      const calls = [], reports = [];
+      let saved, version = '9';
+      const config = {
+        mode, packagerId: 'worker', polling: { staleJobTimeout: 300000 },
+        api: { url: 'https://fixture.invalid', key: 'fixture' },
+        supabase: { url: 'https://fixture.invalid', serviceRoleKey: 'fixture' },
+        azure: { useManagedIdentity: true },
+        proxy: {
+          enabled: true,
+          webFetch: async (url, init) => {
+            const { pathname, searchParams } = new URL(url);
+            if (pathname.endsWith('/upload_history')) return Response.json([]);
+            const body = JSON.parse(init.body);
+            if (body.status === 'deployed') {
+              reports.push(body);
+              if (reports.length === 1) return new Response('', { status: 400 });
+            } else if (body.status === 'uploading') {
+              if (mode === 'api') assert.equal(body.claimedAt, job.claimed_at);
+              else {
+                assert.equal(searchParams.get('claimed_at'), 'eq.' + job.claimed_at);
+                assert.equal(searchParams.get('intune_app_id'), 'eq.new');
+                assert.match(searchParams.get('or'), /localActivationVersion.eq.9/);
+              }
+              saved = mode === 'api' ? checkpointResponse(job, body) : { ...job, ...body };
+              if (interruption === 'missing acknowledgement') return Response.json(mode === 'api' ? { updated: true, job } : job);
+            }
+            return Response.json(mode === 'api' ? { updated: true, job: saved } : { ...saved, ...body });
+          },
+          fetch: async (url, init) => {
+            const path = new URL(url).pathname;
+            calls.push(init.method + ' ' + path.split('/').slice(-2).join('/'));
+            if (path.endsWith('/new')) return Response.json({
+              id: 'new', notes: 'IntuneGet job job', publishingState: 'published', committedContentVersion: version,
+            });
+            const id = path.includes('/old/') ? 'old' : 'new';
+            if (init.method === 'GET') return Response.json({ value: lists[id] });
+            assert.equal(saved?.error_details.localConfigurationVersion, '9');
+            if (interruption === 'approval') return new Response('ApprovalRequired', { status: 412 });
+            lists[id] = JSON.parse(init.body).mobileAppAssignments;
+            if (interruption === 'destination') lists.new = [];
+            return new Response(null, { status: 204 });
+          },
+        },
+      };
+      t.mock.method(GraphClient.prototype, 'getAccessToken', async () => 'fixture');
+      const processor = new JobProcessor(config, new JobPoller(config));
+      await processor.processJob(job);
+      assert.equal(saved.error_details.localConfigurationVersion, '9');
+      assert.ok(saved.error_details.localConfigurationToken);
+      const posts = calls.filter(c => c.startsWith('POST'));
+      assert.deepEqual(posts, interruption === 'missing acknowledgement' ? [] :
+        interruption === 'source' ? ['POST new/assign', 'POST old/assign'] : ['POST new/assign']);
+      assert.equal(reports.length, 1);
+      if (interruption === 'approval') assert.match(reports[0].warnings[0], /requires Intune approval/);
+      lists.new = [];
+      lists.old.push(group('B'));
+      const before = structuredClone(lists);
+      const recovered = { ...saved, claimed_at: new Date(Date.now() + 1000).toISOString() };
+      calls.length = 0;
+      version = '10';
+      await assert.rejects(processor.processJob(recovered), /saved content version/);
+      version = '9';
+      await processor.processJob(recovered);
+      assert.deepEqual(calls, ['GET mobileApps/new', 'GET mobileApps/new']);
+      assert.deepEqual(lists, before);
+      assert.equal(reports.length, 2);
+      assert.match(reports[1].warnings[0], /Review assignments, pending approvals/);
+      assert.equal(repairStepsFromWarnings(job.package_config, reports[1].warnings), null);
+    });
+  }
+
   for (const target of ['destination', 'source']) {
     test(mode + ' preserves a concurrent ' + target + ' assignment after throttling', async t => {
       const id = '11111111-2222-3333-4444-555555555555';
       const rule = { ruleType: 'requirement', path: 'original' };
       const job = {
-        id: 'job', display_name: 'fixture', tenant_id: 'tenant', intune_app_id: id,
+        id: 'job', display_name: 'fixture', tenant_id: 'tenant', intune_app_id: id, claimed_at: new Date().toISOString(),
         error_code: 'WORKFLOW_RESULT_UNKNOWN',
         error_details: { localActivationAppId: id, localActivationVersion: '9' },
         package_config: { sourceIntuneAppId: 'old', carryOverAssignments: true,
@@ -59,8 +148,8 @@ for (const mode of ['api', 'supabase']) {
           webFetch: async (url, init) => {
             if (new URL(url).pathname.endsWith('/upload_history')) return Response.json([]);
             const body = JSON.parse(init.body);
-            if (body.status) reports.push(body);
-            return Response.json(mode === 'api' ? { updated: true, job } : { ...job, ...body });
+            if (body.status === 'deployed') reports.push(body);
+            return Response.json(mode === 'api' ? { updated: true, job: checkpointResponse(job, body) } : { ...job, ...body });
           },
           fetch: async (url, init) => {
             const { pathname, search } = new URL(url);
@@ -110,7 +199,7 @@ for (const mode of ['api', 'supabase']) {
     test(mode + ' keeps verified publication when approval blocks ' + step, async t => {
       const id = '11111111-2222-3333-4444-555555555555';
       const job = {
-        id: 'job', display_name: 'fixture', tenant_id: 'tenant', intune_app_id: id,
+        id: 'job', display_name: 'fixture', tenant_id: 'tenant', intune_app_id: id, claimed_at: new Date().toISOString(),
         error_code: 'WORKFLOW_RESULT_UNKNOWN',
         error_details: { localActivationAppId: id, localActivationVersion: '9' },
         package_config: {
@@ -135,8 +224,8 @@ for (const mode of ['api', 'supabase']) {
               return Response.json([]);
             }
             const body = JSON.parse(init.body);
-            if (body.status) writes.push(body);
-            return Response.json(mode === 'api' ? { updated: true, job } : { ...job, ...body });
+            if (body.status === 'deployed') writes.push(body);
+            return Response.json(mode === 'api' ? { updated: true, job: checkpointResponse(job, body) } : { ...job, ...body });
           },
           fetch: async (url, init) => {
             const path = new URL(url).pathname;
@@ -446,7 +535,7 @@ test('checkpoint, interrupted commits, paged move, throttling, warning and confi
     }
     if (path === '/api/packager/jobs') {
       reports.push(body);
-      return send({ updated: true, job: { intune_app_id: body.intuneAppId } });
+      return send({ updated: true, job: checkpointResponse({ intune_app_id: body.intuneAppId }, body) });
     }
     if (path === '/deviceAppManagement/mobileApps') {
       app.notes = body.notes;
@@ -529,7 +618,7 @@ test('checkpoint, interrupted commits, paged move, throttling, warning and confi
   assert.equal(result.warnings.length, 1);
   assert.match(result.warnings[0], /Enrollment Status Page.*403/);
   const processor = new JobProcessor(config, poller);
-  const retry = { ...job, intune_app_id: 'new' };
+  const retry = { ...job, intune_app_id: 'new', claimed_at: new Date().toISOString() };
   await processor.processJob(retry);
   assert.equal(reports.at(-1).status, 'deployed');
   assert.deepEqual(reports.at(-1).warnings, result.warnings);

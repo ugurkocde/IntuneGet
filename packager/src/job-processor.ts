@@ -128,8 +128,16 @@ export class JobProcessor {
       throw new Error('JobProcessor requires a JobPoller instance to process jobs');
     }
     const poller = this.poller;
+    const beginConfiguration = async (appId: string, version: string) => {
+      if (!job.claimed_at) throw new Error('Missing worker claim');
+      await poller.updateJobStatus(job.id, 'uploading', {
+        intune_app_id: appId, claimedAt: job.claimed_at,
+        configurationClaim: { version, token: crypto.randomUUID() },
+      });
+    };
     const report = async (app: IntuneAppResult) => {
       await poller.updateJobStatus(job.id, 'deployed', {
+        claimedAt: job.claimed_at,
         intune_app_id: app.id, intune_app_url: app.url, progress_percent: 100,
         warnings: app.warnings ?? [],
         progress_message: app.warnings?.length ? 'Deployed with configuration warnings' : 'Deployment complete',
@@ -156,7 +164,7 @@ export class JobProcessor {
     }
     if (job.intune_app_id || job.error_code === unknownResult || (job.package_config as { localConfigurationRepair?: unknown } | null)?.localConfigurationRepair === true) {
       try {
-        const published = await this.uploader.resumePublished(job);
+        const published = await this.uploader.resumePublished(job, undefined, beginConfiguration);
         if (published) return report(published);
       } catch (error) {
         if (error instanceof ApprovalRequired) return reportProtectedFailure(error);
@@ -244,7 +252,8 @@ export class JobProcessor {
               activationVersion: version,
             });
             activationVersion = version;
-          }
+          },
+          beginConfiguration
         );
       } catch (error) {
         if (error instanceof ApprovalRequired || error instanceof CreateUnconfirmed) {

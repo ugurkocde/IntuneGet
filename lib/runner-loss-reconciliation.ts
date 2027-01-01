@@ -55,7 +55,7 @@ export async function reconcileRunnerLosses(supabase: SupabaseClient, inspectedJ
       // infrastructure retry classifier needs complete step evidence.
       const resultCheck = owned && attempt.total_count === 1 && attempt.jobs.length === 1
         && Number.isSafeInteger(check.id) && check.id > 0
-        && check.run_id === run.id && check.run_attempt === 1 && check.status === 'completed';
+        && check.run_id === run.id && (check.run_attempt === undefined || check.run_attempt === 1) && check.status === 'completed';
       const lossCheck = beforeIntune || (failures.length === 1
         && attempt.jobs.every(j => Array.isArray(j.steps) && j.steps.length === 0));
       if (!exact && !resultCheck) continue;

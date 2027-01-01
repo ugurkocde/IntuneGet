@@ -23,3 +23,38 @@ export function pendingActivation(job: Checkpoint): string | undefined {
       !('localActivationVersion' in details) || !validContentVersion(details.localActivationVersion)) return;
   return details.localActivationVersion;
 }
+
+// Replace the activation marker before configuration. A recovered worker can
+// verify publication but cannot infer which approvals or writes went through.
+export type ConfigurationClaim = { version: string; token: string };
+
+export function validConfigurationClaim(value: unknown): value is ConfigurationClaim {
+  return !!value && typeof value === 'object' &&
+    'version' in value && validContentVersion(value.version) &&
+    'token' in value && typeof value.token === 'string' &&
+    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value.token);
+}
+
+export function configurationCheckpoint(appId: string, { version, token }: ConfigurationClaim) {
+  return { error_code: unknownResult, error_details: {
+    localConfigurationAppId: appId, localConfigurationVersion: version, localConfigurationToken: token,
+  } };
+}
+
+export function pendingConfiguration(job: Checkpoint): ConfigurationClaim | undefined {
+  const d = job.error_details;
+  if (job.error_code !== unknownResult || !job.intune_app_id || !d || typeof d !== 'object' ||
+      !('localConfigurationAppId' in d) || d.localConfigurationAppId !== job.intune_app_id ||
+      !('localConfigurationVersion' in d) || !('localConfigurationToken' in d)) return;
+  const claim = { version: d.localConfigurationVersion, token: d.localConfigurationToken };
+  if (validConfigurationClaim(claim)) return claim;
+}
+
+export function ownsConfiguration(job: Checkpoint, claim: ConfigurationClaim): boolean {
+  const saved = pendingConfiguration(job);
+  return saved?.token === claim.token && saved.version === claim.version;
+}
+
+export function publicationVersion(job: Checkpoint) {
+  return pendingConfiguration(job)?.version ?? pendingActivation(job);
+}

@@ -1,6 +1,6 @@
 import { isIntuneApprovalFailure } from '@/lib/intune-approval';
 import { repairStepsFromWarnings, storedRepairSteps } from '@/packager/src/configuration-repair';
-import { pendingActivation } from '@/packager/src/activation-checkpoint';
+import { publicationVersion } from '@/packager/src/activation-checkpoint';
 
 interface RetryJob {
   status: string;
@@ -31,7 +31,7 @@ export function canResumeLocalJob(job: RetryJob) {
   const details = job.error_details;
   if (!hasLocalCheckpoint(job) || !job.updated_at || job.github_run_id || job.github_run_url ||
       job.callback_run_id || job.archived_at || job.cancelled_at || job.is_auto_update ||
-      job.auto_update_policy_id || (job.error_code && !(job.status === 'failed' && pendingActivation(job))) || isIntuneApprovalFailure(job) ||
+      job.auto_update_policy_id || (job.error_code && !(job.status === 'failed' && publicationVersion(job))) || isIntuneApprovalFailure(job) ||
       (details && typeof details === 'object' && 'workflow_dispatch_unconfirmed_at' in details) ||
       (job.app_source && job.app_source !== 'win32') ||
       !config || typeof config !== 'object' || Array.isArray(config) ||

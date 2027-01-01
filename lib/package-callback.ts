@@ -134,9 +134,10 @@ export function callbackRunIdentity(
 ): string | undefined {
   const validId = (value: string) => /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value));
   const explicit = incomingRunId === undefined ? undefined : String(incomingRunId);
-  const attempt = attemptId?.match(/^([1-9]\d*)-([1-9]\d*)$/);
+  // Legacy callbacks carry only runId. A new infrastructure dispatch has its own runId.
+  const attempt = attemptId?.match(/^([1-9]\d*)-1$/);
   if (explicit !== undefined && !validId(explicit)) return undefined;
-  if (attemptId !== undefined && (!attempt || !validId(attempt[1]) || !validId(attempt[2]))) return undefined;
+  if (attemptId !== undefined && (!attempt || !validId(attempt[1]))) return undefined;
   const fromAttempt = attempt?.[1];
   if (explicit && fromAttempt && explicit !== fromAttempt) return undefined;
   return explicit ?? fromAttempt;

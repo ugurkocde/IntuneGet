@@ -11,7 +11,7 @@ vi.mock('@/lib/update-policies/ensure-policy', () => ({ ensureUpdatePolicy: stat
 import { toolCacheLoss } from '@/lib/__tests__/runner-loss-records.json';
 import { GET as cleanupStaleJobs } from '../../cron/cleanup-stale-jobs/route';
 
-const recovery = vi.hoisted(() => ({ from: vi.fn(), run: vi.fn(), receipt: '', steps: undefined as unknown[] | undefined }));
+const recovery = vi.hoisted(() => ({ from: vi.fn(), run: vi.fn(), jobAttempt: 1 as number | undefined, receipt: '', steps: undefined as unknown[] | undefined }));
 vi.mock('@/lib/features', () => ({ getFeatureFlags: () => ({ localPackager: false }) }));
 vi.mock('@/lib/deployment-waiting-notices', () => ({ sendDeploymentWaitingNotices: async () => ({}) }));
 vi.mock('@/lib/github-actions', () => ({
@@ -19,7 +19,7 @@ vi.mock('@/lib/github-actions', () => ({
   getGitHubActionsConfig: () => ({ owner: 'org', workflowsRepo: 'repo', workflowFile: 'package.yml', ref: 'main' }),
   getWorkflowRun: recovery.run,
   getWorkflowRunAttemptJobs: async () => ({ total_count: 1, jobs: [{
-    ...toolCacheLoss.jobs[0], ...(recovery.receipt ? { steps: recovery.steps } : {}), id: 101, run_id: 43, run_attempt: 1,
+    ...toolCacheLoss.jobs[0], ...(recovery.receipt ? { steps: recovery.steps } : {}), id: 101, run_id: 43, run_attempt: recovery.jobAttempt,
     check_run_url: 'https://api.github.com/repos/org/repo/check-runs/101',
   }] }),
   getCheckRunAnnotations: async () => recovery.receipt ? [{message: recovery.receipt}] : toolCacheLoss.annotations,
@@ -41,6 +41,7 @@ describe('retired customer run callback fences', () => {
   afterEach(() => vi.unstubAllEnvs());
   beforeEach(() => {
     recovery.receipt = '';
+    recovery.jobAttempt = 1;
     recovery.steps = [{ name: 'Upload to Intune', conclusion: 'success' }];
     vi.stubEnv('CALLBACK_SECRET', 'fixture-secret');
     state.job = { id: jobId, status: 'packaging', updated_at: '2026-11-10T10:00:00Z', github_run_id: '43', callback_run_id: '43', infrastructure_retry_run_id: '42' };
@@ -103,12 +104,14 @@ describe('retired customer run callback fences', () => {
   });
 
   it.each([false, true, 'success', 'failure', 'missing dispatch', 'empty steps', 'missing steps',
-    'empty steps bad signature', 'missing steps bad signature'] as const)('allows one deployment across cron and callbacks (%s)', async uploadFirst => {
+    'empty steps bad signature', 'missing steps bad signature', 'rerun create', 'rerun sameApp', 'rerun wrong job attempt'] as const)('allows one deployment across cron and callbacks (%s)', async uploadFirst => {
     vi.stubEnv('CRON_SECRET', 'cron');
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'http://localhost');
     vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'fixture');
     const started = new Date(Date.now() - (uploadFirst === 'missing dispatch' ? 25 * 60 : 20) * 60_000).toISOString();
     const row = state.job;
+    const rerun = typeof uploadFirst === 'string' && uploadFirst.startsWith('rerun');
+    const appId = rerun ? '11111111-1111-4111-8111-111111111111' : 'one-app';
     Object.assign(row, { updated_at: started, packaging_started_at: started, infrastructure_retry_count: 0,
       infrastructure_retry_run_id: null, progress_percent: 5, qa_candidate_id: 'candidate',
       execution_profile_sha256: 'a'.repeat(64), package_config: { forceCreate: true } });
@@ -125,14 +128,26 @@ describe('retired customer run callback fences', () => {
         });
         row.status = 'uploading';
       }
-      const encoded = Buffer.from(JSON.stringify({ jobId, attemptId: '43-1', status: 'deployed', intuneAppId: 'one-app',
+      if (rerun) {
+        recovery.jobAttempt = uploadFirst === 'rerun wrong job attempt' ? 2 : undefined;
+        row.package_config = uploadFirst === 'rerun sameApp'
+          ? { updateMode: 'sameApp', targetIntuneAppId: appId } : { updateMode: 'create' };
+        row.progress_percent = 95;
+        for (const status of ['packaging', 'uploading', 'failed', 'deployed']) {
+          expect(await (await send('43', '43-2', status, { progress: 5, intuneAppId: appId })).json())
+            .toMatchObject({ success: false, ignored: true });
+        }
+        expect(state.update).not.toHaveBeenCalled();
+        expect(state.history).not.toHaveBeenCalled();
+      }
+      const encoded = Buffer.from(JSON.stringify({ jobId, attemptId: '43-1', status: 'deployed', intuneAppId: appId,
         warnings: ['Review assignments'] })).toString('base64');
       const message = 'intuneget-result-v1:' + encoded;
       recovery.receipt = message + ':' + createHmac('sha256', uploadFirst.endsWith('bad signature') ? 'wrong-key' : 'fixture-secret').update(message).digest('base64');
     }
     recovery.run.mockResolvedValue({ id: 43, status: 'completed', conclusion: uploadFirst === 'success' || uploadFirst === 'empty steps' ? 'success' : 'failure', created_at: started,
       updated_at: started, repository: { full_name: 'org/repo' }, path: '.github/workflows/package.yml',
-      event: 'repository_dispatch', run_attempt: 1, head_branch: 'main', display_title: 'Package ' + jobId });
+      event: 'repository_dispatch', run_attempt: rerun ? 2 : 1, head_branch: 'main', display_title: 'Package ' + jobId });
     state.get.mockImplementation(async () => ({ ...row }));
     state.update.mockImplementation(async (id, patch, guard) => {
       if (id !== row.id || !Object.entries(guard).every(([key, value]) => row[key] === value)) return null;
@@ -162,7 +177,7 @@ describe('retired customer run callback fences', () => {
     });
     const response = await cleanupStaleJobs(new Request('http://localhost/api/cron/cleanup-stale-jobs',
       { headers: { authorization: 'Bearer cron' } }));
-    if (typeof uploadFirst === 'string' && uploadFirst.endsWith('bad signature')) {
+    if (typeof uploadFirst === 'string' && (uploadFirst.endsWith('bad signature') || uploadFirst === 'rerun wrong job attempt')) {
       expect(await response.json()).toMatchObject({ reconciled: 0 });
       expect(row).toMatchObject({ status: 'uploading', infrastructure_retry_count: 0 });
       expect(state.history).not.toHaveBeenCalled();
@@ -170,10 +185,12 @@ describe('retired customer run callback fences', () => {
     }
     expect(await response.json()).toMatchObject({ reconciled: uploadFirst === true ? 0 : 1 });
     if (typeof uploadFirst === 'string') {
-      expect(row).toMatchObject({ status: 'deployed', intune_app_id: 'one-app', warnings: ['Review assignments'] });
-      expect(await (await send('43', '43-1', 'deployed', { intuneAppId: 'one-app' })).json())
+      expect(row).toMatchObject({ status: 'deployed', intune_app_id: appId, warnings: ['Review assignments'] });
+      expect(await (await send('43', '43-1', 'deployed', { intuneAppId: appId })).json())
         .toMatchObject({ success: true, ignored: true });
       expect(await (await send('43', '43-1', 'deployed', { intuneAppId: 'other' })).json())
+        .toMatchObject({ success: false, ignored: true });
+      expect(await (await send('43', '43-2', 'deployed', { intuneAppId: appId })).json())
         .toMatchObject({ success: false, ignored: true });
       expect(state.history).toHaveBeenCalledOnce();
       expect(state.completed).toHaveBeenCalledOnce();
@@ -408,10 +425,10 @@ describe('retired customer run callback fences', () => {
     expect(state.completed).not.toHaveBeenCalled();
     expect(state.cleanup).not.toHaveBeenCalled();
   });
-  it('accepts a new attempt from the same authenticated callback owner', async () => {
-    state.job.callback_run_id = '43';
-    expect(await (await send('43', '43-2')).json()).toMatchObject({ success: true });
-    expect(state.update).toHaveBeenCalled();
+  it.each([undefined, '43'])('refuses a rerun before or after ownership is claimed (%s)', async owner => {
+    state.job.callback_run_id = owner;
+    expect(await (await send(undefined, '43-2')).json()).toMatchObject({ success: false, ignored: true });
+    expect(state.update).not.toHaveBeenCalled();
   });
   it.each([undefined, '22222222-2222-4222-8222-222222222222'])('fails a same app deployment with a different or missing target: %s', async intuneAppId => {
     state.job.package_config = { updateMode: 'sameApp', targetIntuneAppId: '11111111-1111-4111-8111-111111111111' };

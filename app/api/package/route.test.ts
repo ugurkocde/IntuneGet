@@ -819,9 +819,13 @@ describe('POST /api/package (workflow dispatch)', () => {
       }));
     }
 
-    it.each(['failed', 'deployed', 'unknown'])('releases the original %s job once and preserves its checkpoint through claim', async scenario => {
-      const status = scenario === 'unknown' ? 'failed' : scenario;
-      const activation = scenario === 'unknown' ? {
+    it.each(['failed', 'deployed', 'unknown', 'configuration'])('releases the original %s job once and preserves its checkpoint through claim', async scenario => {
+      const status = ['unknown', 'configuration'].includes(scenario) ? 'failed' : scenario;
+      const activation = scenario === 'configuration' ? {
+        error_code: 'WORKFLOW_RESULT_UNKNOWN', error_details: {
+          localConfigurationAppId: 'app', localConfigurationVersion: '9', localConfigurationToken: crypto.randomUUID(),
+        },
+      } : scenario === 'unknown' ? {
         error_code: 'WORKFLOW_RESULT_UNKNOWN', error_details: { localActivationAppId: 'app', localActivationVersion: '9' },
       } : {};
       vi.stubEnv('DATABASE_PATH', ':memory:');
@@ -1411,6 +1415,114 @@ describe('POST /api/package (workflow dispatch)', () => {
       return { db: sqliteDb.jobs, create, read };
     }
 
+    async function contentRetry() {
+      const fixture = await setup();
+      const target = '11111111-1111-4111-8111-111111111111';
+      const link = { updateOnlyCompanion: true, updateOnlyCompanionOf: 'approved-standard' };
+      const config = { ...makeWin32Item(), id: 'content-cart', updateMode: 'sameApp', targetIntuneAppId: target };
+      await fixture.db.create(makeJob({ id: 'base', tenant_id: 'tenant-1', version: '0.9',
+        installer_type: 'exe', installer_url: config.installerUrl, package_config: link }));
+      await fixture.db.update('base', { status: 'deployed', intune_app_id: target });
+      const original = await fixture.db.create(makeJob({
+        id: 'failed-content', tenant_id: 'tenant-1', status: 'failed',
+        package_config: { ...config, ...link, updateOnlyCompanionOf: 'old-standard' },
+        architecture: 'x64', installer_type: 'exe', installer_url: config.installerUrl,
+        installer_sha256: config.installerSha256, install_scope: 'machine',
+      }));
+      vi.mocked(acquireGraphToken).mockResolvedValue({ accessToken: 'fake-token' } as Awaited<ReturnType<typeof acquireGraphToken>>);
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ id: target, '@odata.type': '#microsoft.graph.win32LobApp' })));
+      onTestFinished(() => { vi.unstubAllGlobals(); });
+      const retry = (id = original.id) => POST(new NextRequest('http://localhost/api/package', {
+        method: 'POST', headers: { Authorization: 'Bearer test-token' },
+        body: JSON.stringify({ retryCompanionJobId: id, items: [{ ...config, targetIntuneAppId: 'other' }] }),
+      }));
+      return { ...fixture, retry, target, link, config, original };
+    }
+
+    it.each(['concurrent', 'insert', 'claim', 'read'])('recovers companion content retries through publication (%s)', async mode => {
+      const { db, create, read, retry, target, link, original } = await contentRetry();
+      if (mode === 'claim') {
+        getDatabaseMock().jobs.update = vi.fn(async (...args: Parameters<typeof db.update>) => {
+          const saved = await db.update(...args);
+          if (saved && args[1].error_details) throw new Error('lost claim response');
+          return saved;
+        });
+      } else if (mode !== 'concurrent') {
+        create.mockImplementationOnce(async data => { await db.create(data); throw new Error('lost insert response'); });
+        if (mode === 'read') read.mockResolvedValueOnce(original).mockResolvedValueOnce(null);
+      }
+      const responses = await Promise.all(mode === 'concurrent' ? [retry(), retry()] : [retry()]);
+      const id = create.mock.calls[0][0].id!;
+      for (const response of responses) {
+        if (mode === 'read') expect(response.status).toBe(503);
+        else expect((await response.json()).jobs).toMatchObject([{ id }]);
+      }
+      expect((await (await retry()).json()).jobs).toMatchObject([{ id }]);
+      const approved = { updateMode: 'sameApp', targetIntuneAppId: target };
+      expect((await db.getById(id))?.package_config).toMatchObject({ ...approved, ...link });
+      await db.update(id, { status: 'deployed', intune_app_id: target, completed_at: new Date().toISOString() });
+      expect((await (await retry()).json()).jobs).toMatchObject([{ id, status: 'deployed' }]);
+      expect(await db.getByUserId('user-1')).toHaveLength(3);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(1);
+      expect(triggerPackagingWorkflowMock.mock.calls[0][0]).toMatchObject(approved);
+    });
+
+    it('does not dispatch a stale pending insert after a replay consumes its claim', async () => {
+      const { db, create, retry } = await contentRetry();
+      let replayId: string | undefined;
+      create.mockImplementationOnce(async data => {
+        const pending = await db.create(data);
+        replayId = (await (await retry()).json()).jobs[0].id;
+        return pending;
+      });
+      const response = await retry();
+      expect(response.status).toBe(200);
+      expect(replayId).toBe((await response.json()).jobs[0].id);
+      expect(create).toHaveBeenCalledTimes(2);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses a content retry when the approved app has lost its companion role', async () => {
+      const { db, retry, create } = await contentRetry();
+      await db.update('base', { package_config: {} });
+      expect((await retry()).status).toBe(409);
+      expect(create).not.toHaveBeenCalled();
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    });
+
+    it('requires the latest failed content job to authorize each generation', async () => {
+      const { db, retry } = await contentRetry();
+      const { id } = (await (await retry()).json()).jobs[0];
+      await db.update(id, { status: 'failed' });
+      expect((await retry()).status).toBe(409);
+      const [a, b] = await Promise.all([retry(id), retry(id)]);
+      const next = (await a.json()).jobs[0];
+      expect(next.id).not.toBe(id);
+      expect((await b.json()).jobs).toMatchObject([{ id: next.id }]);
+      expect(await db.getByUserId('user-1')).toHaveLength(4);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['id', 'tenant_id', 'targetIntuneAppId', 'updateOnlyCompanion'])('rejects mismatched content recovery (%s)', async field => {
+      const { db, retry, create, read, original } = await contentRetry();
+      create.mockImplementationOnce(async data => {
+        const saved = await db.create(data);
+        read.mockResolvedValueOnce(field === 'id' || field === 'tenant_id' ? { ...saved, [field]: 'other' }
+          : { ...saved, package_config: { ...saved.package_config as object, [field]: 'other' } });
+        throw new Error('lost insert response');
+      });
+      expect((await retry(original.id)).ok).toBe(false);
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    });
+
+    it('reuses the verified companion content cart job on concurrent submit', async () => {
+      const { config, db } = await contentRetry();
+      const [a, b] = await Promise.all([submit(config), submit(config)]);
+      expect(b.jobs).toMatchObject([{ id: a.jobs[0].id }]);
+      expect(await db.getByUserId('user-1')).toHaveLength(3);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(1);
+    });
+
     async function ordinaryRetry(localPackager: boolean) {
       const fixture = await setup();
       getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager });
@@ -1464,6 +1576,75 @@ describe('POST /api/package (workflow dispatch)', () => {
       const replacement = (await (await retry()).json()).jobs[0];
       expect(replacement.id).not.toBe(original.id);
       expect(await db.getByUserId('user-1')).toHaveLength(2);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(1);
+    });
+
+    async function cancelAttempt(jobId: string, dismiss: boolean) {
+      const { POST: cancel } = await import('./cancel/route');
+      const response = await cancel(new NextRequest('http://localhost/api/package/cancel', {
+        method: 'POST', headers: { Authorization: 'Bearer test-token' },
+        body: JSON.stringify({ jobId, dismiss }),
+      }));
+      expect(response.status).toBe(200);
+    }
+
+    it.each(['cancel QA', 'dismiss failure'])('advances concurrent ordinary retries once after %s', async mode => {
+      const { db, retry } = await ordinaryRetry(false);
+      if (mode === 'cancel QA') {
+        isSupabaseServerConfiguredMock.mockReturnValue(true);
+        ensureQaDemandMock.mockResolvedValueOnce({ state: 'waiting', identity: {}, candidateId: 'candidate' });
+      }
+      const first = (await (await retry()).json()).jobs[0];
+      isSupabaseServerConfiguredMock.mockReturnValue(false);
+      if (mode === 'cancel QA') {
+        expect(first.status).toBe('awaiting_qa');
+      } else {
+        await db.update(first.id, { status: 'failed', callback_run_id: '123', upload_started_at: 'earlier',
+          error_details: { intuneResourceState: 'create_refused' } });
+        expect((await retry()).status).toBe(409);
+      }
+      await cancelAttempt(first.id, mode === 'dismiss failure');
+      const [a, b] = await Promise.all([retry(), retry()]);
+      expect([a.status, b.status]).toEqual([200, 200]);
+      const next = (await a.json()).jobs[0];
+      expect(next.id).not.toBe(first.id);
+      expect((await b.json()).jobs).toMatchObject([{ id: next.id }]);
+      expect((await (await retry()).json()).jobs).toMatchObject([{ id: next.id }]);
+      expect(await db.getByUserId('user-1')).toHaveLength(mode === 'cancel QA' ? 3 : 2);
+      if (mode === 'dismiss failure') expect((await db.getById(first.id))?.archived_at).toBeTruthy();
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(mode === 'cancel QA' ? 1 : 2);
+    });
+
+    it('walks dismissed pre-dispatch failures to the same ordinary successor as a direct retry', async () => {
+      const { db, retry } = await ordinaryRetry(true);
+      const first = (await (await retry()).json()).jobs[0];
+      const failed = await db.update(first.id, { status: 'failed' });
+      expect((await retry()).status).toBe(409);
+      const second = (await (await retry(failed!)).json()).jobs[0];
+      await cancelAttempt(first.id, true);
+      expect((await (await retry()).json()).jobs).toMatchObject([{ id: second.id }]);
+      await db.update(second.id, { status: 'qa_failed' });
+      await cancelAttempt(second.id, true);
+      const third = (await (await retry()).json()).jobs[0];
+      expect([first.id, second.id]).not.toContain(third.id);
+      expect((await db.claim(third.id, 'worker'))?.id).toBe(third.id);
+      expect(await db.claim(third.id, 'other-worker')).toBeNull();
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { error_code: 'INTUNE_APPROVAL_REQUIRED' }, { error_category: 'approval' },
+      { error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED' }, { intune_app_id: 'app' },
+      { upload_started_at: 'earlier' }, { github_run_id: '123' }, { claimed_at: 'earlier' },
+      { error_details: { splitDispatchClaim: 'owner' } }, { error_details: { intuneResourceState: 'unknown' } },
+      { status_message: 'Waiting to start deployment retry' },
+      { status: 'cancelled', cancelled_at: 'earlier', error_message: 'Job cancelled by user' },
+    ])('refuses an ambiguous archived ordinary retry %j', async evidence => {
+      const { db, retry } = await ordinaryRetry(false);
+      const { id } = (await (await retry()).json()).jobs[0];
+      await db.update(id, { status: 'failed', error_details: null, ...evidence });
+      await cancelAttempt(id, true);
+      expect((await retry()).status).toBe(409);
       expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(1);
     });
 
@@ -4473,7 +4654,11 @@ describe('POST /api/package (workflow dispatch)', () => {
         verifyTenantConsentMock.mockResolvedValueOnce({ verified: false, error: reason });
         const response = await postSingleItem();
         expect(response.status).toBe(503);
-        expect(await response.json()).toMatchObject({ retryable: true });
+        const body = await response.json();
+        expect(body).toMatchObject({ retryable: true });
+        if (reason === 'network_error') {
+          expect(body.message).toBe("We couldn't reach Microsoft to verify your tenant's consent right now. This is usually a transient issue. Please try again in a moment.");
+        }
         expect(log.mock.calls).toEqual([['[package-unavailable]', { stage: 'consent', reason }]]);
         expect(createMock).not.toHaveBeenCalled();
         expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();

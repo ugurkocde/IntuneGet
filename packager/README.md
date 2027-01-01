@@ -199,6 +199,13 @@ replacement when that check fails. For automatic updates, an unresolved
 activation holds that release. A newer release remains eligible under the
 normal update policy.
 
+The worker also saves a checkpoint before configuring a published app. If the
+worker stops or loses its final report, recovery verifies the app and version
+and shows a configuration warning in Uploads. Check the destination and
+previous app assignments, pending approvals and remaining settings in Intune.
+Recovery leaves those settings untouched so it cannot undo later edits or
+submit another approval request.
+
 ### Common Issues
 
 **"Configuration issues found"**

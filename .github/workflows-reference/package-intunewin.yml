@@ -11,6 +11,8 @@ permissions:
 
 jobs:
   package-and-deploy:
+    # Infrastructure retries are new dispatches. A rerun could replay an activation.
+    if: github.run_attempt == '1'
     runs-on: ${{ fromJSON(vars.RUNNER_WINDOWS || '"windows-2025"') }}
     timeout-minutes: 60
     concurrency:
@@ -69,6 +71,7 @@ jobs:
         env:
           CALLBACK_ALLOWED_ORIGIN: ${{ vars.CALLBACK_ALLOWED_ORIGIN }}
         run: |
+          if ($env:GITHUB_RUN_ATTEMPT -cne '1') { throw 'Packaging rerun refused' }
           if ($env:RUNNER_TEMP -notmatch '\A[A-Za-z]:\\') { throw 'Invalid runner temporary directory' }
           $trustedAuthority = ''
           $allowed = $null
@@ -144,6 +147,8 @@ jobs:
               [int]$InitialDelaySeconds = 2
             )
 
+            if ($env:GITHUB_RUN_ATTEMPT -cne '1' -or
+                ($Body.ContainsKey('attemptId') -and $Body.attemptId -cne "$env:GITHUB_RUN_ID-1")) { throw 'Callback attempt refused' }
             $callback = $null
             if (-not [Uri]::TryCreate($CallbackUrl, [UriKind]::Absolute, [ref]$callback) -or
                 $callback.Scheme -cne 'https' -or $callback.UserInfo -ne '' -or
@@ -277,7 +282,7 @@ jobs:
           function Set-EspLease {
             param([string]$ProfileId, [guid]$Holder, [bool]$Release)
             # Use only the origin and job captured before checkout.
-            if (-not '__TRUSTED_AUTHORITY__' -or -not '__BOUND_JOB_ID__' -or
+            if ($env:GITHUB_RUN_ATTEMPT -cne '1' -or -not '__TRUSTED_AUTHORITY__' -or -not '__BOUND_JOB_ID__' -or
                 $env:JOB_ID -cne '__BOUND_JOB_ID__' -or -not $env:CALLBACK_SECRET) { throw 'Lease request refused' }
             $json = @{
               jobId = '__BOUND_JOB_ID__'; attemptId = "$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
@@ -964,7 +969,7 @@ jobs:
                 # Multi Admin Approval returns the request id an admin needs in the
                 # x-msft-approval-code response header (and echoes it in the body).
                 # Stash it so the failure callback can name the pending request.
-                if (@(400, 412) -contains $statusCode) {
+                if (@(400, 412) -contains $statusCode -or ($Activation -and $statusCode -eq 429)) {
                   $capturedApprovalCode = $null
                   try {
                     if ($_.Exception.Response.Headers) {
@@ -2313,6 +2318,7 @@ jobs:
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
         run: |
+          if ($env:GITHUB_RUN_ATTEMPT -cne '1') { throw 'Packaging rerun refused' }
           . "$env:RUNNER_TEMP\Send-Callback.ps1"
           . "$env:GITHUB_WORKSPACE\Send-ErrorCallback.ps1"
           . "$env:GITHUB_WORKSPACE\Get-GraphToken.ps1"
@@ -2334,7 +2340,7 @@ jobs:
           }
 
           $uploadFailure = $null
-          $script:priorCreateUncertain = $env:GITHUB_RUN_ATTEMPT -cne '1'
+          $script:priorCreateUncertain = $false
           $beforeCreate = $env:GITHUB_RUN_ATTEMPT -ceq '1' -and [string]$env:UPDATE_MODE -cin @('', 'create') -and -not $env:TARGET_INTUNE_APP_ID
           $retainUncertainCommit = $false
           $sameApp = $env:UPDATE_MODE -ceq 'sameApp'
@@ -3321,24 +3327,53 @@ jobs:
           $activationRefused = $false
           $script:activationUncertain = $false
           $activationUri = "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId"
-          try {
-            Invoke-GraphRequest -Uri $activationUri -Method PATCH -Body $updateBody -Activation
-          } catch {
-            $activationStatus = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
-            if (-not $script:activationUncertain -and $activationStatus -ge 400 -and $activationStatus -lt 500 -and $activationStatus -ne 408) {
-              $activationPending = $false
-              $activationRefused = $true
-              throw
-            }
-            $activated = $null
+          foreach ($activationAttempt in 1, 2) {
             try {
-              $activated = Invoke-GraphRequest -Uri $activationUri -MaxRetries 2
+              Invoke-GraphRequest -Uri $activationUri -Method PATCH -Body $updateBody -Activation
+              break
             } catch {
-              Write-Warning 'Could not verify the activated content version.'
+              $activationStatus = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+              # Only a definite throttle of a fresh, unpublished app permits one replay.
+              if ($activationStatus -eq 429 -and -not $sameApp -and -not $script:activationUncertain) {
+                if ($script:_intuneApprovalCode -or "$($_.Exception.Message) $($_.ErrorDetails.Message)" -match 'approval') { throw }
+                if ($activationAttempt -eq 1) {
+                  Assert-AppReadBack $app $appId
+                  if ($app.committedContentVersion -or -not $env:JOB_ID -or -not $contentVersionId) { throw }
+                  $responseHeaders = $_.Exception.Response.Headers
+                  $retryAfter = $responseHeaders.RetryAfter
+                  if ($responseHeaders -and $responseHeaders.Contains('Retry-After') -and -not $retryAfter) { throw }
+                  $seconds = if ($null -ne $retryAfter.Date) {
+                    ($retryAfter.Date - [DateTimeOffset]::UtcNow).TotalSeconds
+                  } else {
+                    $retryAfter.Delta.TotalSeconds
+                  }
+                  if ($seconds -gt 60) { throw }
+                  Start-Sleep -Seconds ([Math]::Max(15, [int][Math]::Ceiling([double]$seconds)))
+                  $currentApp = Invoke-GraphRequest -Uri $activationUri -MaxRetries 2
+                  Assert-AppReadBack $currentApp $appId
+                  if ($currentApp.notes -isnot [string] -or $currentApp.notes -cne "IntuneGet deployment job: $env:JOB_ID") { throw }
+                  if ($currentApp.committedContentVersion -ceq $contentVersionId) { break }
+                  # Keep activation pending on conflict or incomplete evidence so cleanup cannot delete the app.
+                  if ($currentApp.committedContentVersion -cne $app.committedContentVersion) { throw }
+                  continue
+                }
+              }
+              if (-not $script:activationUncertain -and $activationStatus -ge 400 -and $activationStatus -lt 500 -and $activationStatus -ne 408) {
+                $activationPending = $false
+                $activationRefused = $true
+                throw
+              }
+              $activated = $null
+              try {
+                $activated = Invoke-GraphRequest -Uri $activationUri -MaxRetries 2
+              } catch {
+                Write-Warning 'Could not verify the activated content version.'
+              }
+              if (-not $appId -or -not $contentVersionId -or [string]$activated.id -ne [string]$appId -or
+                  [string]$activated.committedContentVersion -cne [string]$contentVersionId) { throw }
+              Write-Host 'Confirmed the activated content version through the Intune app.'
+              break
             }
-            if (-not $appId -or -not $contentVersionId -or [string]$activated.id -ne [string]$appId -or
-                [string]$activated.committedContentVersion -cne [string]$contentVersionId) { throw }
-            Write-Host 'Confirmed the activated content version through the Intune app.'
           }
 
           $intuneUrl = "https://intune.microsoft.com/#view/Microsoft_Intune_Apps/SettingsMenu/~/0/appId/$appId"
@@ -4318,6 +4353,7 @@ jobs:
           PRIVATE_CHECKOUT_OUTCOME: ${{ steps.private_checkout.outcome }}
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
         run: |
+          if ($env:GITHUB_RUN_ATTEMPT -cne '1') { return }
           if ($env:RESULT_RECORDED -eq 'true') {
             Write-Host 'Deployment result recorded for reconciliation. Skipping failure callback.'
             return

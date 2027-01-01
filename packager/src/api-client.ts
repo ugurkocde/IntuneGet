@@ -4,7 +4,7 @@
  */
 
 import { isTerminal, isTransient, resultRetryDelays, resultTimeout } from './result-retry.js';
-import { pendingActivation } from './activation-checkpoint.js';
+import { type ConfigurationClaim, ownsConfiguration, pendingActivation } from './activation-checkpoint.js';
 import { PackagerConfig } from './config.js';
 import { createLogger, Logger } from './logger.js';
 
@@ -193,6 +193,7 @@ export class ApiClient {
       errorDetails?: Record<string, unknown>;
       noAppCreated?: boolean;
       claimedAt?: string;
+      configurationClaim?: ConfigurationClaim;
       activationVersion?: string;
       rejectedActivationVersion?: string;
       warnings?: string[];
@@ -255,6 +256,7 @@ export class ApiClient {
       errorDetails?: Record<string, unknown>;
       noAppCreated?: boolean;
       claimedAt?: string;
+      configurationClaim?: ConfigurationClaim;
       activationVersion?: string;
       rejectedActivationVersion?: string;
       warnings?: string[];
@@ -273,6 +275,9 @@ export class ApiClient {
         if (status === 'uploading' && additionalData?.intuneAppId &&
             result.job?.intune_app_id !== additionalData.intuneAppId) {
           throw new Error('Packager API did not persist the app checkpoint');
+        }
+        if (additionalData?.configurationClaim && (!result.job || !ownsConfiguration(result.job, additionalData.configurationClaim))) {
+          throw new Error('Packager API did not persist the configuration checkpoint');
         }
         if (additionalData?.activationVersion && (!result.job || pendingActivation(result.job) !== additionalData.activationVersion)) {
           throw new Error('Packager API did not persist the activation checkpoint');

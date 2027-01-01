@@ -8,7 +8,10 @@ import { PackagerConfig } from './config.js';
 import { createLogger, Logger } from './logger.js';
 import { isTerminal, isTransient, resultRetryDelays, resultTimeout } from './result-retry.js';
 import { ApiClient } from './api-client.js';
-import { activationCheckpoint, pendingActivation, unknownResult } from './activation-checkpoint.js';
+import {
+  activationCheckpoint, type ConfigurationClaim, configurationCheckpoint, ownsConfiguration,
+  pendingActivation, unknownResult, validConfigurationClaim,
+} from './activation-checkpoint.js';
 import { availableJobs, claimJob, ordinaryQueue, recoveryOwner, waitingForRecovery } from './job-claim.js';
 
 export interface PackagingJob {
@@ -447,6 +450,7 @@ export class JobPoller {
           errorDetails: additionalData?.error_details as Record<string, unknown> | undefined,
           noAppCreated: additionalData?.noAppCreated === true || undefined,
           claimedAt: additionalData?.claimedAt as string | undefined,
+          configurationClaim: additionalData?.configurationClaim as ConfigurationClaim | undefined,
           activationVersion: additionalData?.activationVersion as string | undefined,
           rejectedActivationVersion: additionalData?.rejectedActivationVersion as string | undefined,
           warnings: additionalData?.warnings as string[] | undefined,
@@ -486,6 +490,12 @@ export class JobPoller {
     const appId = additionalData?.intune_app_id;
     const activation = additionalData?.activationVersion;
     const rejected = additionalData?.rejectedActivationVersion;
+    const configuration = additionalData?.configurationClaim;
+    if (configuration !== undefined) {
+      if (!validConfigurationClaim(configuration) || typeof appId !== 'string' || status !== 'uploading' ||
+          !additionalData?.claimedAt || activation || rejected) throw new Error('Invalid configuration checkpoint');
+      Object.assign(updateData, configurationCheckpoint(appId, configuration));
+    }
     const protectedFailure = status === 'failed' &&
       (additionalData?.error_code === 'INTUNE_APPROVAL_REQUIRED' || additionalData?.error_code === unknownResult);
     let noAppClaim: string | undefined;
@@ -501,7 +511,7 @@ export class JobPoller {
       // duplicate_info is carried in the jobs table's error_details column
       // (same place the hosted callback stores it for the uploads UI)
       const { duplicate_info, progress_message, activationVersion, rejectedActivationVersion,
-        noAppCreated, claimedAt, ...rest } = additionalData;
+        noAppCreated, claimedAt, configurationClaim: _configurationClaim, ...rest } = additionalData;
       Object.assign(updateData, rest);
       if (!protectedFailure && status === 'failed' && noAppCreated === true && typeof claimedAt === 'string' && claimedAt &&
           !appId && !additionalData.intune_app_url && !activation && !rejected &&
@@ -540,13 +550,14 @@ export class JobPoller {
         .eq('packager_id', this.config.packagerId)
         .neq('status', 'cancelled')
         .neq('status', 'queued');
+      const claim = additionalData?.claimedAt;
+      if (typeof claim === 'string' && claim) write.eq('claimed_at', claim);
       if (protectedFailure) {
-        const claim = additionalData?.claimedAt;
-        if (typeof claim === 'string' && claim) write.eq('claimed_at', claim);
         write.eq('status', 'uploading');
         if (!appId) write.is('error_code', null);
+        else write.is('error_details->>localConfigurationToken', null);
       } else if (noAppClaim) {
-        write.eq('status', 'uploading').eq('claimed_at', noAppClaim)
+        write.eq('status', 'uploading')
           .is('error_code', null).is('intune_app_url', null);
       } else if (checkpoint) write.eq('status', 'uploading');
       // Check the claim in the write before creating an Intune app. A worker
@@ -554,7 +565,15 @@ export class JobPoller {
       else if (status === 'uploading' || status === 'failed') {
         write.in('status', ['packaging', 'uploading']);
       }
-      if (activation || rejected) {
+      if (configuration) {
+        // Only a matching activation, a new repair or a retry of the same
+        // checkpoint request can acquire permission to configure this app.
+        write.eq('intune_app_id', appId).or([
+          'error_code.is.null',
+          `and(error_code.eq.${unknownResult},error_details->>localActivationVersion.eq.${configuration.version})`,
+          `and(error_code.eq.${unknownResult},error_details->>localConfigurationToken.eq.${configuration.token})`,
+        ].join(','));
+      } else if (activation || rejected) {
         write.eq('intune_app_id', appId);
         if (rejected) write.eq('error_code', unknownResult).eq('error_details->>localActivationVersion', rejected);
         else write.or(`error_code.is.null,and(error_code.eq.${unknownResult},error_details->>localActivationVersion.eq.${activation})`);
@@ -577,6 +596,10 @@ export class JobPoller {
           if (checkpoint && result.data.intune_app_id !== additionalData?.intune_app_id) {
             retryable = false;
             throw new Error('Supabase did not persist the app checkpoint');
+          }
+          if (configuration && !ownsConfiguration(result.data, configuration)) {
+            retryable = false;
+            throw new Error('Supabase did not persist the configuration checkpoint');
           }
           if (activation && pendingActivation(result.data) !== activation) {
             retryable = false;

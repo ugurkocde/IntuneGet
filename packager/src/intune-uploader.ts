@@ -3,7 +3,7 @@
  */
 
 import { withEspLease } from './esp-profile-lease.js';
-import { activationCheckpoint, pendingActivation, unknownResult, validContentVersion } from './activation-checkpoint.js';
+import { activationCheckpoint, pendingConfiguration, publicationVersion, unknownResult, validContentVersion } from './activation-checkpoint.js';
 import { skippedAssignments, storedRepairSteps } from './configuration-repair.js';
 import { assertAssignmentFilters } from './assignment-filter.js';
 import { hasUpdateOnlyRequirement } from './update-only-requirement.js';
@@ -22,6 +22,9 @@ import {
 
 export { INTUNE_APP_SOURCE_MARKER } from './duplicate-app.js';
 export type { DuplicateAppInfo } from './duplicate-app.js';
+
+type BeginConfiguration = (appId: string, version: string) => Promise<void>;
+const interruptedConfiguration = 'Configuration may have been interrupted. Review assignments, pending approvals and remaining settings in Intune before making further changes.';
 
 export interface IntuneAppResult {
   id: string;
@@ -365,7 +368,8 @@ export class IntuneUploader {
     encryptionInfo: EncryptionInfo,
     sizes: { unencryptedSize: number; encryptedSize: number },
     onProgress?: ProgressCallback,
-    checkpoint?: (app: IntuneAppResult, activationVersion?: string) => Promise<void>
+    checkpoint?: (app: IntuneAppResult, activationVersion?: string) => Promise<void>,
+    beginConfiguration?: BeginConfiguration
   ): Promise<IntuneAppResult> {
     const recovering = job.intune_app_id || job.error_code === unknownResult ||
       this.asRecord(job.package_config)?.localConfigurationRepair === true;
@@ -373,7 +377,7 @@ export class IntuneUploader {
     try {
       graphClient = new GraphClient(this.config, job.tenant_id);
       if (recovering) {
-        const resumed = await this.resumePublished(job, graphClient);
+        const resumed = await this.resumePublished(job, graphClient, beginConfiguration);
         if (resumed) return resumed;
       } else if (!extractForceCreate(job.package_config)) {
         const duplicate = await findDuplicateIntuneApp(graphClient, job, this.getIntuneDisplayName(job));
@@ -486,11 +490,11 @@ export class IntuneUploader {
       // success. Never send another PATCH or upload on an inconclusive read.
       const verified = await this.resumePublished({
         ...job, intune_app_id: app.id, ...activationCheckpoint(app.id, contentVersion.id),
-      }, graphClient);
+      }, graphClient, beginConfiguration);
       if (!verified) throw new Error('Cannot confirm Intune activation');
       return verified;
     }
-    return this.configurePublished(graphClient, job, app.id);
+    return this.configurePublished(graphClient, job, app.id, contentVersion.id, beginConfiguration);
   }
 
   private appResult(job: PackagingJob, id: string): IntuneAppResult {
@@ -498,10 +502,12 @@ export class IntuneUploader {
       url: `https://intune.microsoft.com/#view/Microsoft_Intune_Apps/SettingsMenu/~/0/appId/${id}` };
   }
 
-  async resumePublished(job: PackagingJob, graph = new GraphClient(this.config, job.tenant_id)): Promise<IntuneAppResult | null> {
+  async resumePublished(
+    job: PackagingJob, graph = new GraphClient(this.config, job.tenant_id), beginConfiguration?: BeginConfiguration
+  ): Promise<IntuneAppResult | null> {
     const id = job.intune_app_id;
     const repair = this.asRecord(job.package_config)?.localConfigurationRepair === true;
-    const expected = pendingActivation(job);
+    const expected = publicationVersion(job);
     if (job.error_code === unknownResult && !expected) throw new Error('Invalid activation checkpoint');
     if (!id && repair) throw new Error('Configuration repair requires the original Intune app ID');
     if (!id) return null;
@@ -521,14 +527,29 @@ export class IntuneUploader {
       if (repair || app.publishingState !== 'notPublished') throw new Error('Cannot confirm checkpoint publication state');
       return null;
     }
-    return this.configurePublished(graph, job, id);
+    if (pendingConfiguration(job)) {
+      return { ...this.appResult(job, id), warnings: [interruptedConfiguration] };
+    }
+    return this.configurePublished(graph, job, id, app.committedContentVersion, beginConfiguration);
   }
 
-  private async configurePublished(graph: GraphClient, job: PackagingJob, id: string): Promise<IntuneAppResult> {
+  private async configurePublished(
+    graph: GraphClient, job: PackagingJob, id: string, version?: string, beginConfiguration?: BeginConfiguration
+  ): Promise<IntuneAppResult> {
     const config = this.asRecord(job.package_config);
     const repair = config?.localConfigurationRepair === true;
     const steps = repair ? storedRepairSteps(config) : null;
     if (repair && !steps) throw new Error('Cannot identify pending configuration. Check the published app in Intune.');
+    if (beginConfiguration) {
+      try {
+        if (!validContentVersion(version)) throw new Error('Missing published content version');
+        await beginConfiguration(id, version);
+      } catch {
+        // Publication has succeeded. Without durable ownership even the first
+        // Graph write could repeat work performed by a different claim.
+        return { ...this.appResult(job, id), warnings: [interruptedConfiguration] };
+      }
+    }
     const pending = (step: string) => !steps || steps.includes(step);
     const warnings: string[] = [];
     let approvalPending = false;

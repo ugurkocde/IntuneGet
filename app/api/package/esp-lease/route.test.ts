@@ -61,6 +61,11 @@ it('coordinates HTTP lease requests with Store and local writers through SQLite'
   } finally { server.close(); }
 });
 
+it.each([false, true])('refuses rerun lease changes (release=%s)', async release => {
+  const request = new Request('http://localhost/', signed({ ...payload, attemptId: '123-2', release }));
+  expect((await POST(request)).status).toBe(403);
+});
+
 it('requires a valid signature and a valid lease request before lookup', async () => {
   const call = (init: RequestInit) => POST(new Request('http://localhost/', init));
   expect((await call(signed(payload, 'wrong'))).status).toBe(401);

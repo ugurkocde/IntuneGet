@@ -138,6 +138,37 @@ it.each([{ intune_app_id: 'existing' }, { error_code: 'WORKFLOW_RESULT_UNKNOWN' 
   },
 );
 
+it('grants a single configuration claim and preserves it across HTTP recovery', async () => {
+  const { id } = await db.jobs.create(app);
+  const original = (await client.claimJob(id)).job!;
+  const intuneAppId = 'app';
+  await client.updateStatus(id, 'uploading');
+  await client.updateStatus(id, 'uploading', { intuneAppId });
+  await client.updateStatus(id, 'uploading', { intuneAppId, activationVersion: '9' });
+  const configurationClaim = { version: '9', token: crypto.randomUUID() };
+  const request = { intuneAppId, claimedAt: original.claimed_at, configurationClaim };
+  const send = (extra = {}) => client.updateJob(id, { status: 'uploading', ...request, ...extra });
+  expect((await send({ claimedAt: 'stale' })).updated).toBe(false);
+  expect((await send({ configurationClaim: { ...configurationClaim, version: '8' } })).updated).toBe(false);
+  const update = db.jobs.update.bind(db.jobs);
+  vi.spyOn(db.jobs, 'update').mockImplementationOnce(async (...args) => {
+    await client.updateStatus(id, 'uploading', request);
+    return update(...args);
+  });
+  // An activation that read the job before the claim cannot replace it.
+  expect((await client.updateJob(id, { status: 'uploading', intuneAppId, activationVersion: '9' })).updated).toBe(false);
+  await client.updateStatus(id, 'uploading', request);
+  expect((await send({ configurationClaim: { ...configurationClaim, token: crypto.randomUUID() } })).updated).toBe(false);
+  await db.jobs.update(id, waitingForRecovery);
+  const next = (await client.claimJob(id, intuneAppId)).job!;
+  expect(next.error_details).toEqual({ localConfigurationAppId: intuneAppId,
+    localConfigurationToken: configurationClaim.token, localConfigurationVersion: '9' });
+  expect((await send({ claimedAt: next.claimed_at, configurationClaim: { ...configurationClaim, token: crypto.randomUUID() } })).updated).toBe(false);
+  expect((await client.updateJob(id, { status: 'deployed', intuneAppId, claimedAt: 'stale' })).updated).toBe(false);
+  await client.updateStatus(id, 'deployed', { intuneAppId, claimedAt: next.claimed_at, warnings: ['Check Intune'] });
+  expect(await db.jobs.getById(id)).toMatchObject({ status: 'deployed', error_code: null, error_details: null, warnings: ['Check Intune'] });
+});
+
 it('keeps the exact activation across a lost HTTP worker and clears it on confirmed deployment', async () => {
   const { id } = await db.jobs.create(app);
   expect((await client.claimJob(id)).claimed).toBe(true);

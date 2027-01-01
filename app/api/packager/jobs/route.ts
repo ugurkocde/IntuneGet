@@ -20,7 +20,10 @@ import { validateCuratedPackagingJob } from '@/lib/curated-catalog/server';
 import { assertCuratedLicenceAccepted, CuratedLicenceError } from '@/lib/curated-catalog/licence';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { withoutTenantCompanyMarkerInJob } from '@/lib/package-defaults';
-import { activationCheckpoint, pendingActivation, validContentVersion } from '@/packager/src/activation-checkpoint';
+import {
+  activationCheckpoint, configurationCheckpoint, ownsConfiguration, pendingActivation,
+  publicationVersion, validConfigurationClaim, validContentVersion,
+} from '@/packager/src/activation-checkpoint';
 import { recoveryOwner } from '@/packager/src/job-claim';
 
 // Verify the packager auth key (API key for SQLite, service role key for Supabase)
@@ -127,7 +130,7 @@ export async function POST(request: NextRequest) {
 
     // A reclaimed activation may already be live. Failed admission must
     // preserve that evidence, including when a release was withdrawn.
-    const verifyingActivation = !!pendingActivation(job);
+    const verifyingActivation = !!publicationVersion(job);
     const claim = job.intune_app_id ? {
       status: 'uploading', intune_app_id: job.intune_app_id, packager_id: packagerId, claimed_at: job.claimed_at,
     } : { status: 'packaging' };
@@ -249,10 +252,20 @@ export async function PATCH(request: NextRequest) {
 
     // Handle status transitions
     const active = existingJob?.status === 'packaging' || existingJob?.status === 'uploading';
-    const { activationVersion, rejectedActivationVersion } = body;
+    const { activationVersion, rejectedActivationVersion, configurationClaim } = body;
     const changingActivation = activationVersion !== undefined || rejectedActivationVersion !== undefined;
     const clearUpload = status === 'failed' && body.noAppCreated === true;
     const protectedFailure = body.errorCode === 'INTUNE_APPROVAL_REQUIRED' || body.errorCode === 'WORKFLOW_RESULT_UNKNOWN';
+    if (configurationClaim !== undefined) {
+      if (!validConfigurationClaim(configurationClaim) || changingActivation || protectedFailure ||
+          status !== 'uploading' || existingJob?.status !== 'uploading' || !intuneAppId ||
+          existingJob.intune_app_id !== intuneAppId || !existingJob.claimed_at || body.claimedAt !== existingJob.claimed_at ||
+          (existingJob.error_code && pendingActivation(existingJob) !== configurationClaim.version &&
+            !ownsConfiguration(existingJob, configurationClaim))) {
+        return NextResponse.json({ error: 'Invalid configuration checkpoint' }, { status: 409 });
+      }
+      Object.assign(updateData, configurationCheckpoint(intuneAppId, configurationClaim));
+    }
     if (protectedFailure) {
       // Only a matching worker claim can replace a pending activation with an
       // approval checkpoint. Never turn either outcome into proof of refusal.
@@ -393,12 +406,16 @@ export async function PATCH(request: NextRequest) {
       job = await db.jobs.update(jobId, data, {
         packager_id: packagerId,
         ...(status && existingJob ? { status: existingJob.status } : {}),
-        ...(protectedFailure ? {
-          claimed_at: body.claimedAt, error_code: existingJob?.error_code ?? null,
-          intune_app_id: existingJob?.intune_app_id ?? null,
-        } : {}),
         ...(clearUpload ? { claimed_at: body.claimedAt, intune_app_id: null, intune_app_url: null, error_code: null } : {}),
-        ...(changingActivation ? { error_code: existingJob?.error_code ?? null, intune_app_id: intuneAppId } : {}),
+        ...(status === 'deployed' && body.claimedAt ? { claimed_at: body.claimedAt } : {}),
+        // Activation and configuration both use WORKFLOW_RESULT_UNKNOWN.
+        // Match the exact prior details so a delayed writer cannot roll back
+        // a configuration claim or take over a different worker's operation.
+        ...(changingActivation || configurationClaim || protectedFailure ? {
+          error_code: existingJob?.error_code ?? null, claimed_at: existingJob?.claimed_at ?? null,
+          intune_app_id: existingJob?.intune_app_id ?? null,
+          ...(existingJob?.error_code && { error_details: JSON.stringify(existingJob.error_details) }),
+        } : {}),
         ...(updateData.intune_app_id && (status === 'failed' || status === 'uploading' || status === 'deployed')
           ? { intune_app_id: existingJob?.intune_app_id ?? null } : {}),
       });
@@ -423,6 +440,7 @@ export async function PATCH(request: NextRequest) {
       // Cleanup can fail the job between the read and write without releasing the claim.
       job = await db.jobs.update(jobId, data, {
         packager_id: packagerId, status: 'failed',
+        ...(status === 'deployed' && body.claimedAt ? { claimed_at: body.claimedAt } : {}),
         ...(status === 'deployed' ? { intune_app_id: existingJob?.intune_app_id ?? null } : {}),
       });
       transitioned = !!job;

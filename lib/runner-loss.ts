@@ -35,7 +35,7 @@ export interface WorkflowAttemptJobs {
   jobs: Array<{
     id: number;
     run_id: number;
-    run_attempt: number;
+    run_attempt?: number;
     status: string;
     conclusion: string | null;
     steps?: unknown[];
@@ -56,7 +56,7 @@ function matchesPackagingIdentity(job: RunnerLossJob, run: PackagingWorkflowRun,
     && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(job.id)
     && run.repository?.full_name?.toLowerCase() === `${expected.owner}/${expected.workflowsRepo}`.toLowerCase()
     && run.path?.split('@')[0] === `.github/workflows/${expected.workflowFile}`
-    && run.event === 'repository_dispatch' && run.run_attempt === 1
+    && run.event === 'repository_dispatch' && Number.isSafeInteger(run.run_attempt) && (run.run_attempt ?? 0) >= 1
     && run.head_branch === expected.ref.replace(/^refs\/heads\//, '')
     && run.display_title === `Package ${job.id}`
     && Number.isFinite(Date.parse(run.created_at));
@@ -65,7 +65,11 @@ function matchesPackagingIdentity(job: RunnerLossJob, run: PackagingWorkflowRun,
 export function isExactPackagingRun(job: RunnerLossJob, run: PackagingWorkflowRun, expected: RunnerLossExpected): boolean {
   const started = Date.parse(job.packaging_started_at ?? '');
   const created = Date.parse(run.created_at);
-  return matchesPackagingIdentity(job, run, expected) && Number.isFinite(started)
+  return run.run_attempt === 1 && matchesPackagingIdentity(job, run, expected) && withinDispatchWindow(started, created);
+}
+
+function withinDispatchWindow(started: number, created: number): boolean {
+  return Number.isFinite(started)
     && created >= started - 60_000 && created <= started + 10 * 60_000;
 }
 
@@ -73,9 +77,11 @@ export function isExactPackagingRun(job: RunnerLossJob, run: PackagingWorkflowRu
  * Job creation and the saved callback bracket run creation, but do not prove dispatch timing. */
 export function isOwnedReceiptRun(job: RunnerLossJob & { updated_at: string }, run: PackagingWorkflowRun, expected: RunnerLossExpected): boolean {
   const created = Date.parse(run.created_at);
-  return job.packaging_started_at === null && job.callback_run_id === String(run.id)
-    && matchesPackagingIdentity(job, run, expected)
-    && (job.created_at == null || created >= Date.parse(job.created_at) - 60_000)
+  // The run summary reports the latest attempt. Only the pinned attempt-1 jobs
+  // endpoint and its signed receipt may resolve an owned job after a rerun.
+  if (job.callback_run_id !== String(run.id) || !matchesPackagingIdentity(job, run, expected)) return false;
+  if (job.packaging_started_at !== null) return withinDispatchWindow(Date.parse(job.packaging_started_at), created);
+  return (job.created_at == null || created >= Date.parse(job.created_at) - 60_000)
     && created <= Date.parse(job.updated_at) + 60_000;
 }
 
