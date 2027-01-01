@@ -240,12 +240,13 @@ foreach ($dependency in $PackageDependencies) {
     $isVCRedistributable = $dependencyIdentifier -match '^Microsoft\.VCRedist\.[A-Za-z0-9+.-]+\.(x86|x64|arm64)$'
     $isDotNetDesktopRuntime = $dependencyIdentifier -match '^Microsoft\.DotNet\.DesktopRuntime\.\d+$'
     $isDotNetAspNetCoreRuntime = $dependencyIdentifier -match '^Microsoft\.DotNet\.AspNetCore\.\d+$'
+    $isRProject = [string]::Equals($dependencyIdentifier, 'RProject.R', [StringComparison]::Ordinal)
     $isWindowsAppRuntime = [string]::Equals($dependencyIdentifier, 'Microsoft.WindowsAppRuntime.2', [StringComparison]::OrdinalIgnoreCase)
     $isEdgeWebView2Runtime = $dependencyIdentifier -eq 'Microsoft.EdgeWebView2Runtime'
     $isPowerShell = $dependencyIdentifier -eq 'Microsoft.PowerShell'
     $isVCLibsDesktop = $dependencyIdentifier -eq 'Microsoft.VCLibs.Desktop.14'
     $isVCLibs = $isVCLibsDesktop -or ($dependencyIdentifier -eq 'Microsoft.VCLibs.14')
-    if (-not ($isVCRedistributable -or $isDotNetDesktopRuntime -or $isDotNetAspNetCoreRuntime -or $isWindowsAppRuntime -or $isEdgeWebView2Runtime -or $isPowerShell -or $isVCLibs)) {
+    if (-not ($isVCRedistributable -or $isDotNetDesktopRuntime -or $isDotNetAspNetCoreRuntime -or $isRProject -or $isWindowsAppRuntime -or $isEdgeWebView2Runtime -or $isPowerShell -or $isVCLibs)) {
         throw "Package dependency is not in the reviewed redistribution allowlist: $(ConvertTo-LogSafeText $dependency.packageIdentifier)"
     }
     $reviewedInstallerTypes = if ($isPowerShell) {
@@ -253,6 +254,9 @@ foreach ($dependency in $PackageDependencies) {
     }
     elseif ($isVCLibs) {
         @('zip')
+    }
+    elseif ($isRProject) {
+        @('inno')
     }
     elseif ($isWindowsAppRuntime) {
         @('portable')
@@ -266,7 +270,27 @@ foreach ($dependency in $PackageDependencies) {
     if ($dependencyInstallerType -notin $reviewedInstallerTypes) {
         throw "Package dependency uses an unreviewed installer type: $(ConvertTo-LogSafeText $dependency.installerType)"
     }
-    if ($isWindowsAppRuntime) {
+    if ($isRProject) {
+        $rVersion = [string]$dependency.version
+        $rMinimum = [string]$dependency.minimumVersion
+        $rSha = [string]$dependency.installerSha256
+        $rBase = 'https://cloud.r-project.org/bin/windows/base'
+        $rFile = "R-$rVersion-win.exe"
+        if ($IsUserScope -or [string]$dependency.fileName -notmatch '\.exe\z' -or
+            $rVersion -notmatch '\A(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}\z' -or
+            $null -eq ($rVersion -as [version]) -or
+            ($rMinimum -and ($rMinimum -notmatch '\A[0-9]+(?:\.[0-9]+){1,3}\z' -or
+                $null -eq ($rMinimum -as [version]) -or [version]"$rVersion.0" -lt [version]$rMinimum)) -or
+            ([string]$dependency.architecture) -cne 'x64' -or
+            $rSha -notmatch '\A[a-f0-9]{64}\z' -or
+            [string]$dependency.silentArgs -cne '/ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS="recordversion"' -or
+            $dependency.nestedInstallerType -or $dependency.nestedInstallerPath -or $dependency.nestedInstallerFiles -or
+            (-not [string]::Equals([string]$dependency.installerUrl, "$rBase/$rFile", [StringComparison]::Ordinal) -and
+             -not [string]::Equals([string]$dependency.installerUrl, "$rBase/old/$rVersion/$rFile", [StringComparison]::Ordinal))) {
+            throw "Package dependency RProject.R metadata is invalid."
+        }
+    }
+    elseif ($isWindowsAppRuntime) {
         $runtimeVersion = [string]$dependency.version
         $runtimeMinimum = [string]$dependency.minimumVersion
         $runtimeSha = [string]$dependency.installerSha256
@@ -2620,6 +2644,60 @@ foreach ($dependency in @($PackageDependencies | Sort-Object order)) {
         )
         $installIndent = '        '
     }
+    $isRDependency = $dependency.packageIdentifier -ceq 'RProject.R'
+    if ($isRDependency) {
+        # https://cran.r-project.org/bin/windows/base/rw-FAQ.html (unattended installation and registry)
+        # https://jrsoftware.org/ishelp/topic_setupcmdline.htm (ALLUSERS, SP-, VERYSILENT, SUPPRESSMSGBOXES, NORESTART)
+        $minimumR = if ($dependency.minimumVersion) { [string]$dependency.minimumVersion } else { '0.0' }
+        $rCheck = @'
+    function Test-MachineR {
+        $minimum = [version]'__MINIMUM__'
+        # RStudio Desktop also ships an x86 session for pre-4.2 R. Other
+        # consumers of the x64 dependency must have the native executable.
+        $profiles = @()
+        try {
+            $profiles = @(Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\*' -ErrorAction Stop |
+                ForEach-Object { if ($_.ProfileImagePath) { [Environment]::ExpandEnvironmentVariables($_.ProfileImagePath).TrimEnd('\') + '\' } })
+        } catch { return $false }
+        foreach ($view in 'HKLM:\SOFTWARE', 'HKLM:\SOFTWARE\WOW6432Node') {
+            foreach ($key in 'R-core\R64', 'R-core\R64\*', 'R-core\R', 'R-core\R\*', 'Microsoft\Windows\CurrentVersion\Uninstall\R for Windows *_is1') {
+                try { $entries = @(Get-ItemProperty -Path "$view\$key" -ErrorAction Stop) }
+                catch { continue }
+                foreach ($entry in $entries) {
+                    try {
+                        if ($key -like '*Uninstall*') {
+                            $number = [string]$entry.DisplayVersion
+                            if ($entry.PSChildName -ne "R for Windows $($number)_is1") { continue }
+                            $location = [string]$entry.InstallLocation
+                        } else {
+                            $number = if ($entry.PSChildName -in 'R','R64') { $entry.'Current Version' } else { $entry.PSChildName }
+                            $location = [string]$entry.InstallPath
+                        }
+                        if ($number -notmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z' -or [version]"$number.0" -lt $minimum -or
+                            $location -notmatch '\A[A-Za-z]:\\') { continue }
+                        $root = [IO.Path]::GetFullPath($location).TrimEnd('\') + '\'
+                        if ($root -match '\\Users\\|\\AppData\\' -or
+                            ($profiles | Where-Object { $root.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })) { continue }
+                        foreach ($exe in 'bin\x64\R.exe','bin\x64\Rterm.exe') {
+                            if (Test-Path -LiteralPath ($root + $exe) -PathType Leaf -ErrorAction Stop) { return $true }
+                        }
+                        if (__RSTUDIO__ -and [version]$number -lt [version]'4.2.0' -and
+                            (Test-Path -LiteralPath ($root + 'bin\i386\Rterm.exe') -PathType Leaf -ErrorAction Stop)) { return $true }
+                    } catch { continue }
+                }
+            }
+        }
+        return $false
+    }
+    if (-not (Test-MachineR)) {
+        if ((Get-FileHash -LiteralPath $dependencyPath -Algorithm SHA256 -ErrorAction Stop).Hash -ne '__SHA__') {
+            throw 'RProject.R SHA-256 mismatch.'
+        }
+'@
+        $rStudio = if ($WingetId -eq 'Posit.RStudio') { '$true' } else { '$false' }
+        $dependencyInstallLines += $rCheck.Replace('__MINIMUM__', $minimumR).Replace('__SHA__', $dependency.installerSha256).Replace('__RSTUDIO__', $rStudio)
+        $installIndent = '        '
+    }
     if ($isRuntimeDependency) {
         $runtimeCheck = @'
     # WindowsAppSDK v2.7.2 installer/dev/{install.cpp,windowsappruntime_definitions.h,
@@ -2819,6 +2897,12 @@ public static class RuntimePlatform {
             throw "Windows App Runtime missing or unhealthy after install: $($runtimeGaps -join ', ')"
         }
 '@
+    }
+    if ($isRDependency) {
+        $dependencyInstallLines += @(
+            "        if (-not (Test-MachineR)) { throw 'RProject.R missing or unusable after installation. Expected machine-wide R $minimumR or newer.' }"
+            '    }'
+        )
     }
     if ($isRuntimeDependency -or ($isWebView2Dependency -and -not $IsUserScope)) {
         $dependencyInstallLines += '    }'

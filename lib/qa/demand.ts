@@ -145,6 +145,16 @@ export async function ensureQaDemand(
   } catch (error) {
     if (!isWingetDependencyCompatibilityError(error)) throw error;
     const identity = normalizeQaWorkflowPackageInput(baseResolvedInput).identity;
+    // The compatibility key has no scope. A user request must not quarantine
+    // the same installer bytes for an available machine installation.
+    if (error.blockCode === 'user_scope_machine_dependencies' && error.hasMachineInstaller) {
+      return {
+        identity,
+        candidateId: null,
+        state: 'failed',
+        failureSummary: 'This app requires machine-wide dependencies. Select a machine install instead of a user install.',
+      };
+    }
     const { error: blockError } = await supabase
       .from('qa_package_blocks')
       .upsert({

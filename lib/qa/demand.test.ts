@@ -1664,6 +1664,16 @@ describe('ensureQaDemand app-version evidence reuse', () => {
     expect(client.from).not.toHaveBeenCalled();
   });
 
+  it('keeps a shared machine installer available after a user dependency failure', async () => {
+    const client = { from: vi.fn() };
+    resolveWingetPackageDependenciesMock.mockRejectedValue(
+      new WingetDependencyCompatibilityError('internal detail', 'user_scope_machine_dependencies', true)
+    );
+    await expect(ensureQaDemand(withCandidateRpc(client), { ...demandInput(), installScope: 'user' }))
+      .resolves.toMatchObject({ state: 'failed', candidateId: null, failureSummary: expect.stringContaining('Select a machine install') });
+    expect(client.from).not.toHaveBeenCalled();
+  });
+
   it('persists a reviewed compatibility block and returns a generic customer message', async () => {
     const upsert = vi.fn(async () => ({ data: null, error: null }));
     const client = {

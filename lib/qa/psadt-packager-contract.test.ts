@@ -3972,6 +3972,106 @@ describe('PSADT offline dependency contract', () => {
     30_000
   );
 
+  it.runIf(canRunWindowsPowerShellPackager)('checks machine RProject.R before and after installation in both shells', () => {
+    const dependency = {
+      packageIdentifier: 'RProject.R', version: '4.6.2', minimumVersion: '3.3.0', architecture: 'x64',
+      fileName: 'RProject.R-R-4.6.2-win.exe', installerType: 'inno', order: 1,
+      installerUrl: 'https://cloud.r-project.org/bin/windows/base/old/4.6.2/R-4.6.2-win.exe',
+      installerSha256: createHash('sha256').update('dependency-fixture').digest('hex'),
+      silentArgs: '/ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS="recordversion"', successCodes: [0], rebootCodes: [1641, 3010],
+    };
+    const pack = (scope: 'user' | 'machine', overrides = {}) => generateRegistryUninstallPackage(
+      'nullsoft', 'RStudio', [], {}, [{ ...dependency, ...overrides }], 'Posit.RStudio', 'RStudio',
+      '2026.12.1+304', 'REGISTRY_UNINSTALL:RStudio', '/S /allusers', scope);
+    const generated = pack('machine');
+    expect(generated).toContain('RequireAdmin = $True');
+    expect(generated.slice(generated.indexOf('function Uninstall-ADTDeployment'))).not.toContain('RProject.R');
+    expect(() => pack('user')).toThrow(/RProject.R metadata/);
+    expect(() => pack('machine', { minimumVersion: '4.6.3' })).toThrow(/RProject.R metadata/);
+    const block = generated.slice(generated.indexOf('# Install offline WinGet dependency: RProject.R'),
+      generated.indexOf('# Snapshot uninstall entries'));
+    const fixture = String.raw`
+$ErrorActionPreference = 'Stop'
+$adtSession = @{ DirFiles = $PWD.Path }
+function Write-ADTLogEntry {}
+function Get-FileHash { [pscustomobject]@{ Hash = $hash } }
+function Get-ItemProperty {
+    param($Path)
+    if ($Path -notlike 'HKLM:\*') { throw 'Unexpected registry hive' }
+    if ($Path -like '*ProfileList*') { return [pscustomobject]@{ ProfileImagePath = 'D:\Profiles\person' } }
+    $version = '3.3.0'
+    $location = 'C:\Program Files\R\R-3.3.0'
+    if ($script:starts -and $case -ne 'noResult') { $version = '4.6.2' }
+    else {
+        switch ($case) {
+            'newer' { $version = '4.7.1' }
+            'older' { $version = '3.2.9' }
+            'profile' { $location = 'D:\Profiles\person\R' }
+            'unreadable' { throw 'Access denied' }
+            'user' { return }
+            'tampered' { return }
+            'reboot' { return }
+            'noResult' { return }
+            'malformed' { $version = 'bad' }
+            'arp' {
+                if ($Path -like '*WOW6432Node*Uninstall\*') {
+                    [pscustomobject]@{ PSChildName = "R for Windows $($version)_is1"; DisplayName = "R for Windows $version"; DisplayVersion = $version; InstallLocation = $location }
+                }
+                return
+            }
+        }
+    }
+    if ($case -eq 'legacy' -and $Path -eq 'HKLM:\SOFTWARE\WOW6432Node\R-core\R\*') {
+        [pscustomobject]@{ PSChildName = $version; InstallPath = $location }
+    }
+    if ($case -notin 'current','legacy' -and $Path -eq 'HKLM:\SOFTWARE\R-core\R64\*') {
+        [pscustomobject]@{ PSChildName = $version; InstallPath = $location }
+    }
+    if ($case -eq 'current' -and $Path -eq 'HKLM:\SOFTWARE\R-core\R') {
+        [pscustomobject]@{ PSChildName = 'R'; 'Current Version' = $version; InstallPath = $location }
+    }
+}
+function Test-Path {
+    param($LiteralPath, $PathType)
+    if ($LiteralPath -like '*Dependencies\*.exe') { return $true }
+    if ($case -eq 'broken' -and !$script:starts) { return $false }
+    if ($case -eq 'current') { return $LiteralPath.EndsWith('\bin\x64\Rterm.exe') }
+    if ($case -eq 'legacy' -and !$script:starts) { return $LiteralPath.EndsWith('\bin\i386\Rterm.exe') }
+    return $LiteralPath.EndsWith('\bin\x64\R.exe')
+}
+function Start-ADTProcess {
+    param($FilePath, $ArgumentList, $Timeout, $TimeoutAction)
+    if ($ArgumentList -ne '${dependency.silentArgs}' -or $Timeout.TotalMinutes -ne 10 -or
+        $TimeoutAction -ne 'Stop' -or !$FilePath.EndsWith('${dependency.fileName}')) { throw 'Unexpected invocation' }
+    $script:starts++
+    [pscustomobject]@{ ExitCode = if ($case -eq 'reboot') { 3010 } else { 0 } }
+}
+function Invoke-Fixture {
+${block}
+}
+foreach ($case in 'minimum','newer','current','legacy','arp','older','profile','unreadable','user','malformed','broken','noResult','tampered','reboot') {
+    $script:starts = 0
+    $script:DependencyRebootExitCode = 0
+    $hash = if ($case -eq 'tampered') { 'bad' } else { '${dependency.installerSha256}' }
+    try { Invoke-Fixture }
+    catch {
+        if ($case -eq 'noResult' -and $_.Exception.Message -match 'RProject.R.*missing' -and $script:starts -eq 1) { continue }
+        if ($case -eq 'tampered' -and $_.Exception.Message -match 'SHA-256' -and !$script:starts) { continue }
+        throw
+    }
+    if ($case -eq 'reboot' -and $script:DependencyRebootExitCode -ne 3010) { throw 'Lost reboot result' }
+    $expected = [int]($case -notin 'minimum','newer','current','legacy','arp')
+    if ($script:starts -ne $expected -or $case -in 'noResult','tampered') { throw "Unexpected result for $case ($script:starts)" }
+}
+'passed'
+`;
+    for (const shell of ['pwsh', 'powershell.exe']) {
+      const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', fixture], { encoding: 'utf8' });
+      expect(result.status, shell + result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe('passed');
+    }
+  }, 90000);
+
   it.runIf(canRunWindowsPowerShellPackager).each(['x86', 'x64', 'arm64'])(
     'checks Windows App Runtime %s before and after installation in both shells', architecture => {
       const dependency = {
