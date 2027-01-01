@@ -3994,7 +3994,11 @@ describe('PSADT offline dependency contract', () => {
 $ErrorActionPreference = 'Stop'
 Import-Module Microsoft.PowerShell.Utility
 $adtSession = @{ DirFiles = $PWD.Path }
-function Write-ADTLogEntry {}
+function Write-ADTLogEntry {
+    param($Message, $Severity, $Source)
+    if ($Message -eq 'Bundled dependency [RProject.R] minimum version [3.3.0] is already satisfied.' -and
+        $Severity -eq 'Success' -and $Source -eq 'Install-ADTDeployment') { $script:satisfied++ }
+}
 function Get-FileHash { [pscustomobject]@{ Hash = $hash } }
 function Get-ItemProperty {
     param($Path)
@@ -4058,6 +4062,7 @@ ${block}
 $failures = @()
 foreach ($case in 'minimum','newer','current','wow64','patched','prerelease','arp','exeOnly','noDll','noTerm','older','profile','unreadable','user','malformed','broken','noResult','tampered','reboot') {
     $script:starts = 0
+    $script:satisfied = 0
     $script:DependencyRebootExitCode = 0
     $hash = if ($case -eq 'tampered') { 'bad' } else { '${dependency.installerSha256}' }
     try { Invoke-Fixture }
@@ -4068,6 +4073,7 @@ foreach ($case in 'minimum','newer','current','wow64','patched','prerelease','ar
     }
     if ($case -eq 'reboot' -and $script:DependencyRebootExitCode -ne 3010) { throw 'Lost reboot result' }
     $expected = [int]($case -notin 'minimum','newer','current','wow64','patched','prerelease')
+    if ($script:satisfied -ne (1 - $expected)) { throw "Unexpected R satisfaction log for $case" }
     if ($script:starts -ne $expected -or $case -in 'noResult','tampered') { $failures += $case }
 }
 if ($failures) { throw "Unexpected install counts for $failures" }

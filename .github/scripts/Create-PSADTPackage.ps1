@@ -2679,7 +2679,9 @@ foreach ($dependency in @($PackageDependencies | Sort-Object order)) {
         }
         return $false
     }
-    if (-not (Test-MachineR)) {
+    if (Test-MachineR) {
+        Write-ADTLogEntry -Message 'Bundled dependency [RProject.R] minimum version [__MINIMUM__] is already satisfied.' -Severity 'Success' -Source 'Install-ADTDeployment'
+    } else {
         if ((Get-FileHash -LiteralPath $dependencyPath -Algorithm SHA256 -ErrorAction Stop).Hash -ne '__SHA__') {
             throw 'RProject.R SHA-256 mismatch.'
         }

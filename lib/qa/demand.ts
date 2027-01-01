@@ -54,6 +54,7 @@ export interface QaDemandResult {
   candidateId: string | null;
   state: QaDemandState;
   failureSummary?: string;
+  requiresMachineInstall?: true;
 }
 
 const MANIFEST_CHANGED_QUARANTINE_PREFIX =
@@ -152,6 +153,7 @@ export async function ensureQaDemand(
         identity,
         candidateId: null,
         state: 'failed',
+        requiresMachineInstall: true,
         failureSummary: 'This app requires machine-wide dependencies. Select a machine install instead of a user install.',
       };
     }

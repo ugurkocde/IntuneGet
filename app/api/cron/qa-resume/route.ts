@@ -767,7 +767,7 @@ export async function GET(request: Request) {
               const demand = await requestValidation(buildStoredJobWorkflowInputs(job, item, {
                 callbackUrl, qaOverride: false, sanitizeAssignments: false,
               }));
-              if (demand.state === 'failed' && !demand.candidateId) {
+              if (demand.state === 'failed' && !demand.candidateId && demand.requiresMachineInstall) {
                 await saveDemand(demand.identity, demand, true, validationPending);
               } else {
                 await deferRelease('dependency compatibility check', validationPending);
