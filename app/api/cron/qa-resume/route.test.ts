@@ -1671,6 +1671,52 @@ describe('GET /api/cron/qa-resume', () => {
       expect(triggerPackagingWorkflowMock.mock.calls.map(([input]) => input.jobId).sort()).toEqual(['companion', 'standard']);
     });
 
+    it.each(['priority', 'due', 'due rotation'])('prevents relink probe starvation starting on %s', async mode => {
+      const lanes = await vi.importActual<typeof import('@/lib/qa/resume-lanes')>('@/lib/qa/resume-lanes');
+      const start = BASE + (mode === 'priority' ? 300_000 : 0);
+      const make = (id: string, offset: number) => ({
+        ...passedJob(id, id, id), qa_resume_due_at: new Date(BASE + offset).toISOString(),
+      });
+      // Keep relinks outside the ordinary due batch throughout the run.
+      const older = Array.from({ length: 100 }, (_, i) => make('old-' + i, -1000 + i));
+      const passed = [make('passed-1', -60), make('passed-2', -50)];
+      const candidates = passed.map(job => ({ id: job.qa_candidate_id, status: 'passed' }));
+      // Align the ready pair with the priority turn even when the first tick is due.
+      const order = mode === 'due' ? ['C', 'D', 'A', 'B'] : ['A', 'B', 'C', 'D'];
+      const relinks = order.map((id, i) => ({ ...make(id, -40 + i), qa_candidate_id: null }));
+      const { jobsQuery } = liveJobs([...older, ...passed, ...relinks], candidates);
+      createServerClientMock.mockReturnValue({ from: jobsQuery });
+      ensureQaDemandMock.mockImplementation(async (_, input) => ({
+        state: ['A', 'B'].includes(input.wingetId) ? 'passed' : 'waiting', candidateId: null,
+        identity: { executionProfileSha256: PROFILE, presentationProfileSha256: PROFILE },
+      }));
+      const budgets: number[][] = [];
+      const check = guard({ A: mode === 'due rotation' ? 10 : 1, B: 1 });
+      findPendingApprovalBlocksMock.mockImplementation(async (input, deps) => {
+        budgets[budgets.length - 1].push(deps.probeBudget.remaining);
+        return check(input, deps);
+      });
+      vi.mocked(holdCustomerUpstreamJob).mockImplementation(async (_, job) => job.qa_candidate_id !== null);
+      try {
+        for (let tick = 0; tick < (mode === 'due rotation' ? 1 : 4); tick++) {
+          vi.setSystemTime(start + tick * 300_000);
+          budgets.push([]);
+          decidedLaneMock.mockImplementationOnce(lanes.loadDecidedResumeJobs as never);
+          relinkLaneMock.mockImplementationOnce(lanes.loadRelinkResumeJobs as never);
+          expect(await (await GET(request())).json()).toMatchObject({ scanned: 25, decidedSelected: 2, relinkSelected: 2 });
+        }
+      } finally {
+        vi.mocked(holdCustomerUpstreamJob).mockResolvedValue(false);
+      }
+      if (mode === 'due rotation') {
+        expect(budgets).toEqual([[20, 0]]);
+        expect(relinks[1]).toMatchObject({ status: 'awaiting_qa', qa_resume_due_at: new Date(start + 60_000).toISOString() });
+        return;
+      }
+      expect(relinks.filter(job => job.status === 'queued').map(job => job.id)).toEqual(['A', 'B']);
+      expect(budgets.filter(tick => tick.length)).toEqual([[0, 0], [20, 9]]);
+    });
+
     it.each(['backlog', 'cutoff', 'error', 'timeout'])('handles the relink lane under %s', async mode => {
       vi.setSystemTime(BASE);
       const make = (id: string, offset: number): Row => ({

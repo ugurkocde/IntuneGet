@@ -1447,9 +1447,10 @@ export async function GET(request: Request) {
   const reschedules = await Promise.allSettled(jobs.map(async (job, index) => {
     if (repeats.retired.has(job.id)) return;
     const keepDue = keepDueIds.has(job.id);
-    // Relinks share due probes and rotations, but only rotate after a visit.
+    // Unvisited relinks keep their place. A deferred relink on a priority turn
+    // keeps it for the next due turn, when even a deferred visit rotates.
     if (relinkIds.has(job.id)) {
-      if (index >= visited) return;
+      if (index >= visited || (keepDue && probeShares.turn === 'priority')) return;
     } else if ((keepDue || index >= visited) && (cutoffSeconds === null || priorityIds.has(job.id))) return;
     // Let deferred due jobs retry ahead of jobs that completed this tick's checks.
     const rotationTime = keepDue || index >= timeDeferredFrom ? startedAt : Date.now();
