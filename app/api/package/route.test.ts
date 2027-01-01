@@ -429,6 +429,22 @@ describe('POST /api/package (workflow dispatch)', () => {
   }
 
   it.each([
+    { filterType: 'exclude' }, { filterId: ' ', filterType: 'include' },
+    { filterId: 42, filterType: 'exclude' }, { filterId: 'filter', filterType: 'none' },
+  ])('rejects the entire batch before dispatch for an invalid assignment filter %j', async filter => {
+    const assignments = [{ type: 'allDevices', intent: 'required', ...filter }];
+    const response = await POST(new NextRequest('http://localhost:3000/api/package', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [makeWin32Item(), makeWin32Item({ assignments })] }),
+    }));
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toBe('Invalid assignment filter');
+    expect(createMock).not.toHaveBeenCalled();
+    expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
     { wingetId: 'Custom.Example.App', sourceType: 'custom' },
     { wingetId: 'Custom.Example.App' },
   ])('rejects HTTP custom URLs before creating a job: %j', async (custom) => {
@@ -524,7 +540,8 @@ describe('POST /api/package (workflow dispatch)', () => {
       ...data,
       created_at: new Date().toISOString(),
     }));
-    updateMock.mockResolvedValue({});
+    updateMock.mockImplementation(async (id, patch) => patch.error_details?.splitDispatchClaim
+      ? { ...createMock.mock.calls.find(([job]) => job.id === id)?.[0], ...patch } : {});
     parseAccessTokenMock.mockResolvedValue({
       userId: 'user-1',
       userEmail: 'user@example.com',
@@ -1348,6 +1365,134 @@ describe('POST /api/package (workflow dispatch)', () => {
       expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
     });
 
+    it.each(['throw', 'missing'])('reconciles a committed claim with a %s response once per half', async mode => {
+      const { db } = await setup();
+      const claims = new Set<string>();
+      getDatabaseMock().jobs.update = async (...args: Parameters<typeof db.update>) => {
+        const row = await db.update(...args);
+        if (row && args[2]?.status_message === 'Waiting to start split deployment') {
+          claims.add((row.error_details as { splitDispatchClaim: string }).splitDispatchClaim);
+          if (mode === 'throw') throw new Error('lost');
+          return null;
+        }
+        return row;
+      };
+      const [a, b] = await Promise.all([submit(), submit()]);
+      expect(a.jobs).toHaveLength(2);
+      expect(b.jobs).toHaveLength(2);
+      expect(claims.size).toBe(2);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(2);
+      expect(await db.getByUserId('user-1')).toHaveLength(2);
+    });
+
+    it.each(['temporary', 'persistent', 'concurrent'])('recovers unreadable claims safely after a %s outage', async mode => {
+      const { db, read } = await setup();
+      const adapter = getDatabaseMock().jobs;
+      adapter.update = async (...args: Parameters<typeof db.update>) => {
+        const row = await db.update(...args);
+        if (!row || args[2]?.status_message !== 'Waiting to start split deployment') return row;
+        if (mode === 'concurrent') await db.update(row.id, { error_details: { splitDispatchClaim: 'other' } });
+        read.mockRejectedValueOnce(new Error('offline'));
+        if (mode !== 'temporary') read.mockRejectedValueOnce(new Error('offline'));
+        throw new Error('lost acknowledgement');
+      };
+      const first = await submit();
+      adapter.update = db.update.bind(db);
+      expect(first.jobs).toHaveLength(mode === 'temporary' ? 2 : 0);
+      if (mode === 'concurrent') {
+        for (const job of await db.getByUserId('user-1')) {
+          expect(job.error_details).toEqual({ splitDispatchClaim: 'other' });
+        }
+        expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+        return;
+      }
+      expect((await submit()).jobs).toHaveLength(2);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(2);
+      expect(await db.getByUserId('user-1')).toHaveLength(2);
+    });
+
+    it.each(['foreign', 'cancelled', 'archived', 'deployed', 'failed', 'other claim'])(
+      'does not dispatch after ambiguous claim readback is %s', async mode => {
+        const { db, read } = await setup();
+        getDatabaseMock().jobs.update = async (...args: Parameters<typeof db.update>) => {
+          const row = await db.update(...args);
+          if (!row || !args[2]?.status_message) return row;
+          read.mockResolvedValueOnce({ ...row, ...(mode === 'foreign' ? { user_id: 'other' }
+            : mode === 'archived' ? { archived_at: new Date().toISOString() }
+            : mode === 'other claim' ? { error_details: { splitDispatchClaim: 'other' } } : { status: mode }) });
+          throw new Error('response lost');
+        };
+        const result = await submit();
+        if (!['deployed', 'other claim'].includes(mode)) expect(result.success).toBe(false);
+        expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      });
+
+    const retryJob = async (job: PackagingJob, half: string) => (await POST(new NextRequest('http://localhost/api/package', {
+      method: 'POST', headers: { Authorization: 'Bearer test-token' },
+      body: JSON.stringify({ items: [job.package_config], forceCreate: false,
+        [half === 'standard' ? 'retrySplitStandardJobId' : 'retryCompanionJobId']: job.id }),
+    }))).json();
+
+    for (const half of ['standard', 'companion']) {
+      it.each(['cancelled', 'failed', 'qa_failed', 'dismissed'])(
+        'converges on one %s replacement when retrying the original and its successor (' + half + ')', async status => {
+          const { db } = await setup();
+          const pair = await submit();
+          const first = pair.jobs[half === 'standard' ? 0 : 1];
+          await db.update(first.id, { status: 'failed' });
+          const second = (await retryJob(first, half)).jobs[0];
+          await db.update(second.id, {
+            status: status === 'dismissed' ? 'failed' : status,
+            ...(status === 'dismissed' && { archived_at: new Date().toISOString() }),
+            ...(status === 'cancelled' && { cancelled_at: new Date().toISOString() }),
+          });
+          const results = await Promise.all([retryJob(first, half), retryJob(second, half)]);
+          const third = results.find(result => result.jobs?.length)?.jobs[0];
+          expect(third).toMatchObject({ variant: half, package_config: half === 'standard'
+            ? { splitStandardJobId: pair.jobs[0].id } : { updateOnlyCompanionOf: pair.jobs[0].id } });
+          expect(third.id).not.toBe(second.id);
+          for (const result of results) {
+            if (result.error) expect(result.error).toContain('still in progress');
+            else expect(result.jobs[0].id).toBe(third.id);
+          }
+          await db.update(third.id, { status: 'deployed', intune_app_id: 'app' });
+          expect((await retryJob(first, half)).jobs[0].id).toBe(third.id);
+          expect(await db.getByUserId('user-1')).toHaveLength(status === 'dismissed' ? 3 : 4);
+          if (status === 'dismissed') expect((await db.getById(second.id))?.archived_at).toBeTruthy();
+          expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(4);
+        });
+    }
+
+    it('replays a cancelled cart pair once and preserves its first standard ID across both chains', async () => {
+      const { db } = await setup();
+      const pair = await submit();
+      for (const job of pair.jobs) await db.update(job.id, { status: 'cancelled', cancelled_at: new Date().toISOString(),
+        package_config: { ...job.package_config, installerUrl: 'https://example.org/refreshed' } });
+      const [a, b] = await Promise.all([submit(), submit()]);
+      expect(a.jobs).toMatchObject([{ package_config: { splitStandardJobId: pair.jobs[0].id } },
+        { package_config: { updateOnlyCompanionOf: pair.jobs[0].id } }]);
+      expect(b.jobs.map((job: PackagingJob) => job.id).sort()).toEqual(a.jobs.map((job: PackagingJob) => job.id).sort());
+      expect(await db.getByUserId('user-1')).toHaveLength(4);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(4);
+    });
+
+    it.each([{ error_code: 'WORKFLOW_RESULT_UNKNOWN' }, { error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED' },
+      { error_code: 'WORKFLOW_DISPATCH_UNRECONCILED' }, { error_details: { workflow_dispatch_unconfirmed_at: 'then' } },
+      { intune_app_id: 'app' }, { intune_app_id: 'checkpoint', packager_id: 'worker' },
+      { upload_started_at: 'then' }, { error_details: { intuneAppId: 'app' } }])(
+      'holds uncertain failures for both cart and direct retry %j', async evidence => {
+        const { db } = await setup();
+        const pair = await submit();
+        for (const job of pair.jobs) {
+          await db.update(job.id, { status: 'failed', ...evidence });
+          expect((await retryJob(job, job.variant)).error).toContain('Check its status');
+        }
+        const result = await submit();
+        expect(result.success).toBe(false);
+        expect(result.errors).toHaveLength(2);
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(2);
+      });
+
     it('recovers both lost responses after reads fail and dispatches each job only once', async () => {
       const { db, create, read } = await setup();
       create.mockImplementationOnce(async data => { await db.create(data); throw new Error('timeout'); })
@@ -1404,7 +1549,8 @@ describe('POST /api/package (workflow dispatch)', () => {
       }))).json();
       const failedStandard = scenario.endsWith('standard');
       const fail = scenario.startsWith('create') ? createMock : triggerPackagingWorkflowMock;
-      if (!failedStandard) fail.mockResolvedValueOnce({ success: true });
+      if (scenario === 'create companion') createMock.mockImplementationOnce(async job => ({ ...job, created_at: new Date().toISOString() }));
+      if (scenario === 'dispatch companion') triggerPackagingWorkflowMock.mockResolvedValueOnce({ success: true });
       fail.mockRejectedValueOnce(new Error('fixture failure'));
       const result = await submit(item);
       const variant = failedStandard ? 'standard' : 'companion';
@@ -1475,7 +1621,7 @@ describe('POST /api/package (workflow dispatch)', () => {
       jobs: {
         ...database.jobs,
         getById: vi.fn(async () => ({
-          user_id: 'user-1', tenant_id: 'tenant-1', status: 'failed',
+          id: 'standard-job', user_id: 'user-1', tenant_id: 'tenant-1', status: 'failed',
           winget_id: item.wingetId, version: item.version, package_config: item,
         })),
       },

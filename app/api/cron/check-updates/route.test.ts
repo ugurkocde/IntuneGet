@@ -301,6 +301,11 @@ vi.mock('@/lib/db', () => ({
       getById: async (id: string) => state.tables.packaging_jobs.find(job => job.id === id),
       getApprovalFailures: async () => [],
       create: async (job: Row) => { state.tables.packaging_jobs.push(job); return job; },
+      update: async (id: string, patch: Row, where: Row = {}) => {
+        const job = state.tables.packaging_jobs.find(row => row.id === id);
+        if (!job || !Object.entries(where).every(([key, value]) => (job[key] ?? null) === value)) return null;
+        return Object.assign(job, patch);
+      },
     },
   }),
 }));

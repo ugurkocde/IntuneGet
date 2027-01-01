@@ -75,6 +75,23 @@ test('local activation must be checkpointed before PATCH and verified before con
   assert.deepEqual(calls, ['create', '9']);
 });
 
+test('invalid saved assignment filters stop the entire move before any Graph write', async () => {
+  const uploader = new IntuneUploader({ azure: { useManagedIdentity: true } });
+  for (const [filterId, filterType] of [[undefined, 'exclude'], [' ', 'include'], [42, 'exclude'],
+    ['filter', 'none'], ['filter', ['exclude']], [false, undefined], ['filter', false]]) {
+    const job = { intune_app_id: 'new', package_config: {
+      sourceIntuneAppId: 'old', carryOverAssignments: true, removeAssignmentsFromPreviousApp: true,
+      localConfigurationRepair: true,
+      assignments: [{ type: 'group', groupId: 'group', intent: 'available' },
+        { type: 'allDevices', intent: 'required', filterId, filterType }],
+    } };
+    const writes = [];
+    const graph = { get: async () => ({ value: [] }), post: async path => writes.push(path) };
+    await assert.rejects(uploader.applyAssignments(graph, 'new', job), /Invalid assignment filter/);
+    assert.deepEqual(writes, []);
+  }
+});
+
 test('assignment transfer refuses an incomplete source filter before writing either app', async () => {
   const uploader = new IntuneUploader({ azure: { useManagedIdentity: true } });
   const job = { package_config: {

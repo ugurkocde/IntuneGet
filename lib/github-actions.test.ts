@@ -84,6 +84,16 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it('blocks a deferred dispatch with an incomplete saved filter before any external request', async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  const inputs = workflowInputs({
+    assignments: JSON.stringify([{ type: 'allDevices', intent: 'required', filterType: 'exclude' }]),
+  });
+  await expect(triggerPackagingWorkflow(inputs, config)).rejects.toThrow('Invalid assignment filter');
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
 it('stops a per-user GoToMeeting MSI before customer workflow dispatch', async () => {
   const fetchMock = vi.fn();
   vi.stubGlobal('fetch', fetchMock);

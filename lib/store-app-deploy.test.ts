@@ -30,6 +30,13 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 describe('deployStoreApp publishing wait (#2231)', () => {
   const fetchMock = vi.fn();
+  it('rejects a missing exclusion filter before creating the Store app', async () => {
+    const item = makeItem();
+    item.assignments = [{ type: 'allDevices', intent: 'required', filterType: 'exclude' }];
+    await expect(deployStoreApp(item, 'test')).rejects.toThrow('Invalid assignment filter');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   let assignCalls: number;
   let callTimes: number[];
 

@@ -3550,9 +3550,18 @@ jobs:
                 }
               }
 
-              if ($assignment.filterId) {
-                $target['deviceAndAppManagementAssignmentFilterId'] = $assignment.filterId
-                $target['deviceAndAppManagementAssignmentFilterType'] = if ($assignment.filterType) { $assignment.filterType } else { 'include' }
+              # A missing mode on a configured filter means include. Never drop a malformed exclusion.
+              $filterId = $assignment.filterId
+              $filterType = $assignment.filterType
+              if ($null -ne $filterId -or $null -ne $filterType) {
+                if ($filterId -isnot [string] -or [string]::IsNullOrWhiteSpace($filterId) -or
+                    ($null -ne $filterType -and ($filterType -isnot [string] -or $filterType -cnotin @('include', 'exclude')))) {
+                  Write-Host "::warning::Invalid assignment filter"
+                  "ASSIGN_WARNING=Invalid assignment filter. No assignments were changed. Review the filter in Intune." >> $env:GITHUB_ENV
+                  exit 0
+                }
+                $target['deviceAndAppManagementAssignmentFilterId'] = $filterId
+                $target['deviceAndAppManagementAssignmentFilterType'] = if ($null -eq $filterType) { 'include' } else { $filterType }
               }
 
               # Map updateOnly to required for Graph, requirement rules handle the gating.

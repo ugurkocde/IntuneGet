@@ -11,6 +11,7 @@ import { fetchIconAsBase64 } from '@/lib/intune-icon';
 import { resolveIntuneDisplayName } from '@/lib/intune-display-name';
 import { storeDeployErrorCategory, storeDeployUserMessage, type StoreDeployErrorCode } from '@/lib/store-deploy-recovery';
 import { logValue } from '@/lib/server-log';
+import { assertAssignmentFilters } from '@/packager/src/assignment-filter';
 
 export type { StoreDeployErrorCode } from '@/lib/store-deploy-recovery';
 
@@ -118,6 +119,7 @@ export async function deployStoreApp(
   accessToken: string,
   options: StoreDeployOptions = {}
 ): Promise<StoreDeployResult> {
+  assertAssignmentFilters(item.assignments);
   // Fetch icon as base64 if we have a Store CDN URL
   const largeIcon = await fetchIconAsBase64(item.iconPath);
 

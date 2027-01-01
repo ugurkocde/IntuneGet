@@ -8,6 +8,7 @@ import { isExactPackagingRun } from './runner-loss';
 
 import { createHash, createHmac } from 'node:crypto';
 import { isHostedAllowAvailableUninstallEnabled } from '@/lib/allow-available-uninstall';
+import { assertAssignmentFilters } from '@/packager/src/assignment-filter';
 import { INTUNE_DISPLAY_NAME_RULE_MESSAGE, normalizeIntuneDisplayName } from '@/lib/intune-display-name';
 import { isX64Architecture } from '@/lib/x64-only';
 import { dispatchRateLimitError, WorkflowDispatchUnconfirmedError } from './workflow-dispatch-rate-limit';
@@ -208,6 +209,10 @@ export async function triggerPackagingWorkflow(
 ): Promise<TriggerResult> {
   const intuneDisplayName = normalizeIntuneDisplayName(inputs.intuneDisplayName);
   if (!intuneDisplayName.ok) throw new Error(INTUNE_DISPLAY_NAME_RULE_MESSAGE);
+  // Deferred and automatic dispatches can replay configurations saved before validation.
+  if (inputs.updateMode !== 'sameApp' && inputs.assignments) {
+    assertAssignmentFilters(JSON.parse(inputs.assignments));
+  }
 
   let acceptedScope: string | null | undefined;
   let sameAppOwner: string | undefined;

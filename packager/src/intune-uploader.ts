@@ -5,6 +5,7 @@
 import { withEspLease } from './esp-profile-lease.js';
 import { activationCheckpoint, pendingActivation, unknownResult, validContentVersion } from './activation-checkpoint.js';
 import { skippedAssignments, storedRepairSteps } from './configuration-repair.js';
+import { assertAssignmentFilters } from './assignment-filter.js';
 import { isDeepStrictEqual } from 'node:util';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -1658,6 +1659,8 @@ export class IntuneUploader {
     }
 
     const assignments = packageConfig.assignments;
+    // Validate the raw stored values before normalization can discard a bad mode or ID.
+    assertAssignmentFilters(assignments);
     if (Array.isArray(assignments)) {
       return assignments
         .filter((item): item is PackageAssignment => {
