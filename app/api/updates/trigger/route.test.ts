@@ -1140,21 +1140,31 @@ describe('POST /api/updates/trigger', () => {
 it.each([
   { callback_run_id: '42' },
   { progress_percent: 5, infrastructure_retry_count: 1 },
-  { status: 'uploading' },
 ])('warns about a possible Intune deployment with empty steps and %o', async evidence => {
   const row: Record<string, unknown> = {
     id: '11111111-2222-3333-4444-555555555555', status: 'packaging', github_run_id: '42',
     packaging_started_at: '2026-11-20T10:00:00Z', infrastructure_retry_count: 0, ...evidence,
   };
   isGitHubActionsConfiguredMock.mockReturnValue(true);
-  await reconcileFixture(row, row.status === 'uploading' ? 'cancelled' : 'failure');
+  await reconcileFixture(row, 'failure');
   expect(row.status).toBe('failed');
   expect(row.error_message).toMatch(/Check Intune before deploying again/);
   expect(row.error_message).not.toMatch(/before any .*step started/);
   expect(row.status_message).toBe(row.error_message);
 });
 
-async function reconcileFixture(row: Record<string, unknown>, conclusion: 'failure' | 'cancelled') {
+it('preserves interrupted uploads without step records for receipt recovery', async () => {
+  const row = {
+    id: '11111111-2222-3333-4444-555555555555', status: 'uploading', github_run_id: '42',
+    packaging_started_at: '2026-11-20T10:00:00Z', infrastructure_retry_count: 0,
+  };
+  isGitHubActionsConfiguredMock.mockReturnValue(true);
+  await reconcileFixture(row, 'cancelled', 0);
+  expect(row).toMatchObject({ status: 'uploading', github_run_id: '42', infrastructure_retry_count: 0 });
+  expect(row).not.toHaveProperty('error_code');
+});
+
+async function reconcileFixture(row: Record<string, unknown>, conclusion: 'failure' | 'cancelled', reconciled = 1) {
   const { getWorkflowRun } = await import('@/lib/github-actions');
   vi.mocked(getWorkflowRun).mockResolvedValueOnce({
     id: 42, name: 'Package', html_url: 'https://example.test/42', status: 'completed', conclusion, created_at: '2026-11-20T10:00:01Z',
@@ -1184,7 +1194,7 @@ async function reconcileFixture(row: Record<string, unknown>, conclusion: 'failu
     };
     return query;
   } } as unknown as Parameters<typeof reconcileRunnerLosses>[0];
-  expect(await reconcileRunnerLosses(client)).toMatchObject({ reconciled: 1 });
+  expect(await reconcileRunnerLosses(client)).toMatchObject({ reconciled });
   return client;
 }
 
