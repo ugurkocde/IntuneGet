@@ -1,0 +1,5 @@
+{
+  "title": "Deployments retry once when Intune refuses to create a new app",
+  "summary": "Shortly after connecting a tenant, Intune may temporarily refuse a new app. When Intune confirms nothing was created, eligible deployments retry automatically after five minutes.",
+  "type": "fixed"
+}

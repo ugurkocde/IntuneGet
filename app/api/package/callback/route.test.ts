@@ -62,6 +62,72 @@ describe('retired customer run callback fences', () => {
       return row;
     });
   });
+  describe('refused Intune create', () => {
+    const details = { statusCode: 401, intuneResourceState: 'create_refused' };
+    const refuse = (extra = {}) => send('43', undefined, 'failed', { errorCode: 'INTUNE_SERVICE_TRANSIENT',
+      errorStage: 'upload', errorCategory: 'intune_api', errorDetails: details, ...extra });
+    beforeEach(() => {
+      Object.assign(state.job, { status: 'uploading', upload_started_at: state.job.updated_at, progress_percent: 70,
+        infrastructure_retry_count: 0, infrastructure_retry_run_id: null,
+        qa_candidate_id: 'candidate', execution_profile_sha256: 'a'.repeat(64) });
+    });
+
+    it('requeues for five minutes without failure effects and ignores the retired run', async () => {
+      const error = vi.spyOn(console, 'error');
+      try {
+        const result = await (await refuse()).json();
+        expect(result).toMatchObject({ success: true, job: { status: 'awaiting_qa', infrastructure_retry_count: 1,
+          infrastructure_retry_run_id: '43', github_run_id: null, callback_run_id: null,
+          packaging_started_at: null, upload_started_at: null, progress_percent: 0, error_details: null } });
+        expect(Date.parse(result.job.qa_resume_due_at) - Date.parse(result.job.updated_at)).toBe(300_000);
+        expect(state.update.mock.calls[0][2]).toMatchObject({ status: 'uploading', updated_at: state.job.updated_at,
+          callback_run_id: '43', infrastructure_retry_count: 0 });
+        state.job = { ...result.job, status: 'packaging' };
+        expect(await (await refuse()).json()).toMatchObject({ ignored: true, success: false });
+        expect(state.update).toHaveBeenCalledOnce();
+        expect(state.completed).not.toHaveBeenCalled();
+        expect(state.cleanup).not.toHaveBeenCalled();
+        expect(state.history).not.toHaveBeenCalled();
+        expect(error).not.toHaveBeenCalled();
+      } finally { error.mockRestore(); }
+    });
+
+    it.each([
+      [{ infrastructure_retry_count: 1, infrastructure_retry_run_id: '42' }, {}],
+      [{}, { errorDetails: { ...details, statusCode: 403 } }], [{}, { errorDetails: { ...details, statusCode: 503 } }],
+      [{}, { errorDetails: { ...details, intuneResourceState: 'not_applicable' } }],
+      [{}, { errorDetails: { ...details, intuneResourceState: 'deleted_uncommitted_app' } }],
+      [{ package_config: { updateMode: 'sameApp' } }, {}], [{ package_config: { targetIntuneAppId: 'target' } }, {}],
+      [{ intune_app_id: 'app' }, {}], [{}, { intuneAppId: 'app' }], [{ status: 'packaging' }, {}],
+      [{ qa_candidate_id: null }, {}], [{ execution_profile_sha256: null }, {}],
+      [{}, { errorStage: 'package' }], [{}, { errorCategory: 'permission' }], [{}, { errorCode: 'OTHER' }],
+    ])('keeps failure effects for %j %j', async (job, extra) => {
+      Object.assign(state.job, job);
+      expect(await (await refuse(extra)).json()).toMatchObject({ success: true, job: { status: 'failed' } });
+      expect(state.completed).toHaveBeenCalledOnce();
+      expect(state.cleanup).toHaveBeenCalledOnce();
+    });
+
+    it('ignores a refusal from another run', async () => {
+      expect(await (await refuse({ runId: '44' })).json()).toMatchObject({ ignored: true });
+      expect(state.update).not.toHaveBeenCalled();
+    });
+
+    it.each(['uploading', 'cancelled'])('rechecks a lost fence against %s', async status => {
+      state.update.mockResolvedValueOnce(null);
+      state.get.mockResolvedValueOnce(state.job).mockResolvedValueOnce({ ...state.job, status, updated_at: '2026-11-10T10:00:02Z' });
+      const result = await (await refuse()).json();
+      if (status === 'uploading') {
+        expect(result.job).toMatchObject({ status: 'awaiting_qa', upload_started_at: null });
+        expect(state.update).toHaveBeenCalledTimes(2);
+      } else {
+        expect(result.ignored).toBe(true);
+        expect(state.update).toHaveBeenCalledOnce();
+      }
+      expect(state.completed).not.toHaveBeenCalled();
+    });
+  });
+
   describe('checkout failure', () => {
     beforeEach(() => {
       Object.assign(state.job, { infrastructure_retry_count: 0, infrastructure_retry_run_id: null,
