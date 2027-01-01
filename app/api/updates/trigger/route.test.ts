@@ -906,7 +906,7 @@ describe('POST /api/updates/trigger', () => {
     if (terminal) {
       expect(writes[0].patch).toMatchObject({ status: 'failed', error_code: error.code });
       expect(writes[0].patch.error_details).toBeUndefined();
-      expect(writes[1]).toMatchObject({ table: 'auto_update_history', patch: { status: 'failed' }, guards: { id: 'history-2' } });
+      expect(writes).toHaveLength(1);
       expect(body.failed).toBe(1);
     } else {
       expect(writes).toHaveLength(kind === 'batch' ? 2 : 1);
@@ -968,13 +968,10 @@ describe('POST /api/updates/trigger', () => {
     const body = await response.json();
     expect(body).toMatchObject({ failed: 1, triggered: 0 });
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
-    expect(writes.map(w => [w.table, w.patch.status])).toEqual(field === 'read error'
-      ? [['packaging_jobs', 'failed'], ['auto_update_history', 'failed']] : field.startsWith('read error') ? [['packaging_jobs', 'failed']] : []);
+    expect(writes.map(w => [w.table, w.patch.status])).toEqual(field.startsWith('read error') ? [['packaging_jobs', 'failed']] : []);
     expect(response.status).toBe(200);
-    if (field === 'read error') {
-      expect(policyUpdatePayloads).toContainEqual(expect.objectContaining({ last_auto_update_version: null }));
-      expect(policyFilters).toEqual({ id: 'policy-1', user_id: 'user-1', tenant_id: 'tenant-1', last_auto_update_version: '2.0.0' });
-    } else expect(policyUpdatePayloads).toHaveLength(0);
+    expect(policyUpdatePayloads).toHaveLength(0);
+    expect(policyFilters).toEqual({});
     expect(JSON.stringify(body)).not.toContain('synthetic private');
   });
 
@@ -1143,21 +1140,31 @@ describe('POST /api/updates/trigger', () => {
 it.each([
   { callback_run_id: '42' },
   { progress_percent: 5, infrastructure_retry_count: 1 },
-  { status: 'uploading' },
 ])('warns about a possible Intune deployment with empty steps and %o', async evidence => {
   const row: Record<string, unknown> = {
     id: '11111111-2222-3333-4444-555555555555', status: 'packaging', github_run_id: '42',
     packaging_started_at: '2026-11-20T10:00:00Z', infrastructure_retry_count: 0, ...evidence,
   };
   isGitHubActionsConfiguredMock.mockReturnValue(true);
-  await reconcileFixture(row, row.status === 'uploading' ? 'cancelled' : 'failure');
+  await reconcileFixture(row, 'failure');
   expect(row.status).toBe('failed');
   expect(row.error_message).toMatch(/Check Intune before deploying again/);
   expect(row.error_message).not.toMatch(/before any .*step started/);
   expect(row.status_message).toBe(row.error_message);
 });
 
-async function reconcileFixture(row: Record<string, unknown>, conclusion: 'failure' | 'cancelled') {
+it('preserves interrupted uploads without step records for receipt recovery', async () => {
+  const row = {
+    id: '11111111-2222-3333-4444-555555555555', status: 'uploading', github_run_id: '42',
+    packaging_started_at: '2026-11-20T10:00:00Z', infrastructure_retry_count: 0,
+  };
+  isGitHubActionsConfiguredMock.mockReturnValue(true);
+  await reconcileFixture(row, 'cancelled', 0);
+  expect(row).toMatchObject({ status: 'uploading', github_run_id: '42', infrastructure_retry_count: 0 });
+  expect(row).not.toHaveProperty('error_code');
+});
+
+async function reconcileFixture(row: Record<string, unknown>, conclusion: 'failure' | 'cancelled', reconciled = 1) {
   const { getWorkflowRun } = await import('@/lib/github-actions');
   vi.mocked(getWorkflowRun).mockResolvedValueOnce({
     id: 42, name: 'Package', html_url: 'https://example.test/42', status: 'completed', conclusion, created_at: '2026-11-20T10:00:01Z',
@@ -1187,7 +1194,7 @@ async function reconcileFixture(row: Record<string, unknown>, conclusion: 'failu
     };
     return query;
   } } as unknown as Parameters<typeof reconcileRunnerLosses>[0];
-  expect(await reconcileRunnerLosses(client)).toMatchObject({ reconciled: 1 });
+  expect(await reconcileRunnerLosses(client)).toMatchObject({ reconciled });
   return client;
 }
 

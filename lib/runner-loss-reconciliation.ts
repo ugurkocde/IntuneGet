@@ -3,7 +3,8 @@ import { errorForLog } from '@/lib/db/error-log';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/types/database';
 import { isGitHubActionsConfigured, getGitHubActionsConfig, getWorkflowRun, getWorkflowRunAttemptJobs, getCheckRunAnnotations, findPackagingWorkflowRun, WorkflowReadRateLimitError } from './github-actions';
-import { classifyRunnerLoss, isExactPackagingRun, stoppedBeforeIntune, type RunnerLossJob } from './runner-loss';
+import { mayHaveDeploymentResult, workflowResult } from './workflow-result';
+import { classifyRunnerLoss, isExactPackagingRun, isOwnedReceiptRun, stoppedBeforeIntune, type RunnerLossJob } from './runner-loss';
 import { handleAutoUpdateJobCompletion } from './auto-update/cleanup';
 
 function beforeIntuneMessage(retry: boolean, count: number | undefined): string {
@@ -13,14 +14,14 @@ function beforeIntuneMessage(retry: boolean, count: number | undefined): string 
 }
 
 /** One bounded pass through existing customer jobs, never an Actions rerun. */
-export async function reconcileRunnerLosses(supabase: SupabaseClient) {
+export async function reconcileRunnerLosses(supabase: SupabaseClient, inspectedJobs?: Set<string>) {
   const result = { reconciled: 0, deferred: false, autoUpdateCleanupFailures: 0 };
   if (!isGitHubActionsConfigured()) return result;
   const started = Date.now();
   const deadline = started + 20_000;
   const cutoff = new Date(started - 10 * 60_000).toISOString();
   const { data, error } = await supabase.from('packaging_jobs')
-    .select('id,status,github_run_id,callback_run_id,progress_percent,updated_at,packaging_started_at,infrastructure_retry_count,qa_candidate_id,execution_profile_sha256,package_config,intune_app_id,cancelled_at,archived_at,is_auto_update')
+    .select('id,status,github_run_id,callback_run_id,progress_percent,created_at,updated_at,packaging_started_at,infrastructure_retry_count,qa_candidate_id,execution_profile_sha256,package_config,intune_app_id,cancelled_at,archived_at,is_auto_update')
     .in('status', ['packaging', 'uploading']).not('github_run_id', 'is', null)
     .is('intune_app_id', null).is('cancelled_at', null).is('archived_at', null)
     .lt('updated_at', cutoff).order('updated_at', { ascending: true }).order('id', { ascending: true }).limit(100);
@@ -36,19 +37,32 @@ export async function reconcileRunnerLosses(supabase: SupabaseClient) {
     const raw = candidates[(start + i) % candidates.length];
     if (Date.now() >= deadline) { result.deferred = true; break; }
     const job = raw as RunnerLossJob & { updated_at: string; is_auto_update?: boolean };
+    inspectedJobs?.add(job.id);
     if (!/^[1-9]\d*$/.test(job.github_run_id ?? '') || !Number.isSafeInteger(Number(job.github_run_id))) continue;
     if (job.callback_run_id != null && job.callback_run_id !== job.github_run_id) continue;
     const timeout = () => Math.max(1, Math.min(8_000, deadline - Date.now()));
     try {
       const run = await getWorkflowRun(Number(job.github_run_id), expected, timeout());
-      if (!isExactPackagingRun(job, run, expected) || run.status !== 'completed' || run.conclusion === 'success') continue;
+      if (run.status !== 'completed') continue;
+      const exact = isExactPackagingRun(job, run, expected);
+      if (!exact && !isOwnedReceiptRun(job, run, expected)) continue;
       const attempt = await getWorkflowRunAttemptJobs(run.id, expected, timeout());
       let annotations: Awaited<ReturnType<typeof getCheckRunAnnotations>> = [];
       const beforeIntune = stoppedBeforeIntune(attempt);
       const failures = Array.isArray(attempt.jobs) ? attempt.jobs.filter(j => j.conclusion === 'failure') : [];
-      if (beforeIntune || (failures.length === 1 && attempt.jobs.every(j => Array.isArray(j.steps) && j.steps.length === 0))) {
+      const owned = job.callback_run_id === String(run.id);
+      const check = attempt.jobs?.[0];
+      // A signed receipt is independent of the step timeline. Only the
+      // infrastructure retry classifier needs complete step evidence.
+      const resultCheck = owned && attempt.total_count === 1 && attempt.jobs.length === 1
+        && Number.isSafeInteger(check.id) && check.id > 0
+        && check.run_id === run.id && (check.run_attempt === undefined || check.run_attempt === 1) && check.status === 'completed';
+      const lossCheck = beforeIntune || (failures.length === 1
+        && attempt.jobs.every(j => Array.isArray(j.steps) && j.steps.length === 0));
+      if (!exact && !resultCheck) continue;
+      if (resultCheck || lossCheck) {
         const prefix = `https://api.github.com/repos/${expected.owner}/${expected.workflowsRepo}/check-runs/`;
-        const url = failures[0].check_run_url;
+        const url = (resultCheck ? check : failures[0]).check_run_url;
         const id = typeof url === 'string' && url.startsWith(prefix) ? url.slice(prefix.length) : '';
         if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) continue;
         annotations = await getCheckRunAnnotations(Number(id), expected, timeout());
@@ -57,6 +71,17 @@ export async function reconcileRunnerLosses(supabase: SupabaseClient) {
       const { data: siblings, error: sharedError } = await supabase.from('packaging_jobs')
         .select('id').eq('github_run_id', job.github_run_id).limit(2);
       if (sharedError || !siblings || siblings.length !== 1 || siblings[0].id !== job.id) continue;
+      const receipt = resultCheck && workflowResult(annotations, job.id, run.id);
+      if (receipt) {
+        const { applyPackageCallback } = await import('./apply-package-callback');
+        const response = await applyPackageCallback(receipt, job);
+        const saved = await response.json();
+        if (saved.success && !saved.ignored) result.reconciled++;
+        continue;
+      }
+      // Only a signed terminal result can resolve an interrupted upload.
+      // Step data may be absent, incomplete or stale after the runner disappears.
+      if (!exact || job.status === 'uploading' || run.conclusion === 'success' || mayHaveDeploymentResult(attempt)) continue;
       const disposition = classifyRunnerLoss(job, run, attempt, annotations, expected, siblings.length);
       if (disposition === 'ambiguous' || disposition === 'pending') continue;
       if ((beforeIntune || disposition === 'terminal_steps_ran')

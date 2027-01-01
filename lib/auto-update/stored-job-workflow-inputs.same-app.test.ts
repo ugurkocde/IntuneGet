@@ -13,6 +13,15 @@ const job = (config: Win32CartItem) => ({ id: 'fixture-job', tenant_id: 'fixture
   is_auto_update: true }) as unknown as Parameters<typeof buildStoredJobWorkflowInputs>[0];
 
 describe('same app stored dispatch binding', () => {
+  it('requires a managed gate for a companion carrying over assignments even with no explicit targets', async () => {
+    const config = { ...item, updateMode: undefined, targetIntuneAppId: undefined, updateOnlyCompanion: true,
+      sourceIntuneAppId: target, displayName: 'Contoso', assignments: [], requirementRules: [] };
+    expect(() => buildStoredJobWorkflowInputs(job(config), config, options)).toThrow(/installation check/);
+    const { buildCartItemRequirementRules } = await import('@/lib/requirement-rules');
+    const valid = { ...config, requirementRules: buildCartItemRequirementRules('Contoso', 'exe', undefined,
+      [{ type: 'allDevices', intent: 'updateOnly' }], '2.0') };
+    expect(buildStoredJobWorkflowInputs(job(valid), valid, options)).toMatchObject({ updateOnly: true, carryOverAssignments: true });
+  });
   it('does not send a same app request to a workflow that still creates new apps', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);

@@ -25,6 +25,7 @@ import { isStoreDeployErrorCode } from '@/lib/store-deploy-recovery';
 import dynamic from 'next/dynamic';
 const CartItemConfig = dynamic(() => import('@/components/CartItemConfig').then(m => m.CartItemConfig));
 const PackageConfig = dynamic(() => import('@/components/PackageConfig').then(m => m.PackageConfig));
+import { mixesUpdateOnly, splitAssignments } from '@/lib/split-app';
 import type { CartItem, StoreCartItem, Win32CartItem } from '@/types/upload';
 import type { ManifestResponse } from '@/hooks/use-packages';
 import { isStoreCartItem, isWin32CartItem } from '@/types/upload';
@@ -56,13 +57,14 @@ interface PackagingJob {
   display_name: string;
   status: string;
   github_run_url?: string;
-  package_config?: { id?: string };
+  variant?: 'standard' | 'companion';
+  package_config?: { id?: string; updateOnlyCompanion?: boolean };
 }
 
 interface PackageApiResponse {
   success: boolean;
   jobs?: PackagingJob[];
-  /** itemId is the cart item id of a Store failure, so only that item is matched. */
+  /** A cart id distinguishes variants of the same package in one batch. */
   errors?: { wingetId: string; itemId?: string; error: string; code?: string; jobId?: string }[];
   message?: string;
 }
@@ -378,8 +380,24 @@ export function UploadCart() {
             if (id && batchById.has(id)) { matched.add(id); confirmed.add(id); }
           }
         }
+        const retries = new Map<CartItem, Win32CartItem>();
+        for (const item of batch) {
+          if (!isWin32CartItem(item) || !item.separateUpdateOnlyApp || !mixesUpdateOnly(item.assignments ?? [])) continue;
+          const accepted = data.jobs?.filter(job => job.id && job.package_config?.id === item.id) ?? [];
+          const isCompanion = (job: PackagingJob) => job.variant === 'companion' || job.package_config?.updateOnlyCompanion;
+          const standard = accepted.find(job => !isCompanion(job));
+          const companion = accepted.find(isCompanion);
+          if (standard && companion) continue;
+          matched.delete(item.id);
+          confirmed.delete(item.id);
+          const sibling = standard ?? companion;
+          if (!sibling) continue;
+          const parts = splitAssignments(item.assignments ?? []);
+          retries.set(item, { ...item, splitSiblingJobId: sibling.id,
+            assignments: standard ? parts.companion : parts.standard });
+        }
         useCartStore.setState(state => ({ items: state.items.filter(item =>
-          !matched.has(item.id) || (batchById.get(item.id) !== item && markedCopies.get(item.id) !== item)) }));
+          !matched.has(item.id) || (batchById.get(item.id) !== item && markedCopies.get(item.id) !== item)).map(item => retries.get(item) ?? item) }));
         const unmatched = batch.filter(item => !matched.has(item.id));
         // A coded Store failure means a job exists and Intune may already hold the app, so it is never retried.
         // It is matched by cart item id only: user and system variants and Win32 items can share a winget id.
@@ -548,6 +566,11 @@ export function UploadCart() {
                         <div className="flex-1 min-w-0">
                           {(itemFailures[item.id] || isStoreBlocked(item)) && (
                             <p role="status" className="text-status-warning text-sm">{isStoreBlocked(item) ? STORE_MAY_EXIST_NOTICE : itemFailures[item.id]}</p>
+                          )}
+                          {isWin32CartItem(item) && item.splitSiblingJobId && (
+                            <p className="text-status-warning text-sm">
+                              Only the {item.assignments?.some(a => a.intent === 'updateOnly') ? 'Update Only' : 'standard'} app remains to deploy.
+                            </p>
                           )}
                           <h4 className="text-text-primary font-medium truncate">
                             {item.displayName}

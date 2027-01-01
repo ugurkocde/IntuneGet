@@ -7,17 +7,9 @@ import { createServerClient } from '@/lib/supabase';
 import type { Database } from '@/types/database';
 import { createWebhookHeaders } from './webhook-signatures';
 import { describeWebhookFailure, postWebhook } from '@/lib/webhooks/destination';
+import { BATCH_COMPLETED } from './webhook-events';
 
-// Webhook event types
-export type WebhookEventType =
-  | 'deployment.completed'
-  | 'deployment.failed'
-  | 'batch.completed'
-  | 'member.joined'
-  | 'member.removed'
-  | 'consent.granted'
-  | 'consent.expired'
-  | 'consent.revoked';
+export type WebhookEventType = typeof BATCH_COMPLETED;
 
 export interface WebhookPayload {
   event_type: WebhookEventType;
@@ -190,7 +182,7 @@ export async function sendTestWebhook(
   webhook: WebhookConfiguration
 ): Promise<{ success: boolean; message: string; response_status?: number }> {
   const testPayload: WebhookPayload = {
-    event_type: 'deployment.completed',
+    event_type: BATCH_COMPLETED,
     timestamp: new Date().toISOString(),
     organization_id: webhook.organization_id,
     data: {

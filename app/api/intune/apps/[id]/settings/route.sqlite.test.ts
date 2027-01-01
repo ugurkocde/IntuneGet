@@ -564,6 +564,15 @@ describe('paired settings with SQLite', () => {
     }), { params: Promise.resolve({ id: 'child' }) });
   };
 
+  it('rejects invalid filters before saving either app or applying other settings', async () => {
+    await seed();
+    const invalid = { type: 'allDevices', intent: 'required', filterType: 'exclude' };
+    expect((await call({ wingetId: 'Fixture.App', assignments: [invalid], categories: [] }, pair.standard)).status).toBe(400);
+    expect((await save([{ type: 'allUsers', intent: 'available' }, { ...invalid, intent: 'updateOnly' }])).status).toBe(400);
+    expect(state.assign).not.toHaveBeenCalled();
+    expect(state.categories).not.toHaveBeenCalled();
+  });
+
   it('15 rejects removed single and paired edits before Graph writes', async () => {
     await seed();
     const info = await open('child');

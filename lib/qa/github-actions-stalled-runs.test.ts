@@ -31,7 +31,7 @@ const cancellations = (fetchMock: ReturnType<typeof fixture>) => fetchMock.mock.
 describe('cancelStaleWaitingQaRuns', () => {
   it.each(['queued', 'waiting'])('releases a stale %s concurrency owner only after identity and job checks', async status => {
     const fetchMock = fixture({ run: { ...stale, status } });
-    expect(await cancelStaleWaitingQaRuns(now, fetchMock)).toEqual([101]);
+    expect(await cancelStaleWaitingQaRuns(now, fetchMock)).toEqual({ cancelledRunIds: [101], conflictedRunIds: [] });
     expect(fetchMock.mock.calls.map(([url]) => String(url))).toContain(
       'https://api.github.com/repos/example/workflows/actions/workflows/intune-qa.yml/runs?status=queued&per_page=20');
     expect(cancellations(fetchMock)).toHaveLength(1);
@@ -43,7 +43,7 @@ describe('cancelStaleWaitingQaRuns', () => {
     { status: 'pending' }, { status: 'in_progress' },
   ])('never cancels unrelated, fresh, pending, or executing runs: %j', async change => {
     const fetchMock = fixture({ run: { ...stale, ...change } });
-    expect(await cancelStaleWaitingQaRuns(now, fetchMock)).toEqual([]);
+    expect(await cancelStaleWaitingQaRuns(now, fetchMock)).toEqual({ cancelledRunIds: [], conflictedRunIds: [] });
     expect(cancellations(fetchMock)).toHaveLength(0);
   });
   it.each([
@@ -53,16 +53,22 @@ describe('cancelStaleWaitingQaRuns', () => {
     { status: 'unknown', started_at: null },
   ])('preserves execution and publishing evidence: %j', async job => {
     const fetchMock = fixture({ jobs: { total_count: 1, jobs: [job] } });
-    expect(await cancelStaleWaitingQaRuns(now, fetchMock)).toEqual([]);
+    expect(await cancelStaleWaitingQaRuns(now, fetchMock)).toEqual({ cancelledRunIds: [], conflictedRunIds: [] });
     expect(cancellations(fetchMock)).toHaveLength(0);
   });
   it('rechecks the exact run to avoid cancelling a job that has just started', async () => {
     const fetchMock = fixture({ fresh: { ...stale, status: 'in_progress' } });
-    expect(await cancelStaleWaitingQaRuns(now, fetchMock)).toEqual([]);
+    expect(await cancelStaleWaitingQaRuns(now, fetchMock)).toEqual({ cancelledRunIds: [], conflictedRunIds: [] });
     expect(cancellations(fetchMock)).toHaveLength(0);
   });
   it.each([404, 409])('tolerates cancellation races (%s)', async cancelStatus => {
-    expect(await cancelStaleWaitingQaRuns(now, fixture({ cancelStatus }))).toEqual([]);
+    expect(await cancelStaleWaitingQaRuns(now, fixture({ cancelStatus }))).toEqual({
+      cancelledRunIds: [], conflictedRunIds: cancelStatus === 409 ? [101] : [],
+    });
+  });
+  it('does not treat a conflict as orphan evidence when a job exists', async () => {
+    const fetchMock = fixture({ cancelStatus: 409, jobs: { total_count: 1, jobs: [{ status: 'queued' }] } });
+    expect(await cancelStaleWaitingQaRuns(now, fetchMock)).toEqual({ cancelledRunIds: [], conflictedRunIds: [] });
   });
   it('rejects incomplete job inventories and provider errors without cancellation', async () => {
     const fetchMock = fixture({ jobs: { total_count: 2, jobs: [] } });

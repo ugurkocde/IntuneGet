@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import {
@@ -23,6 +23,7 @@ import { cn } from '@/lib/utils';
 import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
 import { PageHeader } from '@/components/dashboard';
 import { SccmMigrationStepper } from '@/components/sccm';
+import { sccmCsvRows, skippedImportFile } from '@/lib/sccm/import-file';
 import type { SccmImportResponse } from '@/types/sccm';
 
 type FileType = 'csv' | 'json';
@@ -55,20 +56,26 @@ export default function NewMigrationPage() {
 
   const [isDragging, setIsDragging] = useState(false);
 
-  const getFilePreview = () => {
+  const filePreview = useMemo(() => {
     if (!state.fileContent) return null;
     if (state.fileType === 'csv') {
-      const lines = state.fileContent.split('\n').filter(l => l.trim());
-      return { rows: Math.max(0, lines.length - 1), type: 'CSV' };
+      let rows = 0;
+      let invalid = 0;
+      for (const record of sccmCsvRows(state.fileContent)) {
+        if (record.data) rows++;
+        else invalid++;
+      }
+      return { rows, invalid };
     }
     try {
       const json = JSON.parse(state.fileContent);
-      const apps = json.applications || json;
-      return { rows: Array.isArray(apps) ? apps.length : 0, type: 'JSON' };
+      const apps = Array.isArray(json) ? json : [json.applications].flat();
+      const rows = apps.filter(app => app?.ci_id && app.localizedDisplayName).length;
+      return { rows, invalid: apps.length - rows };
     } catch {
       return null;
     }
-  };
+  }, [state.fileContent, state.fileType]);
 
   const handleFileSelect = useCallback(async (file: File) => {
     const fileName = file.name;
@@ -175,7 +182,11 @@ export default function NewMigrationPage() {
         );
       }
 
-      toast.success(`Successfully imported ${data.validApps} applications`);
+      if (data.skippedApps) {
+        toast.warning(`Imported ${data.validApps} applications. Skipped ${data.skippedApps}.`);
+      } else {
+        toast.success(`Successfully imported ${data.validApps} applications`);
+      }
 
       setState(prev => ({
         ...prev,
@@ -202,7 +213,16 @@ export default function NewMigrationPage() {
     document.body.removeChild(link);
   };
 
-  const filePreview = getFilePreview();
+  const downloadSkipped = () => {
+    if (!state.fileContent || !state.fileType || !state.result?.errors) return;
+    const rows = new Set(state.result.errors.flatMap(error => error.row ? [error.row] : []));
+    const content = skippedImportFile(state.fileContent, state.fileType, rows);
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([content], { type: 'application/octet-stream' }));
+    link.download = `skipped-${state.fileName}`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
 
   const renderUploadStep = () => (
     <div className="max-w-2xl mx-auto">
@@ -286,6 +306,7 @@ export default function NewMigrationPage() {
                   {filePreview && (
                     <span className="ml-1 text-accent-cyan">
                       <T>-- {filePreview.rows} application{filePreview.rows !== 1 ? 's' : ''} detected</T>
+                      {filePreview.invalid > 0 && <T> ({filePreview.invalid} invalid rows)</T>}
                     </span>
                   )}
                 </p>
@@ -421,24 +442,35 @@ export default function NewMigrationPage() {
   );
 
   const renderImportErrors = () => state.result?.errors?.length ? (
-    <ul aria-label="Import errors" className="mb-6 space-y-2 text-left text-sm text-text-secondary">
-      {state.result.errors.map((error, index) => (
-        <li key={index}>
-          {error.row !== undefined && <T>Row {error.row}: </T>}{error.message}
-        </li>
-      ))}
-    </ul>
+    <div className="mb-6">
+      <ul aria-label="Import errors" className="max-h-60 overflow-y-auto space-y-2 text-left text-sm text-text-secondary">
+        {state.result.errors.map((error, index) => (
+          <li key={index}>
+            {error.row !== undefined && <T>Row {error.row}: </T>}{error.message}
+          </li>
+        ))}
+      </ul>
+      <p className="my-3 text-sm text-text-secondary">
+        <T>Correct any invalid rows and import the downloaded file as a new migration.</T>
+      </p>
+      <Button variant="outline" onClick={downloadSkipped}>
+        <Download className="w-4 h-4 mr-2" />
+        <T>Download skipped rows</T>
+      </Button>
+    </div>
   ) : null;
 
   const renderCompleteStep = () => (
     <div className="max-w-md mx-auto text-center">
-      <div className="w-20 h-20 mx-auto bg-status-success/10 rounded-xl flex items-center justify-center mb-6">
-        <CheckCircle2 className="w-10 h-10 text-status-success" />
-      </div>
-      <h2 className="text-xl font-semibold text-text-primary mb-2"><T>Import Complete!</T></h2>
+      {state.result?.skippedApps ? (
+        <AlertCircle className="w-12 h-12 mx-auto mb-6 text-status-warning" />
+      ) : (
+        <CheckCircle2 className="w-12 h-12 mx-auto mb-6 text-status-success" />
+      )}
+      <h2 className="text-xl font-semibold text-text-primary mb-2">{state.result?.skippedApps ? <T>Partial Import</T> : <T>Import Complete!</T>}</h2>
       <p className="text-text-secondary mb-6">
         <T>Successfully imported {state.result?.validApps} applications.</T>
-        {state.result?.skippedApps && state.result.skippedApps > 0 && (
+        {!!state.result?.skippedApps && (
           <span className="block text-status-warning mt-1">
             <T>{state.result.skippedApps} apps were skipped due to errors.</T>
           </span>

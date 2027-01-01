@@ -38,6 +38,9 @@ vi.mock('@/lib/github-actions', () => ({
   cancelWorkflowRun: state.cancelWorkflowRun,
   UNSTARTED_WORKFLOW_RUN_STATUSES: ['queued', 'waiting', 'pending', 'requested'],
 }));
+vi.mock('@/lib/db', () => ({ getDatabase: () => ({}) }));
+vi.mock('@/lib/auto-update/finish-deployment', () => ({ reconcileDeployments: vi.fn() }));
+vi.mock('@/lib/auto-update/direct-packager-policy', () => ({ repairDirectPackagerPolicies: vi.fn(async () => ({ scanned: 0, settled: 0 })) }));
 vi.mock('@/lib/auto-update/cleanup', () => ({ handleAutoUpdateJobCompletion: state.cleanup }));
 vi.mock('@supabase/supabase-js', () => ({
   createClient: () => ({
@@ -111,9 +114,16 @@ const call = () => GET(new Request('http://localhost/api/cron/cleanup-stale-jobs
 const runnerLookups = () => state.queries.filter(q =>
   q.kind === 'select' && q.filters.some(([op, column]) => op === 'not' && column === 'callback_run_id'));
 
+beforeEach(() => {
+  state.waitingNotices.mockReset().mockResolvedValue({ inserted: 0, errors: [], truncated: false });
+  state.missingJobs = [];
+  state.findPackagingWorkflowRun.mockReset().mockResolvedValue(null);
+  state.runnerJobs = [];
+  state.runnerError = null;
+});
+
 describe('cleanup stale jobs cron', () => {
   beforeEach(() => {
-    state.waitingNotices.mockReset().mockResolvedValue({ inserted: 0, errors: [], truncated: false });
     state.queries = [];
     state.localPackager = false;
     state.changedRows = true;
@@ -121,12 +131,8 @@ describe('cleanup stale jobs cron', () => {
     state.callbackOwnerAtWrite = undefined;
     state.cleanup.mockReset();
     state.recentJobs = [];
-    state.missingJobs = [];
-    state.findPackagingWorkflowRun.mockReset().mockResolvedValue(null);
     state.getWorkflowRunAttemptJobs.mockReset();
     state.getCheckRunAnnotations.mockReset();
-    state.runnerJobs = [];
-    state.runnerError = null;
     state.executingJobs = [];
     state.getWorkflowRun.mockReset();
     state.cancelWorkflowRun.mockReset();
@@ -424,7 +430,7 @@ describe('cleanup stale jobs cron', () => {
     ['packaging', '43', null, 0, 'WORKFLOW_INITIAL_CALLBACK_TIMEOUT', 'unknown', 'first progress update'],
     ['packaging', '43', null, 25, 'WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', 'package', 'during packaging'],
     ['packaging', '43', '43', 25, 'WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', 'package', 'during packaging'],
-    ['uploading', '43', '43', 85, 'WORKFLOW_UPLOAD_CALLBACK_TIMEOUT', 'upload', 'during the Intune upload'],
+    ['uploading', null, null, 85, 'WORKFLOW_UPLOAD_CALLBACK_TIMEOUT', 'upload', 'during the Intune upload'],
   ])('records the stale stage for %s with run %s, owner %s and progress %s', async (status, run, owner, progress, code, stage, message) => {
     Object.assign(state.staleJobs[0], { status, github_run_id: run, callback_run_id: owner, progress_percent: progress, is_auto_update: true });
     state.getWorkflowRun.mockResolvedValue({ status: 'completed' });
@@ -592,6 +598,70 @@ describe('once-only runner recovery integration', () => {
     });
     expect(state.cleanup).toHaveBeenCalledTimes(count);
   });
+  it.each(['success', 'published then failed', 'duplicate', 'deleted', 'interrupted', 'cancelled upload', 'missing steps'] as const)(
+    'protects %s until the receipt deadline, then reports uncertainty once', async scenario => {
+      const row = state.recentJobs[0];
+      const run = await state.getWorkflowRun();
+      run.conclusion = scenario === 'success' ? 'success' : 'failure';
+      const duplicate = scenario === 'duplicate';
+      (await state.getWorkflowRunAttemptJobs()).jobs[0].steps = scenario === 'missing steps' ? [] : [duplicate
+        ? { name: 'Check for duplicate app', conclusion: 'failure' }
+        : scenario === 'interrupted' ? { name: 'Upload to Intune', status: 'in_progress', conclusion: null }
+        : { name: 'Upload to Intune', conclusion: scenario === 'cancelled upload' ? 'cancelled' : 'success' }];
+      if (scenario === 'deleted') state.getWorkflowRun.mockRejectedValue(new Error('404'));
+      state.getCheckRunAnnotations.mockResolvedValue([{ message: 'invalid receipt' }]);
+      Object.assign(row, { callback_run_id: '42', status: duplicate || scenario === 'interrupted' ? 'packaging' : 'uploading' });
+      state.staleJobs = [row];
+      for (const hours of [23, 25]) {
+        row.updated_at = row.packaging_started_at = run.created_at = new Date(Date.now() - hours * 3600_000).toISOString();
+        expect(await (await call()).json()).toMatchObject({ reconciled: 0, cleaned: hours === 23 ? 0 : 1 });
+      }
+      const updates = state.queries.filter(q => q.kind === 'update');
+      expect(updates).toHaveLength(1);
+      expect(updates[0].data).toMatchObject({ status: 'failed', error_code: 'WORKFLOW_RESULT_UNKNOWN',
+        error_message: expect.stringMatching(/may already exist.*Check Intune before redeploying/) });
+      expect(updates[0].filters).toContainEqual(['eq', 'updated_at', row.updated_at]);
+      expect(updates[0].filters).toContainEqual(['eq', 'callback_run_id', '42']);
+      expect(state.cleanup).toHaveBeenCalledOnce();
+      expect(state.cancelWorkflowRun).not.toHaveBeenCalled();
+    });
+
+  it.each(['wrong owner', 'wrong run', 'unowned', 'lost runner', 'bad signature', 'shared run', 'before creation', 'after callback'])(
+    'never retries or guesses a result without dispatch timing (%s)', async scenario => {
+      const row = state.recentJobs[0];
+      const run = await state.getWorkflowRun();
+      Object.assign(row, { packaging_started_at: null, callback_run_id: '42', created_at: row.updated_at });
+      if (scenario === 'wrong owner') row.callback_run_id = '44';
+      if (scenario === 'unowned') row.callback_run_id = null;
+      if (scenario === 'wrong run') run.id = 44;
+      if (scenario === 'before creation') run.created_at = new Date(Date.parse(run.created_at) - 120_000).toISOString();
+      if (scenario === 'after callback') run.created_at = new Date(Date.parse(run.created_at) + 120_000).toISOString();
+      if (scenario === 'shared run') state.recentJobs.push({ ...row, id: 'sibling' });
+      if (scenario !== 'lost runner') {
+        (await state.getWorkflowRunAttemptJobs()).jobs[0].steps = [{ name: 'Set up job' }];
+        state.getCheckRunAnnotations.mockResolvedValue([{ message: 'intuneget-result-v1:YWJj:YmFk' }]);
+      }
+      expect(await (await call()).json()).toMatchObject({ reconciled: 0 });
+      expect(state.getCheckRunAnnotations).toHaveBeenCalledTimes(['lost runner', 'bad signature', 'shared run'].includes(scenario) ? 1 : 0);
+      expect(state.queries.filter(q => q.kind === 'update')).toHaveLength(0);
+      expect(state.cleanup).not.toHaveBeenCalled();
+    });
+
+  it('does not expire an owner outside the rotating receipt batch', async () => {
+    const updated_at = new Date(Date.now() - 25 * 3600_000).toISOString();
+    state.recentJobs = Array.from({ length: 6 }, (_, index) => ({
+      ...state.recentJobs[0], id: 'job-' + index, updated_at, status: 'uploading',
+      github_run_id: String(42 + index), callback_run_id: String(42 + index),
+    }));
+    state.staleJobs = state.recentJobs;
+    state.getWorkflowRun.mockResolvedValue({ status: 'completed', conclusion: 'success' });
+    expect(await (await call()).json()).toMatchObject({ cleaned: 5, reconciled: 0 });
+    const inspected = state.getWorkflowRun.mock.calls.slice(0, 5).map(([id]) => String(id));
+    const owners = state.queries.filter(q => q.kind === 'update')
+      .map(q => q.filters.find(([, column]) => column === 'callback_run_id')?.[2]);
+    expect(new Set(owners)).toEqual(new Set(inspected));
+  });
+
   it('retires the lost cache run without cleaning up the automatic update', async () => {
     await cacheLoss();
     expect(await (await call()).json()).toMatchObject({ reconciled: 1 });
@@ -642,7 +712,7 @@ describe('once-only runner recovery integration', () => {
   });
   it('stops the pass on annotation rate limits', async () => {
     await cacheLoss();
-    state.getCheckRunAnnotations.mockRejectedValue(new WorkflowReadRateLimitError());
+    state.getCheckRunAnnotations.mockRejectedValue(new WorkflowReadRateLimitError(null, null));
     expect(await (await call()).json()).toMatchObject({ deferred: true });
     expect(state.queries.some(q => q.kind === 'update')).toBe(false);
   });

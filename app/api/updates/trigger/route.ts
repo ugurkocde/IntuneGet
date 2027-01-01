@@ -475,7 +475,6 @@ export async function POST(request: NextRequest) {
         let standardDeferred = false;
         const dispatchJob = async (
           packagingJobId: string,
-          historyId: string | undefined,
           ownsHistory: boolean,
           response: Pick<TriggerUpdateResponse, 'triggered' | 'failed' | 'results'>,
         ) => {
@@ -503,7 +502,7 @@ export async function POST(request: NextRequest) {
             if (readError || !job) {
               if (readError) {
                 const message = 'Packaging could not start safely. Refresh the deployment status.';
-                const { data: won, error: writeError } = await supabase.from('packaging_jobs')
+                await supabase.from('packaging_jobs')
                   .update({ status: 'failed', error_message: message, completed_at: new Date().toISOString() })
                   .eq('id', packagingJobId).eq('user_id', user.userId)
                   .eq('tenant_id', req.tenant_id).eq('auto_update_policy_id', policy.id)
@@ -511,16 +510,6 @@ export async function POST(request: NextRequest) {
                   .is('github_run_id', null).is('callback_run_id', null)
                   .is('cancelled_at', null).is('archived_at', null).is('error_details', null)
                   .select('id').maybeSingle();
-                if (won && !writeError && ownsHistory) {
-                  await supabase.from('app_update_policies').update({ last_auto_update_version: null, updated_at: new Date().toISOString() })
-                    .eq('id', policy.id).eq('user_id', user.userId).eq('tenant_id', req.tenant_id)
-                    .eq('last_auto_update_version', installerInfo.latestVersion);
-                  if (historyId) {
-                    await supabase.from('auto_update_history').update({ status: 'failed',
-                      error_message: message, completed_at: new Date().toISOString(),
-                    }).eq('id', historyId);
-                  }
-                }
               }
               response.failed++;
               response.results.push({ ...card,
@@ -648,12 +637,6 @@ export async function POST(request: NextRequest) {
                   });
                   return false;
                 }
-                if (won && !writeError && historyId) {
-                  await supabase.from('auto_update_history').update({
-                    status: 'failed', error_message: error.message,
-                    completed_at: new Date().toISOString(),
-                  }).eq('id', historyId);
-                }
                 response.failed++;
                 response.results.push({
                   ...card, success: false,
@@ -687,17 +670,6 @@ export async function POST(request: NextRequest) {
                   cancelled_at: completedAt,
                   completed_at: completedAt,
                 });
-              if (cancelled && !cancelError && historyId) {
-                await supabase
-                  .from('auto_update_history')
-                  .update({
-                    status: 'cancelled',
-                    error_message: message,
-                    completed_at: completedAt,
-                  })
-                  .eq('id', historyId);
-              }
-
               response.failed++;
               response.results.push({
                 ...card,
@@ -716,13 +688,13 @@ export async function POST(request: NextRequest) {
           const companionJobId = triggerResult.companionPackagingJobId;
           let dispatched = false;
           try {
-            dispatched = await dispatchJob(triggerResult.packagingJobId, triggerResult.historyId, true, response);
+            dispatched = await dispatchJob(triggerResult.packagingJobId, true, response);
           } finally {
             dispatches.set(jobKey, dispatched || standardDeferred ? 'started' : 'failed');
             if (companionJobId) {
               try {
                 if (dispatched || standardDeferred) {
-                  await dispatchJob(companionJobId, undefined, false, { triggered: 0, failed: 0, results: [] });
+                  await dispatchJob(companionJobId, false, { triggered: 0, failed: 0, results: [] });
                 } else {
                   const cancelledAt = new Date().toISOString();
                   const { error } = await supabase.from('packaging_jobs').update({

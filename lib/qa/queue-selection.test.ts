@@ -11,7 +11,7 @@ import { releaseFixture } from '@/lib/curated-catalog/test-fixtures';
 import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
 vi.mock('@/lib/qa/live-session-data', () => ({ loadQaLiveCuratedSnapshot: async () => null }));
 vi.mock('@/lib/qa/github-actions-health', () => ({ getGitHubActionsHealth: async () => ({ operational: true }) }));
-vi.mock('@/lib/qa/github-actions-waiting-runs', () => ({ cancelStaleWaitingQaRuns: async () => [] }));
+vi.mock('@/lib/qa/github-actions-waiting-runs', () => ({ cancelStaleWaitingQaRuns: async () => ({ cancelledRunIds: [], conflictedRunIds: [] }) }));
 vi.mock('@/lib/qa/github-actions-run-status', () => ({ isQaWorkflowRunCompleted: async () => false }));
 vi.mock('@/lib/qa/github-live-qa-inventory', () => ({ readLiveQaInventory: async () => ({ state: 'complete', inventory: { total_count: 0, workflow_runs: [] } }) }));
 import { GET } from '@/app/api/cron/qa-dispatch/route';
@@ -62,7 +62,7 @@ function fixture() {
       if (name === 'qa_vt_candidate_lookup_retry_at') return { data: vtRetryAtByHash.get(args.p_sha256!) ?? null, error: null };
       if (name !== 'claim_qa_work') throw new Error('Unexpected RPC');
       if (control.claimReason) return { data: { reason: control.claimReason, queue: 'ordinary' }, error: null };
-      claimed.push(args.p_id!); return { data: { row: rows.find(r => r.id === args.p_id) ?? control.curated }, error: null };
+      claimed.push(args.p_id!); return { data: { row: rows.find(r => r.id === args.p_id) ?? { ...control.curated, status: 'dispatched', dispatched_at: new Date().toISOString() } }, error: null };
     }),
     from(table: string) {
       if (table === 'qa_package_blocks') compatibilityReads++;

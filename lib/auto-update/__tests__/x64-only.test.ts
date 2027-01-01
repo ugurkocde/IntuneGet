@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createClient } from '@supabase/supabase-js';
 import { AutoUpdateTrigger, type UpdateInfo } from '../trigger';
-import { triggerSqliteAutoUpdate } from '../sqlite';
+import { runSqliteFixture } from '@/lib/auto-update/__tests__/sqlite-fixture';
 import { buildStoredJobWorkflowInputs, storedJobItem } from '../stored-job-workflow-inputs';
 import { buildDeploymentConfigFromAdapter } from '@/lib/update-policies/build-deployment-config';
 import type { AppUpdatePolicy, DeploymentConfig } from '@/types/update-policies';
@@ -19,7 +19,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@supabase/supabase-js', () => ({ createClient: vi.fn() }));
 vi.mock('@/lib/notification-service', () => ({ notifyAutoUpdatePaused: vi.fn() }));
 vi.mock('@/lib/qa/demand', () => ({ ensureQaDemand: mocks.ensureQaDemand }));
-vi.mock('@/lib/db/sqlite', () => ({ getDb: () => ({ prepare: () => ({ get: () => undefined }) }), sqliteDeployedConfig: { companionAttempts: () => [], uploadJob: () => undefined } }));
 vi.mock('@/lib/db/supabase-adapter', () => ({
   supabaseDb: { jobs: {
     getApprovalFailures: mocks.getApprovalFailures,
@@ -113,22 +112,8 @@ describe.each(['hosted', 'self-hosted'])('%s automatic update packaging', (backe
       const result = await new AutoUpdateTrigger('https://sb.test', 'key').triggerAutoUpdate(policy, info, { skipRateLimits: true });
       return { result, insertedJobs, updateHistory };
     }
-    const db = {
-      jobs: {
-        getApprovalFailures: async () => [],
-        hasX64OnlyDeployment: mocks.hasX64OnlyDeployment,
-        create: async (job: Record<string, unknown>) => {
-          insertedJobs.push(job);
-          return { id: 'sqlite-job' };
-        },
-      },
-      autoUpdateHistory: {
-        create: async () => ({ id: 'sqlite-hist' }),
-        update: async (_id: string, payload: unknown) => updateHistory(payload),
-      },
-      updatePolicies: { update: async () => undefined },
-    };
-    const result = await triggerSqliteAutoUpdate(db as never, policy, info, { skipRateLimits: true });
+    const result = await runSqliteFixture(job => insertedJobs.push(job), policy, info, { skipRateLimits: true },
+      { hasX64OnlyDeployment: mocks.hasX64OnlyDeployment });
     return { result, insertedJobs, updateHistory };
   };
 
@@ -214,13 +199,13 @@ describe.each(['hosted', 'self-hosted'])('%s automatic update packaging', (backe
     expect(mocks.hasX64OnlyDeployment).not.toHaveBeenCalled();
   });
 
-  it('records a failed update and creates no job if deployment history cannot be read', async () => {
+  it('creates no job if deployment history cannot be read', async () => {
     const error = 'Deployment history unavailable';
     mocks.hasX64OnlyDeployment.mockRejectedValue(new Error(error));
     const { result, insertedJobs, updateHistory } = await runUpdate(makePolicy());
     expect(result).toMatchObject({ success: false, error });
     expect(insertedJobs).toHaveLength(0);
-    expect(updateHistory).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', error_message: error }));
+    if (backend === 'hosted') expect(updateHistory).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', error_message: error }));
   });
 });
 

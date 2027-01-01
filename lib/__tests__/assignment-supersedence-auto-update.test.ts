@@ -10,6 +10,21 @@ type Uploader = { extractExplicitAssignments(job: PackagingJob): PackageAssignme
 const uploader = new IntuneUploader({} as PackagerConfig) as unknown as Uploader;
 describe('explicit supersedence assignment auto update', () => {
   for (const [name, convert] of [['web', convertToGraphAssignments], ['local packager', (a: PackageAssignment[]) => uploader.toGraphAssignments(uploader.extractExplicitAssignments({package_config: {assignments: a}} as PackagingJob))]] as const) {
+    it.each([
+      { filterType: 'exclude' }, { filterType: 'include', filterId: ' ' },
+      { filterType: 'none', filterId: 'filter' }, { filterType: false, filterId: 'filter' },
+      { filterType: 'exclude', filterId: 42 }, { filterType: ['exclude'], filterId: 'filter' },
+    ])(name + ' rejects malformed explicit filters %j', filter => {
+      const assignment = { type: 'allDevices', intent: 'required', ...filter } as unknown as PackageAssignment;
+      expect(() => convert([assignment])).toThrow('Invalid assignment filter');
+    });
+    it.each([undefined, 'include', 'exclude'] as const)(name + ' preserves a filter with mode %s', filterType => {
+      const [result] = convert([{ type: 'allDevices', intent: 'required', filterId: 'filter', filterType }]);
+      expect(result.target).toMatchObject({
+        deviceAndAppManagementAssignmentFilterId: 'filter',
+        deviceAndAppManagementAssignmentFilterType: filterType ?? 'include',
+      });
+    });
     it(name + ' leaves legacy settings unchanged', () => {
       expect(convert([{type:'allUsers',intent:'available'}])[0].settings).toEqual({'@odata.type':'#microsoft.graph.win32LobAppAssignmentSettings',notifications:'showAll',deliveryOptimizationPriority:'notConfigured'});
     });

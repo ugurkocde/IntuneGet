@@ -1,3 +1,4 @@
+import { runSqliteFixture } from '@/lib/auto-update/__tests__/sqlite-fixture';
 /**
  * Tests for auto-update trigger psadtConfig handling:
  * per-package PSADT settings must survive app updates (issue follow-up to #96).
@@ -83,6 +84,7 @@ vi.mock('@/lib/db/supabase-adapter', () => ({
 }));
 
 interface TableHandlers {
+  matches?: (filters: Record<string, string>) => unknown[];
   checkpointRead?: (filters: Record<string, string>, condition: string) => unknown;
   checkpointResult?: { data: unknown; error: unknown };
   maybeSingleResult?: { data: unknown; error: unknown };
@@ -111,6 +113,7 @@ function createSupabaseMock(tables: Record<string, TableHandlers>) {
       let checkpoint = '';
       builder.or = vi.fn((condition: string) => { checkpoint = condition; return builder; });
       builder.error = handlers.terminalError || null;
+      Object.defineProperty(builder, 'data', { get: () => handlers.matches?.(filters) ?? [] });
       let policyWrite: { updated_at: string } | undefined;
       builder.maybeSingle = vi.fn(async () => policyWrite
         ? { data: filters.updated_at && !handlers.conflict ? policyWrite : null, error: handlers.terminalError }
@@ -118,7 +121,7 @@ function createSupabaseMock(tables: Record<string, TableHandlers>) {
           ? handlers.checkpointRead?.(filters, checkpoint) || handlers.checkpointResult || { data: null, error: null }
           : handlers.maybeSingleSpy
             ? handlers.maybeSingleSpy()
-            : handlers.maybeSingleResult || { data: null, error: null });
+            : handlers.maybeSingleResult || { data: null, error: handlers.terminalError ?? null });
       builder.single = vi.fn(async () => handlers.singleResult || { data: null, error: null });
       builder.update = vi.fn((payload: unknown) => {
         if (table === 'app_update_policies') policyWrite = payload as { updated_at: string };
@@ -420,11 +423,9 @@ describe('update installer scopes', () => {
       detectionValue: '1.0', check32BitOn64System: false };
     const custom = { ...marker, keyPath: 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Vendor' };
     const create = vi.fn().mockResolvedValue({ id: 'job' });
-    const db = { jobs: { create, getApprovalFailures: getApprovalFailuresMock }, updatePolicies: { update: vi.fn() },
-      autoUpdateHistory: { create: vi.fn().mockResolvedValue({ id: 'history' }), update: vi.fn() } };
     const policy = { ...makePolicy({ architecture: 'x86', installScope: 'machine', detectionRules: [marker, custom] }),
       winget_id: wingetId, consecutive_failures: 0 };
-    await triggerSqliteAutoUpdate(db as never, policy, {
+    await runSqliteFixture(create, policy, {
       ...UPDATE_INFO, wingetId, currentIntuneAppId: null, uninstallCommand: 'remove.exe',
     }, { skipRateLimits: true, skipPriorDeploymentCheck: true, catalogDescriptions: new Map() });
     expect(create.mock.calls[0][0].install_scope).toBe('user');
@@ -445,11 +446,9 @@ describe('update installer scopes', () => {
       detectionRules: [{ keyPath: expect.stringMatching(/^HKEY_LOCAL_MACHINE\\/) }],
     });
     const create = vi.fn().mockResolvedValue({ id: 'job' });
-    const db = { jobs: { create, getApprovalFailures: getApprovalFailuresMock }, updatePolicies: { update: vi.fn() },
-      autoUpdateHistory: { create: vi.fn().mockResolvedValue({ id: 'history' }), update: vi.fn() } };
     const policy = { ...makePolicy({ architecture: 'x86', installScope: 'machine', psadtConfig: DEFAULT_PSADT_CONFIG }),
       winget_id: wingetId, consecutive_failures: 0 };
-    await triggerSqliteAutoUpdate(db as never, policy, {
+    await runSqliteFixture(create, policy, {
       ...result.info, currentVersion: '1.0', currentIntuneAppId: null,
       installCommand: result.info.installCommand!, uninstallCommand: result.info.uninstallCommand!,
       installScope: result.info.installScope!,
@@ -578,15 +577,13 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
         uninstallCommand: legacy ? 'REGISTRY_UNINSTALL:Hub' : 'MSIX_UNINSTALL:UnityTechnologies.UnityHub',
       };
       const create = vi.fn().mockResolvedValue({ id: 'job' });
-      const db = { jobs: { create, getApprovalFailures: getApprovalFailuresMock }, updatePolicies: { update: vi.fn() },
-        autoUpdateHistory: { create: vi.fn().mockResolvedValue({ id: 'history' }), update: vi.fn() } };
       const trigger = makeTrigger(createSupabaseMock({
         packaging_jobs: { insertSpy: create, singleResult: { data: { id: 'job' }, error: null } },
       }));
       Object.assign(trigger, { verifyTenantConsent: async () => true,
-        createHistoryRecord: async () => ({ id: 'history' }), updateHistoryRecord: vi.fn(), updatePolicyTracking: vi.fn() });
+        createHistoryRecord: async () => ({ id: 'history' }) });
       const options = { skipRateLimits: true, skipPriorDeploymentCheck: true, catalogDescriptions: new Map() };
-      const result = backend === 'sqlite' ? await triggerSqliteAutoUpdate(db as never, policy, info, options)
+      const result = backend === 'sqlite' ? await runSqliteFixture(create, policy, info, options)
         : await trigger.triggerAutoUpdate(policy, info, options);
       if (mode === 'missing commands') {
         expect(result).toMatchObject({ skipped: true, code: 'PACKAGE_UNAVAILABLE' });
@@ -616,13 +613,11 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
 
   it('queues SQLite uninstall detection with the current manifest version and scope', async () => {
     const create = vi.fn().mockResolvedValue({ id: 'job' });
-    const db = { jobs: { create, getApprovalFailures: getApprovalFailuresMock }, updatePolicies: { update: vi.fn() },
-      autoUpdateHistory: { create: vi.fn().mockResolvedValue({ id: 'history' }), update: vi.fn() } };
     const policy = { ...makePolicy({ displayName: 'Test App', installScope: 'machine',
       psadtConfig: { ...DEFAULT_PSADT_CONFIG, uninstallRegistryDetection: true } }), consecutive_failures: 0 };
     const info = { ...UPDATE_INFO, currentIntuneAppId: null, uninstallCommand: 'remove',
       appsAndFeaturesEntries: [{ DisplayVersion: '2.0.7150.0' }] };
-    const result = await triggerSqliteAutoUpdate(db as never, policy, info,
+    const result = await runSqliteFixture(create, policy, info,
       { skipRateLimits: true, skipPriorDeploymentCheck: true, catalogDescriptions: new Map() });
     expect(result).toMatchObject({ success: true });
     const job = create.mock.calls[0][0];
@@ -843,13 +838,10 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
     vi.spyOn(trigger as never, 'ensurePsadtConfig' as never).mockResolvedValue(true as never);
     const history = vi.spyOn(trigger as never, 'createHistoryRecord' as never).mockResolvedValue({ id: 'history' } as never);
     const job = vi.spyOn(trigger as never, 'createPackagingJob' as never).mockResolvedValue({ id: 'job' } as never);
-    vi.spyOn(trigger as never, 'updateHistoryRecord' as never).mockResolvedValue(undefined as never);
-    const tracking = vi.spyOn(trigger as never, 'updatePolicyTracking' as never).mockResolvedValue(undefined as never);
     const run = () => trigger.triggerAutoUpdate(policy, UPDATE_INFO, { skipRateLimits: true });
     expect(await run()).toMatchObject({ skipped: true, code: 'VERSION_UNAVAILABLE' });
     expect(history).not.toHaveBeenCalled();
     expect(job).not.toHaveBeenCalled();
-    expect(tracking).not.toHaveBeenCalled();
     expect(policy.consecutive_failures).toBe(0);
     expect(await run()).toMatchObject({ success: true, packagingJobId: 'job' });
     expect(job).toHaveBeenCalledOnce();
@@ -1277,8 +1269,6 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       .mockResolvedValue({ id: 'history-camera-hub' } as never);
     const createPackagingJobSpy = vi.spyOn(trigger as never, 'createPackagingJob' as never)
       .mockResolvedValue({ id: 'job-camera-hub' } as never);
-    vi.spyOn(trigger as never, 'updateHistoryRecord' as never).mockResolvedValue(undefined as never);
-    vi.spyOn(trigger as never, 'updatePolicyTracking' as never).mockResolvedValue(undefined as never);
 
     const result = await trigger.triggerAutoUpdate(policy, {
       ...UPDATE_INFO,
@@ -1350,8 +1340,6 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       .mockResolvedValue({ id: 'history-claude' } as never);
     const createPackagingJobSpy = vi.spyOn(trigger as never, 'createPackagingJob' as never)
       .mockResolvedValue({ id: 'job-claude' } as never);
-    vi.spyOn(trigger as never, 'updateHistoryRecord' as never).mockResolvedValue(undefined as never);
-    vi.spyOn(trigger as never, 'updatePolicyTracking' as never).mockResolvedValue(undefined as never);
 
     const result = await trigger.triggerAutoUpdate(policy, {
       ...UPDATE_INFO,
@@ -1407,8 +1395,6 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       .mockResolvedValue({ id: 'history-zalo' } as never);
     const createPackagingJobSpy = vi.spyOn(trigger as never, 'createPackagingJob' as never)
       .mockResolvedValue({ id: 'job-zalo' } as never);
-    vi.spyOn(trigger as never, 'updateHistoryRecord' as never).mockResolvedValue(undefined as never);
-    vi.spyOn(trigger as never, 'updatePolicyTracking' as never).mockResolvedValue(undefined as never);
 
     const result = await trigger.triggerAutoUpdate(policy, {
       ...UPDATE_INFO,
@@ -1467,8 +1453,6 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       .mockResolvedValue({ id: 'history-notesnook' } as never);
     const createPackagingJobSpy = vi.spyOn(trigger as never, 'createPackagingJob' as never)
       .mockResolvedValue({ id: 'job-notesnook' } as never);
-    vi.spyOn(trigger as never, 'updateHistoryRecord' as never).mockResolvedValue(undefined as never);
-    vi.spyOn(trigger as never, 'updatePolicyTracking' as never).mockResolvedValue(undefined as never);
 
     const result = await trigger.triggerAutoUpdate(policy, {
       ...UPDATE_INFO,
@@ -1600,7 +1584,7 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
       expect(result).toEqual({ success: false, skipped: true, skipReason: 'Custom detection rules are fixed. Deploy 2.0.0 from the catalog with updated rules.' });
       expect(policy.deployment_config.psadtConfig).toEqual(psadtConfig);
       expect(policy.updated_at).not.toBe('2026-01-01T00:00:00.000Z');
-      expect(updateSpy).toHaveBeenCalledWith({ deployment_config: policy.deployment_config, updated_at: policy.updated_at });
+      expect(updateSpy).toHaveBeenCalledWith({ deployment_config: policy.deployment_config, updated_at: policy.updated_at, scheduler_backfill: true });
       expect(ensureQaDemandMock).not.toHaveBeenCalled();
       expect(insertSpy).not.toHaveBeenCalled();
       expect(createJob).not.toHaveBeenCalled();
@@ -1645,7 +1629,7 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
 
       const config = policy.deployment_config as DeploymentConfig;
       expect(config.psadtConfig).toEqual(PSADT_CONFIG);
-      expect(updateSpy).toHaveBeenCalledWith({ deployment_config: policy.deployment_config, updated_at: policy.updated_at });
+      expect(updateSpy).toHaveBeenCalledWith({ deployment_config: policy.deployment_config, updated_at: policy.updated_at, scheduler_backfill: true });
     });
 
     it('does nothing when the policy already carries psadtConfig', async () => {
@@ -1842,7 +1826,7 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
     findLatestReplacementMock.mockRejectedValueOnce(new Error('Synthetic lookup failure for dependency-1'));
     vi.spyOn(trigger as never, 'verifyTenantConsent').mockResolvedValue(true as never);
     const createHistory = vi.spyOn(trigger as never, 'createHistoryRecord').mockResolvedValue({ id: 'history-1' } as never);
-    const markFailed = vi.spyOn(trigger, 'markUpdateFailed').mockResolvedValue();
+    const markFailed = vi.spyOn(trigger, 'markUpdateFailed').mockResolvedValue(true);
     const incrementFailure = vi.spyOn(trigger as never, 'incrementFailureCount').mockResolvedValue(undefined as never);
 
     const result = await trigger.triggerAutoUpdate(policy, UPDATE_INFO, { skipRateLimits: true, skipPriorDeploymentCheck: true });
@@ -1928,6 +1912,29 @@ describe('AutoUpdateTrigger psadtConfig handling', () => {
         sourceIntuneAppId: 'old-companion', assignments: [...assignments, excluded], requirementRules: [expect.anything()],
       } });
       expect(companion.package_config).not.toHaveProperty('autoUpdateHistoryId');
+      expect(standard.id).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+      expect(companion).not.toHaveProperty('id');
+    });
+
+    it.each([true, false])('deduplicates manual and scheduled jobs until the next admission (split %s)', async split => {
+      const ids: string[] = [];
+      const trigger = makeTrigger(createSupabaseMock({ packaging_jobs: {
+        insertSpy: vi.fn(job => { if (!job.package_config.updateOnlyCompanion) ids.push(job.id); }),
+        singleResult: { data: { id: 'standard-job' }, error: null },
+      } }));
+      const policy = makePolicy(split ? { updateOnlyCompanion: {
+        intuneDisplayName: 'Updates', assignments: [], currentIntuneAppId: 'old-companion',
+        uploadHistoryId: 'prior', deployedVersion: '1.0.0',
+      } } : {});
+      await trigger['createPackagingJob'](policy, UPDATE_INFO, 'scheduled', undefined, true);
+      await trigger['createPackagingJob']({ ...policy, updated_at: '2026-01-02T00:00:00Z' }, UPDATE_INFO, 'manual');
+      await trigger['createPackagingJob']({ ...policy, last_auto_update_at: '2026-01-02T00:00:00.001234Z' }, UPDATE_INFO, 'retry');
+      await trigger['createPackagingJob']({ ...policy, id: 'other' }, UPDATE_INFO, 'other');
+      await trigger['createPackagingJob'](policy, { ...UPDATE_INFO, latestVersion: '3' }, 'next');
+      expect(ids).toHaveLength(5);
+      expect(ids[0]).toEqual(expect.any(String));
+      expect(ids[0]).toBe(ids[1]);
+      expect(new Set(ids)).toHaveLength(4);
     });
 
     it('stores psadtConfig and nested installer info on the new job package_config', async () => {
@@ -2402,7 +2409,7 @@ describe('manual update failure tracking preserves stored policy choices', () =>
   it.each(['auto_update', 'notify', 'ignore', 'pin_version'] as const)('only pauses a stored automatic policy: %s', async policyType => {
     const updateSpy = vi.fn();
     const trigger = makeTrigger(createSupabaseMock({ app_update_policies: {
-      singleResult: { data: { policy_type: policyType, consecutive_failures: 2 }, error: null }, updateSpy,
+      singleResult: { data: { policy_type: policyType, consecutive_failures: 2, updated_at: 'revision' }, error: null }, updateSpy,
     } }));
     vi.spyOn(trigger as unknown as { verifyTenantConsent: () => Promise<boolean> }, 'verifyTenantConsent')
       .mockRejectedValueOnce(new Error('synthetic consent read failure'));
@@ -2420,9 +2427,33 @@ describe('manual update failure tracking preserves stored policy choices', () =>
 
 
 describe('trigger pause owner notices', () => {
+  it('leaves the policy alone when the failure counter cannot be read', async () => {
+    const updateSpy = vi.fn();
+    const trigger = makeTrigger(createSupabaseMock({ app_update_policies: {
+      singleResult: { data: null, error: { code: '503' } }, updateSpy,
+    } }));
+    await trigger['incrementFailureCount']('policy');
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  it('re-reads a conflicting increment and only notifies after the pause commits', async () => {
+    notifyPaused.mockClear();
+    const state = { policy_type: 'auto_update', is_enabled: true, consecutive_failures: 1, updated_at: 'first' };
+    const table = { conflict: true, singleResult: { data: state, error: null }, updateSpy: vi.fn() };
+    table.updateSpy.mockImplementationOnce(() => {
+      state.consecutive_failures = 2;
+      state.updated_at = 'second';
+    }).mockImplementationOnce(() => { table.conflict = false; });
+    const trigger = makeTrigger(createSupabaseMock({ app_update_policies: table }));
+    await trigger['incrementFailureCount']('policy');
+    expect(table.updateSpy).toHaveBeenCalledTimes(2);
+    expect(table.updateSpy).toHaveBeenLastCalledWith(expect.objectContaining({ consecutive_failures: 3, is_enabled: false }));
+    expect(notifyPaused).toHaveBeenCalledOnce();
+  });
+
   it.each([['auto_update', true, true], ['auto_update', false, false], ['notify', true, false]] as const)('notifies the owner only on an enabled automatic pause: %s/%s', async (policyType, enabled, expected) => {
     notifyPaused.mockClear();
-    const trigger = makeTrigger(createSupabaseMock({ app_update_policies: { singleResult: { data: { policy_type: policyType, is_enabled: enabled, consecutive_failures: 2, user_id: 'fixture-owner', winget_id: 'Fixture.App', tenant_id: 'fixture-tenant' }, error: null } } }));
+    const trigger = makeTrigger(createSupabaseMock({ app_update_policies: { singleResult: { data: { policy_type: policyType, is_enabled: enabled, consecutive_failures: 2, updated_at: 'revision', user_id: 'fixture-owner', winget_id: 'Fixture.App', tenant_id: 'fixture-tenant' }, error: null } } }));
     await (trigger as unknown as { incrementFailureCount: (id: string, error: string) => Promise<void> }).incrementFailureCount('fixture-policy', 'Fixture failure');
     expect(notifyPaused).toHaveBeenCalledTimes(expected ? 1 : 0);
     if (expected) expect(notifyPaused).toHaveBeenCalledWith({ userId: 'fixture-owner', policyId: 'fixture-policy', wingetId: 'Fixture.App', tenantId: 'fixture-tenant', failures: 3, lastError: 'Fixture failure' });
@@ -2435,7 +2466,7 @@ describe('trigger pause owner notices', () => {
     vi.spyOn(trigger as never, 'ensureCurrentPackageDefaults' as never).mockResolvedValue(undefined as never);
     vi.spyOn(trigger as never, 'createHistoryRecord' as never).mockResolvedValue({ id: 'fixture-history' } as never);
     vi.spyOn(trigger as never, 'createPackagingJob' as never).mockRejectedValue(new Error('Fixture job failure') as never);
-    const failed = vi.spyOn(trigger, 'markUpdateFailed').mockResolvedValue();
+    const failed = vi.spyOn(trigger, 'markUpdateFailed').mockResolvedValue(true);
     ensureQaDemandMock.mockResolvedValue({ state: 'passed', identity: { executionProfileSha256: 'A'.repeat(64) } });
     const result = await trigger.triggerAutoUpdate(policy, UPDATE_INFO, { skipRateLimits: true, skipPriorDeploymentCheck: true, bypassUpdateScope: true });
     expect(result).toMatchObject({ success: false, error: 'Fixture job failure' });
@@ -2450,6 +2481,7 @@ describe('unresolved hosted dispatch admission', () => {
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://fixture.invalid');
     vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'fixture-service');
     const retained: Record<string, unknown> = { id: 'uncertain-job', is_auto_update: true,
+      status: 'failed', updated_at: '2026-11-22T00:00:00Z',
       auto_update_policy_id: 'policy-1', package_config: { autoUpdateHistoryId: 'prior-history' },
       error_code: 'WORKFLOW_DISPATCH_UNRECONCILED', error_details: {}, github_run_id: null, callback_run_id: null };
     if (intervening429) {
@@ -2465,7 +2497,7 @@ describe('unresolved hosted dispatch admission', () => {
     const cleanupClient = { from: (table: string) => {
       const query = { select: () => query, eq: () => query,
         single: async () => ({ error: null, data: table === 'packaging_jobs' ? retained
-          : table === 'auto_update_history' ? { status: 'pending' } : { consecutive_failures: 0, policy_type: 'auto_update' } }),
+          : table === 'auto_update_history' ? { status: 'failed' } : { consecutive_failures: 0, policy_type: 'auto_update' } }),
         update: (value: Record<string, unknown>) => {
           if (table === 'packaging_jobs') Object.assign(retained, value);
           if (table === 'app_update_policies') policyWrite(value);
@@ -2480,7 +2512,7 @@ describe('unresolved hosted dispatch admission', () => {
       await handleAutoUpdateJobCompletion('uncertain-job', 'failed', 'Changed inputs');
       expect(deleted).toBe(false);
       expect(retained.archived_at).toEqual(expect.any(String));
-      expect(policyWrite).toHaveBeenCalledWith(expect.not.objectContaining({ last_auto_update_version: null }));
+      expect(policyWrite).not.toHaveBeenCalled();
       const supabase = createSupabaseMock({ packaging_jobs: { checkpointResult: {
         data: deleted ? null : { id: retained.id }, error: null,
       } } });
@@ -2510,8 +2542,6 @@ describe('unresolved hosted dispatch admission', () => {
     vi.spyOn(trigger as never, 'ensureCurrentPackageDefaults' as never).mockResolvedValue(undefined as never);
     const history = vi.spyOn(trigger as never, 'createHistoryRecord' as never).mockResolvedValue({ id: 'new-history' } as never);
     const job = vi.spyOn(trigger as never, 'createPackagingJob' as never).mockResolvedValue({ id: 'new-job' } as never);
-    vi.spyOn(trigger as never, 'updateHistoryRecord' as never).mockResolvedValue(undefined as never);
-    vi.spyOn(trigger as never, 'updatePolicyTracking' as never).mockResolvedValue(undefined as never);
     const result = await trigger.triggerAutoUpdate(policy, UPDATE_INFO, { skipRateLimits: true });
     expect(result).toMatchObject({ success: false, skipped: true, skipReason: expect.stringContaining('unresolved') });
     expect(history).not.toHaveBeenCalled();expect(job).not.toHaveBeenCalled();
@@ -2544,6 +2574,7 @@ describe('unfinished hosted auto-updates', () => {
     const policyWrite = vi.fn();
     const supabase = createSupabaseMock({ packaging_jobs: {
       checkpointRead: read, insertSpy: vi.fn(job => jobs.push(job)), throwOnError: cancel,
+      matches: filters => jobs.filter(job => Object.entries(filters).every(([key, value]) => job[key] === value)),
       singleResult: { data: { id: 'new-job' }, error: null },
     }, upload_history: { maybeSingleSpy: vi.fn(() => ({
       data: removed && jobs.length ? { removed_at: new Date().toISOString() } : null,
@@ -2583,12 +2614,44 @@ describe('unfinished hosted auto-updates', () => {
         .filter(query => query.update.mock.calls[0]?.[0].status === 'cancelled' && query.in.mock.calls.length);
       expect(writes).toHaveLength(2);
       for (const query of writes) {
-        expect(query.update.mock.calls[0][0].error_code).toBe(removed ? undefined : 'UPDATE_SOURCE_UNVERIFIED');
+        expect(query.update.mock.calls[0][0].error_code).toBe(removed ? 'UPDATE_SOURCE_REMOVED' : 'UPDATE_SOURCE_UNVERIFIED');
         expect(query.in.mock.calls).toEqual([['id', ['new-job']], ['status', ['queued', 'awaiting_qa']]]);
         expect(query.eq.mock.calls).toEqual([['user_id', 'user-1'], ['tenant_id', 'tenant-1']]);
         expect(query.is.mock.calls).toEqual([['github_run_id', null], ['callback_run_id', null]]);
       }
     });
+
+  it.each([
+    [null, true], ['not_applicable', true], ['retained_committed_app', true],
+    ['create_refused', false], ['deleted_uncommitted_app', false], ['create_not_attempted', false],
+  ])('checks prior create evidence before scheduling with state %s', async (state, held) => {
+    const { jobs, run, history } = setup();
+    await run();
+    Object.assign(jobs[0], { status: 'failed', callback_run_id: '123', upload_started_at: 'earlier',
+      archived_at: 'earlier', auto_update_policy_id: null, is_auto_update: false, state });
+    expect(await run()).toMatchObject(held ? { skipped: true, skipReason: expect.stringContaining('Check Intune') } : { success: true });
+    expect(history).toHaveBeenCalledTimes(held ? 1 : 2);
+    expect(await run('3.0.0')).toMatchObject({ success: true });
+  });
+
+  it('holds scheduling while a manual upload has a pending publication marker', async () => {
+    const { jobs, run, history } = setup();
+    await run();
+    Object.assign(jobs[0], { status: 'uploading', auto_update_policy_id: null, is_auto_update: false,
+      error_code: 'WORKFLOW_RESULT_UNKNOWN' });
+    expect(await run()).toMatchObject({ skipped: true, skipReason: expect.stringContaining('Check Intune') });
+    expect(history).toHaveBeenCalledOnce();
+  });
+
+  it('holds a possible publication for the scheduler and permits a confirmed manual redeploy', async () => {
+    const { jobs, run, history } = setup();
+    expect(await run()).toMatchObject({ success: true });
+    Object.assign(jobs[0], { status: 'failed', github_run_id: '123', error_code: 'WORKFLOW_RESULT_UNKNOWN' });
+    expect(await run()).toMatchObject({ skipped: true, skipReason: expect.stringContaining('Check Intune') });
+    expect(history).toHaveBeenCalledOnce();
+    expect(await run(undefined, true)).toMatchObject({ success: true });
+    expect(jobs).toHaveLength(2);
+  });
 
   it('blocks an archived uncertain dispatch even when no active job remains', async () => {
     const { jobs, run, history } = setup();
@@ -2662,8 +2725,6 @@ describe('hosted saved settings repair', () => {
     const failure = vi.spyOn(trigger as never, 'incrementFailureCount');
     vi.spyOn(trigger as never, 'ensureCurrentPackageDefaults').mockResolvedValue(undefined as never);
     vi.spyOn(trigger as never, 'createHistoryRecord').mockResolvedValue({ id: 'history' } as never);
-    vi.spyOn(trigger as never, 'updateHistoryRecord').mockResolvedValue(undefined as never);
-    vi.spyOn(trigger as never, 'updatePolicyTracking').mockResolvedValue(undefined as never);
     ensureQaDemandMock.mockResolvedValue({ state: 'passed', identity: { executionProfileSha256: 'A'.repeat(64) } });
     const run = () => trigger.triggerAutoUpdate(policy, { ...UPDATE_INFO, currentIntuneAppId: 'app' }, { skipRateLimits: true });
     if (scenario === 'read error' || scenario === 'conflict') {
@@ -2687,7 +2748,7 @@ describe('hosted saved settings repair', () => {
 });
 
 it.each([
-  'settings', 'history', 'policy', 'failure count', 'completed', 'failed', 'eligible', 'companion',
+  'settings', 'failure count', 'failed', 'eligible', 'companion',
 ] as const)('logs only the code for %s query failures', async failure => {
   const error = { code: '42501', message: 'private@example.test tenant-secret', details: 'tenant-secret private@example.test', hint: 'private hint' };
   const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -2698,7 +2759,7 @@ it.each([
   const trigger = makeTrigger(createSupabaseMock({
     user_settings: { maybeSingleResult: { data: null, error: failure === 'settings' ? error : null } },
     auto_update_history: { terminalError: error },
-    app_update_policies: { terminalError: error },
+    app_update_policies: { terminalError: error, singleResult: { data: null, error } },
     packaging_jobs: jobs,
   }));
   const assignments = [{ type: 'allUsers', intent: 'updateOnly' }];
@@ -2707,10 +2768,7 @@ it.each([
   } } as Partial<DeploymentConfig>);
   await ({
     settings: () => trigger['getUserUpdateSettings']('secret-user'),
-    history: () => trigger['updateHistoryRecord']('history', {}),
-    policy: () => trigger['updatePolicyTracking']('policy', '2'),
     'failure count': () => trigger['incrementFailureCount']('policy'),
-    completed: () => trigger.markUpdateCompleted('history', 'job'),
     failed: () => trigger.markUpdateFailed('history', 'failure'),
     eligible: () => trigger.getEligiblePolicies(),
     companion: () => trigger['createPackagingJob'](policy, UPDATE_INFO, 'history'),

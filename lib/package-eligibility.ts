@@ -54,6 +54,37 @@ export async function getPackageCompatibilityBlocks(supabase: SupabaseClient<Dat
   return new Set((data || []).map(row => packageCompatibilityKey({ wingetId: row.winget_id, version: row.version, architecture: row.architecture, installerSha256: row.installer_sha256 })).filter(key => wanted.has(key)));
 }
 
+// Keep PostgREST URLs bounded even for long package IDs and versions. A SHA
+// can be shared by multiple releases, so only an exact tuple can block work.
+export async function getPackageCompatibilityCodes(
+  supabase: SupabaseClient<Database>, inputs: readonly CompatibilityInput[]
+): Promise<Map<string, PackageCompatibilityBlockCode>> {
+  const wanted = new Set(inputs.map(packageCompatibilityKey));
+  const hashes = [...new Set(inputs.map(input => input.installerSha256.trim().toUpperCase()))];
+  const codes = new Map<string, PackageCompatibilityBlockCode>();
+  const chunkSize = 50;
+  for (let offset = 0; offset < hashes.length; offset += chunkSize) {
+    const { data, error, count } = await supabase.from('qa_package_blocks')
+      .select('winget_id, version, architecture, installer_sha256, block_code', { count: 'exact' })
+      .in('installer_sha256', hashes.slice(offset, offset + chunkSize))
+      .limit(COMPATIBILITY_BATCH_LIMIT);
+    if (error) throw databaseOperationError('Could not verify package compatibility', error);
+    if (!Array.isArray(data) || count !== data.length || data.length > COMPATIBILITY_BATCH_LIMIT) {
+      throw new Error('Could not verify complete package compatibility batch');
+    }
+    for (const row of data) {
+      const key = packageCompatibilityKey({
+        wingetId: row.winget_id, version: row.version,
+        architecture: row.architecture, installerSha256: row.installer_sha256,
+      });
+      if (!wanted.has(key)) continue;
+      if (!row.block_code || codes.has(key)) throw new Error('Ambiguous package compatibility block');
+      codes.set(key, row.block_code);
+    }
+  }
+  return codes;
+}
+
 export interface CatalogExclusion {
   wingetId: string;
   reason: string;

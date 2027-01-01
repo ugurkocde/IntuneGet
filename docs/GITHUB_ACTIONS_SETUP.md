@@ -2,6 +2,16 @@
 
 IntuneGet sends packaging jobs to a private GitHub repository. A Windows runner downloads the installer, builds an IntuneWin package, uploads it to Intune and reports progress to your server.
 
+## Upgrade an existing installation
+
+Apply the database migrations (including `20261231230000_esp_profile_leases.sql` for Supabase) and deploy the web server first. Let active packaging runs finish, then replace the private repository's `.github/workflows/package-intunewin.yml` with the [updated template](../.github/workflows-reference/package-intunewin.yml). Existing copies do not update automatically.
+
+The workflow uses the existing callback secret and HTTPS origin for `POST /api/package/esp-lease`. Allow this path through your reverse proxy. If coordination or verification fails, check the deployment warning and confirm profile membership in Intune before adding the app manually. The update also verifies assignment transfers before removing old assignments and records signed deployment results for callback recovery.
+
+If you call `POST /api/package` directly for a same-app update, give each cart item a stable `id`. Reuse it when resubmitting after a lost response. Use a new item ID for a deliberate new deployment of the same version. Clients that omit the ID share one job per user, tenant, package, target app and version. Retry confirmed failures through the existing deployment.
+
+On self-hosted Supabase installations, schedule an authenticated `GET /api/cron/cleanup-stale-jobs` every five minutes. Send `Authorization: Bearer <CRON_SECRET>` from the scheduler and keep the secret on the server. Vercel deployments already include this schedule. Verify that the endpoint returns HTTP 200 and can recover a signed result when a final callback is lost. Without the schedule, a job with an unknown result can stay in progress indefinitely.
+
 ## Set up the private repository
 
 1. Create a private repository, enable Actions and restrict write access to trusted maintainers. Runs may contain tenant and app details.
@@ -16,11 +26,11 @@ IntuneGet sends packaging jobs to a private GitHub repository. A Windows runner 
 | `AZURE_CLIENT_ID` | Variables or Secrets | Application (client) ID from Entra. If both exist, the secret takes precedence. |
 | `RUNNER_WINDOWS` | Variables, optional | Leave unset for GitHub's `windows-2025` runner. Overrides must be JSON, such as `"windows-latest"` or `["self-hosted","Windows","X64"]`. |
 
-For your own runner, register a dedicated Windows machine under **Settings > Actions > Runners**. Install Git and PowerShell 7 (`pwsh`), match the labels above and allow outbound access to GitHub, installer sites, Microsoft services and your callback API. Keep other files out of the runner workspace because the workflow cleans it.
+For your own runner, register a dedicated Windows machine under **Settings > Actions > Runners**. Install Git and PowerShell 7.4 or later (`pwsh`, required to encrypt approval details in recovery receipts), match the labels above and allow outbound access to GitHub, installer sites, Microsoft services and your callback API. Keep other files out of the runner workspace because the workflow cleans it.
 
 ## Connect the server
 
-Create a [fine-grained personal access token](https://github.com/settings/tokens) limited to the private repository. Grant **Contents** read and write for repository dispatch and **Actions** read and write to track and cancel runs. Store the token only on the server.
+Create a [fine-grained personal access token](https://github.com/settings/tokens) limited to the private repository. Grant **Contents** read and write for repository dispatch, **Actions** read and write to track and cancel runs, and **Checks** read to recover signed results from annotations. Update existing tokens as well. Store the token only on the server.
 
 Set these server environment variables and restart IntuneGet. If the private repository uses a default branch other than `main`, also set `GITHUB_REF` on the server to that branch name so IntuneGet can find the runs.
 

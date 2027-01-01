@@ -8,7 +8,9 @@ import * as crypto from 'crypto';
 import { spawn } from 'child_process';
 import { PackagerConfig } from './config.js';
 import { PackagingJob, JobPoller } from './job-poller.js';
-import { IntuneUploader, IntuneAppResult, DuplicateAppError } from './intune-uploader.js';
+import { IntuneUploader, IntuneAppResult, DuplicateAppError, CreateUnconfirmed, NoAppCreatedError, ActivationRejected } from './intune-uploader.js';
+import { ApprovalRequired } from './graph-client.js';
+import { unknownResult } from './activation-checkpoint.js';
 import { createLogger, Logger } from './logger.js';
 import {
   psCommentContent,
@@ -126,6 +128,49 @@ export class JobProcessor {
       throw new Error('JobProcessor requires a JobPoller instance to process jobs');
     }
     const poller = this.poller;
+    const beginConfiguration = async (appId: string, version: string) => {
+      if (!job.claimed_at) throw new Error('Missing worker claim');
+      await poller.updateJobStatus(job.id, 'uploading', {
+        intune_app_id: appId, claimedAt: job.claimed_at,
+        configurationClaim: { version, token: crypto.randomUUID() },
+      });
+    };
+    const report = async (app: IntuneAppResult) => {
+      await poller.updateJobStatus(job.id, 'deployed', {
+        claimedAt: job.claimed_at,
+        intune_app_id: app.id, intune_app_url: app.url, progress_percent: 100,
+        warnings: app.warnings ?? [],
+        progress_message: app.warnings?.length ? 'Deployed with configuration warnings' : 'Deployment complete',
+      });
+    };
+    const reportProtectedFailure = async (error: ApprovalRequired | CreateUnconfirmed, app?: IntuneAppResult) => {
+      const approval = error instanceof ApprovalRequired;
+      const id = app?.id ?? job.intune_app_id;
+      const retained = id && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id) ? id : undefined;
+      await poller.updateJobStatus(job.id, 'failed', {
+        claimedAt: job.claimed_at,
+        error_code: approval ? 'INTUNE_APPROVAL_REQUIRED' : unknownResult,
+        ...(approval && { error_category: 'approval' }),
+        error_message: error.message,
+        error_details: retained
+          ? { intuneResourceState: 'retained_existing_app', intuneAppId: retained }
+          : { intuneResourceState: 'reconciliation_failed' },
+        ...(retained && { intune_app_id: retained, intune_app_url: app?.url }),
+      });
+    };
+    if (job.error_code === 'INTUNE_APPROVAL_REQUIRED' || job.error_category === 'approval') {
+      // A stale claim must never resume a protected upload or replace its evidence.
+      throw new ApprovalRequired();
+    }
+    if (job.intune_app_id || job.error_code === unknownResult || (job.package_config as { localConfigurationRepair?: unknown } | null)?.localConfigurationRepair === true) {
+      try {
+        const published = await this.uploader.resumePublished(job, undefined, beginConfiguration);
+        if (published) return report(published);
+      } catch (error) {
+        if (error instanceof ApprovalRequired) return reportProtectedFailure(error);
+        throw error;
+      }
+    }
     const host = this.packagingPlatform();
     let jobWorkDir: string;
     if (host === 'linux') {
@@ -183,6 +228,8 @@ export class JobProcessor {
       // Step 7: Upload to Intune (70-95%)
       await poller.updateJobProgress(job.id, 75, 'Uploading to Intune...');
       let intuneApp;
+      let checkpoint: IntuneAppResult | undefined;
+      let activationVersion: string | undefined;
       try {
         intuneApp = await this.uploader.uploadToIntune(
           job,
@@ -197,9 +244,22 @@ export class JobProcessor {
             // Map upload progress (0-100) to overall progress (75-95)
             const overallPercent = 75 + Math.floor(percent * 0.2);
             await poller.updateJobProgress(job.id, overallPercent, message);
-          }
+          },
+          async (app, version) => {
+            checkpoint = app;
+            await poller.updateJobStatus(job.id, 'uploading', {
+              intune_app_id: app.id, intune_app_url: app.url,
+              activationVersion: version,
+            });
+            activationVersion = version;
+          },
+          beginConfiguration
         );
       } catch (error) {
+        if (error instanceof ApprovalRequired || error instanceof CreateUnconfirmed) {
+          await reportProtectedFailure(error, checkpoint);
+          return;
+        }
         if (error instanceof DuplicateAppError) {
           // Same app already deployed to this tenant via IntuneGet (by any
           // user): finish as duplicate_skipped instead of failing the job.
@@ -217,22 +277,23 @@ export class JobProcessor {
           });
           return;
         }
+        if (checkpoint) {
+          await poller.updateJobStatus(job.id, 'failed', {
+            intune_app_id: checkpoint.id, intune_app_url: checkpoint.url,
+            ...(error instanceof ActivationRejected ? { rejectedActivationVersion: activationVersion } : {}),
+            error_message: `App ${checkpoint.id} created. Upload not confirmed. ${error instanceof Error ? error.message : String(error)}`,
+          });
+          return;
+        }
+        if (error instanceof NoAppCreatedError && job.claimed_at && !job.intune_app_id && !job.error_code && !job.error_details) {
+          await poller.updateJobStatus(job.id, 'failed', {
+            noAppCreated: true, claimedAt: job.claimed_at, error_message: error.message,
+          });
+          return;
+        }
         throw error;
       }
-
-      // Step 8: Mark as deployed (100%)
-      await poller.updateJobStatus(job.id, 'deployed', {
-        intune_app_id: intuneApp.id,
-        intune_app_url: intuneApp.url,
-        progress_percent: 100,
-        progress_message: 'Deployment complete',
-      });
-
-      this.logger.info('Job completed successfully', {
-        jobId: job.id,
-        intuneAppId: intuneApp.id,
-        displayName: job.display_name,
-      });
+      await report(intuneApp);
     } finally {
       // Cleanup job work directory
       try {

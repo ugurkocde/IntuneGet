@@ -29,7 +29,7 @@ describe('MSP dispatch admission retries', () => {
     { status: 429, identity: true, longDelay: true },
     { status: 503, identity: false, callbackWins: true },
   ])('persists a bounded disposition for $status with identity=$identity', async ({ status, identity: hasIdentity, longDelay = false, callbackWins = false }) => {
-    const batch = { id: 'batch', winget_id: 'Microsoft.DotNet.Framework.Runtime', version: '2', display_name: 'App', architecture: 'x64', concurrency_limit: 1,
+    const batch = { id: 'batch', status: 'pending', winget_id: 'Microsoft.DotNet.Framework.Runtime', version: '2', display_name: 'App', architecture: 'x64', concurrency_limit: 1,
       created_by_user_id: 'msp-user', created_by_email: null };
     const item = { id: 'item', tenant_id: 'customer' };
     const itemChanges: Array<Record<string, unknown>> = [];
@@ -126,16 +126,25 @@ describe('MSP dispatch admission retries', () => {
     createServerClient.mockReturnValue({ from: (table: string) => {
       let stale = false;
       let writingFailure = false;
+      const filters = new Map<string, unknown>();
+      const where = (key: string, value: unknown) => { filters.set(key, value); return builder; };
       const builder = {
-        select: () => builder, order: () => builder, limit: () => builder, eq: () => builder,
+        select: () => builder, order: () => builder, limit: () => builder, eq: where, is: where,
         lt: () => { stale = true; return builder; },
-        in: (_key: string, ids: string[]) => { if (writingFailure) failedIds.push(...ids); return builder; },
+        in: () => builder, lte: () => builder,
         update: (value: Record<string, unknown>) => { writingFailure = value.status === 'failed'; return builder; },
-        single: async () => ({ data: { id: 'batch', concurrency_limit: 1 }, error: null }),
+        single: async () => ({ data: { id: 'batch', status: 'in_progress', concurrency_limit: 1 }, error: null }),
+        maybeSingle: async () => {
+          expect(filters.get('status')).toBe('in_progress');
+          expect(filters.get('packaging_job_id')).toBe(status === 'unlinked' ? null : 'job');
+          if (writingFailure) failedIds.push(String(filters.get('id')));
+          return { data: { id: filters.get('id') }, error: null };
+        },
         then: (resolve: (r: unknown) => unknown) => Promise.resolve({ error: null, count: 1,
           data: table === 'msp_batch_deployments' ? [{ id: 'batch' }]
             : table === 'packaging_jobs' ? status === 'missing' ? [] : [{ id: 'job', status, packaging_started_at: status === 'queued' ? null : new Date(Date.now() - (old ? 60 * 60_000 : 0)).toISOString() }]
-              : stale ? [{ id: 'item', packaging_job_id: status === 'unlinked' ? null : 'job' }] : [{ id: 'item', status: 'in_progress' }],
+              : filters.has('msp_batch_deployments.status') ? []
+              : stale ? [{ id: 'item', batch_id: 'batch', packaging_job_id: status === 'unlinked' ? null : 'job' }] : [{ id: 'item', status: 'in_progress' }],
         }).then(resolve),
       };
       return builder;
@@ -171,7 +180,7 @@ describe('MSP dispatch admission retries', () => {
       const builder = {
         select: () => builder, order: () => builder, limit: () => builder, eq: () => builder, is: () => builder,
         update: (value: Record<string, unknown>) => { change = value; if (table === 'packaging_jobs') jobChanges.push(value); if (table === 'msp_batch_deployment_items') itemChanges.push(value); return builder; },
-        single: async () => ({ data: batch, error: null }), maybeSingle: async () => result(),
+        single: async () => ({ data: { ...batch, status: 'in_progress' }, error: null }), maybeSingle: async () => result(),
         then: (resolve: (r: unknown) => unknown) => Promise.resolve(result()).then(resolve),
       };
       return builder;

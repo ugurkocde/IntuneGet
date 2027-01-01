@@ -31,7 +31,7 @@ function githubHeaders(token: string): HeadersInit {
 export async function cancelStaleWaitingQaRuns(
   now: Date = new Date(),
   fetchImpl: typeof fetch = fetch
-): Promise<number[]> {
+): Promise<{ cancelledRunIds: number[]; conflictedRunIds: number[] }> {
   const config = getGitHubActionsConfig();
   const repositoryPath = `${encodeURIComponent(config.owner)}/${encodeURIComponent(config.workflowsRepo)}`;
   const workflowPath = encodeURIComponent(QA_WORKFLOW_FILE);
@@ -54,6 +54,7 @@ export async function cancelStaleWaitingQaRuns(
       Number.isFinite(createdAt) && createdAt <= staleBefore;
   }
   const cancelledRunIds: number[] = [];
+  const conflictedRunIds: number[] = [];
   for (const status of ['waiting', 'queued']) {
     const query = new URLSearchParams({ status, per_page: String(MAX_WAITING_RUNS) });
     const payload = await get(`/actions/workflows/${workflowPath}/runs?${query}`);
@@ -80,9 +81,15 @@ export async function cancelStaleWaitingQaRuns(
         cancelledRunIds.push(runId);
         continue;
       }
-      if (cancellation.status === 404 || cancellation.status === 409) continue;
+      if (cancellation.status === 409) {
+        // A conflict alone does not prove a run is orphaned. The dispatcher
+        // rechecks its identity, age and lack of jobs after this attempt.
+        if (fresh.status === 'queued' && jobs.total_count === 0) conflictedRunIds.push(runId);
+        continue;
+      }
+      if (cancellation.status === 404) continue;
       throw new Error(`Could not cancel stale waiting QA workflow ${runId} (${cancellation.status}).`);
     }
   }
-  return cancelledRunIds;
+  return { cancelledRunIds, conflictedRunIds };
 }

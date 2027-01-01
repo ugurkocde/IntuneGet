@@ -5,6 +5,7 @@ import { withSettingsAccess } from '../settings/access';
 import { applyAppSettings } from '../settings/apply';
 import { readDeployedApp, readDeploymentPair } from '@/lib/db/deployed-app';
 import { splitAssignments, type DeploymentPair } from '@/lib/split-app';
+import { hasValidAssignmentFilter } from '@/packager/src/assignment-filter';
 
 const assignmentList = z.array(z.object({
   type: z.enum(['allUsers', 'allDevices', 'group', 'exclusionGroup']),
@@ -17,7 +18,8 @@ const assignmentList = z.array(z.object({
   notifications: z.enum(['showAll', 'showReboot', 'hideAll']).optional(),
   deliveryOptimizationPriority: z.enum(['notConfigured', 'foreground']).optional(),
   autoUpdateSupersededApps: z.boolean().optional(),
-}).refine(a => (a.type !== 'group' && a.type !== 'exclusionGroup') || !!a.groupId));
+}).refine(hasValidAssignmentFilter)
+  .refine(a => (a.type !== 'group' && a.type !== 'exclusionGroup') || !!a.groupId));
 
 // Parse all lists through the same schema so field order is consistent.
 // Display labels can change without altering a target or filter.

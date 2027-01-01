@@ -11,6 +11,7 @@ import { fetchIconAsBase64 } from '@/lib/intune-icon';
 import { resolveIntuneDisplayName } from '@/lib/intune-display-name';
 import { storeDeployErrorCategory, storeDeployUserMessage, type StoreDeployErrorCode } from '@/lib/store-deploy-recovery';
 import { logValue } from '@/lib/server-log';
+import { assertAssignmentFilters } from '@/packager/src/assignment-filter';
 
 export type { StoreDeployErrorCode } from '@/lib/store-deploy-recovery';
 
@@ -19,6 +20,8 @@ const GRAPH_BETA = 'https://graph.microsoft.com/beta';
 const PUBLISH_WAIT_TIMEOUT_MS = 150_000;
 const PUBLISH_POLL_INTERVAL_MS = 3_000;
 const ASSIGN_RETRY_INTERVAL_MS = 5_000;
+const ASSIGNMENT_READ_ATTEMPTS = 3;
+const ASSIGNMENT_READ_INTERVAL_MS = 1_000;
 const TOTAL_PUBLISH_BUDGET_MS = 200_000;
 /** Time kept back from the publish wait so the first assign call still fits before the deadline. */
 const ASSIGN_CALL_RESERVE_MS = 10_000;
@@ -27,6 +30,7 @@ const ASSIGN_CALL_RESERVE_MS = 10_000;
 const NOT_PUBLISHED_MESSAGE = /\bpublishingstate\s+is\s+not\s+['"]?published\b/i;
 
 export interface StoreDeployOptions {
+  tenantId?: string;
   /**
    * Absolute epoch ms by which the publish wait and assign retries must stop.
    * The caller sets it from its own request start so the whole invocation fits its time limit.
@@ -117,6 +121,7 @@ export async function deployStoreApp(
   accessToken: string,
   options: StoreDeployOptions = {}
 ): Promise<StoreDeployResult> {
+  assertAssignmentFilters(item.assignments);
   // Fetch icon as base64 if we have a Store CDN URL
   const largeIcon = await fetchIconAsBase64(item.iconPath);
 
@@ -175,8 +180,7 @@ export async function deployStoreApp(
   // Step 2: Wait for the app to finish publishing before assigning
   // Intune winGetApp goes through a publishing phase after creation
   const needsWait = (item.assignments && item.assignments.length > 0) ||
-                    (item.categories && item.categories.length > 0) ||
-                    (item.espProfiles && item.espProfiles.length > 0);
+                    (item.categories && item.categories.length > 0);
   // Publish wait plus assign retries share one budget, capped by the caller's request deadline.
   const deadline = Math.min(
     Date.now() + TOTAL_PUBLISH_BUDGET_MS,
@@ -192,9 +196,9 @@ export async function deployStoreApp(
   }
 
   // Step 3: Apply assignments (if any)
-  if (item.assignments && item.assignments.length > 0) {
-    await applyStoreAssignments(intuneAppId, item.assignments, accessToken, deadline);
-  }
+  const assignedRequired = item.assignments?.length
+    ? await applyStoreAssignments(intuneAppId, item.assignments, accessToken, deadline)
+    : false;
 
   // Step 4: Apply categories (if any)
   if (item.categories && item.categories.length > 0) {
@@ -205,7 +209,10 @@ export async function deployStoreApp(
   const warnings: string[] = [];
   if (item.espProfiles && item.espProfiles.length > 0) {
     try {
-      await applyEspProfiles(intuneAppId, item.espProfiles, accessToken);
+      if (!assignedRequired || !await applyEspProfiles(intuneAppId, item.espProfiles, accessToken, deadline, options.tenantId)) {
+        logStoreDeployIssue('warn', item.wingetId, 'STORE_ESP_REQUIRED_UNCONFIRMED');
+        warnings.push('The app was deployed, but IntuneGet skipped one or more Enrollment Status Page profiles because it could not confirm a required assignment. Check the assignments in Intune.');
+      }
     } catch {
       // The exception can carry a Graph response body, so nothing from it is logged.
       logStoreDeployIssue('error', item.wingetId, 'STORE_ESP_PROFILE_FAILED');
@@ -217,14 +224,14 @@ export async function deployStoreApp(
 }
 
 /**
- * Apply assignments to a Store app using winGetAppAssignmentSettings.
+ * Return whether the accepted Graph payload included a required assignment.
  */
 async function applyStoreAssignments(
   appId: string,
   assignments: PackageAssignment[],
   accessToken: string,
   deadline: number
-): Promise<void> {
+): Promise<boolean> {
   const graphAssignments = assignments
     .map((assignment) => {
       let target: Record<string, unknown>;
@@ -280,7 +287,7 @@ async function applyStoreAssignments(
     })
     .filter(Boolean);
 
-  if (graphAssignments.length === 0) return;
+  if (graphAssignments.length === 0) return false;
 
   // Every attempt starts only before the deadline and is aborted at it.
   let lastError = 'the publish deadline passed before the app could be assigned';
@@ -311,7 +318,7 @@ async function applyStoreAssignments(
       throw new StoreDeployError('STORE_APP_ASSIGN_FAILED', 'Failed to assign Store app');
     }
 
-    if (response.ok) return;
+    if (response.ok) return graphAssignments.some(isRequiredInclusion);
 
     // The body is read only to recognize the publishing state 400. It is never kept in a message.
     const errorBody = await response.text().catch(() => '');
@@ -400,17 +407,65 @@ async function waitForPublished(
   logStoreDeployIssue('warn', storeAppId, 'STORE_APP_NOT_PUBLISHED');
 }
 
-/**
- * Add the deployed app to selected ESP profiles.
- */
+function isRequiredInclusion(row: unknown): boolean {
+  const assignment = row as { intent?: unknown; target?: { '@odata.type'?: unknown; groupId?: unknown } } | null;
+  if (assignment?.intent !== 'required') return false;
+  const target = assignment.target;
+  switch (target?.['@odata.type']) {
+    case '#microsoft.graph.allLicensedUsersAssignmentTarget':
+    case '#microsoft.graph.allDevicesAssignmentTarget':
+      return true;
+    case '#microsoft.graph.groupAssignmentTarget':
+      return typeof target.groupId === 'string' && target.groupId.trim().length > 0;
+    default:
+      return false;
+  }
+}
+
+function isCompleteAssignment(row: unknown): boolean {
+  const assignment = row as { intent?: unknown; target?: { '@odata.type'?: unknown; groupId?: unknown } } | null;
+  const type = assignment?.target?.['@odata.type'];
+  if (typeof assignment?.intent !== 'string' || !assignment.intent.trim() || typeof type !== 'string' || !type.trim()) return false;
+  if (type === '#microsoft.graph.groupAssignmentTarget' || type === '#microsoft.graph.exclusionGroupAssignmentTarget') {
+    const groupId = assignment.target?.groupId;
+    return typeof groupId === 'string' && groupId.trim().length > 0;
+  }
+  return true;
+}
+
+/** Graph can briefly return stale assignments after /assign. Retry only complete reads. */
+async function confirmRequiredAssignment(appId: string, accessToken: string, deadline: number): Promise<boolean> {
+  for (let attempt = 1; attempt <= ASSIGNMENT_READ_ATTEMPTS; attempt++) {
+    const remaining = remainingMs(deadline);
+    if (remaining <= 0) return false;
+    const response = await graphGet(
+      `/deviceAppManagement/mobileApps/${appId}/assignments?$select=intent,target`,
+      accessToken,
+      AbortSignal.timeout(remaining)
+    );
+    if (response.status !== 200) return false;
+    const data = await response.json();
+    if (!Array.isArray(data?.value) || '@odata.nextLink' in data || !data.value.every(isCompleteAssignment)) return false;
+    if (data.value.some(isRequiredInclusion)) return true;
+    if (attempt === ASSIGNMENT_READ_ATTEMPTS || remainingMs(deadline) <= ASSIGNMENT_READ_INTERVAL_MS) break;
+    await sleep(ASSIGNMENT_READ_INTERVAL_MS);
+  }
+  return false;
+}
+
+/** Recheck before each profile in case assignments changed since /assign. */
 async function applyEspProfiles(
   appId: string,
   espProfiles: EspProfileSelection[],
-  accessToken: string
-): Promise<void> {
+  accessToken: string,
+  deadline: number,
+  tenantId?: string
+): Promise<boolean> {
   for (const profile of espProfiles) {
-    await addAppToEspProfile(accessToken, profile.id, appId);
+    if (!await confirmRequiredAssignment(appId, accessToken, deadline) || remainingMs(deadline) <= 0) return false;
+    await addAppToEspProfile(accessToken, profile.id, appId, tenantId);
   }
+  return true;
 }
 
 async function graphGet(

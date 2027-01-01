@@ -107,6 +107,10 @@ import { QA_PRIORITY_CUSTOMER } from '@/lib/qa/constants';
 import { packageCompatibilityKey, PACKAGE_VERSION_UNAVAILABLE_MESSAGE } from '@/lib/package-eligibility';
 import { QaGateNotPassedError, QaGateError, QaSecurityGateError, QaCompatibilityGateError } from '@/lib/qa/gate';
 
+// Load the real implementation before any test installs a fake clock or
+// queues one-shot mocks. A cold import must not outlive the test that uses it.
+const { ensureQaDemand } = await vi.importActual<typeof import('@/lib/qa/demand')>('@/lib/qa/demand');
+
 function chain(result: { data: unknown; error: unknown; count?: number }) {
   const builder: Record<string, unknown> = {};
   for (const method of ['select', 'eq', 'is', 'or', 'not', 'filter', 'order', 'limit', 'range', 'update', 'lte', 'in']) {
@@ -956,6 +960,7 @@ describe('GET /api/cron/qa-resume', () => {
       let revision = 0;
       const jobsQuery = () => {
         const eqs: Array<[string, unknown]> = [];
+        let excludedStatuses: string[] = [];
         let lte: [string, string] | undefined; const inFilters: [string, unknown[]][] = [];
         const orders: Array<[string, boolean]> = []; let limit = Infinity; let inner = false; let patch: Row | undefined;
         let returnIds = false;
@@ -963,6 +968,7 @@ describe('GET /api/cron/qa-resume', () => {
         let relink = false;
         let revisions: Map<string, string> | undefined;
         const matching = () => jobs.filter(job => (!revisions || revisions.get(String(job.id)) === job.updated_at) && eqs.every(([column, value]) => valueOf(job, column) === value)
+          && !excludedStatuses.includes(String(job.status))
           && (!lte || (job[lte[0]] != null && String(job[lte[0]]) <= lte[1]))
           && (!relink || job.qa_candidate_id === null || candidateStatus(job) === 'superseded')
           && inFilters.every(([key, values]) => values.includes(key === 'qa_candidates.status' ? candidateStatus(job) : job[key])));
@@ -975,7 +981,7 @@ describe('GET /api/cron/qa-resume', () => {
             return 0;
           }).slice(0, limit);
           reads.push({ inner, limit, returned: picked.map(job => String(job.id)) });
-          return { count: picked.length, data: picked.map(job => structuredClone(inner ? { ...job, qa_candidates: { status: candidateStatus(job) } } : { ...job, companion: valueOf(job, 'package_config->>updateOnlyCompanion'), uncertain: valueOf(job, 'error_details->>workflow_dispatch_unconfirmed_at') })), error: null };
+          return { count: picked.length, data: picked.map(job => structuredClone(inner ? { ...job, qa_candidates: { status: candidateStatus(job) } } : { ...job, standardId: valueOf(job, 'package_config->>updateOnlyCompanionOf'), companion: valueOf(job, 'package_config->>updateOnlyCompanion'), uncertain: valueOf(job, 'error_details->>workflow_dispatch_unconfirmed_at') })), error: null };
         };
         const write = () => {
           const targets = matching();
@@ -999,13 +1005,20 @@ describe('GET /api/cron/qa-resume', () => {
         };
         builder.update = (value: Row) => { patch = value; return builder; };
         builder.eq = (column: string, value: unknown) => {
-          if (column !== 'qa_candidates.status' || value !== 'superseded') eqs.push([column, value]);
+          if (column !== 'qa_candidates.status' || value !== 'superseded') {
+            eqs.push([column, column === 'package_config->>updateOnlyCompanion' ? value === 'true' : value]);
+          }
+          return builder;
+        };
+        builder.not = (column: string, operator: string, values: string) => {
+          if (column !== 'status' || operator !== 'in') throw new Error('Unsupported exclusion');
+          excludedStatuses = values.slice(1, -1).split(',');
           return builder;
         };
         builder.is = (column: string, value: unknown) => { eqs.push([column, value]); return builder; };
         builder.lte = (column: string, value: string) => { lte = [column, value]; return builder; };
         builder.in = (column: string, values: unknown[]) => { inFilters.push([column, values]); return builder; };
-        builder.order = (column: string, options: { ascending: boolean }) => { orders.push([column, options.ascending]); return builder; };
+        builder.order = (column: string, options = { ascending: true }) => { orders.push([column, options.ascending]); return builder; };
         builder.limit = (value: number) => { limit = value; return builder; };
         builder.abortSignal = () => Promise.resolve(read());
         builder.maybeSingle = async () => (patch ? write() : read());
@@ -1176,6 +1189,10 @@ describe('GET /api/cron/qa-resume', () => {
               if (fault === 'lookup') return chain({ data: null, error: { message: 'unavailable' } });
               if (fault === 'capped') {
                 let offset = 0;
+                query.gt = (column: string, value: string) => {
+                  const ids = jobs.filter(job => String(job[column]) > value).map(job => job.id);
+                  return (query.in as (column: string, values: unknown[]) => unknown)('id', ids);
+                };
                 query.range = (start: number) => { offset = start; return query; };
                 const read = query.then as (resolve: (result: { data: Row[] }) => unknown) => unknown;
                 query.then = (resolve: (result: unknown) => unknown) => read(result =>
@@ -1188,6 +1205,211 @@ describe('GET /api/cron/qa-resume', () => {
         } });
         return { jobs, history, lookup, candidates, writes, sizes, run: () => GET(request()) };
       }
+
+      function companions(fault = '') {
+        const fixture = repeats({}, fault);
+        for (const job of fixture.jobs) {
+          Object.assign(job.package_config as Row, { updateOnlyCompanion: true, updateOnlyCompanionOf: 'standard' });
+        }
+        return fixture;
+      }
+
+      it.each([true, false])('resumes one automatic companion across concurrent ticks (local %s)', async localPackager => {
+        getFeatureFlagsMock.mockReturnValue({ localPackager });
+        triggerPackagingWorkflowMock.mockResolvedValue({ runId: 123 });
+        const { jobs, history, run } = companions();
+        await Promise.all([run(), run()]);
+        expect(jobs.map(job => job.status)).toEqual(['duplicate_skipped', 'duplicate_skipped', localPackager ? 'queued' : 'packaging']);
+        expect(history.map(row => row.status)).toEqual(['cancelled', 'cancelled', 'pending']);
+        expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(localPackager ? 0 : 1);
+        expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+      });
+
+      it.each(['queued', 'packaging', 'uploading', 'completed', 'deployed'])('skips companions covered by an older %s sibling', async status => {
+        const { jobs, run } = companions();
+        Object.assign(jobs[0], { status, completed_at: '2026-10-01', intune_app_id: 'prior' });
+        await run();
+        expect(jobs.map(job => job.status)).toEqual([status, 'duplicate_skipped', 'duplicate_skipped']);
+      });
+
+      it('finds pending activation on the next companion history page', async () => {
+        const { jobs, run } = companions('capped');
+        Object.assign(jobs[2], { status: 'deployed', directPolicy: { job_id: 'c' } });
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['duplicate_skipped', 'duplicate_skipped', 'deployed']);
+      });
+
+      it.each(['queued', 'uploading', 'deployed', 'earlier', 'failed'])('respects a %s manual companion during automatic QA resume', async state => {
+        const { jobs, run } = companions();
+        Object.assign(jobs[0], {
+          is_auto_update: false, auto_update_policy_id: null, status: state === 'earlier' ? 'deployed' : state,
+          completed_at: state === 'earlier' ? '2026-10-01' : '2026-10-03',
+          package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: 'manual' },
+        });
+        const saved = structuredClone(jobs[0]);
+        await run();
+        expect(jobs[0]).toEqual(saved);
+        expect(jobs.slice(1).map(job => job.status)).toEqual(
+          ['queued', 'uploading'].includes(state) ? ['awaiting_qa', 'awaiting_qa']
+            : ['duplicate_skipped', state === 'deployed' ? 'duplicate_skipped' : 'queued'],
+        );
+      });
+
+      it.each([{ tenant_id: 'other' }, { user_id: 'other' }, { winget_id: 'Other.App' },
+        { auto_update_policy_id: 'other' }, { version: '2' }])('isolates automatic companions by %j', async change => {
+        const { jobs, run } = companions();
+        Object.assign(jobs[2], change);
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['duplicate_skipped', 'queued', 'queued']);
+      });
+
+      it('elects a single companion across distinct pairs and legacy rows', async () => {
+        const { jobs, run } = companions();
+        delete (jobs[0].package_config as Row).updateOnlyCompanionOf;
+        (jobs[1].package_config as Row).updateOnlyCompanionOf = 'other';
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['duplicate_skipped', 'duplicate_skipped', 'queued']);
+        expect(jobs.slice(0, 2).map(job => job.error_code)).toEqual(['QA_REDUNDANT_COMPANION', 'QA_REDUNDANT_COMPANION']);
+      });
+
+      it.each(['standards first', 'companions first', 'concurrent', 'deployed', 'uploading'])(
+        'preserves one matching standard and companion across overlapping pairs (%s)', async mode => {
+          const { jobs, run } = repeats();
+          const [first, second] = jobs;
+          jobs.pop();
+          // Interleave inserts. The older standard got its companion last.
+          const child = (parent: Row, id: string, created_at: string) => ({
+            ...parent, id, created_at, package_config: {
+              ...(parent.package_config as Row), autoUpdateHistoryId: undefined,
+              updateOnlyCompanion: true, updateOnlyCompanionOf: parent.id,
+            },
+            qa_resume_due_at: mode === 'companions first' ? '2025-12-01' : '2026-01-02',
+          });
+          const oldChild = child(first, 'd', '2026-10-04');
+          const newChild = child(second, 'e', '2026-10-03');
+          jobs.push(oldChild, newChild);
+          const covered = mode === 'deployed' || mode === 'uploading';
+          if (covered) {
+            for (const job of [first, oldChild]) Object.assign(job, {
+              status: mode, intune_app_id: 'prior-' + job.id, completed_at: mode === 'deployed' ? '2026-10-05' : null,
+            });
+          }
+          if (mode === 'concurrent') await Promise.all([run(), run()]);
+          else await run();
+          expect(jobs.map(job => job.status)).toEqual(covered
+            ? [mode, 'duplicate_skipped', mode, 'duplicate_skipped']
+            : ['duplicate_skipped', 'queued', 'duplicate_skipped', 'queued']);
+        },
+      );
+
+      it('finds the winning standard outside the current companion page', async () => {
+        const { jobs, run } = repeats();
+        const [first, second, child] = jobs;
+        Object.assign(second, { qa_resume_due_at: '2099-01-01' });
+        Object.assign(first, { qa_resume_due_at: '2099-01-01' });
+        Object.assign(child.package_config as Row, { updateOnlyCompanion: true, updateOnlyCompanionOf: second.id });
+        jobs.push({ ...child, id: 'later', created_at: '2026-10-03',
+          package_config: { ...(child.package_config as Row), updateOnlyCompanionOf: first.id } });
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['awaiting_qa', 'awaiting_qa', 'queued', 'duplicate_skipped']);
+      });
+
+      it('ignores a settled failure and waits for the winning legacy companion outside the due page', async () => {
+        const { jobs, run } = companions();
+        for (const job of jobs) delete (job.package_config as Row).updateOnlyCompanionOf;
+        jobs[0].status = 'qa_failed';
+        jobs[2].qa_resume_due_at = '2099-01-01';
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['qa_failed', 'duplicate_skipped', 'awaiting_qa']);
+        jobs[2].qa_resume_due_at = '2026-01-01';
+        await run();
+        expect(jobs[2].status).toBe('queued');
+      });
+
+      it('defers companion dispatch when a duplicate changes during retirement', async () => {
+        const { jobs, run } = companions('race');
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['awaiting_qa', 'duplicate_skipped', 'awaiting_qa']);
+      });
+
+      it.each(['queued', 'packaging', 'uploading'])('defers a companion during %s and releases it after deployment', async status => {
+        const { jobs, history, run } = repeats();
+        jobs.splice(1, 1);
+        history.splice(1, 1);
+        Object.assign(jobs[0], { status, error_code: 'WORKFLOW_RESULT_UNKNOWN' });
+        Object.assign(jobs[1].package_config as Row, { updateOnlyCompanion: true, updateOnlyCompanionOf: 'a' });
+        expect(await (await run()).json()).toMatchObject({ waiting: 1 });
+        expect(jobs[1].status).toBe('awaiting_qa');
+        expect(jobs[1].archived_at).toBeFalsy();
+        expect(history[1].status).toBe('pending');
+        Object.assign(jobs[0], { status: 'deployed', error_code: null });
+        vi.setSystemTime(new Date(String(jobs[1].qa_resume_due_at)));
+        await run();
+        expect(jobs[1].status).toBe('queued');
+      });
+
+      it('defers for an active manual retry but retires when another matching result is terminal', async () => {
+        const { jobs, run } = repeats();
+        const manual = { is_auto_update: false, auto_update_policy_id: null, error_code: 'WORKFLOW_RESULT_UNKNOWN' };
+        Object.assign(jobs[0], manual, { status: 'uploading' });
+        Object.assign(jobs[1], manual, { status: 'packaging' });
+        await run();
+        expect(jobs[2].status).toBe('awaiting_qa');
+        Object.assign(jobs[1], { status: 'failed', archived_at: 'earlier' });
+        vi.setSystemTime(new Date(String(jobs[2].qa_resume_due_at)));
+        await run();
+        expect(jobs[2].status).toBe('duplicate_skipped');
+        expect(jobs[2].status_message).toContain('result was unknown');
+      });
+
+      it.each([false, true])('retires waiting copies after an unknown publication, companion %s', async companion => {
+        getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+        const { jobs, run } = repeats({}, 'capped');
+        if (companion) for (const job of jobs) (job.package_config as Row).updateOnlyCompanion = true;
+        Object.assign(jobs[0], { status: 'failed', archived_at: 'earlier', error_code: 'WORKFLOW_RESULT_UNKNOWN',
+          github_run_id: '123', callback_run_id: '123' });
+        await run();
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['failed', 'duplicate_skipped', 'duplicate_skipped']);
+        for (const job of jobs.slice(1)) {
+          expect(job.status_message).toBe('Skipped because the earlier deployment result was unknown. Check Intune before redeploying.');
+        }
+        expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['retained_committed_app', 'duplicate_skipped'], ['not_applicable', 'duplicate_skipped'],
+        ['create_refused', 'queued'], ['deleted_uncommitted_app', 'queued'],
+      ])('checks prior companion uploads at QA resume after %s', async (intuneResourceState, expected) => {
+        const { jobs, run } = repeats();
+        jobs.splice(1, 1);
+        for (const job of jobs) (job.package_config as Row).updateOnlyCompanion = true;
+        Object.assign(jobs[0], { status: 'failed', archived_at: 'earlier', auto_update_policy_id: null,
+          is_auto_update: false, callback_run_id: '123', github_run_id: '123', upload_started_at: 'earlier',
+          error_details: { intuneResourceState } });
+        await run();
+        expect(jobs[1].status).toBe(expected);
+        if (expected === 'duplicate_skipped') expect(jobs[1].status_message).toContain('result was unknown');
+      });
+
+      it.each([
+        ['WORKFLOW_START_UNCONFIRMED', {}, 'queued'],
+        ['WORKFLOW_INITIAL_CALLBACK_TIMEOUT', { github_run_id: '123' }, 'queued'],
+        ['WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', { callback_run_id: '123', progress_percent: 50 }, 'queued'],
+        ['WORKFLOW_UPLOAD_CALLBACK_TIMEOUT', {}, 'duplicate_skipped'],
+        ['WORKFLOW_START_UNCONFIRMED', { progress_percent: 70 }, 'duplicate_skipped'],
+        ['WORKFLOW_INITIAL_CALLBACK_TIMEOUT', { intune_app_id: 'app' }, 'duplicate_skipped'],
+        ['WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', { intune_app_url: 'https://intune.microsoft.com/app' }, 'duplicate_skipped'],
+        ['WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', { upload_started_at: 'earlier' }, 'duplicate_skipped'],
+        ['WORKFLOW_PACKAGING_CALLBACK_TIMEOUT', { error_details: { intuneResourceState: 'activation_unconfirmed' } }, 'duplicate_skipped'],
+      ] as const)('checks standard QA resume after %s with %j', async (error_code, evidence, expected) => {
+        const { jobs, run } = repeats();
+        jobs.splice(1, 1);
+        Object.assign(jobs[0], { status: 'failed', archived_at: 'earlier', error_code, ...evidence });
+        await run();
+        expect(jobs[1].status).toBe(expected);
+        if (expected === 'duplicate_skipped') expect(jobs[1].status_message).toContain('result was unknown');
+      });
 
       it('resumes a lost update runner once and keeps its history open', async () => {
         getFeatureFlagsMock.mockReturnValue({ localPackager: false });
@@ -1225,6 +1447,7 @@ describe('GET /api/cron/qa-resume', () => {
         const { jobs, run } = repeats({ status });
         await run();
         expect(jobs.map(job => job.status)).toEqual(['duplicate_skipped', 'duplicate_skipped', status]);
+        expect(jobs[0].status_message).toBe('Skipped because another automatic update covers this version.');
       });
 
       it('retires a covered update instead of saving a terminal demand failure after release', async () => {
@@ -1356,16 +1579,18 @@ describe('GET /api/cron/qa-resume', () => {
         error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED',
         error_details: { workflow_dispatch_unconfirmed_at: '2026-01-01', workflow_dispatch_unconfirmed_identity: PROFILE },
       };
-      it('lets only the uncertain copy reconcile before closing the waiting copies next tick', async () => {
+      it.each([false, true])('lets only the uncertain copy reconcile before closing siblings (companion %s)', async companion => {
         getFeatureFlagsMock.mockReturnValue({ localPackager: false });
-        const { jobs, run } = repeats({ qa_resume_due_at: '2025-01-01' });
+        const { jobs, run } = companion ? companions() : repeats();
+        jobs[2].qa_resume_due_at = '2025-01-01';
         Object.assign(jobs[0], uncertain);
         triggerPackagingWorkflowMock.mockImplementation(async (_inputs, _config, options) => {
           await options?.beforeDispatch(PROFILE);
           return { runId: 123 };
         });
         await run();
-        expect(jobs.map(job => job.status)).toEqual(['packaging', 'awaiting_qa', 'awaiting_qa']);
+        // The companion history read for b already sees a's successful dispatch.
+        expect(jobs.map(job => job.status)).toEqual(['packaging', companion ? 'duplicate_skipped' : 'awaiting_qa', 'awaiting_qa']);
         vi.setSystemTime(Date.now() + 120_000);
         await run();
         expect(jobs.map(job => job.status)).toEqual(['packaging', 'duplicate_skipped', 'duplicate_skipped']);
@@ -1580,7 +1805,6 @@ describe('GET /api/cron/qa-resume', () => {
     });
 
     it('persists a passed demand link on a slow tick and dispatches through the linked candidate on the next tick', async () => {
-      const { ensureQaDemand } = await vi.importActual<typeof import('@/lib/qa/demand')>('@/lib/qa/demand');
       const job = {
         ...passedJob('unlinked-pass', 'tenant-customer', 'Vendor.Customer'),
         qa_candidate_id: null,
@@ -2241,8 +2465,7 @@ describe('GET /api/cron/qa-resume', () => {
         throw new Error('Unexpected table ' + table);
       },
     });
-    const actual = await vi.importActual<typeof import('@/lib/qa/demand')>('@/lib/qa/demand');
-    ensureQaDemandMock.mockImplementation(actual.ensureQaDemand);
+    ensureQaDemandMock.mockImplementation(ensureQaDemand);
     if (kind === 'passed result') ensureQaDemandMock.mockResolvedValue({ state: 'passed', candidateId: null, identity });
     if (kind === 'queue busy') ensureQaDemandMock.mockResolvedValueOnce({ state: 'waiting', candidateId: null, identity });
     if (kind === 'read error') ensureQaDemandMock.mockRejectedValueOnce(new Error('private data'));
@@ -2407,7 +2630,6 @@ describe('GET /api/cron/qa-resume', () => {
         package_profile_sha256: 'D'.repeat(64), outcome: 'Passed' }]);
       throw new Error('Unexpected table ' + table);
     } });
-    const { ensureQaDemand } = await vi.importActual<typeof import('@/lib/qa/demand')>('@/lib/qa/demand');
     ensureQaDemandMock.mockImplementation(async (client, input) => {
       if (kind === 'same waiting test') return { identity, candidateId: stopped.id, state: 'waiting' };
       if (kind === 'same stopped test') return { identity, candidateId: stopped.id, state: 'failed', failureSummary: stopped.failure_summary };
@@ -3591,7 +3813,6 @@ describe('GET /api/cron/qa-resume', () => {
   });
 
   it('links unlinked customer jobs to one exact QA candidate when only an older profile passed', async () => {
-    const { ensureQaDemand } = await vi.importActual<typeof import('@/lib/qa/demand')>('@/lib/qa/demand');
     ensureQaDemandMock.mockImplementationOnce(ensureQaDemand).mockImplementationOnce(ensureQaDemand);
     const dependencies: PackagedWingetDependency[] = [{
       packageIdentifier: 'Vendor.Prerequisite', version: '1.0', architecture: 'x64',
@@ -3753,9 +3974,13 @@ describe('GET /api/cron/qa-resume', () => {
           if (reading) { reading = false; return chain({ data: [structuredClone(store.row)], error: null }); }
           const query = store.updateQuery();
           const select = query.select;
-          query.select = (columns: string) => columns.includes('auto_update_policy_id')
-            ? chain({ data: [structuredClone(store.row)], error: null, count: 1 })
-            : (select as () => unknown)();
+          query.select = (columns: string) => {
+            if (columns.includes('auto_update_policy_id')) return chain({ data: [structuredClone(store.row)], error: null, count: 1 });
+            // Read-only existence checks return an array, unlike the job store's single-row writes.
+            if (columns.includes('intuneResourceState')) return chain({ data: [structuredClone(store.row)], error: null, count: 1 });
+            if (columns === 'id' && vi.isMockFunction(query.update) && !query.update.mock.calls.length) return chain({ data: [], error: null });
+            return (select as () => unknown)();
+          };
           return query;
         }
         if (table === 'qa_candidates') return chain({ data: {
@@ -4207,11 +4432,22 @@ describe('GET /api/cron/qa-resume', () => {
       expect(store.row).toEqual(held);
       expect(store.row.error_details).toMatchObject({ workflow_dispatch_rate_limit_attempts: 1 });
     });
+    it.each([true, false])('does not send an unrelated rule as an Update Only check, pinned: %s', async pinned => {
+      const { store, run } = setup();
+      store.row.package_config = { ...store.row.package_config as object,
+        assignments: [{ type: 'allUsers', intent: 'updateOnly' }],
+        requirementRules: [{ ruleType: 'registry', keyPath: 'HKEY_LOCAL_MACHINE\\Software\\Fixture' }] };
+      if (pinned) store.row.error_details = { workflow_dispatch_unconfirmed_identity: 'A'.repeat(64) };
+      await run();
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      expect(store.row.status).not.toBe('packaging');
+    });
     it.each([true, false])('uses admission assignment sanitization only for pinned retries: %s', async pinned => {
       const { store, run } = setup();
-      const assignments = [{ type: 'allUsers', intent: 'updateOnly' }];
-      store.row.package_config = { ...store.row.package_config as object, assignments,
-        requirementRules: [{ ruleType: 'registry', keyPath: 'HKEY_LOCAL_MACHINE\\Software\\Fixture' }] };
+      const assignments = [{ type: 'allUsers', intent: 'updateOnly' } as const];
+      const { buildCartItemRequirementRules } = await import('@/lib/requirement-rules');
+      store.row.package_config = { ...store.row.package_config as object, displayName: 'Fixture', assignments,
+        requirementRules: buildCartItemRequirementRules('Fixture', 'exe', undefined, assignments, '2.0') };
       if (pinned) store.row.error_details = { workflow_dispatch_unconfirmed_identity: 'A'.repeat(64) };
       triggerPackagingWorkflowMock.mockImplementation(async (input, _config, options) => {
         expect(JSON.parse(input.assignments)).toEqual([{ ...assignments[0], intent: pinned ? 'required' : 'updateOnly' }]);

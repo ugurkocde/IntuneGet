@@ -42,7 +42,9 @@ function fixture() {
       const patch = JSON.parse(String(init.body));
       writes.push({ patch, filters: Object.fromEntries(params) });
       if (state.conflict || !matches(stored)) return Response.json([]);
-      Object.assign(stored, patch);
+      // The trigger consumes this request flag without persisting it on the policy.
+      const { scheduler_backfill: _backfill, ...saved } = patch;
+      Object.assign(stored, saved);
       // The database trigger replaces the submitted timestamp on policy writes.
       if (patch.original_upload_history_id) stored.updated_at = restoredAt;
       return Response.json([stored]);
@@ -75,7 +77,7 @@ it('restores only the link and timestamp and continues without importing histori
   expect(await run()).toMatchObject({ code: 'PSADT_BACKFILL_UNAVAILABLE' });
   expect(next).toHaveBeenCalled();
   const patch = { original_upload_history_id: 'upload', updated_at: expect.any(String) };
-  expect(writes).toEqual([{ patch, filters: expect.objectContaining({
+  expect(writes).toEqual([{ patch: { ...patch, scheduler_backfill: true }, filters: expect.objectContaining({
     original_upload_history_id: 'is.null', id: 'eq.policy', user_id: 'eq.user', tenant_id: 'eq.tenant', updated_at: 'eq.' + before.updated_at,
   }) }]);
   expect(policy).toEqual({ ...before, ...patch });
@@ -144,7 +146,7 @@ it('repairs a late category edit after restore using the timestamp returned by t
   expect(writes).toHaveLength(2);
   expect(writes[1]).toMatchObject({
     filters: { updated_at: 'eq.' + restoredAt },
-    patch: { deployment_config: { categories: [] } },
+    patch: { scheduler_backfill: true, deployment_config: { categories: [] } },
   });
   expect(policy.original_upload_history_id).toBe('upload');
   expect(policy.deployment_config?.categories).toEqual([]);

@@ -21,7 +21,12 @@ beforeEach(async () => {
       resetDatabaseInstance: () => {},
     };
   });
-  route = await import('@/app/api/cron/check-updates/route');
+  // Load the lazy reconciliation path in setup so a cold import does not
+  // consume the first authenticated request's test timeout.
+  [route] = await Promise.all([
+    import('@/app/api/cron/check-updates/route'),
+    import('@/lib/auto-update/finish-deployment'),
+  ]);
 });
 
 afterEach(async () => {

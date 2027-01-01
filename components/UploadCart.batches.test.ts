@@ -184,3 +184,45 @@ describe('bulk deployment confirmation', () => {
   expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/package')).toHaveLength(0);
  });
 });
+
+it.each([true, false])('sends only the remaining assignments on retry, standard started=%s', async standardStarted => {
+  const standard = { type: 'allDevices', intent: 'required' } as const;
+  const companion = { type: 'allUsers', intent: 'updateOnly' } as const;
+  const split: Win32CartItem = { ...item, separateUpdateOnlyApp: true, assignments: [standard, companion] };
+  const sent: Win32CartItem[] = [];
+  const button = await mountCart(batch => {
+    sent.push(...batch);
+    if (sent.length > 1) return started(batch);
+    return Response.json({ success: true,
+      jobs: [{ id: 'sibling', package_config: { id: split.id, updateOnlyCompanion: !standardStarted } }],
+      errors: [{ itemId: split.id, wingetId: split.wingetId, error: 'Failed to create job record' }] });
+  }, { items: [split] });
+  await clickDeploy(button);
+  expect(document.body.textContent).toContain(standardStarted ? 'Only the Update Only app' : 'Only the standard app');
+  expect(useCartStore.getState().items).toMatchObject([{ splitSiblingJobId: 'sibling', assignments: [standardStarted ? companion : standard] }]);
+  await clickDeploy(button);
+  expect(sent).toHaveLength(2);
+  expect(sent[1].assignments).toEqual([standardStarted ? companion : standard]);
+  expect(useCartStore.getState().items).toHaveLength(0);
+});
+
+it('reports partial success when only the standard app starts', async () => {
+  const standard = { type: 'group', intent: 'required', groupId: '11111111-1111-4111-8111-111111111111' } as const;
+  const companion = { type: 'group', intent: 'updateOnly', groupId: '22222222-2222-4222-8222-222222222222' } as const;
+  const split: Win32CartItem = { ...item, separateUpdateOnlyApp: true, assignments: [standard, companion] };
+  const button = await mountCart(batch => Response.json({
+    success: true,
+    jobs: [{
+      id: 'job-standard', winget_id: batch[0].wingetId, status: 'packaging',
+      package_config: { ...batch[0], assignments: [standard] },
+    }],
+    errors: [{ wingetId: batch[0].wingetId, error: 'Failed to create job record' }],
+    message: '1 job(s) processed, 1 failed',
+  }), { items: [split] });
+
+  await clickDeploy(button);
+
+  expect(mocks.success).not.toHaveBeenCalled();
+  expect(mocks.warning).toHaveBeenCalled();
+  expect(mocks.push).not.toHaveBeenCalled();
+});

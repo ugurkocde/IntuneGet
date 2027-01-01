@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
+import { isSupportedWebhookEvent } from '@/lib/msp/webhook-events';
 import { EventTypeSelector } from './EventTypeSelector';
 import { Button } from '@/components/ui/button';
 import {
@@ -45,7 +46,7 @@ export function MspWebhookFormModal({ webhook, isOpen, onClose }: MspWebhookForm
     if (webhook) {
       setName(webhook.name);
       setUrl(webhook.url);
-      setEventTypes(webhook.event_types);
+      setEventTypes(webhook.event_types.filter(isSupportedWebhookEvent));
       setGenerateSecret(false);
     } else {
       setName('');

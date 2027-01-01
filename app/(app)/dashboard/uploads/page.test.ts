@@ -32,6 +32,25 @@ it('removes the panel from the real card on terminal status or another owner', (
   fixture.calls = 0; fixture.status = 'awaiting_qa'; fixture.userId = 'fixture-other';
   expect(renderToStaticMarkup(createElement(UploadsPage))).not.toContain('Review your options');
 });
+it.each([
+  { error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED' },
+  { error_code: 'WORKFLOW_UPLOAD_CALLBACK_TIMEOUT' },
+  { upload_started_at: '2026-11-10T10:00:00Z' },
+  { error_details: { workflow_dispatch_unconfirmed_at: '2026-11-10T10:00:00Z' } },
+])('hides split retries when the result is uncertain %j', evidence => {
+  fixture.status = 'failed';
+  fixture.patch = { package_config: { separateUpdateOnlyApp: true }, ...evidence };
+  const html = renderToStaticMarkup(createElement(UploadsPage));
+  expect(html).toContain('Check Intune before deploying it again.');
+  expect(html).not.toContain('Retry safely');
+});
+
+it('allows retrying a refused split create without an upload checkpoint', () => {
+  fixture.status = 'failed';
+  fixture.patch = { package_config: { updateOnlyCompanion: true }, upload_started_at: null, packager_id: 'worker' };
+  expect(renderToStaticMarkup(createElement(UploadsPage))).toContain('Retry safely');
+});
+
 it('keeps the validation error and replaces retry only with a newer passed version', () => {
   fixture.status = 'qa_failed';
   fixture.patch = { version: '2.7.0', error_message: 'Installation test failed.' };

@@ -1,11 +1,11 @@
 /**
  * Packager Health Check API
  * Returns the health status of the local packager system
- * Also handles stale job recovery in SQLite mode
+ * Shares stale job recovery with checkpoint-capable workers
  */
 
 import { NextResponse } from 'next/server';
-import { PACKAGER_TIMEOUT_MS } from '@/lib/config';
+import { recoverStaleJobs } from '@/lib/db/recover-stale-jobs';
 import { getDatabase, getDatabaseMode } from '@/lib/db';
 import { getFeatureFlags } from '@/lib/features';
 
@@ -32,18 +32,7 @@ export async function GET() {
 
     const db = getDatabase();
     const now = new Date();
-    const staleThreshold = new Date(now.getTime() - PACKAGER_TIMEOUT_MS);
-
-    // Recover stale jobs during health check
-    // This acts as a periodic cleanup since there's no background worker
-    let staleJobsRecovered = 0;
-    const staleJobs = await db.jobs.getStaleJobs(staleThreshold);
-    for (const job of staleJobs) {
-      const released = await db.jobs.forceRelease(job.id, job);
-      if (released) {
-        staleJobsRecovered++;
-      }
-    }
+    const { recovered: staleJobsRecovered, failed } = await recoverStaleJobs(db, now);
 
     // Get job statistics
     const jobStats = await db.jobs.getStats();
@@ -64,9 +53,17 @@ export async function GET() {
     let status: 'healthy' | 'degraded' | 'unhealthy' = 'healthy';
     const issues: string[] = [];
 
-    if (stats.queuedJobs > 0 && stats.processingJobs === 0) {
+    if (failed) {
+      status = 'degraded';
+      issues.push('Stale job recovery was incomplete');
+    }
+    if (jobStats.waitingForRecovery) {
+      status = 'degraded';
+      issues.push('Interrupted uploads are waiting for a compatible packager. Start a packager that supports upload recovery.');
+    }
+    if (stats.queuedJobs > (jobStats.waitingForRecovery ?? 0) && stats.processingJobs === 0) {
       status = 'unhealthy';
-      issues.push('No active packagers but jobs are queued');
+      issues.push('Jobs are queued but no jobs are being processed');
     } else if (stats.queuedJobs > 10) {
       status = 'degraded';
       issues.push('Large job queue - consider adding more packagers');

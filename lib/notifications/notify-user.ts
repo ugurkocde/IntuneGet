@@ -14,11 +14,11 @@ import { deliverWebhook } from '@/lib/webhooks/service';
 import type {
   NotificationPreferences,
   WebhookConfiguration,
-  UpdateCheckResult,
   NotificationPayload,
   AppUpdate,
 } from '@/types/notifications';
 import { shouldSkipUpdate, type AppUpdatePolicy } from '@/types/update-policies';
+import { PENDING_UPDATE_COLUMNS, type PendingUpdate } from './pending-updates';
 
 interface UserProfile {
   id: string;
@@ -41,7 +41,7 @@ export interface NotifyUserResult {
  */
 export function shouldSendBasedOnFrequency(frequency: string): boolean {
   if (frequency === 'weekly') {
-    return new Date().getDay() === 0;
+    return new Date().getUTCDay() === 0;
   }
   // daily and immediate both send on this run
   return true;
@@ -62,7 +62,7 @@ export async function notifyUserOfPendingUpdates(
   supabase: SupabaseClient,
   userId: string,
   options: {
-    pendingUpdates?: UpdateCheckResult[];
+    pendingUpdates?: PendingUpdate[];
     respectFrequency?: boolean;
   } = {}
 ): Promise<NotifyUserResult> {
@@ -80,7 +80,7 @@ export async function notifyUserOfPendingUpdates(
   if (!updates) {
     const { data, error } = await supabase
       .from('update_check_results')
-      .select('*')
+      .select(PENDING_UPDATE_COLUMNS)
       .eq('user_id', userId)
       .is('notified_at', null)
       .is('dismissed_at', null)
@@ -89,7 +89,7 @@ export async function notifyUserOfPendingUpdates(
       result.errors.push(`Error fetching pending updates: ${error.message}`);
       return result;
     }
-    updates = (data as UpdateCheckResult[]) || [];
+    updates = (data as PendingUpdate[]) || [];
   }
 
   if (updates.length === 0) {
@@ -126,144 +126,136 @@ export async function notifyUserOfPendingUpdates(
     return result;
   }
 
-  const [{ data: prefsRow }, { data: webhookRows }, { data: profileRow }] =
+  const [preferences, hooks, userProfile] =
     await Promise.all([
       supabase.from('notification_preferences').select('*').eq('user_id', userId).maybeSingle(),
       supabase.from('webhook_configurations').select('*').eq('user_id', userId).eq('is_enabled', true),
       supabase.from('user_profiles').select('id, email, name, tenant_name').eq('id', userId).maybeSingle(),
     ]);
 
-  const prefs = (prefsRow as NotificationPreferences | null) || undefined;
-  const userWebhooks = (webhookRows as WebhookConfiguration[] | null) || [];
-  const profile = (profileRow as UserProfile | null) || undefined;
-
-  // Filter updates based on preferences
-  let filteredUpdates = updates;
-  if (prefs?.notify_critical_only) {
-    filteredUpdates = updates.filter((u) => u.is_critical);
-  }
-
-  if (filteredUpdates.length === 0) {
-    // Nothing matches the user's filter; mark all as notified so they are not
-    // reconsidered every run.
-    result.notifiedUpdateIds.push(...updates.map((u) => u.id));
-    await markNotified(supabase, result.notifiedUpdateIds);
+  if (preferences.error || hooks.error || userProfile.error) {
+    result.errors.push('Could not load notification destinations');
     return result;
   }
+  const prefs = preferences.data as NotificationPreferences | null;
+  const userWebhooks = (hooks.data as WebhookConfiguration[] | null) ?? [];
+  const profile = userProfile.data as UserProfile | null;
+  const required = userWebhooks.map(hook => `webhook:${hook.id}`);
+  if (prefs?.email_enabled) required.push('email');
 
-  // Group by tenant for payload
-  const tenantUpdates = new Map<string, UpdateCheckResult[]>();
-  filteredUpdates.forEach((u) => {
-    if (!tenantUpdates.has(u.tenant_id)) {
-      tenantUpdates.set(u.tenant_id, []);
-    }
-    tenantUpdates.get(u.tenant_id)!.push(u);
-  });
-
-  for (const [tenantId, tenantUpdateList] of tenantUpdates) {
-    const appUpdates: AppUpdate[] = tenantUpdateList.map((u) => ({
-      app_name: u.display_name,
-      winget_id: u.winget_id,
-      intune_app_id: u.intune_app_id,
-      current_version: u.current_version,
-      latest_version: u.latest_version,
-      is_critical: u.is_critical,
-    }));
-
-    const criticalCount = appUpdates.filter((u) => u.is_critical).length;
-
-    const payload: NotificationPayload = {
-      event: 'app_updates_available',
-      timestamp: new Date().toISOString(),
-      tenant_id: tenantId,
-      tenant_name: profile?.tenant_name || undefined,
-      updates: appUpdates,
-      summary: { total: appUpdates.length, critical: criticalCount },
-    };
-
-    let delivered = false;
-
-    // Send email if enabled and configured
-    if (prefs?.email_enabled && isEmailConfigured()) {
-      const shouldSendEmail = !respectFrequency || shouldSendBasedOnFrequency(prefs.email_frequency);
-      if (shouldSendEmail) {
-        const emailAddress = prefs.email_address || profile?.email;
-        if (emailAddress) {
-          const emailResult = await sendUpdateNotificationEmail(
-            emailAddress,
-            payload,
-            profile?.name || undefined
-          );
-
-          await supabase.from('notification_history').insert({
-            user_id: userId,
-            channel: 'email',
-            payload,
-            status: emailResult.success ? 'sent' : 'failed',
-            error_message: emailResult.error || null,
-            apps_notified: appUpdates.length,
-            sent_at: emailResult.success ? new Date().toISOString() : null,
-          });
-
-          if (emailResult.success) {
-            delivered = true;
-            result.emailsSent++;
-          } else {
-            result.errors.push(`Email to ${emailAddress} failed: ${emailResult.error}`);
-          }
-        } else {
-          result.errors.push(
-            `No email address available for user ${userId} (email_enabled is true but no address found)`
-          );
-        }
-      }
-    }
-
-    // Send webhooks
-    for (const webhook of userWebhooks) {
-      const webhookResult = await deliverWebhook(webhook, payload);
-
-      const statusUpdate: Record<string, unknown> = {
-        updated_at: new Date().toISOString(),
-      };
-      if (webhookResult.success) {
-        statusUpdate.last_success_at = new Date().toISOString();
-        statusUpdate.failure_count = 0;
-      } else {
-        statusUpdate.last_failure_at = new Date().toISOString();
-        statusUpdate.failure_count = (webhook.failure_count || 0) + 1;
-      }
-
-      await supabase.from('webhook_configurations').update(statusUpdate).eq('id', webhook.id);
-
-      await supabase.from('notification_history').insert({
-        user_id: userId,
-        channel: 'webhook',
-        webhook_id: webhook.id,
-        payload,
-        status: webhookResult.success ? 'sent' : 'failed',
-        error_message: webhookResult.error || null,
-        apps_notified: appUpdates.length,
-        sent_at: webhookResult.success ? new Date().toISOString() : null,
+  // Record each success before attempting another destination. The database
+  // merges receipts and sets notified_at only once every destination is done.
+  async function record(rows: PendingUpdate[], channel: string | null, destinations = required) {
+    for (let i = 0; i < rows.length; i += 100) {
+      const { data, error } = await supabase.rpc('record_update_notification', {
+        p_user_id: userId,
+        p_updates: rows.slice(i, i + 100).map(({ id, latest_version }) => ({ id, latest_version })),
+        p_channel: channel,
+        p_required: destinations,
       });
-
-      if (webhookResult.success) {
-        delivered = true;
-        result.webhooksSent++;
-      } else {
-        result.errors.push(`Webhook ${webhook.name} failed: ${webhookResult.error}`);
+      if (error) {
+        result.errors.push(`Could not record update notification: ${error.message}`);
+        continue;
       }
-    }
-
-    // Only mark updates notified when at least one channel delivered, so
-    // undelivered updates are retried on the next run until a valid channel
-    // exists.
-    if (delivered) {
-      result.notifiedUpdateIds.push(...tenantUpdateList.map((u) => u.id));
+      for (const receipt of data as { id: string; complete: boolean }[]) {
+        if (receipt.complete) result.notifiedUpdateIds.push(receipt.id);
+      }
     }
   }
 
-  await markNotified(supabase, result.notifiedUpdateIds);
+  const tenantUpdates = new Map<string, PendingUpdate[]>();
+  const filtered: PendingUpdate[] = [];
+  const alreadyDelivered: PendingUpdate[] = [];
+  for (const update of updates) {
+    if (prefs?.notify_critical_only && !update.is_critical) {
+      filtered.push(update);
+    } else if (required.length && required.every(key => update.delivered_channels?.includes(key))) {
+      // A previously pending destination may have been disabled.
+      alreadyDelivered.push(update);
+    } else {
+      const group = tenantUpdates.get(update.tenant_id) ?? [];
+      group.push(update);
+      tenantUpdates.set(update.tenant_id, group);
+    }
+  }
+  await record(filtered, null, []);
+  await record(alreadyDelivered, null);
+
+  for (const [tenantId, tenantRows] of tenantUpdates) {
+    const pending = (key: string) => tenantRows.filter(row => !row.delivered_channels?.includes(key));
+    const payloadFor = (rows: PendingUpdate[]): NotificationPayload => {
+      const apps: AppUpdate[] = rows.map(u => ({
+        app_name: u.display_name,
+        winget_id: u.winget_id,
+        intune_app_id: u.intune_app_id,
+        current_version: u.current_version,
+        latest_version: u.latest_version,
+        is_critical: u.is_critical,
+      }));
+      return {
+        event: 'app_updates_available',
+        timestamp: new Date().toISOString(),
+        tenant_id: tenantId,
+        tenant_name: profile?.tenant_name || undefined,
+        updates: apps,
+        summary: { total: apps.length, critical: apps.filter(u => u.is_critical).length },
+      };
+    };
+
+    const emailRows = pending('email');
+    if (emailRows.length && prefs?.email_enabled && isEmailConfigured()
+      && (!respectFrequency || shouldSendBasedOnFrequency(prefs.email_frequency))) {
+      const emailAddress = prefs.email_address || profile?.email;
+      if (!emailAddress) {
+        result.errors.push(`No email address available for user ${userId} (email_enabled is true but no address found)`);
+      } else {
+        const payload = payloadFor(emailRows);
+        const email = await sendUpdateNotificationEmail(emailAddress, payload, profile?.name || undefined);
+        if (email.success) {
+          result.emailsSent++;
+          await record(emailRows, 'email');
+        } else {
+          result.errors.push(`Email to ${emailAddress} failed: ${email.error}`);
+        }
+        await supabase.from('notification_history').insert({
+          user_id: userId, channel: 'email', payload,
+          status: email.success ? 'sent' : 'failed',
+          error_message: email.error || null,
+          apps_notified: emailRows.length,
+          sent_at: email.success ? new Date().toISOString() : null,
+        });
+      }
+    }
+
+    for (const webhook of userWebhooks) {
+      const key = `webhook:${webhook.id}`;
+      const rows = pending(key);
+      if (!rows.length) continue;
+      const payload = payloadFor(rows);
+      const delivery = await deliverWebhook(webhook, payload);
+      const now = new Date().toISOString();
+      if (delivery.success) {
+        result.webhooksSent++;
+        await record(rows, key);
+      } else {
+        result.errors.push(`Webhook ${webhook.name} failed: ${delivery.error}`);
+      }
+      await supabase.from('webhook_configurations').update({
+        updated_at: now,
+        ...(delivery.success
+          ? { last_success_at: now, failure_count: 0 }
+          : { last_failure_at: now, failure_count: (webhook.failure_count || 0) + 1 }),
+      }).eq('id', webhook.id);
+      await supabase.from('notification_history').insert({
+        user_id: userId, channel: 'webhook', webhook_id: webhook.id, payload,
+        status: delivery.success ? 'sent' : 'failed',
+        error_message: delivery.error || null,
+        apps_notified: rows.length,
+        sent_at: delivery.success ? now : null,
+      });
+    }
+  }
+
   return result;
 }
 
@@ -305,17 +297,5 @@ async function loadUpdatePolicies(
     }
     rows.push(...page);
     lastId = page[page.length - 1].id;
-  }
-}
-
-async function markNotified(supabase: SupabaseClient, ids: string[]): Promise<void> {
-  if (ids.length === 0) return;
-  const chunkSize = 100;
-  for (let i = 0; i < ids.length; i += chunkSize) {
-    const chunk = ids.slice(i, i + chunkSize);
-    await supabase
-      .from('update_check_results')
-      .update({ notified_at: new Date().toISOString() })
-      .in('id', chunk);
   }
 }

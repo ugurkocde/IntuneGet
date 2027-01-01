@@ -18,6 +18,8 @@
  * dispatch. Those remain hosted behaviour.
  */
 
+import { isDeepStrictEqual } from 'node:util';
+import { ACTIVE_DEPLOYMENT_STATUSES } from '@/lib/deployment-status-groups';
 import { SOURCE_CHECK_CANCELLED, SOURCE_CHECK_ERROR } from '@/lib/auto-update/source-check';
 import { localRemoved, resetLocalPolicy } from '@/lib/db/stop-tracking';
 import { unityHubUpdateSkip } from '@/lib/unity-hub-msix';
@@ -32,7 +34,7 @@ import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 import { refreshUpdateOnlyRequirementRules, removeUpdateOnlyRequirementRules } from '@/lib/requirement-rules';
 import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { splitAssignments } from '@/lib/split-app';
-import { companionHeld, companionRetryDue, companionRetryVersion, companionBlock } from './companion-retry';
+import { companionHeld, companionRetryDue, companionRetryVersion, companionInProgress, companionActive } from './companion-retry';
 import { companionAlreadyDeployed, companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { retryPendingDependencyRewires } from './parent-dependency-rewire';
@@ -183,7 +185,9 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       return { success: false, error: 'No deployment configuration saved for this policy' };
     }
     const retryId = options?.retryStandardJobId;
-    if (retryId && !await companionRetryDue(null, policy, updateInfo.latestVersion)) return companionHeld;
+    const deployed = config.updateOnlyCompanion?.deployedVersion;
+    if (deployed && compareVersions(deployed, updateInfo.latestVersion) > 0) return companionHeld;
+
     if (!(await repairSavedSettings(null, policy, updateInfo.currentIntuneAppId))) {
       return savedSettingsUnverified;
     }
@@ -261,6 +265,11 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
     }
 
     if (!options?.skipRateLimits) {
+      const { sqliteDeployedConfig } = await import('@/lib/db/sqlite');
+      if (sqliteDeployedConfig.hasUnknownResult(policy, updateInfo.latestVersion)) {
+        return { success: false, skipped: true,
+          skipReason: 'An earlier deployment may have published this version. Check Intune before redeploying.' };
+      }
       const rateLimit = await checkRateLimits(db, policy);
       if (!rateLimit.allowed) {
         return { success: false, skipped: true, skipReason: rateLimit.reason };
@@ -281,214 +290,185 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       return deferDependencyUpdate();
     }
 
-    let claimVersion: string | undefined;
-    const block = await companionBlock(null, policy, updateInfo.latestVersion, Boolean(retryId), async patch => {
-      const claimed = await db.updatePolicies.update(policy.id, policy.user_id, patch, policy.updated_at);
-      claimVersion = claimed?.updated_at;
-      return Boolean(claimed);
-    });
-    if (block) return block;
-
+    const historyId = retryId ? undefined : crypto.randomUUID();
     const updateType = classifyUpdateType(updateInfo.currentVersion, updateInfo.latestVersion);
-    const now = new Date().toISOString();
+    const sourceIntuneAppId = updateInfo.currentIntuneAppId || null;
+    const architecture = config.architecture ?? 'x64';
+    const x64Only = parseX64OnlyFromRecord(config, architecture) ||
+      (isX64Architecture(architecture) && sourceIntuneAppId &&
+        await db.jobs.hasX64OnlyDeployment(policy.tenant_id, sourceIntuneAppId));
+    const savedAssignments = config.assignmentsSource === 'settings';
+    const migration = savedAssignments ? undefined : parseAssignmentMigration(config);
+    const requirementAssignments = savedAssignments || config.assignments?.length
+      ? config.assignments ?? []
+      : parsePackageAssignments({ assignedGroups: config.assignedGroups });
+    const updateOnly = requirementAssignments.some((assignment) => assignment.intent === 'updateOnly');
+    const autoSupersede = Boolean(sourceIntuneAppId);
+    const explicitAllowAvailableUninstall =
+      typeof config.allowAvailableUninstall === 'boolean' ? config.allowAvailableUninstall : undefined;
+    logAllowAvailableUninstallDecision({
+      policyId: policy.id,
+      wingetId: updateInfo.wingetId,
+      updateMode: 'auto_update',
+      allowAvailableUninstall: explicitAllowAvailableUninstall ?? null,
+      source: explicitAllowAvailableUninstall !== undefined ? 'explicit_config' : 'default_omitted',
+      graphReadStatus: 'not_needed',
+    });
 
-    let historyId: string | undefined;
-    let packagingJobId: string | undefined;
-    let companionPackagingJobId: string | undefined;
-
-    try {
-      const history = retryId ? undefined : await db.autoUpdateHistory.create({
-        policy_id: policy.id,
-        from_version: updateInfo.currentVersion,
-        to_version: updateInfo.latestVersion,
-        update_type: updateType,
-        status: 'pending',
-        triggered_at: now,
-      });
-      historyId = history?.id;
-
-      const sourceIntuneAppId = updateInfo.currentIntuneAppId || null;
-      const architecture = config.architecture ?? 'x64';
-      const x64Only = parseX64OnlyFromRecord(config, architecture) ||
-        (isX64Architecture(architecture) && sourceIntuneAppId &&
-          await db.jobs.hasX64OnlyDeployment(policy.tenant_id, sourceIntuneAppId));
-      const savedAssignments = config.assignmentsSource === 'settings';
-      const migration = savedAssignments ? undefined : parseAssignmentMigration(config);
-      const requirementAssignments = savedAssignments || config.assignments?.length
-        ? config.assignments ?? []
-        : parsePackageAssignments({ assignedGroups: config.assignedGroups });
-      const updateOnly = requirementAssignments.some((assignment) => assignment.intent === 'updateOnly');
-      const autoSupersede = Boolean(sourceIntuneAppId);
-      const explicitAllowAvailableUninstall =
-        typeof config.allowAvailableUninstall === 'boolean' ? config.allowAvailableUninstall : undefined;
-      logAllowAvailableUninstallDecision({
-        policyId: policy.id,
-        wingetId: updateInfo.wingetId,
-        updateMode: 'auto_update',
-        allowAvailableUninstall: explicitAllowAvailableUninstall ?? null,
-        source: explicitAllowAvailableUninstall !== undefined ? 'explicit_config' : 'default_omitted',
-        graphReadStatus: 'not_needed',
-      });
-
-      const companion = config.updateOnlyCompanion;
-      const reuseCompanion = companionAlreadyDeployed(companion, updateInfo.latestVersion);
-      const split = companion && splitAssignments(requirementAssignments, companion.assignments);
-      const assignments = split?.standard ?? (updateOnly ? requirementAssignments : config.assignments ?? []);
-      const jobData = {
-        user_id: policy.user_id,
-        tenant_id: policy.tenant_id,
-        winget_id: updateInfo.wingetId,
-        version: updateInfo.latestVersion,
-        display_name: config.displayName || updateInfo.displayName,
-        publisher: config.publisher || 'Unknown Publisher',
-        architecture: config.architecture || 'x64',
-        installer_type: updateInfo.installerType || config.installerType,
-        installer_url: updateInfo.installerUrl,
-        installer_sha256: updateInfo.installerSha256,
-        install_command: updateInfo.installCommand || config.installCommand,
-        uninstall_command: updateInfo.uninstallCommand || config.uninstallCommand,
-        install_scope: resolvedScope,
-        detection_rules: (config.detectionRules ?? []) as unknown as Json,
-        package_config: {
-          ...(config.intuneDisplayName ? { intuneDisplayName: config.intuneDisplayName } : {}),
-          ...(reuseCompanion ? { separateUpdateOnlyApp: true } : {}),
-          sourceType: updateInfo.sourceType || config.sourceType,
-          curatedReleaseId: updateInfo.curatedReleaseId,
-          curatedLicenceAcceptance: curatedLicenceAcceptance ?? undefined,
-          assignments,
-          ...(sourceIntuneAppId && migration?.carryOverAssignments && !assignments.length
-            ? { assignmentsSource: 'carryOver' } : savedAssignments ? { assignmentsSource: 'settings' } : {}),
-          categories: config.categories ?? [],
-          assignedGroups: companion || savedAssignments ? undefined : config.assignedGroups,
-          requirementRules: companion ? removeUpdateOnlyRequirementRules(config.requirementRules, updateInfo.productCode)
-            : refreshUpdateOnlyRequirementRules(
-            config.displayName || updateInfo.displayName,
-            updateInfo.installerType || config.installerType,
-            updateInfo.latestVersion,
-            updateOnly,
-            config.requirementRules,
-            updateInfo.productCode,
-            { wingetId: updateInfo.wingetId, uninstallCommand: updateInfo.uninstallCommand || config.uninstallCommand, installScope: resolvedScope }
-          ),
-          relationships,
-          psadtConfig: applyApplicationPackagingAdapter(updateInfo.wingetId, config.psadtConfig ?? DEFAULT_PSADT_CONFIG),
-          nestedInstallerType: updateInfo.nestedInstallerType,
-          nestedInstallerPath: updateInfo.nestedInstallerPath,
-          installerSuccessCodes: updateInfo.installerSuccessCodes,
-          ...(explicitAllowAvailableUninstall !== undefined
-            ? { allowAvailableUninstall: explicitAllowAvailableUninstall }
-            : {}),
-          ...(x64Only ? { x64Only: true } : {}),
-          forceCreate: config.forceCreateNewApp !== false,
-          sourceIntuneAppId,
-          autoSupersede,
-          supersedenceType: autoSupersede ? 'update' : undefined,
-          assignmentMigration: {
-            carryOverAssignments: Boolean(migration?.carryOverAssignments),
-            // Copying an update must preserve the original assignments.
-            removeAssignmentsFromPreviousApp: false,
-          },
-          // Same lookup and skip rules as the hosted trigger (#2163), so the local
-          // packager sends the catalog text instead of the generic fallback.
-          description: await resolveDescription(updateInfo.wingetId, config.description, {
-            sourceType: updateInfo.sourceType || config.sourceType,
-          }, options?.catalogDescriptions),
-          notes: config.notes,
-          autoUpdateHistoryId: history?.id,
+    const companion = config.updateOnlyCompanion;
+    const reuseCompanion = companionAlreadyDeployed(companion, updateInfo.latestVersion);
+    const split = companion && splitAssignments(requirementAssignments, companion.assignments);
+    const assignments = split?.standard ?? (updateOnly ? requirementAssignments : config.assignments ?? []);
+    const jobData = {
+      user_id: policy.user_id,
+      tenant_id: policy.tenant_id,
+      winget_id: updateInfo.wingetId,
+      version: updateInfo.latestVersion,
+      display_name: config.displayName || updateInfo.displayName,
+      publisher: config.publisher || 'Unknown Publisher',
+      architecture: config.architecture || 'x64',
+      installer_type: updateInfo.installerType || config.installerType,
+      installer_url: updateInfo.installerUrl,
+      installer_sha256: updateInfo.installerSha256,
+      install_command: updateInfo.installCommand || config.installCommand,
+      uninstall_command: updateInfo.uninstallCommand || config.uninstallCommand,
+      install_scope: resolvedScope,
+      detection_rules: (config.detectionRules ?? []) as unknown as Json,
+      package_config: {
+        ...(config.intuneDisplayName ? { intuneDisplayName: config.intuneDisplayName } : {}),
+        ...(reuseCompanion ? { separateUpdateOnlyApp: true } : {}),
+        sourceType: updateInfo.sourceType || config.sourceType,
+        curatedReleaseId: updateInfo.curatedReleaseId,
+        curatedLicenceAcceptance: curatedLicenceAcceptance ?? undefined,
+        assignments,
+        ...(sourceIntuneAppId && migration?.carryOverAssignments && !assignments.length
+          ? { assignmentsSource: 'carryOver' } : savedAssignments ? { assignmentsSource: 'settings' } : {}),
+        categories: config.categories ?? [],
+        assignedGroups: companion || savedAssignments ? undefined : config.assignedGroups,
+        requirementRules: companion ? removeUpdateOnlyRequirementRules(config.requirementRules, updateInfo.productCode)
+          : refreshUpdateOnlyRequirementRules(
+          config.displayName || updateInfo.displayName,
+          updateInfo.installerType || config.installerType,
+          updateInfo.latestVersion,
+          updateOnly,
+          config.requirementRules,
+          updateInfo.productCode,
+          { wingetId: updateInfo.wingetId, uninstallCommand: updateInfo.uninstallCommand || config.uninstallCommand, installScope: resolvedScope }
+        ),
+        relationships,
+        psadtConfig: applyApplicationPackagingAdapter(updateInfo.wingetId, config.psadtConfig ?? DEFAULT_PSADT_CONFIG),
+        nestedInstallerType: updateInfo.nestedInstallerType,
+        nestedInstallerPath: updateInfo.nestedInstallerPath,
+        installerSuccessCodes: updateInfo.installerSuccessCodes,
+        ...(explicitAllowAvailableUninstall !== undefined
+          ? { allowAvailableUninstall: explicitAllowAvailableUninstall }
+          : {}),
+        ...(x64Only ? { x64Only: true } : {}),
+        forceCreate: config.forceCreateNewApp !== false,
+        sourceIntuneAppId,
+        autoSupersede,
+        supersedenceType: autoSupersede ? 'update' : undefined,
+        assignmentMigration: {
+          carryOverAssignments: Boolean(migration?.carryOverAssignments),
+          // Copying an update must preserve the original assignments.
+          removeAssignmentsFromPreviousApp: false,
         },
-        status: 'queued' as const,
-        status_message: 'Auto-update queued for packaging',
-        progress_percent: 0,
-        is_auto_update: true,
-        auto_update_policy_id: policy.id,
-      };
-      const job = retryId ? { id: retryId } : await db.jobs.create({ ...jobData, package_config: jobData.package_config as unknown as Json });
-      if (!retryId) packagingJobId = job.id;
+        // Same lookup and skip rules as the hosted trigger (#2163), so the local
+        // packager sends the catalog text instead of the generic fallback.
+        description: await resolveDescription(updateInfo.wingetId, config.description, {
+          sourceType: updateInfo.sourceType || config.sourceType,
+        }, options?.catalogDescriptions),
+        notes: config.notes,
+        autoUpdateHistoryId: historyId,
+      },
+      status: 'queued' as const,
+      status_message: 'Auto-update queued for packaging',
+      progress_percent: 0,
+      is_auto_update: true,
+      auto_update_policy_id: policy.id,
+    };
 
-      if (companion && split && !reuseCompanion) {
-        try {
-          const companionJob = await db.jobs.create({
-            ...jobData,
-            package_config: companionUpdatePackageConfig(jobData.package_config, { ...companion, assignments: split.companion }, job.id, {
-              displayName: jobData.display_name, installerType: jobData.installer_type,
-              wingetId: jobData.winget_id, uninstallCommand: jobData.uninstall_command, installScope: jobData.install_scope,
-              version: jobData.version, productCode: updateInfo.productCode, supersede: true,
-            }) as unknown as Json,
-          });
-          companionPackagingJobId = companionJob.id;
-        } catch (error) {
-          if (retryId) throw error;
-          console.error('Failed to create Update Only companion packaging job:', error);
-        }
-      }
-
-      if (sourceIntuneAppId) {
-        const { getDb } = await import('@/lib/db/sqlite');
-        let removed: boolean | undefined;
-        try {
-          removed = localRemoved(getDb(), policy.user_id, policy.tenant_id, sourceIntuneAppId);
-        } catch {
-          // A failed read cannot authorize a dispatch.
-        }
-        if (removed !== false) {
-          const ids = [packagingJobId, companionPackagingJobId].filter((id): id is string => !!id);
-          const completed = new Date().toISOString();
-          const cleanup = await Promise.allSettled([
-            ...ids.map(id => db.jobs.update(id, {
-              status: 'cancelled', cancelled_at: completed, ...(!removed && { error_code: SOURCE_CHECK_ERROR }),
-            }, { status: 'queued' })),
-            !removed && claimVersion && db.updatePolicies.update(policy.id, policy.user_id, {
-              last_auto_update_at: policy.last_auto_update_at, updated_at: policy.updated_at,
-            }, claimVersion),
-            history && db.autoUpdateHistory.update(history.id, {
-              status: 'cancelled', completed_at: completed, packaging_job_id: job.id,
-              ...(!removed && { error_message: SOURCE_CHECK_CANCELLED }),
-            }),
-            removed && Promise.resolve().then(() => resetLocalPolicy(getDb(), policy)),
-          ]);
-          if (cleanup.some(result => result.status === 'rejected')) {
-            console.error('Stop tracking after job insert', 'CANCELLATION_INCOMPLETE');
-          }
-          if (!removed) return savedSettingsUnverified;
-          return { success: false, skipped: true, code: 'POLICY_CHANGED', skipReason: 'The policy changed. Try again.' };
-        }
-      }
-      if (retryId && companionPackagingJobId) return { success: true, companionPackagingJobId };
-      if (!history) return companionHeld;
-      await db.autoUpdateHistory.update(history.id, {
-        packaging_job_id: job.id,
-        status: 'packaging',
-      });
-
-      await db.updatePolicies.update(policy.id, policy.user_id, {
-        last_auto_update_at: now,
-        last_auto_update_version: updateInfo.latestVersion,
-        consecutive_failures: 0,
-        updated_at: now,
-      });
-
-      return { success: true, packagingJobId: job.id, historyId: history.id,
-        ...(companionPackagingJobId ? { companionPackagingJobId } : {}),
-      };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      // A failure after the job insert must not leave a stray queued job (which
-      // the next run could duplicate) or a dangling pending history row.
-      if (companionPackagingJobId) await db.jobs.deleteById(companionPackagingJobId).catch(() => false);
-      if (packagingJobId) {
-        await db.jobs.deleteById(packagingJobId).catch(() => false);
-      }
-      if (historyId) {
-        await db.autoUpdateHistory
-          .update(historyId, {
-            status: 'failed',
-            error_message: message,
-            completed_at: new Date().toISOString(),
-          })
-          .catch(() => null);
-      }
-      return { success: false, error: message };
+    const { getDb, insertSqliteJob, insertSqliteHistory, sqliteDeployedConfig } = await import('@/lib/db/sqlite');
+    const database = getDb();
+    const version = updateInfo.latestVersion;
+    // The shared retry decision is asynchronous. Only consume it if its inputs
+    // are still identical under the write lock, including manual cancellations.
+    const retryAttempts = retryId ? sqliteDeployedConfig.companionAttempts(policy, version) : undefined;
+    if (retryId && (!companion || !split || reuseCompanion || !await companionRetryDue(null, policy, version))) {
+      return companionHeld;
     }
+
+    return database.transaction((): SqliteTriggerResult => {
+      const changed = { success: false, skipped: true, code: 'POLICY_CHANGED' as const, skipReason: 'The policy changed. Try again.' };
+      const current = database.prepare(`SELECT 1 FROM app_update_policies
+        WHERE id = ? AND user_id = ? AND tenant_id = ? AND winget_id = ? AND updated_at = ?
+          AND is_enabled = 1 AND policy_type = 'auto_update' AND consecutive_failures = ?
+          AND last_auto_update_version IS ? AND last_auto_update_at IS ?`)
+        .get(policy.id, policy.user_id, policy.tenant_id, policy.winget_id, policy.updated_at,
+          policy.consecutive_failures, policy.last_auto_update_version, policy.last_auto_update_at);
+      if (!current) return changed;
+      if (!options?.skipRateLimits && sqliteDeployedConfig.hasUnknownResult(policy, version)) {
+        return { success: false, skipped: true,
+          skipReason: 'An earlier deployment may have published this version. Check Intune before redeploying.' };
+      }
+
+      if (companion) {
+        const attempts = sqliteDeployedConfig.companionAttempts(policy, version);
+        if (companionInProgress(attempts)) return companionActive;
+        if (retryId && !isDeepStrictEqual(attempts, retryAttempts)) return companionHeld;
+      }
+      const active = database.prepare(`SELECT 1 FROM packaging_jobs
+        WHERE auto_update_policy_id = ? AND version = ? AND archived_at IS NULL AND cancelled_at IS NULL
+          AND status IN (${ACTIVE_DEPLOYMENT_STATUSES.map(() => '?').join(',')}) LIMIT 1`)
+        .get(policy.id, version, ...ACTIVE_DEPLOYMENT_STATUSES);
+      if (active) return { success: false, skipped: true, code: 'UPDATE_IN_PROGRESS',
+        skipReason: 'This version is already in progress. Check Deployments for its status.' };
+
+      const now = new Date().toISOString();
+      const updatedAt = new Date(Math.max(Date.now(), Date.parse(policy.updated_at) + 1)).toISOString();
+      const packagingJobId = retryId ?? insertSqliteJob({ ...jobData, package_config: jobData.package_config as unknown as Json });
+      const companionPackagingJobId = companion && split && !reuseCompanion ? insertSqliteJob({
+        ...jobData,
+        package_config: companionUpdatePackageConfig(jobData.package_config, { ...companion, assignments: split.companion }, packagingJobId, {
+          displayName: jobData.display_name, installerType: jobData.installer_type,
+          wingetId: jobData.winget_id, uninstallCommand: jobData.uninstall_command, installScope: jobData.install_scope,
+          version: jobData.version, productCode: updateInfo.productCode, supersede: true,
+        }) as unknown as Json,
+      }) : undefined;
+
+      let removed: boolean | undefined = false;
+      if (sourceIntuneAppId) {
+        try {
+          removed = localRemoved(database, policy.user_id, policy.tenant_id, sourceIntuneAppId);
+        } catch {
+          removed = undefined;
+        }
+      }
+      if (historyId) insertSqliteHistory({
+        id: historyId, policy_id: policy.id, packaging_job_id: packagingJobId,
+        from_version: updateInfo.currentVersion, to_version: version, update_type: updateType,
+        triggered_at: now, status: removed === false ? 'packaging' : 'cancelled',
+        completed_at: removed === false ? null : now,
+        error_message: removed === undefined ? SOURCE_CHECK_CANCELLED : null,
+      });
+      if (removed !== false) {
+        const cancel = database.prepare(`UPDATE packaging_jobs SET status = 'cancelled', cancelled_at = ?, error_code = ?
+          WHERE id = ? AND status = 'queued'`);
+        for (const id of [retryId ? undefined : packagingJobId, companionPackagingJobId]) {
+          if (id && !cancel.run(now, removed ? null : SOURCE_CHECK_ERROR, id).changes) throw new Error('Job cancellation failed');
+        }
+        if (!removed) return savedSettingsUnverified;
+        resetLocalPolicy(database, policy);
+        return changed;
+      }
+
+      const claim = database.prepare(`UPDATE app_update_policies SET last_auto_update_at = ?,
+        last_auto_update_version = ?, updated_at = ? WHERE id = ? AND updated_at = ?`)
+        .run(now, retryId ? policy.last_auto_update_version : version, updatedAt, policy.id, policy.updated_at);
+      if (!claim.changes) throw new Error('Policy changed during admission');
+      if (retryId) return { success: true, companionPackagingJobId };
+      return { success: true, packagingJobId, historyId, ...(companionPackagingJobId ? { companionPackagingJobId } : {}) };
+    }).immediate();
   } catch (error) {
     return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
   }
@@ -505,32 +485,47 @@ export async function runSqliteUpdateCheck(
   if (!options?.userId) await retryPendingDependencyRewires(db);
 
   const catalog = getCatalogSource();
-  const deployments = await db.uploadHistory.listAll(2000, true);
+  if (!db.uploadHistory.listForUpdateCheck) throw new Error('Complete deployment inventory unavailable');
+  const deployments = await db.uploadHistory.listForUpdateCheck(options?.userId);
   const now = options?.now ?? new Date();
   const nowIso = now.toISOString();
 
-  // Newest deployment per (user, tenant, app, intune app). listAll is newest first.
+  // Match hosted version precedence, breaking ties by deployment time. Keep
+  // differently named deployments (e.g. separate rollout groups) independent.
   const newest = new Map<string, UploadHistoryRecord>();
+  const deploymentKeys = new Map<string, string>();
   for (const deployment of deployments) {
-    if (options?.userId && deployment.user_id !== options.userId) continue;
-    const key = `${deployment.user_id}|${deployment.intune_tenant_id ?? ''}|${deployment.winget_id}|${deployment.intune_app_id}`;
-    if (!newest.has(key)) newest.set(key, deployment);
+    const key = JSON.stringify([deployment.user_id, deployment.intune_tenant_id ?? '',
+      deployment.winget_id, deployment.deployment_name.trim()]);
+    deploymentKeys.set(deployment.id, key);
+    const previous = newest.get(key);
+    if (!previous || compareVersions(deployment.version, previous.version) > 0) newest.set(key, deployment);
   }
 
   const wingetIds = [...new Set([...newest.values()].map((deployment) => deployment.winget_id))];
   const catalogFor = (id: string): UpdateCatalog => isCuratedPackageId(id) ? 'curated' : 'WinGet';
   const unavailable = new Set<UpdateCatalog>();
-  const apps = wingetIds.length > 0 ? await catalog.getAppsByWingetIds(wingetIds, name => unavailable.add(name))
-    .catch(() => {
-      for (const id of wingetIds) unavailable.add(catalogFor(id));
-      return [];
-    }) : [];
+  // The scoped inventory can exceed both the SQLite variable limit and
+  // a hosted catalog's URL limit. Fail closed per catalog on a partial scan.
+  const latestVersionByWinget = new Map<string, string>();
+  for (let offset = 0; offset < wingetIds.length; offset += 40) {
+    const ids = wingetIds.slice(offset, offset + 40);
+    try {
+      const apps = await catalog.getAppsByWingetIds(ids, name => unavailable.add(name));
+      for (const app of apps) {
+        if (app.latest_version) latestVersionByWinget.set(app.winget_id, app.latest_version);
+      }
+    } catch {
+      for (const id of ids) unavailable.add(catalogFor(id));
+    }
+  }
+  for (const id of wingetIds) if (unavailable.has(catalogFor(id))) latestVersionByWinget.delete(id);
   const catalogErrors = [...unavailable].map(name => `The ${name} catalog was unavailable.`);
   if (catalogErrors.length) console.warn('[check-updates]', catalogErrors.join(' '));
   if (unavailable.size && wingetIds.every(id => unavailable.has(catalogFor(id)))) {
     return { available: 0, triggered: 0, skipped: 0, errors: 0, catalogErrors };
   }
-  const latestVersionByWinget = new Map(apps.map((app) => [app.winget_id, app.latest_version]));
+
 
   const keepByScope = new Map<string, Array<{ wingetId: string; intuneAppId: string }>>();
   const allScopes = new Set<string>();
@@ -538,7 +533,9 @@ export async function runSqliteUpdateCheck(
 
   // Fetch policies once: they both drive triggering and mark scopes that must
   // be cleaned even when their app is no longer deployed.
-  const policies = await db.updatePolicies.listAll();
+  const policies = options?.userId
+    ? await db.updatePolicies.list(options.userId)
+    : await db.updatePolicies.listAll();
   for (const policy of policies) {
     // A user-scoped check (the on-demand refresh) must never clean another
     // user's scopes, so only their own policies seed the cleanup set.
@@ -581,7 +578,7 @@ export async function runSqliteUpdateCheck(
     const [userId, tenantId] = scopeKey.split('|');
     const keep = keepByScope.get(scopeKey) ?? [];
     if (unavailable.size) {
-      // Include dismissed results and apps outside the deployment history window.
+      // Keep dismissed results too when their catalog could not be checked.
       const stored = await db.updateCheckResults.list(userId, { tenantId, includeDismissed: true });
       for (const row of stored) {
         if (row.tenant_id === tenantId && unavailable.has(catalogFor(row.winget_id))) {
@@ -608,13 +605,31 @@ export async function runSqliteUpdateCheck(
 
     const latestVersion = latestVersionByWinget.get(policy.winget_id);
     if (!latestVersion) continue;
+    // Replay leaves an edited policy untouched. Reconcile its identity before
+    // deciding whether to retry a companion or reuse it for a standard retry.
+    if (policy.deployment_config?.updateOnlyCompanion) {
+      try {
+        const { sqliteDeployedConfig } = await import('@/lib/db/sqlite');
+        if (!sqliteDeployedConfig.refreshCompanion(policy)) {
+          skipped += 1;
+          continue;
+        }
+      } catch {
+        errors += 1;
+        continue;
+      }
+    }
     const retryFrom = companionRetryVersion(policy, latestVersion);
     if (!retryFrom && policy.last_auto_update_version === latestVersion) continue;
     if (shouldSkipUpdate(policy, latestVersion)) continue;
 
-    const deployment = await db.uploadHistory.getLatest(policy.user_id, policy.tenant_id, policy.winget_id, {
+    // Use the last upload to identify the policy's deployment, then use the
+    // same winning version as detection. An older version may have finished last.
+    const lastUpload = await db.uploadHistory.getLatest(policy.user_id, policy.tenant_id, policy.winget_id, {
       intuneDisplayName: policy.deployment_config?.intuneDisplayName ?? null,
     });
+    const key = lastUpload && deploymentKeys.get(lastUpload.id);
+    const deployment = key && newest.get(key);
     if (!deployment) continue;
     if (retryFrom && deployment.packaging_job_id && compareVersions(deployment.version, latestVersion) === 0) {
       if (!autoUpdateScopeReason(policy.auto_update_scope, retryFrom, latestVersion)) {

@@ -4,6 +4,18 @@ import { NextRequest } from 'next/server';
 const createServerClient = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/supabase', () => ({ createServerClient }));
 
+const workflow = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/github-actions', () => ({
+  isGitHubActionsConfigured: () => true,
+  getWorkflowRun: workflow,
+  UNSTARTED_WORKFLOW_RUN_STATUSES: ['queued', 'waiting', 'pending', 'requested'],
+}));
+vi.mock('@/lib/runner-loss-reconciliation', () => ({
+  reconcileRunnerLosses: async () => ({ reconciled: 0, deferred: false, autoUpdateCleanupFailures: 0 }),
+}));
+vi.mock('@/lib/auto-update/cleanup', () => ({ handleAutoUpdateJobCompletion: vi.fn() }));
+vi.mock('@/lib/features', () => ({ getFeatureFlags: () => ({ localPackager: false }) }));
+
 import { storeJobBlocksRepeat } from '@/lib/store-deploy-recovery';
 import { GET, POST } from './route';
 
@@ -45,10 +57,20 @@ describe('package cleanup POST stale Store jobs (#2245)', () => {
     const updates: Array<{ patch: Row; ids: unknown[] }> = [];
     createServerClient.mockReturnValue({
       from: () => ({
-        select: () => ({ in: () => ({ lt: async () => ({ data: staleJobs, error: null }) }) }),
+        select: () => {
+          const query = {
+            in: () => query, not: () => query, gte: () => query,
+            limit: async () => ({ data: [], error: null }),
+            lt: async (_key: string, cutoff: string) => ({
+              data: staleJobs.filter(row => String(row.updated_at) < cutoff), error: null,
+            }),
+          };
+          return query;
+        },
         update: (patch: Row) => {
           const filters: Array<(row: Row) => boolean> = [];
           const chain = {
+            is: (column: string, value: null) => { filters.push(row => (row[column] ?? null) === value); return chain; },
             in: (column: string, values: unknown[]) => { filters.push(row => values.includes(row[column])); return chain; },
             lt: (column: string, value: string) => { filters.push(row => String(row[column]) < value); return chain; },
             select: () => chain,
@@ -70,6 +92,18 @@ describe('package cleanup POST stale Store jobs (#2245)', () => {
     return POST(request('POST', 'Bearer cleanup-secret'));
   };
   const staleRow = (fields: Row) => ({ status: 'uploading', winget_id: 'x', updated_at: '2026-12-10T00:00:00Z', created_at: '2026-12-10T00:00:00Z', ...fields });
+
+  it('preserves active workflows and applies the same timeout as the cron', async () => {
+    workflow.mockImplementation(async (id: number) => ({ status: id === 10 ? 'queued' : 'in_progress' }));
+    const updates = staleStorage([
+      staleRow({ id: 'queued', github_run_id: '10' }),
+      staleRow({ id: 'running', github_run_id: '11' }),
+      staleRow({ id: 'recent', updated_at: new Date(Date.now() - 45 * 60_000).toISOString() }),
+    ]);
+    expect(await (await run()).json()).toMatchObject({ success: true, cleaned: 0 });
+    expect(updates).toEqual([]);
+    expect(workflow).toHaveBeenCalledTimes(2);
+  });
 
   it('gives an uncoded Store job the outcome-unknown code so it keeps blocking a repeat', async () => {
     const updates = staleStorage([staleRow({ id: 'store-job', app_source: 'store', error_code: null })]);
@@ -100,18 +134,16 @@ describe('package cleanup POST stale Store jobs (#2245)', () => {
     expect(body.jobs).toEqual([{ id: 'stuck-job', previousStatus: 'uploading', wingetId: 'x' }]);
   });
 
-  it('leaves Win32 jobs and already coded Store jobs without a new code', async () => {
+  it('classifies hosted Win32 timeouts and preserves already coded Store jobs', async () => {
     const updates = staleStorage([
       staleRow({ id: 'win32-job', app_source: 'win32', error_code: null }),
       staleRow({ id: 'coded-store-job', app_source: 'store', error_code: 'STORE_APP_ASSIGN_FAILED' }),
       staleRow({ id: 'store-job', app_source: 'store', error_code: null }),
     ]);
     expect((await run()).status).toBe(200);
-    const plain = updates.find(update => !('error_code' in update.patch))!;
-    const coded = updates.find(update => 'error_code' in update.patch)!;
-    expect(plain.ids).toEqual(['win32-job', 'coded-store-job']);
-    expect(plain.patch).toMatchObject({ status: 'failed' });
-    expect(coded.ids).toEqual(['store-job']);
+    expect(updates.find(row => row.ids.includes('win32-job'))?.patch.error_code).toBe('WORKFLOW_UPLOAD_CALLBACK_TIMEOUT');
+    expect(updates.find(row => row.ids.includes('coded-store-job'))?.patch).not.toHaveProperty('error_code');
+    expect(updates.find(row => row.ids.includes('store-job'))?.patch.error_code).toBe('STORE_DEPLOY_OUTCOME_UNKNOWN');
   });
 });
 

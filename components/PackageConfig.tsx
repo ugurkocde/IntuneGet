@@ -185,7 +185,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const defaultVersion = isStoreApp
     ? pkg.version
     : resolveListedWingetVersion(pkg.version, versions) ?? pkg.version;
-  const [selectedVersion, setSelectedVersion] = useState(() => {
+  const [parentVersion, setParentVersion] = useState(() => {
     const requestedVersion = deployedConfig?.version || pkg.version;
     return isStoreApp ? requestedVersion
       : resolveListedWingetVersion(requestedVersion, versions) ?? requestedVersion;
@@ -233,6 +233,24 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
     const variant = localeVariants.find((v) => v.localeCode === selectedLocale);
     return variant?.wingetId || pkg.id;
   }, [selectedLocale, localeVariants, pkg.id, pkg.isLocaleVariant]);
+
+  // Keep the parent's choice while a localized package uses its own release history.
+  const [localeVersion, setLocaleVersion] = useState<{ id: string; version: string }>();
+  const localized = effectiveWingetId !== pkg.id;
+  const requestedVersion = localized
+    ? (localeVersion?.id === effectiveWingetId ? localeVersion.version
+      : localeVariants.find(v => v.wingetId === effectiveWingetId)?.version || undefined)
+    : parentVersion;
+  const isNonDefaultVersion = !isStoreApp && (localized || requestedVersion !== defaultVersion);
+  const { data: versionManifest, isFetching: isFetchingVersionInstallers, error: versionInstallerError } = usePackageManifest(
+    effectiveWingetId, requestedVersion, undefined, !isNonDefaultVersion
+  );
+  const manifestMatches = !!versionManifest && (!localized || versionManifest.manifest.id === effectiveWingetId) &&
+    (!requestedVersion || versionManifest.manifest.version === requestedVersion) && !versionInstallerError;
+  const selectedVersion = requestedVersion ?? (manifestMatches ? versionManifest.manifest.version : '');
+  const effectiveInstallers = isNonDefaultVersion
+    ? manifestMatches ? versionManifest.installers : []
+    : installers;
 
   // Close locale dropdown on outside click
   useEffect(() => {
@@ -462,23 +480,6 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
       selectedVersion, selectedArch, selectedScope, selectedLocale, config, description, pkg.description, relationships, baselineRelationships,
       showX64OnlyToggle, x64OnlyLocked, x64Only, deployedX64Only]);
 
-  // Installers always arrive for the package's default (latest) version. When the
-  // user selects a different version we must re-fetch so the installer URL/SHA
-  // (which flow straight into the cart item) match the chosen version rather than
-  // silently deploying the latest binary under an older version label.
-  const isNonDefaultVersion = !isStoreApp && !!selectedVersion && selectedVersion !== defaultVersion;
-  const { data: versionManifest, isFetching: isFetchingVersionInstallers, error: versionInstallerError } = usePackageManifest(
-    pkg.id,
-    selectedVersion,
-    undefined,
-    !isNonDefaultVersion
-  );
-  const effectiveInstallers = isNonDefaultVersion
-    ? versionManifest?.manifest.version === selectedVersion && !versionInstallerError
-      ? versionManifest.installers
-      : []
-    : installers;
-
   // Bind installer metadata to both architecture and scope. Some manifests
   // publish separate user and machine entries with different vendor switches
   // even when both entries download the same binary.
@@ -533,7 +534,7 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   const archBlocked = hostedQaArchGate && !!selectedInstaller
     && !HOSTED_QA_ARCHITECTURES.has(selectedInstaller.architecture);
   const showArchitectureReason = hostedQaArchGate && availableArchitectures.includes('arm64');
-  const availableVersions = versions.length > 0 ? versions : (pkg.versions ?? []);
+  const availableVersions = localized ? (manifestMatches ? versionManifest.versions ?? [] : []) : versions.length > 0 ? versions : (pkg.versions ?? []);
   const hasMultipleVersions = availableVersions.length > 1;
   const inCart = isStoreApp
     ? isInCart(pkg.packageIdentifier || pkg.id, selectedVersion, undefined, storeInstallExperience, replaceCartItemId)
@@ -606,12 +607,12 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
   // only new apps can fall back to a different architecture automatically.
   useEffect(() => {
     if (
-      !canUpdateSettings && effectiveInstallers.length > 0 &&
+      (!canUpdateSettings || localized) && effectiveInstallers.length > 0 &&
       !effectiveInstallers.some((i) => i.architecture === selectedArch)
     ) {
       setSelectedArch(firstSelectableArchitecture(effectiveInstallers, hostedQaArchGate)!);
     }
-  }, [canUpdateSettings, effectiveInstallers, selectedArch, hostedQaArchGate]);
+  }, [canUpdateSettings, localized, effectiveInstallers, selectedArch, hostedQaArchGate]);
 
   // Generate detection rules when installer, version, locale, or marker path changes
   // Pass effectiveWingetId so locale variant packages get correct detection markers.
@@ -1108,7 +1109,8 @@ function AccountPackageConfig({ package: pkg, installers, versions = [], onClose
                           type="button"
                           key={version}
                           onClick={() => {
-                            setSelectedVersion(version);
+                            if (localized) setLocaleVersion({ id: effectiveWingetId, version });
+                            else setParentVersion(version);
                             setShowVersions(false);
                           }}
                           className={cn(

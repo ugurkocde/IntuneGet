@@ -55,6 +55,7 @@ describe('dispatchQaCandidate', () => {
 
     const [url, request] = fetchMock.mock.calls[0];
     expect(url).toContain('/actions/workflows/intune-qa.yml/dispatches');
+    expect(request).toMatchObject({ redirect: 'error', signal: expect.any(AbortSignal) });
     const body = JSON.parse(String((request as RequestInit).body));
     expect(body.inputs).toMatchObject({
       app_definition: 'qa/apps/example.app.json',
@@ -275,13 +276,13 @@ describe('dispatchQaCandidate', () => {
     expect(JSON.parse(body.inputs.candidate_payload).installerUrl).toBe(releaseAssetUrl);
   });
 
-  it('surfaces a rejected GitHub dispatch', async () => {
+  it.each([403, 422])('surfaces HTTP %i with a rejected GitHub dispatch', async status => {
     enforceInstallerPreflightMock.mockResolvedValue({
       cacheKey: 'healthy',
       status: 'healthy',
       source: 'live',
     });
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('denied', { status: 403 })));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('denied', { status })));
     await expect(
       dispatchQaCandidate({
         id: '11111111-1111-4111-8111-111111111111',
@@ -299,6 +300,6 @@ describe('dispatchQaCandidate', () => {
         package_profile_sha256: 'B'.repeat(64),
         test_config: { mode: 'psadt-package' },
       })
-    ).rejects.toThrow('403');
+    ).rejects.toMatchObject({ dispatchStatus: status, message: expect.stringContaining(String(status)) });
   });
 });

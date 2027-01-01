@@ -5,12 +5,13 @@
 
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getDatabase, isSqliteMode } from '@/lib/db';
+import type { DatabaseAdapter, PackagingJob } from '@/lib/db/types';
 import { supabaseDb } from '@/lib/db/supabase-adapter';
 import {
   buildDeploymentConfigForApp,
   buildDeploymentConfigFromAdapter,
 } from '@/lib/update-policies/build-deployment-config';
-import type { DeploymentConfig, UpdateOnlyCompanionConfig } from '@/types/update-policies';
+import { DEFAULT_SAFETY_CONFIG, type AppUpdatePolicy, type DeploymentConfig, type UpdateOnlyCompanionConfig } from '@/types/update-policies';
 
 export type CartUpdatePolicyChoice = 'auto_update' | 'ignore';
 
@@ -27,6 +28,34 @@ export type EnsureUpdatePolicyResult =
   | { status: 'skipped'; reason: 'not_configured' | 'config_unavailable' | 'no_policy_change' }
   | { status: 'error'; error: unknown };
 
+// A settings edit changes the revision without deploying an app. Check both
+// links, since a new manual split can finish either half first. Upload IDs
+// can differ from job IDs, and completion order is independent of retries.
+async function canMergeAutomaticLinks(database: DatabaseAdapter, policy: AppUpdatePolicy, job: PackagingJob, child: boolean) {
+  if (job.packager_policy_order == null || job.auto_update_policy_id !== policy.id) return false;
+  const { user_id, tenant_id, winget_id } = policy;
+  const links = [
+    { uploadId: policy.original_upload_history_id, isCompanion: false },
+    { uploadId: policy.deployment_config?.updateOnlyCompanion?.uploadHistoryId, isCompanion: true },
+  ];
+  for (const { uploadId, isCompanion } of links) {
+    if (!uploadId) continue;
+    const upload = await database.uploadHistory.getLatest(user_id, tenant_id, winget_id, { uploadId });
+    if (!upload?.packaging_job_id) continue;
+    const other = await database.jobs.getById(upload.packaging_job_id);
+    if (other?.packager_policy_order == null || other.packager_policy_order <= job.packager_policy_order) continue;
+    // The other half of this automatic pair can finish during a settings save.
+    if (isCompanion === child || !other.is_auto_update || other.auto_update_policy_id !== policy.id ||
+        other.version !== job.version) return false;
+    const companion = child ? job : other;
+    const standard = child ? other : job;
+    const config = companion.package_config;
+    if (!config || typeof config !== 'object' || Array.isArray(config) || !config.updateOnlyCompanion ||
+        (config.updateOnlyCompanionOf != null && config.updateOnlyCompanionOf !== standard.id)) return false;
+  }
+  return true;
+}
+
 /** Call after upload history exists. Deployment succeeds independently of this write. */
 export async function ensureUpdatePolicy(args: {
   userId: string;
@@ -37,6 +66,10 @@ export async function ensureUpdatePolicy(args: {
   packagingJobId?: string;
   /** A delayed local result may only apply to the policy seen at deployment. */
   expectedPolicy?: string;
+  /** Only the first HTTP report may merge a simultaneous scope-only save. */
+  initialPolicy?: AppUpdatePolicy | null;
+  /** The initial HTTP claim, never a delayed replay or direct recovery. */
+  initialAutomaticJob?: PackagingJob;
   isAutoUpdate?: boolean;
   startOver?: boolean;
   splitStandardJobId?: string;
@@ -61,29 +94,47 @@ export async function ensureUpdatePolicy(args: {
     const isUnsplitNotify = !policyType && !args.separateUpdateOnlyApp && !args.updateOnlyCompanion;
     for (let attempt = 0; attempt < 3; attempt++) {
       const existing = await policies.getByKey(userId, tenantId, wingetId);
+      let mergeLinksOnly = false;
       if (args.expectedPolicy !== undefined &&
           args.expectedPolicy !== (existing ? existing.id + ':' + existing.updated_at : 'absent')) {
-        return { status: 'skipped', reason: 'no_policy_change' };
+        const initial = args.initialPolicy;
+        if (args.isAutoUpdate && args.initialAutomaticJob && existing && args.expectedPolicy.startsWith(existing.id + ':') &&
+            await canMergeAutomaticLinks(database, existing, args.initialAutomaticJob, !!args.updateOnlyCompanion)) {
+          mergeLinksOnly = true;
+        } else if (!initial || !existing || initial.id !== existing.id || initial.auto_update_scope === existing.auto_update_scope ||
+            initial.policy_type !== existing.policy_type || initial.is_enabled !== existing.is_enabled ||
+            initial.pinned_version !== existing.pinned_version || initial.original_upload_history_id !== existing.original_upload_history_id ||
+            JSON.stringify(initial.deployment_config) !== JSON.stringify(existing.deployment_config)) {
+          return { status: 'skipped', reason: 'no_policy_change' };
+        }
       }
       const previousUpdateTime = existing ? Date.parse(existing.updated_at) : NaN;
       const updatedAt = new Date(Math.max(Date.now(), (previousUpdateTime || 0) + 1)).toISOString();
 
       // Automatic jobs carry a dispatch snapshot, not a new policy choice.
-      // Only advance the standard upload, retrying against the latest settings.
-      if (args.isAutoUpdate && !args.updateOnlyCompanion) {
-        if (!existing || (existing.deployment_config?.pendingStandard && !existing.deployment_config.displayName)) {
-          return { status: 'skipped', reason: 'no_policy_change' };
-        }
+      // Rebuild a link-only patch against the latest settings on each attempt.
+      if (args.isAutoUpdate && (!args.updateOnlyCompanion || mergeLinksOnly)) {
+        if (!existing) return { status: 'skipped', reason: 'no_policy_change' };
         if (!packagingJobId) return unavailable;
         const upload = await database.uploadHistory.getLatest(userId, tenantId, wingetId, { packagingJobId });
         if (!upload?.id) return unavailable;
-        const config = existing.deployment_config?.pendingStandard ? { ...existing.deployment_config } : undefined;
-        if (config) delete config.pendingStandard;
-        const written = await policies.update(existing.id, userId, {
-          original_upload_history_id: upload.id,
-          ...(config ? { deployment_config: config } : {}),
-          updated_at: updatedAt,
-        }, existing.updated_at);
+        const config = existing.deployment_config;
+        const patch: Partial<AppUpdatePolicy> = { updated_at: updatedAt };
+        if (args.updateOnlyCompanion) {
+          if (!config?.updateOnlyCompanion) return { status: 'skipped', reason: 'no_policy_change' };
+          if (!args.intuneAppId) return unavailable;
+          patch.deployment_config = { ...config, updateOnlyCompanion: {
+            ...config.updateOnlyCompanion, currentIntuneAppId: args.intuneAppId, uploadHistoryId: upload.id, deployedVersion,
+          } };
+        } else {
+          patch.original_upload_history_id = upload.id;
+          if (config?.pendingStandard) {
+            if (!config.displayName) return { status: 'skipped', reason: 'no_policy_change' };
+            patch.deployment_config = { ...config };
+            delete patch.deployment_config.pendingStandard;
+          }
+        }
+        const written = await policies.update(existing.id, userId, patch, existing.updated_at);
         if (written) return { status: 'saved' };
         continue;
       }
@@ -98,6 +149,13 @@ export async function ensureUpdatePolicy(args: {
 
       const needsConfig = policyType === 'auto_update' || args.separateUpdateOnlyApp ||
         args.updateOnlyCompanion || isUnsplitNotify;
+      // Ignore needs no deployment config. Keep its local upload identity so
+      // the database can distinguish this write from a manual settings edit.
+      if (!needsConfig && args.expectedPolicy !== undefined && packagingJobId && !originalUploadHistoryId) {
+        const upload = await database.uploadHistory.getLatest(userId, tenantId, wingetId, { packagingJobId });
+        if (!upload?.id) return unavailable;
+        originalUploadHistoryId = upload.id;
+      }
       if (needsConfig && !deploymentConfig && !companion) {
         const input = {
           userId, tenantId, wingetId, latestVersion: deployedVersion,
@@ -153,9 +211,13 @@ export async function ensureUpdatePolicy(args: {
 
       if (existing) {
         const choice = policyType ?? (startOver ? 'notify' as const : null);
+        // Applying a queued choice must not resume a policy paused by the
+        // failure threshold. Only the settings flow clears that counter.
+        const paused = choice === 'auto_update' && !existing.is_enabled &&
+          existing.consecutive_failures >= DEFAULT_SAFETY_CONFIG.maxConsecutiveFailures;
         const standardFields = {
           original_upload_history_id: originalUploadHistoryId,
-          ...(choice ? { policy_type: choice, pinned_version: null, is_enabled: true } : {}),
+          ...(choice ? { policy_type: choice, pinned_version: null, is_enabled: !paused } : {}),
         };
         const written = await policies.update(existing.id, userId, {
           ...(companion ? {} : standardFields),

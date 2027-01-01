@@ -1,5 +1,6 @@
 'use client';
 
+import { BATCH_COMPLETED } from '@/lib/msp/webhook-events';
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
@@ -222,7 +223,7 @@ export function MspWebhookCard({ webhook, onEdit, onViewDeliveries }: MspWebhook
           {status.label}
         </span>
         <span className="text-xs text-text-muted">
-          {webhook.event_types.length} event{webhook.event_types.length !== 1 ? 's' : ''}
+          {webhook.event_types.includes(BATCH_COMPLETED) ? 'Batch Completed' : 'No supported events'}
         </span>
         {webhook.last_success_at && (
           <span className="text-xs text-text-muted">
