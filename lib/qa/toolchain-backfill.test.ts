@@ -19,8 +19,15 @@ describe('QA toolchain targeted retries', () => {
 
   const exitCodePin = '921077e6621e18106790698220833c360299c631';
 
+  const runtimePin = '43e161a5eb94d6b47a49baf8d7c4b458541fb8d7';
+
+  it('preserves retry targets across the RProject.R release', () => {
+    expect(terminalToolchainRetryTargets('86349804c98d0410cd7e49d4a83b2cbb7599d64d'))
+      .toEqual(terminalToolchainRetryTargets(runtimePin));
+  });
+
   it('preserves retry targets across the Windows App Runtime release', () => {
-    expect(terminalToolchainRetryTargets(QA_PSADT_TOOLCHAIN.packagerCommit))
+    expect(terminalToolchainRetryTargets(runtimePin))
       .toEqual(terminalToolchainRetryTargets(exitCodePin));
   });
 
