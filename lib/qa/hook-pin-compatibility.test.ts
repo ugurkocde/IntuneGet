@@ -19,8 +19,9 @@ const seventhFollowupPin = 'a92931fe1316f00b3e5a4bacfb09e64310fd2b3f';
 const eighthFollowupPin = '804a9d58c3b7baad6282c01a524a837d979a6250';
 const ninthFollowupPin = 'c527fd9f8831bf6d6e5e101912b39f4358342e3e';
 const tenthFollowupPin = '4b775c4f6e508f9c3323b1a7efd4777b126c95d4';
-const previousPin = '921077e6621e18106790698220833c360299c631';
-const currentPin = '43e161a5eb94d6b47a49baf8d7c4b458541fb8d7';
+const eleventhFollowupPin = '921077e6621e18106790698220833c360299c631';
+const previousPin = '43e161a5eb94d6b47a49baf8d7c4b458541fb8d7';
+const currentPin = '86349804c98d0410cd7e49d4a83b2cbb7599d64d';
 function check(config = {}, sourceType = 'exe', nestedType = '', priorPin = oldPin, nestedInstallerFiles: string[] = []) {
   const current = buildQaPackageIdentity({
     profileKind: 'deployment-config', wingetId: 'Synthetic.Hook', displayName: 'Fixture',
@@ -43,7 +44,7 @@ function check(config = {}, sourceType = 'exe', nestedType = '', priorPin = oldP
 describe('coupled hook activation compatibility', () => {
   it('keeps the hook activation history and the current release ordered once', () => {
     expect(QA_PSADT_TOOLCHAIN.packagerCommit).toBe(currentPin);
-    expect(QA_PACKAGER_RELEASE_HISTORY.slice(-14)).toEqual([oldPin, hookPin, precedingPin, secondFollowupPin, thirdFollowupPin, fourthFollowupPin, fifthFollowupPin, sixthFollowupPin, seventhFollowupPin, eighthFollowupPin, ninthFollowupPin, tenthFollowupPin, previousPin, currentPin]);
+    expect(QA_PACKAGER_RELEASE_HISTORY.slice(-15)).toEqual([oldPin, hookPin, precedingPin, secondFollowupPin, thirdFollowupPin, fourthFollowupPin, fifthFollowupPin, sixthFollowupPin, seventhFollowupPin, eighthFollowupPin, ninthFollowupPin, tenthFollowupPin, eleventhFollowupPin, previousPin, currentPin]);
     expect(new Set(QA_PACKAGER_RELEASE_HISTORY).size).toBe(QA_PACKAGER_RELEASE_HISTORY.length);
   });
   it.each([fifthFollowupPin, oldPin])('requires fresh coverage only for the enabled version check on %s', pin => {
@@ -53,7 +54,7 @@ describe('coupled hook activation compatibility', () => {
     expect(check({}, 'exe', '', pin)).toMatchObject({ valid: true });
     expect(check({ skipInstallIfCurrentVersionPresent: false }, 'exe', '', pin)).toMatchObject({ valid: true });
   });
-  it.each([sixthFollowupPin, seventhFollowupPin, eighthFollowupPin, ninthFollowupPin, tenthFollowupPin, previousPin, currentPin])('retains version check coverage from %s', pin => {
+  it.each([sixthFollowupPin, seventhFollowupPin, eighthFollowupPin, ninthFollowupPin, tenthFollowupPin, eleventhFollowupPin, previousPin, currentPin])('retains version check coverage from %s', pin => {
     expect(check({ skipInstallIfCurrentVersionPresent: true }, 'exe', '', pin)).toMatchObject({ valid: true });
   });
   it.each(['exe', 'msi', 'portable'])('retains passing %s profiles across the Chromium failure retry', type => {
@@ -86,7 +87,7 @@ describe('coupled hook activation compatibility', () => {
     expect(check({ reviewedInstallArgumentsOverride: '/qn PROP=1' }, 'exe')).toMatchObject({ valid: true });
     expect(check({ reviewedInstallArgumentsOverride: '/qn /L*v x.log' }, 'exe')).toEqual({ valid: false, reason: 'compatible-msi-reviewed-override-changed' });
   });
-  it.each([previousPin, tenthFollowupPin, ninthFollowupPin, eighthFollowupPin, seventhFollowupPin])('retains ordinary ZIP passes from %s', pin => {
+  it.each([previousPin, eleventhFollowupPin, tenthFollowupPin, ninthFollowupPin, eighthFollowupPin, seventhFollowupPin])('retains ordinary ZIP passes from %s', pin => {
     expect(check({}, 'zip', '', pin)).toMatchObject({ valid: true });
     for (const nested of ['msi', 'exe', 'portable']) {
       expect(check({}, 'zip', nested, pin, [nested === 'msi' ? 'setup.msi' : 'setup.exe']))
