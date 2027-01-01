@@ -216,6 +216,28 @@ describe('retired customer run callback fences', () => {
     expect(state.history).toHaveBeenCalledWith(expect.objectContaining({ id: jobId, intune_app_id: 'one-app' }));
   });
 
+  it('retains the approval request for the job without logging private callback data', async () => {
+    const approvalRequestId = '8efed040-b5db-4145-a235-07d2eb6ed919';
+    const message = 'Intune requires approval for request ' + approvalRequestId;
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await send('43', '43-1', 'failed', {
+        message, errorStage: 'upload', errorCategory: 'approval', errorCode: 'INTUNE_APPROVAL_REQUIRED',
+        errorDetails: { approvalRequestId, errorDetail: 'private Graph response' }, retryable: false,
+      });
+      expect(await response.json()).toMatchObject({ success: true, job: {
+        error_message: message, error_details: { approvalRequestId, retryable: false },
+      } });
+      expect(JSON.stringify(log.mock.calls)).not.toContain(approvalRequestId);
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private Graph response');
+      expect(log).toHaveBeenCalledWith('[Callback] Job failed', {
+        jobId, stage: 'upload', category: 'approval', code: 'INTUNE_APPROVAL_REQUIRED',
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('logs only the database code when quarantine persistence fails', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {

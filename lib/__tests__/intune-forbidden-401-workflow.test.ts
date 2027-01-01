@@ -168,3 +168,34 @@ it('recovers the app by job marker after a 429 followed by 401 responses', { tim
     createCalls: 1, posts: 4, reconciles: 1, appId: 'recovered', original: null, thrown: null,
   });
 });
+
+it('keeps approval details out of stdout and stderr when the upload fails', { timeout: 60_000 }, () => {
+  const start = upload.indexOf('          } catch {', upload.indexOf('SUCCESS: Package deployed to Intune'));
+  expect(start).toBeGreaterThan(0);
+  const approvalId = '49ab561b-2a63-4d08-990d-c16b66c73ec4';
+  const script = `
+$ErrorActionPreference = 'Stop'
+function Send-ErrorCallback($Category, $Code, $Details, $Message) {
+  if ($Category -ne 'approval' -or $Code -ne 'INTUNE_APPROVAL_REQUIRED' -or
+      $Details.approvalRequestId -cne $env:APPROVAL_ID -or !$Message.Contains($env:APPROVAL_ID)) {
+    throw 'Missing approval details'
+  }
+  Write-Host 'Private callback verified'
+}
+try {
+  $errorRecord = [Management.Automation.ErrorRecord]::new(
+    [Exception]::new("Approval Required $env:APPROVAL_ID"), 'Graph', 'InvalidOperation', $null)
+  $errorRecord.ErrorDetails = [Management.Automation.ErrorDetails]::new("x-msft-approval-code: $env:APPROVAL_ID")
+  throw $errorRecord
+${upload.slice(start)}`;
+  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8',
+    timeout: 60_000,
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, APPROVAL_ID: approvalId },
+  });
+  if (result.error) throw result.error;
+  expect(result.status).toBe(1);
+  expect(result.stdout).toContain('Private callback verified');
+  expect(result.stdout + result.stderr).not.toContain(approvalId);
+  expect(result.stderr).toContain('Intune approval required');
+});

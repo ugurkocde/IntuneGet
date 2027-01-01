@@ -3604,6 +3604,9 @@ jobs:
                   -Details @{ statusCode = $statusCode; error = $errorMsg; errorDetail = $errorDetail; intuneResourceState = $orphanCleanupState }
               }
             }
+            # PowerShell renders an unhandled Graph error on stderr, including
+            # any private approval code. Keep that evidence in the callback.
+            if ($isApprovalRequired) { throw 'Intune approval required. Review the request in Intune.' }
             throw
           }
 

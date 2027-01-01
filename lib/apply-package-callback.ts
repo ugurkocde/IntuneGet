@@ -146,7 +146,9 @@ export async function applyPackageCallback(data: PackageCallback, recovery?: { u
       };
     }
 
-    console.error(`Job ${data.jobId} failed: ${data.message}`, {
+    // The signed message and Graph details can contain a private approval ID.
+    console.error('[Callback] Job failed', {
+      jobId: data.jobId,
       stage: data.errorStage,
       category: data.errorCategory,
       code: data.errorCode,
