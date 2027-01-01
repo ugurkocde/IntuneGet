@@ -895,7 +895,7 @@ describe('PSADT QA package identity', () => {
     expect(normalized.uninstallCommand).toBe(exact);
     const profile = normalized.identity.profile as { installer: { uninstallCommand: string }; toolchain: { packagerCommit: string } };
     expect(profile.installer.uninstallCommand).toBe(exact);
-    expect(profile.toolchain.packagerCommit).toBe('43e161a5eb94d6b47a49baf8d7c4b458541fb8d7');
+    expect(profile.toolchain.packagerCommit).toBe('86349804c98d0410cd7e49d4a83b2cbb7599d64d');
     const oldProfile = structuredClone(normalized.identity.profile) as typeof profile;
     oldProfile.installer.uninstallCommand = workflow.uninstallCommand;
     expect(qaSha256(canonicalQaJson(oldProfile))).not.toBe(normalized.identity.packageProfileSha256);
@@ -3576,7 +3576,8 @@ describe('current catalog QA package validation', () => {
     })).toEqual({ valid: false, reason: 'compatible-execution-profile-changed' });
   });
 
-  it('requires fresh coverage only for packages bundling Windows App Runtime 2', () => {
+  describe('bundled dependency compatibility', () => {
+    const runtimePin = '43e161a5eb94d6b47a49baf8d7c4b458541fb8d7';
     const previousPin = '921077e6621e18106790698220833c360299c631';
     const dependency = {
       packageIdentifier: 'Microsoft.VCRedist.2015+.x64', version: '14.0', architecture: 'x64',
@@ -3594,9 +3595,23 @@ describe('current catalog QA package validation', () => {
       const identity = buildQaPackageIdentity({ ...input, packageDependencies });
       return validateCompatiblePassedCatalogQaProfile(candidateFromIdentity(identityWithPackagerCommit(identity, pin)));
     }
-    expect(check([dependency, runtime])).toEqual({ valid: false, reason: 'compatible-windows-app-runtime-changed' });
-    expect(check([dependency])).toMatchObject({ valid: true });
-    expect(check([dependency, runtime], QA_PSADT_TOOLCHAIN.packagerCommit)).toMatchObject({ valid: true });
+
+    it('keeps Windows App Runtime 2 passes only from its release onward', () => {
+      expect(check([dependency, runtime])).toEqual({ valid: false, reason: 'compatible-windows-app-runtime-changed' });
+      expect(check([dependency])).toMatchObject({ valid: true });
+      expect(check([dependency, runtime], runtimePin)).toMatchObject({ valid: true });
+      expect(check([dependency, runtime], QA_PSADT_TOOLCHAIN.packagerCommit)).toMatchObject({ valid: true });
+    });
+
+    it.each(['RProject.R', 'rPrOjEcT.r'])('requires fresh coverage for bundled %s', packageIdentifier => {
+      const r = { ...dependency, packageIdentifier, installerType: 'inno', order: 2 } as const;
+      expect(check([dependency, r], runtimePin)).toEqual({ valid: false, reason: 'compatible-rproject-dependency-changed' });
+      expect(check([dependency, r], QA_PSADT_TOOLCHAIN.packagerCommit)).toMatchObject({ valid: true });
+    });
+
+    it('retains a plain package pass from the Windows App Runtime release', () => {
+      expect(check([], runtimePin)).toMatchObject({ valid: true });
+    });
   });
 
   describe('verified exit code compatibility', () => {
