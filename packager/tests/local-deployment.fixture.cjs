@@ -16,6 +16,106 @@ function checkpointResponse(job, body) {
   return { ...job, ...marker };
 }
 
+test('activation retries only an unchanged unpublished app after a definite throttle', async t => {
+  t.mock.method(GraphClient.prototype, 'getAccessToken', async () => 'fixture');
+  for (const outcome of ['newer', 'wrong marker', 'incomplete', 'missing', 'already active', 'unchanged', 'limit', 'approval']) {
+    const calls = [];
+    const app = { id: 'app', notes: 'IntuneGet job job', publishingState: 'notPublished', committedContentVersion: null };
+    const uploader = new IntuneUploader({ azure: { useManagedIdentity: true }, proxy: { fetch: async (url, init) => {
+      assert.ok(url.endsWith('/mobileApps/app'));
+      calls.push(init.method);
+      if (init.method === 'GET') {
+        return outcome === 'missing' ? new Response('', { status: 404 }) : Response.json(app);
+      }
+      assert.equal(init.method, 'PATCH');
+      if (calls.length === 1) {
+        if (outcome === 'newer') app.committedContentVersion = '2';
+        if (outcome === 'already active') app.committedContentVersion = '1';
+        if (outcome === 'wrong marker') app.notes = 'another job';
+        if (outcome === 'incomplete') delete app.committedContentVersion;
+        return new Response('', { status: 429, headers: { 'Retry-After': outcome === 'limit' ? '31' : '0',
+          ...(outcome === 'approval' && { 'x-msft-approval-code': 'private' }) } });
+      }
+      app.committedContentVersion = JSON.parse(init.body).committedContentVersion;
+      return new Response(null, { status: 204 });
+    } } });
+    for (const method of ['createWin32App', 'createContentVersion', 'createContentFile', 'waitForAzureStorageUri',
+      'uploadFileChunks', 'commitFile', 'waitForFileProcessing']) {
+      t.mock.method(uploader, method, async () => ({ id: method === 'createWin32App' ? 'app' : '1' }));
+    }
+    const configure = t.mock.fn(async () => {});
+    const run = uploader.uploadToIntune({ id: 'job', tenant_id: 'tenant', package_config: { forceCreate: true } },
+      'file', 'inert', {}, { encryptedSize: 1, unencryptedSize: 1 }, undefined, undefined, configure);
+    if (outcome === 'unchanged' || outcome === 'already active') {
+      assert.equal((await run).id, 'app');
+      assert.equal(app.committedContentVersion, '1');
+      assert.equal(configure.mock.callCount(), 1);
+    } else {
+      await assert.rejects(run, outcome === 'approval' ? /approval is required/ : /Verify the saved version/);
+      assert.equal(configure.mock.callCount(), 0);
+    }
+    if (outcome === 'newer') assert.equal(app.committedContentVersion, '2');
+    assert.deepEqual(calls, ['PATCH', ...(['limit', 'approval'].includes(outcome) ? [] : ['GET']),
+      ...(outcome === 'unchanged' ? ['PATCH'] : [])], outcome);
+  }
+});
+
+for (const step of ['requirements', 'relationships']) {
+  test('a throttled ' + step + ' repair verifies live app state before writing again', async t => {
+    t.mock.method(GraphClient.prototype, 'getAccessToken', async () => 'fixture');
+    for (const outcome of ['edit', 'version', 'identity', 'unchanged', 'approval']) {
+      const job = {
+        id: 'job', tenant_id: 'tenant', intune_app_id: 'app', package_config: {
+          localConfigurationRepair: true, localRepairSteps: step === 'relationships' ? [step] : [step, 'assignments'],
+          assignments: [{ type: 'group', groupId: 'A', intent: 'required' }],
+          requirementRules: [{ ruleType: 'requirement', path: 'expected' }],
+          relationships: [{ relationshipType: 'dependency', targetId: 'dependency' }],
+        },
+      };
+      const app = { id: 'app', notes: 'IntuneGet job job', committedContentVersion: '1',
+        rules: [{ ruleType: 'detection', path: 'original' }] };
+      const manual = [{ ruleType: 'detection', path: 'custom' }, { ruleType: 'requirement', path: 'custom' }];
+      let relationships = [], assignments = [], posts = 0, checks = 0;
+      const uploader = new IntuneUploader({ azure: { useManagedIdentity: true }, proxy: { fetch: async (url, init) => {
+        if (url.endsWith('/assignments')) return Response.json({ value: assignments });
+        if (url.endsWith('/relationships')) return Response.json({ value: relationships });
+        if (init.method === 'GET') {
+          if (posts) checks++;
+          return Response.json(app);
+        }
+        const body = JSON.parse(init.body);
+        if (url.endsWith('/assign')) {
+          assignments = body.mobileAppAssignments;
+          return new Response(null, { status: 204 });
+        }
+        if (++posts === 1) {
+          if (outcome === 'version') app.committedContentVersion = '2';
+          if (outcome === 'identity') app.notes = 'another job';
+          if (outcome === 'edit' && step === 'requirements') app.rules = manual;
+          if (outcome === 'edit' && step === 'relationships') relationships = [{ targetId: 'custom' }];
+          return new Response('', { status: 429, headers: { 'Retry-After': '0',
+            ...(outcome === 'approval' && { 'x-msft-approval-code': 'private' }) } });
+        }
+        if (step === 'requirements') app.rules = body.rules;
+        else relationships = body.relationships;
+        return new Response(null, { status: 204 });
+      } } });
+      const result = await uploader.resumePublished(job);
+      assert.equal(posts, outcome === 'unchanged' ? 2 : 1, outcome);
+      assert.equal(assignments.length, outcome === 'unchanged' && step === 'requirements' ? 1 : 0, outcome);
+      if (outcome === 'unchanged') {
+        assert.ok(checks > 0);
+        assert.deepEqual(result.warnings, []);
+      } else {
+        assert.match(result.warnings[0], outcome === 'approval' ? /requires Intune approval/ : /Configuration stopped/);
+        assert.equal(repairStepsFromWarnings(job.package_config, result.warnings), null);
+      }
+      if (outcome === 'edit' && step === 'requirements') assert.deepEqual(app.rules, manual);
+      if (outcome === 'edit' && step === 'relationships') assert.deepEqual(relationships, [{ targetId: 'custom' }]);
+    }
+  });
+}
+
 test('assignment retries require a definitive throttle and unchanged requirements', async t => {
   t.mock.method(GraphClient.prototype, 'getAccessToken', async () => 'fixture');
   for (const outcome of ['auth text', 'ambiguous', 'approval', 'changed rules', 'limit', 'long delay']) {
@@ -40,7 +140,7 @@ test('assignment retries require a definitive throttle and unchanged requirement
 });
 
 for (const mode of ['api', 'supabase']) {
-  for (const interruption of ['approval', 'destination', 'source', 'missing acknowledgement']) {
+  for (const interruption of ['approval', 'destination', 'source', 'missing acknowledgement', 'claim rejected']) {
     test(mode + ' never repeats configuration after lost report at ' + interruption, async t => {
       const job = {
         id: 'job', display_name: 'fixture', tenant_id: 'tenant', intune_app_id: 'new',
@@ -74,6 +174,7 @@ for (const mode of ['api', 'supabase']) {
                 assert.equal(searchParams.get('intune_app_id'), 'eq.new');
                 assert.match(searchParams.get('or'), /localActivationVersion.eq.9/);
               }
+              if (interruption === 'claim rejected') return Response.json({ error: 'Rejected' }, { status: 400 });
               saved = mode === 'api' ? checkpointResponse(job, body) : { ...job, ...body };
               if (interruption === 'missing acknowledgement') return Response.json(mode === 'api' ? { updated: true, job } : job);
             }
@@ -98,12 +199,21 @@ for (const mode of ['api', 'supabase']) {
       t.mock.method(GraphClient.prototype, 'getAccessToken', async () => 'fixture');
       const processor = new JobProcessor(config, new JobPoller(config));
       await processor.processJob(job);
+      assert.equal(reports.length, 1);
+      if (interruption === 'missing acknowledgement' || interruption === 'claim rejected') {
+        assert.deepEqual(calls, ['GET mobileApps/new']);
+        assert.match(reports[0].warnings[0], /did not start configuration because it could not confirm the checkpoint/);
+        assert.equal(repairStepsFromWarnings(job.package_config, reports[0].warnings), null);
+        if (interruption === 'claim rejected') {
+          assert.equal(saved, undefined);
+          return;
+        }
+      }
       assert.equal(saved.error_details.localConfigurationVersion, '9');
       assert.ok(saved.error_details.localConfigurationToken);
       const posts = calls.filter(c => c.startsWith('POST'));
       assert.deepEqual(posts, interruption === 'missing acknowledgement' ? [] :
         interruption === 'source' ? ['POST new/assign', 'POST old/assign'] : ['POST new/assign']);
-      assert.equal(reports.length, 1);
       if (interruption === 'approval') assert.match(reports[0].warnings[0], /requires Intune approval/);
       lists.new = [];
       lists.old.push(group('B'));

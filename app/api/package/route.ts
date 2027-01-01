@@ -139,14 +139,15 @@ function retryJobKey(user: string, tenant: string, winget: string, version: stri
 
 // A visible failure has its own Retry button. Only cross a hidden attempt
 // after matchesJobInsert and splitResultUncertain checked identity and outcome.
-function canAdvanceOrdinaryRetry(job: PackagingJob) {
+function canAdvanceHiddenRetry(job: PackagingJob) {
   const config = job.package_config;
   const details = job.error_details;
   if (job.is_auto_update || job.auto_update_policy_id || isIntuneApprovalFailure(job) ||
       (job.app_source != null && job.app_source !== 'win32') ||
       !config || typeof config !== 'object' || Array.isArray(config) ||
       (config.appSource != null && config.appSource !== 'win32') ||
-      config.updateOnlyCompanionOf != null || config.splitStandardJobId != null ||
+      (config.updateOnlyCompanionOf != null && !(config.updateMode === 'sameApp' && splitAppRole(config) === 'companion')) ||
+      config.splitStandardJobId != null ||
       job.status_message === retryDispatchPending || job.status_message === splitDispatchPending ||
       job.packager_id != null || job.claimed_at != null || job.packager_heartbeat_at != null ||
       (details != null && (typeof details !== 'object' || Array.isArray(details) || details.splitDispatchClaim != null))) {
@@ -473,15 +474,16 @@ export async function POST(request: NextRequest) {
       if (job.status !== 'duplicate_skipped' && splitResultUncertain(job)) {
         return NextResponse.json({ error: deploymentUncertain }, { status: 409 });
       }
-      const attempts = await companionAttempts(supabaseServerConfigured ? createServerClient() : null,
-        { user_id: userId, tenant_id: tenantId, winget_id: job.winget_id }, job.version);
-      // The exact replacement can acknowledge a prior insert or claim. All
-      // other attempts still block, including unresolved automatic uploads.
+      // Check content history in the insertion loop. The exact replacement
+      // may be several verified, hidden attempts after the original job.
       if (stored.updateMode === 'sameApp') {
         contentReplacementId = retryJobKey(userId, tenantId, job.winget_id, job.version, job.id, 'companion');
-      }
-      if (companionInProgress(contentReplacementId ? attempts.filter(row => row.id !== contentReplacementId) : attempts)) {
-        return NextResponse.json({ error: companionActive.skipReason }, { status: 409 });
+      } else {
+        const attempts = await companionAttempts(supabaseServerConfigured ? createServerClient() : null,
+          { user_id: userId, tenant_id: tenantId, winget_id: job.winget_id }, job.version);
+        if (companionInProgress(attempts)) {
+          return NextResponse.json({ error: companionActive.skipReason }, { status: 409 });
+        }
       }
       // Content retries verify the target again below, including its current role.
       if (stored.updateMode !== 'sameApp' && stored.updateOnlyCompanionOf) {
@@ -1580,7 +1582,7 @@ export async function POST(request: NextRequest) {
                 updateOnly = updateOnlyForDispatch(item);
                 // A cart replay can advance the same retry chain as an explicit
                 // retry. Include automatic and archived attempts in both paths.
-                const history = variant === 'companion' && item.updateMode !== 'sameApp' && !companionRetry
+                const history = variant === 'companion' && (contentReplacementId || (item.updateMode !== 'sameApp' && !companionRetry))
                   ? await companionAttempts(supabaseServerConfigured ? createServerClient() : null,
                     { user_id: userId, tenant_id: tenantId, winget_id: item.wingetId }, item.version)
                   : [];
@@ -1609,7 +1611,8 @@ export async function POST(request: NextRequest) {
                     // Retrying the replacement directly must reserve the same ID
                     // as walking here from the original job or cart.
                     if (['failed', 'qa_failed', 'cancelled'].includes(saved.status)) {
-                      if (variant ? item.updateMode === 'sameApp' : !retryJobId || !canAdvanceOrdinaryRetry(saved)) {
+                      const splitCreate = variant && item.updateMode !== 'sameApp';
+                      if (!splitCreate && (!(retryJobId || contentReplacementId) || !canAdvanceHiddenRetry(saved))) {
                         throw new DeploymentRecoveryError('This retry already finished. Refresh Deployments and check the latest attempt.');
                       }
                       if (initialStatus === 'failed' || initialStatus === 'qa_failed') {
@@ -1625,7 +1628,7 @@ export async function POST(request: NextRequest) {
                     if (!succeeded && (saved.archived_at || saved.cancelled_at || !ACTIVE_DEPLOYMENT_STATUSES.includes(saved.status))) {
                       throw new DeploymentRecoveryError(deploymentUncertain);
                     }
-                    if (blocked && saved.status === 'queued' && saved.status_message === pending) throw error;
+                    if (blocked && (contentReplacementId || (saved.status === 'queued' && saved.status_message === pending))) throw error;
                     jobRecord = saved;
                     recovered = true;
                     break;

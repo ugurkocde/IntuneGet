@@ -1467,6 +1467,42 @@ describe('POST /api/package (workflow dispatch)', () => {
       expect(triggerPackagingWorkflowMock.mock.calls[0][0]).toMatchObject(approved);
     });
 
+    it.each(['cancel QA', 'dismiss failure'])('advances concurrent content retries once after %s', async mode => {
+      const { db, retry, target, link } = await contentRetry();
+      if (mode === 'cancel QA') {
+        isSupabaseServerConfiguredMock.mockReturnValue(true);
+        ensureQaDemandMock.mockResolvedValueOnce({ state: 'waiting', identity: {}, candidateId: 'candidate' });
+      }
+      const first = (await (await retry()).json()).jobs[0];
+      isSupabaseServerConfiguredMock.mockReturnValue(false);
+      if (mode === 'cancel QA') {
+        expect(first.status).toBe('awaiting_qa');
+      } else {
+        await db.update(first.id, { status: 'failed', callback_run_id: '123', upload_started_at: 'earlier',
+          error_details: { intuneResourceState: 'activation_refused' } });
+        expect((await retry()).status).toBe(409);
+      }
+      await cancelAttempt(first.id, mode === 'dismiss failure');
+      const [a, b] = await Promise.all([retry(), retry()]);
+      expect([a.status, b.status]).toEqual([200, 200]);
+      const next = (await a.json()).jobs[0];
+      expect(next.id).not.toBe(first.id);
+      expect((await b.json()).jobs).toMatchObject([{ id: next.id }]);
+      expect((await (await retry()).json()).jobs).toMatchObject([{ id: next.id }]);
+      expect((await db.getById(next.id))?.package_config).toMatchObject({ ...link, targetIntuneAppId: target });
+      expect(await db.getByUserId('user-1')).toHaveLength(mode === 'cancel QA' ? 4 : 3);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(mode === 'cancel QA' ? 1 : 2);
+    });
+
+    it.each(['activation_unconfirmed', 'unknown'])('blocks hidden content retries with outcome %s', async state => {
+      const { db, retry } = await contentRetry();
+      const { id } = (await (await retry()).json()).jobs[0];
+      await db.update(id, { status: 'failed', callback_run_id: '123', error_details: { intuneResourceState: state } });
+      await cancelAttempt(id, true);
+      expect((await retry()).status).toBe(409);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledOnce();
+    });
+
     it('does not dispatch a stale pending insert after a replay consumes its claim', async () => {
       const { db, create, retry } = await contentRetry();
       let replayId: string | undefined;

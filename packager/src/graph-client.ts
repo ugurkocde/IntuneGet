@@ -124,7 +124,10 @@ export class GraphClient {
 
   private async request<T>(method: string, path: string, body?: unknown, deadline?: number): Promise<T> {
     if (!path.startsWith('/')) throw new Error('Invalid Graph path');
-    const assignment = method === 'POST' && /\/assign\/?(?:\?|$)/i.test(path);
+    // Only the upload's own append operations may reuse a throttled body.
+    // Replacing live app state requires a fresh read by the caller.
+    const uploadPost = method === 'POST' && (path === '/deviceAppManagement/mobileApps' ||
+      /\/microsoft\.graph\.win32LobApp\/contentVersions(?:\/[^/]+\/files(?:\/[^/]+\/(?:commit|renewUpload))?)?$/.test(path));
     const fetch = this.config.proxy?.fetch.bind(this.config.proxy) ?? (await import('node-fetch')).default;
     for (let attempt = 0; ; attempt++) {
       const remaining = deadline === undefined ? 30000 : deadline - Date.now();
@@ -164,11 +167,9 @@ export class GraphClient {
           }, Math.min(30000, remaining));
         })]);
       } catch (error) {
-        if (assignment || error instanceof ApprovalRequired) throw error;
+        if (error instanceof ApprovalRequired) throw error;
         const status = error instanceof GraphError ? error.status : 0;
-        // A throttle explicitly refused the request. Never replay ambiguous writes.
-        // ESP patches must rebuild their list from a fresh read even after throttling.
-        const retry = (status === 429 && !path.includes('/deviceEnrollmentConfigurations/')) ||
+        const retry = (status === 429 && uploadPost) ||
           (method === 'GET' && (!status || status === 408 || status === 429 || status >= 500));
         if (!retry || attempt >= 2 || delay > 30000 || (deadline !== undefined && Date.now() + delay >= deadline)) throw error;
       } finally {

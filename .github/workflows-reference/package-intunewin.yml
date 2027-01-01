@@ -966,27 +966,33 @@ jobs:
                 $onlyRefusals = $onlyRefusals -and $statusCode -in @(400, 401, 403, 429)
                 $isSafeMethod = @("GET", "PUT", "PATCH", "DELETE") -contains $normalizedMethod
 
-                # Multi Admin Approval returns the request id an admin needs in the
-                # x-msft-approval-code response header (and echoes it in the body).
-                # Stash it so the failure callback can name the pending request.
-                if (@(400, 412) -contains $statusCode -or ($Activation -and $statusCode -eq 429)) {
+                # Approval can accompany any status, including a throttle or an
+                # auth failure. Stop before refreshing credentials or replaying a write.
+                if ($normalizedMethod -ne 'GET') {
                   $capturedApprovalCode = $null
-                  try {
-                    if ($_.Exception.Response.Headers) {
-                      $acHeader = $_.Exception.Response.Headers | Where-Object { $_.Key -eq 'x-msft-approval-code' } | Select-Object -First 1
-                      if ($acHeader.Value) { $capturedApprovalCode = ($acHeader.Value | Select-Object -First 1) }
+                  $responseHeaders = $_.Exception.Response.Headers
+                  $approvalHeader = $false
+                  if ($responseHeaders -is [System.Collections.IDictionary]) {
+                    $approvalHeader = $responseHeaders.Contains('x-msft-approval-code') -or $responseHeaders.Contains('x-msft-approval-justification')
+                    $capturedApprovalCode = $responseHeaders['x-msft-approval-code'] | Select-Object -First 1
+                  } elseif ($responseHeaders) {
+                    foreach ($entry in $responseHeaders) {
+                      if ($entry.Key -eq 'x-msft-approval-justification') { $approvalHeader = $true }
+                      if ($entry.Key -eq 'x-msft-approval-code') {
+                        $approvalHeader = $true
+                        $capturedApprovalCode = $entry.Value | Select-Object -First 1
+                      }
                     }
-                  } catch {}
-                  if (-not $capturedApprovalCode -and $errDetail -match 'x-msft-approval-code:\s*([0-9a-fA-F-]{36})') {
+                  }
+                  $approvalText = "$errDetail $errMsg"
+                  if (-not $capturedApprovalCode -and $approvalText -match 'x-msft-approval-code"?\s*:\s*"?([0-9a-f-]{36})') {
                     $capturedApprovalCode = $Matches[1]
                   }
-                  if ($capturedApprovalCode) {
+                  if ($approvalHeader -or $capturedApprovalCode -or $approvalText -match 'approval') {
+                    $_.Exception.Data['IntuneApprovalRequired'] = $true
                     $script:_intuneApprovalCode = $capturedApprovalCode
                     $script:_intuneApprovalMethod = $normalizedMethod
                     $script:_intuneApprovalResourcePath = ([uri]$Uri).AbsolutePath
-                    Write-Host "Intune Multi Admin Approval request id: $capturedApprovalCode"
-                    # A pending approval is not a transient write failure. Retrying
-                    # with a new justification would create another approval request.
                     throw
                   }
                 }
@@ -1171,7 +1177,7 @@ jobs:
               return (Invoke-GraphRequest -Uri $Uri -Method POST -Body $Body)
             } catch {
               $createError = $_
-              if ($script:_intuneApprovalCode -or -not $_.Exception.Response -or
+              if ($_.Exception.Data['IntuneApprovalRequired'] -or -not $_.Exception.Response -or
                   [int]$_.Exception.Response.StatusCode -ne 503) { throw }
             }
             $expected = $Body | ConvertFrom-Json
@@ -2744,12 +2750,13 @@ jobs:
                 $app = Invoke-GraphRequest -Uri $mobileAppsUri -Method POST -Body $appBody
               } catch {
                 $createError = $_
+                if ($_.Exception.Data['IntuneApprovalRequired']) { throw }
                 if ($createError.Exception.Data['GraphOnlyRefusals']) {
                   $createError.Exception.Data['CreateRefused'] = $true
                 } else {
                   $script:priorCreateUncertain = $true
                 }
-                if ($createError.Exception.Data['GraphOnly401'] -or $script:_intuneApprovalCode) {
+                if ($createError.Exception.Data['GraphOnly401']) {
                   throw
                 }
                 # Empty reads cannot prove that Graph rejected a create.
@@ -2842,6 +2849,7 @@ jobs:
               }
               Invoke-GraphRequest -Uri $failedAppUri -Method DELETE -MaxRetries 2 | Out-Null
             } catch {
+              if ($_.Exception.Data['IntuneApprovalRequired']) { throw }
               Write-Warning "Could not safely reconcile or remove failed Intune app ${appId}: $($_.Exception.Message)"
               break
             }
@@ -3207,6 +3215,7 @@ jobs:
             try {
               Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId/microsoft.graph.win32LobApp/contentVersions/$contentVersionId/files/$fileId/commit" -Method POST -Body $commitBody
             } catch {
+              if ($_.Exception.Data['IntuneApprovalRequired']) { throw }
               $commitPostStatus = $null
               if ($_.Exception.Response) { $commitPostStatus = [int]$_.Exception.Response.StatusCode }
               if ($commitPostStatus -and ($commitPostStatus -lt 500 -or $commitPostStatus -ge 600)) {
@@ -3250,6 +3259,7 @@ jobs:
                   # One request only: helper retries would exceed the single extra POST.
                   Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId/microsoft.graph.win32LobApp/contentVersions/$contentVersionId/files/$fileId/commit" -Method POST -Body $commitBody -MaxRetries 0
                 } catch {
+                  if ($_.Exception.Data['IntuneApprovalRequired']) { throw }
                   $repostStatus = $null
                   if ($_.Exception.Response) { $repostStatus = [int]$_.Exception.Response.StatusCode }
                   # Approval and permission answers keep their specific callbacks, as on the first POST.
@@ -3325,6 +3335,7 @@ jobs:
           "INTUNE_ACTIVATION_PENDING=true" >> $env:GITHUB_ENV
           $activationPending = $true
           $activationRefused = $false
+          $longActivationThrottle = $false
           $script:activationUncertain = $false
           $activationUri = "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId"
           foreach ($activationAttempt in 1, 2) {
@@ -3332,10 +3343,10 @@ jobs:
               Invoke-GraphRequest -Uri $activationUri -Method PATCH -Body $updateBody -Activation
               break
             } catch {
+              if ($_.Exception.Data['IntuneApprovalRequired']) { throw }
               $activationStatus = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
               # Only a definite throttle of a fresh, unpublished app permits one replay.
               if ($activationStatus -eq 429 -and -not $sameApp -and -not $script:activationUncertain) {
-                if ($script:_intuneApprovalCode -or "$($_.Exception.Message) $($_.ErrorDetails.Message)" -match 'approval') { throw }
                 if ($activationAttempt -eq 1) {
                   Assert-AppReadBack $app $appId
                   if ($app.committedContentVersion -or -not $env:JOB_ID -or -not $contentVersionId) { throw }
@@ -3347,7 +3358,12 @@ jobs:
                   } else {
                     $retryAfter.Delta.TotalSeconds
                   }
-                  if ($seconds -gt 60) { throw }
+                  if ($seconds -gt 60) {
+                    $activationPending = $false
+                    $activationRefused = $true
+                    $longActivationThrottle = $true
+                    throw
+                  }
                   Start-Sleep -Seconds ([Math]::Max(15, [int][Math]::Ceiling([double]$seconds)))
                   $currentApp = Invoke-GraphRequest -Uri $activationUri -MaxRetries 2
                   Assert-AppReadBack $currentApp $appId
@@ -3400,7 +3416,8 @@ jobs:
             if ($_.Exception.Response) {
               $statusCode = [int]$_.Exception.Response.StatusCode
             }
-            $isApprovalRequired = $errorDetail -match 'Approval Required|ApprovalRequired|x-msft-approval-justification|request approval|awaiting approval' -or
+            $isApprovalRequired = $_.Exception.Data['IntuneApprovalRequired'] -or
+              $errorDetail -match 'Approval Required|ApprovalRequired|x-msft-approval-justification|request approval|awaiting approval' -or
               $errorMsg -match 'Approval Required|ApprovalRequired|x-msft-approval-justification|request approval|awaiting approval'
 
             # Prefer the id captured from the response header in Invoke-GraphRequest,
@@ -3462,6 +3479,10 @@ jobs:
               try {
                 $failedApp = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId" -MaxRetries 2
                 Assert-AppReadBack $failedApp $appId
+                # A long throttle skips the ownership check before replay.
+                if ($longActivationThrottle -and ($failedApp.notes -isnot [string] -or $failedApp.notes -cne "IntuneGet deployment job: $env:JOB_ID")) {
+                  throw 'Deployment marker mismatch during activation cleanup'
+                }
                 if ([string]::IsNullOrWhiteSpace([string]$failedApp.committedContentVersion)) {
                   Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$appId" -Method DELETE -MaxRetries 2 | Out-Null
                   $orphanCleanupState = "deleted_uncommitted_app"
@@ -3852,7 +3873,7 @@ jobs:
                 break
               } catch {
                 $status = [int]$_.Exception.Response.StatusCode
-                if ($script:_intuneApprovalCode -or "$($_.Exception.Message) $($_.ErrorDetails.Message)" -match 'approval') { throw }
+                if ($_.Exception.Data['IntuneApprovalRequired']) { throw }
                 if ($status -in @(401, 429)) {
                   if ($assignAttempt -eq 3) { throw }
                   $retryAfter = $_.Exception.Response.Headers.RetryAfter
@@ -4259,21 +4280,21 @@ jobs:
             exit 0
           }
 
-          # updateRelationships replaces the full collection, so retrying the
-          # complete payload is safe when Intune reports propagation conflicts.
+          # This replaces the whole collection. A replay could undo changes
+          # made in Intune since the original request.
           $body = @{
             relationships = $graphRelationships
           } | ConvertTo-Json -Depth 10
 
           try {
-            Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$env:INTUNE_APP_ID/updateRelationships" -Method POST -Body $body -Idempotent
+            Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$env:INTUNE_APP_ID/updateRelationships" -Method POST -Body $body -MaxRetries 0
             Write-Host "Applied $($graphRelationships.Count) app relationship(s) to app"
           } catch {
             # The app itself is already deployed at this point. Failing the run here
             # would report a false failure to the user, so surface a warning instead.
             $errMsg = $_.Exception.Message
             Write-Host "::warning::App deployed, but requested relationships could not be applied."
-            $warningMsg = "App relationships (supersedence/dependency) could not be applied automatically. You can configure them manually in the Intune portal."
+            $warningMsg = "App relationships could not be confirmed. Review dependencies, supersedence and pending approvals in Intune before making further changes."
             $delimiter = [System.Guid]::NewGuid().ToString()
             echo "RELATIONSHIP_WARNING<<$delimiter`n$warningMsg`n$delimiter" >> $env:GITHUB_ENV
           }
