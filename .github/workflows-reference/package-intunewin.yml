@@ -580,7 +580,7 @@ jobs:
             $env:ERROR_SENT = "true"
             echo "ERROR_SENT=true" >> $env:GITHUB_ENV
             Send-Callback -Body $body -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET -MaxRetries 5 | Out-Null
-            Write-Host "Error callback sent: $Code - $Message"
+            Write-Host "Error callback sent: $Code"
           }
           '@
 
@@ -949,9 +949,8 @@ jobs:
                   }
                   $params.MaximumRedirection = 0
                 }
-                if ($normalizedMethod -eq 'DELETE' -or ($normalizedMethod -eq 'POST' -and $MaxRetries -eq 0)) {
-                  $params.MaximumRedirection = 0
-                }
+                # Never let the HTTP client replay a mutation on a redirect.
+                if ($normalizedMethod -ne 'GET') { $params.MaximumRedirection = 0 }
                 return (Invoke-RestMethod @params)
               } catch {
                 $statusCode = $null
@@ -1193,6 +1192,11 @@ jobs:
             if ($seconds -gt 60) { return $false }
             if ($code -eq 401) { Get-GraphToken -Force | Out-Null }
             Start-Sleep -Seconds ([Math]::Max(15 * $Attempt, [int][Math]::Ceiling([double]$seconds)))
+            return (Test-ActivatedJobApp)
+          }
+
+          function Test-ActivatedJobApp {
+            if (-not $env:JOB_ID -or -not $env:INTUNE_APP_ID -or $env:INTUNE_ACTIVATED_VERSION -notmatch '^[0-9]+\z') { return $false }
             $app = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$env:INTUNE_APP_ID" -MaxRetries 0
             return ($app -isnot [array] -and -not $app.error -and
               [object]::Equals($app.id, $env:INTUNE_APP_ID) -and
@@ -3559,9 +3563,7 @@ jobs:
                 } else {
                   "Intune requires administrator approval under Tenant administration > Multi Admin Approval. IntuneGet cannot yet resume the approved operation. Any existing app has been retained; starting a new deployment can create a duplicate."
                 }
-                if ($approvalRequestId) {
-                  Write-Host "::error::Intune Multi Admin Approval is required. Request id: $approvalRequestId"
-                }
+                Write-Host "::error::Intune Multi Admin Approval is required. Review the request in Intune."
                 Send-ErrorCallback -Stage 'upload' -Category 'approval' -Code 'INTUNE_APPROVAL_REQUIRED' `
                   -Message $approvalMessage `
                   -Retryable $false `
@@ -3908,12 +3910,24 @@ jobs:
           } | ConvertTo-Json -Depth 10
 
           try {
+            # An explicit destination can differ from the source we are asked to clear.
+            # Keep its original snapshot independent of the requested destination.
+            $moveAssignments = $hasSourceApp -and $removeFromPrevious
+            $sourceSnapshot = $graphAssignments
+            if ($moveAssignments) {
+              if ($sourceAppId -eq $env:INTUNE_APP_ID) { throw 'Cannot clear the destination' }
+              if ($hasExplicitAssignments) {
+                $sourceSnapshot = @(foreach ($existing in @(Get-AppAssignments $sourceAppId)) {
+                  ConvertTo-Assignment $existing
+                })
+              }
+            }
             # /assign replaces the entire set. Never let the Graph helper replay either POST.
             for ($assignAttempt = 1; $assignAttempt -le 3; $assignAttempt++) {
               if ($assignAttempt -gt 1) {
                 # The destination is newly created. Do not overwrite edits during backoff.
                 if (@(Get-AppAssignments $env:INTUNE_APP_ID).Count) { throw 'Destination assignments changed' }
-                if (!$hasExplicitAssignments -and !(Test-AssignmentsMatch $sourceAppId $graphAssignments -RecheckSource)) {
+                if (($moveAssignments -or !$hasExplicitAssignments) -and !(Test-AssignmentsMatch $sourceAppId $sourceSnapshot -RecheckSource)) {
                   throw 'Source assignments changed'
                 }
               }
@@ -3939,13 +3953,14 @@ jobs:
               if ($readAttempt -eq 3) { throw 'Destination assignments did not match' }
               Start-Sleep -Seconds 2
             }
-            if ($hasSourceApp -and $removeFromPrevious) {
-              if ($sourceAppId -eq $env:INTUNE_APP_ID) { throw 'Cannot clear the destination' }
-              # A source change while copying must not silently lose a group.
-              if (-not $hasExplicitAssignments -and -not (Test-AssignmentsMatch $sourceAppId $graphAssignments -RecheckSource)) {
+            if ($moveAssignments) {
+              if (!(Test-ActivatedJobApp)) { throw 'Destination publication changed' }
+              Assert-UpdateRequirements
+              if (!(Test-AssignmentsMatch $sourceAppId $sourceSnapshot -RecheckSource)) {
                 throw 'Source assignments changed'
               }
-              Assert-UpdateRequirements
+            }
+            if ($moveAssignments -and $sourceSnapshot.Count) {
               $emptyBody = @{ mobileAppAssignments = @() } | ConvertTo-Json -Depth 10
               Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$sourceAppId/assign" -Method POST -Body $emptyBody -MaxRetries 0
               Write-Host "Removed assignments from previous app $sourceAppId"

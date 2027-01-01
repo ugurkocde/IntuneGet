@@ -127,14 +127,59 @@ for (const step of ['requirements', 'relationships']) {
   });
 }
 
+for (const stage of ['destination retry', 'source retry', 'first removal']) {
+  test(stage + ' requires the original publication even with unchanged assignments', async t => {
+    t.mock.method(GraphClient.prototype, 'getAccessToken', async () => 'fixture');
+    for (const change of [{ id: 'other' }, { notes: 'IntuneGet job other' }, { committedContentVersion: '10' },
+      { committedContentVersion: null }, {}]) {
+      const job = { id: 'job', tenant_id: 'tenant', intune_app_id: 'new', package_config: {
+        sourceIntuneAppId: 'old', carryOverAssignments: true, removeAssignmentsFromPreviousApp: true,
+      } };
+      const app = { id: 'new', notes: 'IntuneGet job job', committedContentVersion: '9', rules: [] };
+      const group = { intent: 'required', target: { '@odata.type': '#microsoft.graph.groupAssignmentTarget', groupId: 'A' } };
+      const lists = { new: [], old: [group] };
+      const posts = [];
+      let throttled = false;
+      const config = { azure: { useManagedIdentity: true }, proxy: { fetch: async (url, init) => {
+        if (url.endsWith('/mobileApps/new')) return Response.json(app);
+        const id = url.includes('/old/') ? 'old' : 'new';
+        if (init.method === 'GET') return Response.json({ value: lists[id] });
+        posts.push(id);
+        if (!throttled && stage === (id === 'old' ? 'source retry' : 'destination retry')) {
+          throttled = true;
+          Object.assign(app, change);
+          return new Response('', { status: 429, headers: { 'Retry-After': '0' } });
+        }
+        lists[id] = JSON.parse(init.body).mobileAppAssignments;
+        if (stage === 'first removal' && id === 'new') Object.assign(app, change);
+        return new Response(null, { status: 204 });
+      } } };
+      const result = await new IntuneUploader(config).resumePublished(job);
+      const unchanged = Object.keys(change).length === 0;
+      const initial = stage === 'source retry' ? ['new', 'old'] : ['new'];
+      const remaining = stage === 'destination retry' ? ['new', 'old'] : ['old'];
+      assert.deepEqual(posts, unchanged ? initial.concat(remaining) : initial, JSON.stringify(change));
+      assert.deepEqual(lists.old, unchanged ? [] : [group]);
+      assert.equal(lists.new.length, !unchanged && stage === 'destination retry' ? 0 : 1);
+      if (unchanged) assert.deepEqual(result.warnings, []);
+      else {
+        assert.equal(result.warnings.length, 1);
+        assert.match(result.warnings[0], stage === 'destination retry' ? /Assignment of the published/ : /Removal of previous/);
+        assert.equal(repairStepsFromWarnings(job.package_config, result.warnings), null);
+      }
+    }
+  });
+}
+
 test('assignment retries require a definitive throttle and unchanged requirements', async t => {
   t.mock.method(GraphClient.prototype, 'getAccessToken', async () => 'fixture');
   for (const outcome of ['auth text', 'ambiguous', 'approval', 'changed rules', 'limit', 'long delay']) {
     let writes = 0;
-    const job = { package_config: { assignments: [{ type: 'group', groupId: 'A', intent: 'required' }] } };
+    const job = { id: 'job', package_config: { assignments: [{ type: 'group', groupId: 'A', intent: 'required' }] } };
     const config = { azure: { useManagedIdentity: true }, proxy: { fetch: async (url, init) => {
       if (init.method === 'GET') return Response.json(url.endsWith('/assignments') ? { value: [] } :
-        { rules: outcome === 'changed rules' ? [{ ruleType: 'requirement' }] : [] });
+        { id: 'app', notes: 'IntuneGet job job', committedContentVersion: '9',
+          rules: outcome === 'changed rules' ? [{ ruleType: 'requirement' }] : [] });
       writes++;
       if (outcome === 'auth text') throw new Error('401 Unauthorized InvalidAuthenticationToken');
       if (outcome === 'ambiguous') return new Response('', { status: 503 });
@@ -142,7 +187,7 @@ test('assignment retries require a definitive throttle and unchanged requirement
         status: 429, headers: { 'Retry-After': outcome === 'long delay' ? '31' : '0' },
       });
     } } };
-    const result = await new IntuneUploader(config).configurePublished(new GraphClient(config, 'tenant'), job, 'app');
+    const result = await new IntuneUploader(config).configurePublished(new GraphClient(config, 'tenant'), job, 'app', '9');
     assert.equal(writes, outcome === 'limit' ? 3 : 1, outcome);
     assert.equal(result.warnings.length, 1);
     assert.match(result.warnings[0], outcome === 'approval' ? /requires Intune approval/ : /Review assignments/);

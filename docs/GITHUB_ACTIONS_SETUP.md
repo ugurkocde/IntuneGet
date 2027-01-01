@@ -8,6 +8,8 @@ Apply the database migrations (including `20261231230000_esp_profile_leases.sql`
 
 The workflow uses the existing callback secret and HTTPS origin for `POST /api/package/esp-lease`. Allow this path through your reverse proxy. If coordination or verification fails, check the deployment warning and confirm profile membership in Intune before adding the app manually. The update also verifies assignment transfers before removing old assignments and records signed deployment results for callback recovery.
 
+If you call `POST /api/package` directly for a same-app update, give each cart item a stable `id`. Reuse it when resubmitting after a lost response. Use a new item ID for a deliberate new deployment of the same version. Clients that omit the ID share one job per user, tenant, package, target app and version. Retry confirmed failures through the existing deployment.
+
 On self-hosted Supabase installations, schedule an authenticated `GET /api/cron/cleanup-stale-jobs` every five minutes. Send `Authorization: Bearer <CRON_SECRET>` from the scheduler and keep the secret on the server. Vercel deployments already include this schedule. Verify that the endpoint returns HTTP 200 and can recover a signed result when a final callback is lost. Without the schedule, a job with an unknown result can stay in progress indefinitely.
 
 ## Set up the private repository

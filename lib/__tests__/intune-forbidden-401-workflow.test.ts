@@ -10,9 +10,10 @@ function section(first: string, last: string) {
   return workflow.slice(start, end);
 }
 const request = section('function Invoke-GraphRequest {', "\n          '@");
-const upload = section('$errorMsg = $_.Exception.Message', '      - name: Apply assignments');
-const classificationStart = upload.lastIndexOf('$errorMsg = $_.Exception.Message');
+const upload = section('      - name: Upload to Intune', '      - name: Apply assignments');
 const classificationEnd = upload.lastIndexOf('Write-Host "::error::Upload step failed"');
+// Cleanup can report a later approval error. Exercise the original upload classification.
+const classificationStart = upload.lastIndexOf('$errorMsg = $_.Exception.Message', classificationEnd);
 if (classificationStart < 0 || classificationEnd <= classificationStart) throw new Error('Missing upload error classification');
 const classify = upload.slice(classificationStart, classificationEnd);
 const callbacks = upload.slice(upload.lastIndexOf('# Only send error callback'), upload.lastIndexOf('throw'));

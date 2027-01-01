@@ -593,7 +593,7 @@ export class IntuneUploader {
       warnings.push(skippedAssignments);
     } else if (!assigned) {
       assigned = await attempt('Assignments', async () => {
-        await this.applyAssignments(graph, id, job, !pending('requirements'));
+        await this.applyAssignments(graph, id, job, !pending('requirements'), version);
       });
     }
     for (const category of this.extractCategories(job)) {
@@ -1588,7 +1588,8 @@ export class IntuneUploader {
     graphClient: GraphClient,
     newAppId: string,
     job: PackagingJob,
-    verifyRequirements = false
+    verifyRequirements = false,
+    version?: string
   ): Promise<boolean> {
     const migration = this.extractAssignmentMigrationConfig(job);
     const source = migration.sourceIntuneAppId;
@@ -1649,6 +1650,14 @@ export class IntuneUploader {
           } else {
             if (sameAssignments(desired, current) && !attempt) return;
             if (current.length) throw new Error('The published app already has different assignments');
+          }
+          // Matching assignments alone cannot identify the publication we
+          // are about to target or clear the previous app on behalf of.
+          if (removing || attempt > 0) {
+            if (!validContentVersion(version)) throw new Error('Missing published content version');
+            const app = await graphClient.get<Record<string, unknown>>(`/deviceAppManagement/mobileApps/${newAppId}`);
+            if (app.id !== newAppId || app.notes !== `IntuneGet job ${job.id}` ||
+                app.committedContentVersion !== version) throw new Error('Published app changed during assignment');
           }
           attempted = true;
           let failure: unknown;

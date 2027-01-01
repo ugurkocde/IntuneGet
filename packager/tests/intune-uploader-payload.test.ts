@@ -11,7 +11,7 @@ type GraphMock = {
 
 type TestableUploader = {
   configurePublished(graphClient: GraphMock, job: PackagingJob, appId: string): Promise<{ warnings: string[] }>;
-  applyAssignments(graphClient: GraphMock, appId: string, job: PackagingJob): Promise<boolean>;
+  applyAssignments(graphClient: GraphMock, appId: string, job: PackagingJob, verifyRequirements?: boolean, version?: string): Promise<boolean>;
   createWin32App(graphClient: GraphMock, job: PackagingJob, packageFileName: string): Promise<{ id: string }>;
   addRequirementRules(graphClient: GraphMock, appId: string, job: PackagingJob): Promise<void>;
 };
@@ -295,11 +295,15 @@ describe('IntuneUploader legacy automatic assignment copies', () => {
     for (const nested of [true, false, 'marked'] as const) {
       it(`preserves source assignments only for automatic jobs marker=${marker} nested=${nested}`, async () => {
         const graph = graphMock();
-        graph.get.mockImplementation(async (path: string) => ({ value:
-          (path.includes('/new-app/') ? !graph.post.mock.calls.length : graph.post.mock.calls.length === 2)
-            ? [] : [{ intent: 'available', target: {
-          '@odata.type': '#microsoft.graph.groupAssignmentTarget', groupId: 'fixture-group',
-        } }] }));
+        graph.get.mockImplementation(async (path: string) => {
+          if (path.endsWith('/new-app')) {
+            return { id: 'new-app', notes: `IntuneGet job ${job.id}`, committedContentVersion: '9' };
+          }
+          const empty = path.includes('/new-app/') ? !graph.post.mock.calls.length : graph.post.mock.calls.length === 2;
+          return { value: empty ? [] : [{ intent: 'available', target: {
+            '@odata.type': '#microsoft.graph.groupAssignmentTarget', groupId: 'fixture-group',
+          } }] };
+        });
         const uploader = new IntuneUploader(config) as unknown as TestableUploader;
         const job = packagingJob({
           ...({ is_auto_update: marker } as Partial<PackagingJob>),
@@ -312,7 +316,7 @@ describe('IntuneUploader legacy automatic assignment copies', () => {
           },
         });
         const original = structuredClone(job);
-        await uploader.applyAssignments(graph, 'new-app', job);
+        await uploader.applyAssignments(graph, 'new-app', job, false, '9');
         expect(graph.get).toHaveBeenCalledWith('/deviceAppManagement/mobileApps/source-app/assignments');
         expect(graph.post).toHaveBeenCalledWith('/deviceAppManagement/mobileApps/new-app/assign', {
           mobileAppAssignments: [expect.objectContaining({ intent: 'available', target: {

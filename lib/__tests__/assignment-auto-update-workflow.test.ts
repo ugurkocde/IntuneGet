@@ -63,24 +63,38 @@ function checkTemplateStep(name: string, start: string, setup: string, verify: s
   expect(result.status, result.stderr || result.error?.message).toBe(0);
 }
 
-it('keeps the previous assignments when the source gains restart settings', () => {
+it.each(['[]', '[{"type":"allDevices","intent":"required"}]'])('preserves new source settings for assignments %s', assignments => {
+  const template = readFileSync('.github/workflows-reference/package-intunewin.yml', 'utf8');
+  const begin = template.indexOf('function Test-ActivatedJobApp {');
+  const end = template.indexOf("\n          '@", begin);
+  expect(begin).toBeGreaterThan(0);
+  expect(end).toBeGreaterThan(begin);
   checkTemplateStep('Apply assignments', '$assignmentsJson =', `
-    $env:ASSIGNMENTS = '[]'
+    ${template.slice(begin, end)}
+    $env:JOB_ID = 'fixture'
+    $env:INTUNE_ACTIVATED_VERSION = '1'
+    $env:ASSIGNMENTS = '${assignments}'
     $env:CARRY_OVER_ASSIGNMENTS = $env:REMOVE_ASSIGNMENTS_FROM_PREVIOUS_APP = 'true'
     $env:SOURCE_INTUNE_APP_ID = 'old'
     $script:events = @()
     function Invoke-GraphRequest($Uri, $Method, $Body) {
+      if ($Uri.EndsWith('/new')) {
+        $script:events += 'verify-publication'
+        return @{id='new';notes='IntuneGet deployment job: fixture';committedContentVersion='1'}
+      }
       $app = $Uri.Split('/')[-2]
       $script:events += "$Method-$app"
       if ($Method -eq 'POST') { return }
-      $settings = @{notifications='hideAll'}
+      $settings = if ($app -eq 'new' -and $env:ASSIGNMENTS -ne '[]') {
+        @{notifications='showAll';deliveryOptimizationPriority='notConfigured'}
+      } else { @{notifications='hideAll'} }
       if ($app -eq 'old' -and 'POST-new' -in $script:events) {
         $settings.restartSettings = @{gracePeriodInMinutes=60}
       }
       return @{value=@(@{intent='required';target=@{'@odata.type'='#microsoft.graph.allDevicesAssignmentTarget'};settings=$settings})}
     }
   `, `
-    if (($script:events -join ' ') -ne 'GET-old POST-new GET-new GET-old' -or $warnings -notmatch 'ASSIGN_WARNING') {
+    if (($script:events -join ' ') -ne 'GET-old POST-new GET-new verify-publication GET-old' -or $warnings -notmatch 'ASSIGN_WARNING') {
       throw "Unexpected source recheck: $script:events"
     }
   `);

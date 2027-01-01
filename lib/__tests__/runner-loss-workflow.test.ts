@@ -9,9 +9,11 @@ it('keeps the retry contract aligned with the upload fence in the reference work
   expect(steps.map(step => step.name)).toEqual(packagingSteps);
   const index = steps.findIndex(step => step.name === 'Upload to Intune');
   const upload = steps[index].run!;
-  const firstRequest = upload.search(/Invoke-(?:GraphRequest|RestMethod|WebRequest)\s/i);
+  // Defining cleanup does not contact Graph. Calling it must still be behind the upload fence.
+  const executableUpload = upload.replace(/^function Remove-UncommittedJobApp\([^\n]*\) \{\n[\s\S]*?^}$/m, '');
+  const firstRequest = executableUpload.search(/\b(?:Invoke-(?:GraphRequest|RestMethod|WebRequest)|Remove-UncommittedJobApp)\s/i);
   expect(firstRequest).toBeGreaterThan(0);
-  expect(upload.slice(0, firstRequest)).toMatch(/\$jobResponse = Send-Callback[^}]*status = "uploading"[^}]*progress = 70[^}]*\}[^\n]*\n\s*Assert-ActivePackagingJob -Response \$jobResponse -ExpectedJobId \$env:JOB_ID/);
+  expect(executableUpload.slice(0, firstRequest)).toMatch(/\$jobResponse = Send-Callback[^}]*status = "uploading"[^}]*progress = 70[^}]*\}[^\n]*\n\s*Assert-ActivePackagingJob -Response \$jobResponse -ExpectedJobId \$env:JOB_ID/);
   const earlier = steps.slice(0, index).map(step => step.run).join('\n');
   expect(earlier).toContain('-not $Response.success');
   // The setup step writes a helper to disk. Its POST must remain inside that definition.
