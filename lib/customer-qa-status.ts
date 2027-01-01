@@ -1,3 +1,4 @@
+import { automaticRetryMessages } from './automatic-retry-messages';
 import { SLOW_INSTALLER_MESSAGE } from '@/lib/qa/installer-messages';
 import { knownUnavailableDisposition, unsupportedDependencyIdentifier } from '@/lib/unsupported-dependency';
 import { COMPATIBILITY_BATCH_LIMIT, PACKAGE_VERSION_UNAVAILABLE_MESSAGE, packageCompatibilityKey } from '@/lib/package-eligibility';
@@ -57,8 +58,15 @@ function installerFindings(hash: string, { heldMalicious, cached, result, record
   };
 }
 
+const retryMessages: ReadonlySet<string> = new Set(Object.values(automaticRetryMessages));
+const isAutomaticRetry = (job: PackagingJob) =>
+  job.infrastructure_retry_count === 1 && retryMessages.has(job.status_message ?? '');
+
 /** Recognize a recorded gate disposition without rendering arbitrary stored text. */
 function storedWaitingStatus(job: PackagingJob): CustomerQaStatus {
+  if (job.status_message && isAutomaticRetry(job)) {
+    return { category: 'automatic_retry', message: job.status_message, nextEventAt: time(job.qa_resume_due_at) };
+  }
   if (job.status_message === SLOW_INSTALLER_MESSAGE) {
     return { category: 'source_retry', message: SLOW_INSTALLER_MESSAGE, nextEventAt: time(job.qa_resume_due_at) };
   }
@@ -201,17 +209,18 @@ async function enrichExistingCustomerQaStatus<T extends PackagingJob>(jobs: T[])
         status = { ...flaggedStatus, message: 'Installer security review is required. Next event: updated security evidence.', ...evidence };
       } else if (job.status_message === SLOW_INSTALLER_MESSAGE) {
         status = candidate?.status === 'failed' || result?.outcome === 'Failed' ? { ...unavailable } : storedWaitingStatus(job);
-      } else if (!candidate || !holds || !reputation || !results || !retries) {
+      } else if ((!candidate || !holds || !reputation || !results || !retries) && !isAutomaticRetry(job)) {
         status = storedWaitingStatus(job);
       } else {
-        const sourceTimes = [candidate.next_retry_at, retries.get(qaSourceKey(candidate))].map(time).filter((t): t is string => t !== null && Date.parse(t) > Date.now()).sort();
+        // Keep known validation evidence ahead of a scheduled retry even if another lookup failed.
+        const sourceTimes = (candidate ? [candidate.next_retry_at, retries?.get(qaSourceKey(candidate))] : []).map(time).filter((t): t is string => t !== null && Date.parse(t) > Date.now()).sort();
         if (sourceTimes.length) status = { category: 'source_retry', message: 'Installer source checks are deferred. Next event: a scheduled source check.', nextEventAt: sourceTimes.at(-1)! };
         else if (result && (!result.virustotal_status || ['not_found', 'error', 'skipped', 'unknown'].includes(result.virustotal_status))) status = { ...reputationUnknown };
-        else if (candidate.phase === 'publishing') {
+        else if (candidate?.phase === 'publishing') {
           if (candidate.status === 'error') publicationErrors.set(job, candidate);
           status = { category: 'publication', message: 'Installation validation has finished. Next event: publication of the verified result.', nextEventAt: null };
-        } else if (['dispatched', 'running'].includes(candidate.status)) status = { category: 'testing', message: 'Installation validation is in progress. Next event: the completed validation result.', nextEventAt: null };
-        else if (candidate.status === 'queued') status = { category: 'queued', message: 'Waiting for installation validation. Next event: an available validation slot.', nextEventAt: null };
+        } else if (candidate && ['dispatched', 'running'].includes(candidate.status)) status = { category: 'testing', message: 'Installation validation is in progress. Next event: the completed validation result.', nextEventAt: null };
+        else if (candidate?.status === 'queued') status = { category: 'queued', message: 'Waiting for installation validation. Next event: an available validation slot.', nextEventAt: null };
         else status = storedWaitingStatus(job);
       }
       return { ...job, qa_status: status };

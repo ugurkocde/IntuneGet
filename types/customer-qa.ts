@@ -19,7 +19,7 @@ export interface CustomerSecurityHoldSkip {
 export type CustomerUpstreamReason = 'UPSTREAM_SOURCE_BACKOFF' | 'UPSTREAM_METADATA_MISMATCH' | 'UPSTREAM_VERSION_REMOVED' | 'UPSTREAM_INSTALLER_REPLACED';
 
 export interface CustomerQaStatus {
-  category: 'blocked_upstream' | 'installer_security_hold' | 'source_retry' | 'reputation_unknown' | 'publication' | 'queued' | 'testing' | 'unavailable';
+  category: 'blocked_upstream' | 'installer_security_hold' | 'source_retry' | 'automatic_retry' | 'reputation_unknown' | 'publication' | 'queued' | 'testing' | 'unavailable';
   reasonCode?: CustomerUpstreamReason | 'VERSION_UNAVAILABLE' | 'PACKAGE_UNAVAILABLE' | 'ARCHITECTURE_UNAVAILABLE' | 'QA_SUPERSEDED_BY_NEWER_VERSION' | 'PUBLICATION_BLOCKED';
   message: string;
   nextEventAt: string | null;

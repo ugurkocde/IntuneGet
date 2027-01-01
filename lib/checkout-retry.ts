@@ -1,3 +1,4 @@
+import { automaticRetryMessages } from './automatic-retry-messages';
 import type { PackagingJob } from './db/types';
 import type { PackageCallback } from './package-callback';
 
@@ -21,8 +22,7 @@ export function checkoutRetryPatch(job: PackagingJob, data: PackageCallback, run
     || job.intune_app_id || job.upload_started_at || job.cancelled_at || job.archived_at || job.packager_id
     || !job.qa_candidate_id || !/^[a-f0-9]{64}$/i.test(job.execution_profile_sha256 ?? '')) return null;
 
-  return infrastructureRetryPatch(runId,
-    'The packaging files could not be downloaded. Nothing was changed in Intune. Retrying once automatically.', now);
+  return infrastructureRetryPatch(runId, automaticRetryMessages.checkout, now);
 }
 
 export function refusedCreateRetryPatch(job: PackagingJob, data: PackageCallback, runId: string, now: string) {
@@ -38,8 +38,7 @@ export function refusedCreateRetryPatch(job: PackagingJob, data: PackageCallback
 
   // A confirmed refusal leaves no upload to reconcile if the waiting job is cancelled.
   return {
-    ...infrastructureRetryPatch(runId,
-      'Intune did not accept the new app yet. This can happen shortly after connecting a tenant. Nothing was created. Retrying once automatically in a few minutes.', now),
+    ...infrastructureRetryPatch(runId, automaticRetryMessages.refusedCreate, now),
     upload_started_at: null,
     qa_resume_due_at: new Date(Date.parse(now) + 300_000).toISOString(),
   };
