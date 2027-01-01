@@ -1,8 +1,8 @@
 {
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": "2027-01-01T15:42:52.574Z",
-    "expiresAt": "2027-01-08T15:42:52.574Z",
+    "generatedAt": "2027-01-01T22:14:46.035Z",
+    "expiresAt": "2027-01-08T22:14:46.035Z",
     "definitionsSha256": "077a12a8a8e02d3632ed6d63e5842387c704b0c1e7fcbcf443daae41bd1dacec",
     "releases": [
       {
@@ -19413,6 +19413,95 @@
             "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/cmake/6f8d444d77572f28893be948.json"
           }
         }
+      },
+      {
+        "id": "dbeaver:021577d0c243d1f2590f7866",
+        "candidate": {
+          "appId": "dbeaver",
+          "version": "26.3.1",
+          "installerUrl": "https://github.com/dbeaver/dbeaver/releases/download/26.3.1/dbeaver-ce-26.3.1-windows-x86_64.exe",
+          "vendorSha256": "2a637e912596569340cacdc53d03bb1812e4b1265f4f33a5119d733fa204d4d2",
+          "releaseNotesUrl": "https://github.com/dbeaver/dbeaver/releases/tag/26.3.1",
+          "discoveredAt": "2026-12-25T19:11:47.087Z",
+          "id": "021577d0c243d1f2590f7866"
+        },
+        "installerSha256": "2a637e912596569340cacdc53d03bb1812e4b1265f4f33a5119d733fa204d4d2",
+        "executionProfileSha256": "5D371C0FD79A0A82272F7CA975D080632F6957773489EE70E9E56FCACA16A14E",
+        "preparedBy": "github-actions:ugurkocde/IntuneGet-Workflows/.github/workflows/curated-catalog-verification.yml",
+        "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+        "approvedAt": "2027-01-01T22:14:46.035Z",
+        "evidence": {
+          "verifiedAt": "2027-01-01T21:42:10.4428943Z",
+          "installerSha256": "2a637e912596569340cacdc53d03bb1812e4b1265f4f33a5119d733fa204d4d2",
+          "installerVersion": "26.3.1",
+          "architecture": "x64",
+          "sourceReviewedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+          "sourceReportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/dbeaver/021577d0c243d1f2590f7866.json",
+          "signature": {
+            "publisher": "DBeaver Corp",
+            "status": "valid"
+          },
+          "provenance": {
+            "repository": "ugurkocde/IntuneGet-Workflows",
+            "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+            "workflowCommit": "9c683e60227e4d4611beb511bbc1e83ffce8e9b6",
+            "websiteCommit": "e35421329a65a58b7755a751df0839a971fcb986",
+            "runId": "53198691877",
+            "runAttempt": 1,
+            "artifactId": "164757317601",
+            "artifactSha256": "e76bef68bb87c500f773c81eff1666597433752f479ea3996211b693c34d6993",
+            "source": "job-log"
+          },
+          "security": {
+            "suspicious": 0,
+            "installerSha256": "2a637e912596569340cacdc53d03bb1812e4b1265f4f33a5119d733fa204d4d2",
+            "status": "clean",
+            "scanner": "defender",
+            "malicious": 0,
+            "scannedAt": "2027-01-01T21:15:03.4811521Z",
+            "signatureVersion": "1.469.75.0",
+            "engineVersion": "1.1.26110.12",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/dbeaver/021577d0c243d1f2590f7866.json"
+          },
+          "qa": {
+            "executionProfileSha256": "5D371C0FD79A0A82272F7CA975D080632F6957773489EE70E9E56FCACA16A14E",
+            "installerVersion": "26.3.1",
+            "candidateId": "021577d0c243d1f2590f7866",
+            "testLevel": "psadt-package",
+            "testedAt": "2027-01-01T21:42:01.5270135Z",
+            "upgradeFromVersion": "26.3.0",
+            "installerSha256": "2a637e912596569340cacdc53d03bb1812e4b1265f4f33a5119d733fa204d4d2",
+            "packagerCommit": "86349804c98d0410cd7e49d4a83b2cbb7599d64d",
+            "previousInstallerSha256": "f424af7d2b86857f7ad5b10c070ca5260f8f6ef0d53196ed6433b1104630868d",
+            "phases": {
+              "upgrade": {
+                "passed": true,
+                "exitCode": 0
+              },
+              "detectionAfterUpgrade": {
+                "passed": true
+              },
+              "install": {
+                "passed": true,
+                "exitCode": 0
+              },
+              "detectionAfterInstall": {
+                "passed": true
+              },
+              "uninstall": {
+                "passed": true,
+                "finalUninstallExitCode": 0,
+                "cleanUninstallExitCode": 0
+              },
+              "detectionAfterUninstall": {
+                "passed": true
+              }
+            },
+            "executionContext": "LocalSystem",
+            "architecture": "x64",
+            "reportUrl": "https://github.com/ugurkocde/IntuneGet/blob/main/catalog/curated/evidence/dbeaver/021577d0c243d1f2590f7866.json"
+          }
+        }
       }
     ],
     "withdrawnReleaseIds": [
@@ -19422,5 +19511,5 @@
     ]
   },
   "keyId": "curated-2026-10-03-1791049821613",
-  "signature": "3sxtHJXJFh+rv6Z9q/ft9fDppo/izRgWqs54FsXixuCuzbJ4ONMohszUrbd7dXwLsc6FRPTd9EUGF2qxtw9YCw=="
+  "signature": "ahJsdXFhn2ivUVqTg2SX7W04gyEJwfNibT77LiCqS67Aty9qqxT6XEhykL5rru/yOzKiX2V04nu3dENpUKSVDw=="
 }
