@@ -1,3 +1,4 @@
+import { infrastructureRetryPatch } from './checkout-retry';
 import { errorForLog } from '@/lib/db/error-log';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/types/database';
@@ -79,13 +80,9 @@ export async function reconcileRunnerLosses(supabase: SupabaseClient) {
               : runnerLost ? 'The build runner lost contact before any packaging step started. No automatic retry was made.'
                 : `The packaging run ended (${run.conclusion}) before any step started. No automatic retry was made.`;
       const now = new Date().toISOString();
-      const patch: Database['public']['Tables']['packaging_jobs']['Update'] = retry ? {
-        status: 'awaiting_qa', status_message: message, infrastructure_retry_count: 1,
-        infrastructure_retry_run_id: job.github_run_id, github_run_id: null, github_run_url: null, callback_run_id: null,
-        packaging_started_at: null, progress_percent: 0,
-        error_message: null, error_code: null, error_category: null, error_stage: null,
-        error_details: null, completed_at: null, qa_resume_due_at: new Date(Date.now() + 60_000).toISOString(), updated_at: now,
-      } : { status: 'failed', status_message: message, error_message: message,
+      const patch: Database['public']['Tables']['packaging_jobs']['Update'] = retry
+        ? infrastructureRetryPatch(String(run.id), message, now)
+        : { status: 'failed', status_message: message, error_message: message,
         error_code: runnerLost ? 'WORKFLOW_RUNNER_LOST' : 'WORKFLOW_ENDED_WITHOUT_RESULT',
         error_category: 'system', error_stage: 'unknown', completed_at: now, updated_at: now };
       let update = supabase.from('packaging_jobs').update(patch).eq('id', job.id)
