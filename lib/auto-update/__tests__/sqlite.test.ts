@@ -2,9 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHmac } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { companionAlreadyDeployed } from '../update-only-companion';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { closeSqliteDb, sqliteDb } from '@/lib/db/sqlite';
+import { runSqliteUpdateCheck, triggerSqliteAutoUpdate } from '@/lib/auto-update/sqlite';
 import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
 import { releaseFixture } from '@/lib/curated-catalog/test-fixtures';
 import { buildCuratedCartItem } from '@/lib/curated-catalog/package';
@@ -36,12 +35,11 @@ vi.mock('@/lib/auto-update/trigger', () => ({
   getLatestInstallerInfo: getLatestInstallerInfoMock,
 }));
 
-let tempDir: string;
-
 beforeEach(() => {
-  vi.resetModules();
-  tempDir = mkdtempSync(join(tmpdir(), 'intuneget-autoupdate-'));
-  process.env.DATABASE_PATH = join(tempDir, 'app.db');
+  // A new SQLite connection per case runs real migrations without racing
+  // file cleanup on Windows. Restart and multi-process suites use disk.
+  vi.restoreAllMocks();
+  vi.stubEnv('DATABASE_PATH', ':memory:');
   getAppsByWingetIdsMock.mockReset();
   getAppDescriptionMock.mockReset();
   getLatestInstallerInfoMock.mockReset();
@@ -49,16 +47,12 @@ beforeEach(() => {
   curatedApproval.value = null;
 });
 
-afterEach(async () => {
-  const { closeSqliteDb } = await import('@/lib/db/sqlite');
+afterEach(() => {
   closeSqliteDb();
-  rmSync(tempDir, { recursive: true, force: true });
-  delete process.env.DATABASE_PATH;
+  vi.unstubAllEnvs();
 });
 
 async function load() {
-  const { sqliteDb } = await import('@/lib/db/sqlite');
-  const { runSqliteUpdateCheck, triggerSqliteAutoUpdate } = await import('@/lib/auto-update/sqlite');
   return { db: sqliteDb, runSqliteUpdateCheck, triggerSqliteAutoUpdate };
 }
 
