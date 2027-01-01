@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   FolderKanban,
@@ -39,6 +40,7 @@ import { PageHeader, AnimatedStatCard, StatCardGrid, AnimatedEmptyState, Skeleto
 import type { SccmMigration, SccmDashboardStats } from '@/types/sccm';
 
 export default function SccmMigrationsPage() {
+  const router = useRouter();
   const { getAccessToken } = useMicrosoftAuth();
   const [migrations, setMigrations] = useState<SccmMigration[]>([]);
   const [stats, setStats] = useState<SccmDashboardStats | null>(null);
@@ -211,7 +213,7 @@ export default function SccmMigrationsPage() {
           showOrbs
           action={{
             label: <T>Create Migration</T>,
-            onClick: () => (window.location.href = '/dashboard/sccm/new'),
+            onClick: () => router.push('/dashboard/sccm/new'),
           }}
         >
           <div className="flex items-center justify-center gap-3 mt-2">

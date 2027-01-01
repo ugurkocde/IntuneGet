@@ -75,7 +75,20 @@ function makeSupabase(
     };
     return b;
   }
-  return { from: (t: string) => builder(t) } as any;
+  const receipts = new Map<string, Set<string>>();
+  return {
+    from: (t: string) => builder(t),
+    rpc: async (_name: string, args: { p_updates: { id: string }[]; p_channel: string; p_required: string[] }) => {
+      const data = args.p_updates.map(({ id }) => {
+        const delivered = receipts.get(id) ?? new Set<string>();
+        delivered.add(args.p_channel);
+        receipts.set(id, delivered);
+        return { id, complete: args.p_required.every(key => delivered.has(key)) };
+      });
+      calls.markNotified.push(data.filter(row => row.complete).map(row => row.id));
+      return { data, error: null };
+    },
+  } as any;
 }
 
 describe('notifyUserOfPendingUpdates', () => {

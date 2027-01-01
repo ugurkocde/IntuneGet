@@ -70,6 +70,51 @@ it.each([{ archived_at: '2020-01-01' }, { cancelled_at: '2020-01-01' }, { status
 const deploy = (id: string) => client.updateJob(id, { status: 'deployed', intuneAppId: 'app' });
 const policy = () => db.updatePolicies.getByKey('user', 'tenant', 'Fixture.App');
 
+it.each([false, true])('retries a failed policy write without replaying the upload or overwriting a later edit (%s)', async edited => {
+  const job = await db.jobs.create({ ...app, package_config: { updatePolicy: 'auto_update' } });
+  await db.jobs.claim(job.id, 'worker');
+  vi.spyOn(db.updatePolicies, 'insertIfAbsent').mockRejectedValueOnce(new Error('offline'));
+  expect(await deploy(job.id)).toMatchObject({ updated: false, retryable: true });
+  expect(await db.jobs.getById(job.id)).toMatchObject({
+    status: 'deployed', intune_app_id: 'app', package_config: { pendingPackagerPolicy: 'absent' },
+  });
+  if (edited) await db.updatePolicies.upsert({ ...app, policy_type: 'ignore' });
+  expect((await deploy(job.id)).updated).toBe(true);
+  expect(await policy()).toMatchObject({ policy_type: edited ? 'ignore' : 'auto_update' });
+  expect((await db.jobs.getById(job.id))?.package_config).not.toHaveProperty('pendingPackagerPolicy');
+  expect(await db.uploadHistory.listAll()).toHaveLength(1);
+});
+
+it('resumes an expired policy claim after the worker lost the final response', async () => {
+  const job = await db.jobs.create({ ...app, package_config: { updatePolicy: 'auto_update' } });
+  await db.jobs.claim(job.id, 'worker');
+  await db.jobs.update(job.id, { status: 'deployed', intune_app_id: 'app',
+    package_config: { updatePolicy: 'auto_update', pendingPackagerPolicy: 'saving:1:absent' } });
+  expect((await deploy(job.id)).updated).toBe(true);
+  expect(await policy()).toMatchObject({ policy_type: 'auto_update' });
+  expect((await db.jobs.getById(job.id))?.package_config).not.toHaveProperty('pendingPackagerPolicy');
+});
+
+it('repairs only the deployed app and leaves the original history, policy and dependencies intact', async () => {
+  const job = await db.jobs.create({ ...app, package_config: { updatePolicy: 'auto_update' } });
+  await db.jobs.claim(job.id, 'worker');
+  await deploy(job.id);
+  const original = await db.uploadHistory.listAll();
+  const originalPolicy = await policy();
+  const rewire = vi.spyOn(rewiring, 'rewireParentsAfterDeployment');
+  await db.jobs.update(job.id, { status: 'uploading', package_config: { updatePolicy: 'ignore', localConfigurationRepair: true } });
+  const result = await fetch(baseUrl + '/api/packager/jobs', {
+    method: 'PATCH', headers: { Authorization: 'Bearer fixture', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jobId: job.id, packagerId: 'worker', status: 'deployed', intuneAppId: 'another' }),
+  });
+  expect(result.status).toBe(409);
+  await deploy(job.id);
+  await deploy(job.id);
+  expect(await db.uploadHistory.listAll()).toEqual(original);
+  expect(await policy()).toEqual(originalPolicy);
+  expect(rewire).not.toHaveBeenCalled();
+});
+
 it.each(['first retry', 'second retry', 'companion retry first', 'standard retry first'])(
   'keeps the split retry binding through SQLite completion (%s)', async order => {
     const config = { startOver: true, separateUpdateOnlyApp: true, updatePolicy: 'auto_update' };
@@ -149,8 +194,15 @@ it.each(['absent', 'disabled', 'deleted'])('repairs interrupted work with policy
   expect(await db.uploadHistory.listAll()).toHaveLength(1);
 });
 
-it('recovers a timed out automatic deployment through the packager client', async () => {
-  const saved = await db.updatePolicies.upsert({ ...app, policy_type: 'auto_update', consecutive_failures: 1 });
+it.each(['plain', 'disable', 'newer', 'companion', 'already disabled'])(
+  'recovers a timed out automatic deployment through the packager client (%s)', async scenario => {
+  const saved = await db.updatePolicies.upsert({ ...app, policy_type: 'auto_update', consecutive_failures: 2,
+    is_enabled: scenario !== 'already disabled', last_auto_update_version: '2', deployment_config: {
+      displayName: 'Fixture', publisher: 'Fixture', architecture: 'x64', installerType: 'exe',
+      installCommand: 'install', uninstallCommand: 'uninstall', installScope: 'machine', detectionRules: [],
+      updateOnlyCompanion: { intuneDisplayName: 'Updates', assignments: [], currentIntuneAppId: 'old',
+        uploadHistoryId: 'old-job', deployedVersion: '1' },
+    } });
   const job = await db.jobs.create({ ...app, is_auto_update: true, auto_update_policy_id: saved.id });
   await db.jobs.claim(job.id, 'worker');
   await db.autoUpdateHistory.create({ packaging_job_id: job.id, policy_id: saved.id, status: 'packaging',
@@ -158,11 +210,25 @@ it('recovers a timed out automatic deployment through the packager client', asyn
   await db.jobs.update(job.id, {
     ...staleJobFailurePatch(job, new Date().toISOString(), true), error_details: { timeout: true },
   });
-  expect((await policy())?.consecutive_failures).toBe(2);
+  expect(await policy()).toMatchObject({ consecutive_failures: 3, is_enabled: false, last_auto_update_version: null });
+  if (scenario === 'disable') await db.updatePolicies.update(saved.id, 'user', { is_enabled: false });
+  if (scenario === 'newer') await db.autoUpdateHistory.create({ policy_id: saved.id, status: 'pending',
+    from_version: '2', to_version: '3', update_type: 'major', triggered_at: '2099-01-01T00:00:00.000Z' });
+  if (scenario === 'companion') {
+    const child = await db.jobs.create({ ...app, is_auto_update: true, auto_update_policy_id: saved.id,
+      package_config: { updateOnlyCompanion: true, updateOnlyCompanionOf: job.id, intuneDisplayName: 'Updates' } });
+    await db.jobs.claim(child.id, 'worker');
+    expect((await client.updateJob(child.id, { status: 'deployed', intuneAppId: 'child' })).updated).toBe(true);
+    expect((await policy())?.deployment_config?.updateOnlyCompanion?.currentIntuneAppId).toBe('child');
+  }
   for (let i = 0; i < 2; i++) expect((await deploy(job.id)).updated).toBe(true);
   expect(await db.jobs.getById(job.id)).toMatchObject({ status: 'deployed', error_message: null, error_details: null });
-  expect(await db.autoUpdateHistory.list('user', { limit: 10, offset: 0 })).toMatchObject([{ status: 'completed', error_message: null }]);
-  expect((await policy())?.consecutive_failures).toBe(1);
+  expect((await db.autoUpdateHistory.list('user', { limit: 10, offset: 0 })).find(h => h.packaging_job_id === job.id))
+    .toMatchObject({ status: 'completed', error_message: null });
+  expect((await db.uploadHistory.listAll()).filter(h => h.packaging_job_id === job.id)).toHaveLength(1);
+  const superseded = scenario === 'disable' || scenario === 'newer';
+  expect(await policy()).toMatchObject({ consecutive_failures: superseded ? 3 : 0,
+    is_enabled: !superseded && scenario !== 'already disabled', last_auto_update_version: superseded ? null : '2' });
 });
 
 it('records deployment when the policy version read fails', async () => {
@@ -181,16 +247,17 @@ it('records deployment when the policy version read fails', async () => {
   expect(log).toHaveBeenCalledWith(`[Packager Jobs API] Policy version read failed for job ${job.id} (code: SQLITE_BUSY)`);
 });
 
-it('preserves an existing policy on replay with an unknown policy version', async () => {
+it('uses the transactional revision after a failed lookup and preserves an edit before replay', async () => {
   const prior = await db.updatePolicies.upsert({ ...app, policy_type: 'notify' });
   const job = await db.jobs.create({ ...app, package_config: { updatePolicy: 'auto_update' } });
   await db.jobs.claim(job.id, 'worker');
   vi.spyOn(db.updatePolicies, 'getByKey').mockRejectedValueOnce({ code: 'SQLITE_BUSY' });
   vi.spyOn(db.uploadHistory, 'create').mockRejectedValueOnce(new Error('offline'));
   expect((await deploy(job.id)).updated).toBe(false);
-  expect((await db.jobs.getById(job.id))?.package_config).toMatchObject({ pendingPackagerPolicy: 'unknown' });
+  expect((await db.jobs.getById(job.id))?.package_config).toMatchObject({ pendingPackagerPolicy: prior.id + ':' + prior.updated_at });
+  const edited = await db.updatePolicies.update(prior.id, 'user', { is_enabled: false, updated_at: '2099-01-01T00:00:00Z' });
   expect((await deploy(job.id)).updated).toBe(true);
-  expect(await policy()).toEqual(prior);
+  expect(await policy()).toEqual(edited);
 });
 
 it('saves the chosen policy even if stale result cleanup fails', async () => {
@@ -239,13 +306,455 @@ it('merges the companion app ID when the automatic standard deployment finishes 
   expect((await policy())?.deployment_config?.updateOnlyCompanion?.currentIntuneAppId).toBe('app');
 });
 
-it('merges a simultaneous settings save with the initial cart policy', async () => {
+it.each([false, true])('merges a simultaneous settings save with the initial cart policy (poll=%s)', async poll => {
   const saved = await db.updatePolicies.upsert({ ...app, policy_type: 'notify' });
   const job = await db.jobs.create({ ...app, package_config: { updatePolicy: 'auto_update' } });
   await db.jobs.claim(job.id, 'worker');
   vi.spyOn(rewiring, 'rewireParentsAfterDeployment').mockImplementationOnce(async () => {
     await db.updatePolicies.update(saved.id, 'user', { auto_update_scope: 'minor', updated_at: '2099-01-01T00:00:00.000Z' });
+    if (poll) await client.getQueuedJobs();
   });
   expect((await deploy(job.id)).updated).toBe(true);
   expect(await policy()).toMatchObject({ policy_type: 'auto_update', auto_update_scope: 'minor' });
+});
+
+it.each(['history', 'policy', 'edited', 'deleted'])('a replacement worker poll finishes interrupted HTTP work (%s)', async failure => {
+  const prior = failure === 'deleted' ? await db.updatePolicies.upsert({ ...app, policy_type: 'notify' }) : null;
+  const job = await db.jobs.create({ ...app, package_config: { updatePolicy: 'auto_update' } });
+  await db.jobs.claim(job.id, 'worker');
+  if (failure === 'policy') vi.spyOn(db.updatePolicies, 'insertIfAbsent').mockRejectedValueOnce(new Error('offline'));
+  else vi.spyOn(db.uploadHistory, 'create').mockRejectedValueOnce(new Error('offline'));
+  expect((await deploy(job.id)).updated).toBe(false);
+  const completed = await db.jobs.getById(job.id);
+  if (failure === 'edited') await db.updatePolicies.upsert({ ...app, policy_type: 'ignore' });
+  if (prior) await db.updatePolicies.delete(prior.id, 'user');
+
+  const replacement = new ApiClient({
+    api: { url: baseUrl, key: 'fixture' }, packagerId: 'replacement',
+  } as ConstructorParameters<typeof ApiClient>[0]);
+  expect(await replacement.getQueuedJobs()).toEqual([]);
+  expect(await replacement.getQueuedJobs()).toEqual([]);
+  expect(await db.uploadHistory.listAll()).toMatchObject([{ packaging_job_id: job.id, deployed_at: completed!.completed_at }]);
+  expect((await db.jobs.getById(job.id))?.package_config).not.toHaveProperty('pendingPackagerPolicy');
+  if (prior) expect(await policy()).toBeNull();
+  else expect(await policy()).toMatchObject({ policy_type: failure === 'edited' ? 'ignore' : 'auto_update' });
+});
+
+it('recovers after the initial HTTP reporter exits before inserting history', async () => {
+  const job = await db.jobs.create(app);
+  await db.jobs.claim(job.id, 'worker');
+  await db.jobs.update(job.id, { status: 'deployed', intune_app_id: 'app',
+    package_config: { updatePolicy: 'auto_update', pendingPackagerPolicy: 'absent', pendingPackagerReportUntil: Date.now() + 30_000 } });
+  await client.getQueuedJobs();
+  expect(await db.uploadHistory.listAll()).toHaveLength(0);
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 31_000 });
+  try {
+    await client.getQueuedJobs();
+    expect(await policy()).toMatchObject({ policy_type: 'auto_update', original_upload_history_id: job.id });
+    expect((await db.jobs.getById(job.id))?.package_config).toEqual({ updatePolicy: 'auto_update' });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps polling available after history failure, respects the lease, and retries after expiry', async () => {
+  const job = await db.jobs.create(app);
+  await db.jobs.claim(job.id, 'worker');
+  await db.jobs.update(job.id, { status: 'deployed', intune_app_id: 'app',
+    package_config: { updatePolicy: 'auto_update', pendingPackagerPolicy: 'saving:1:absent' } });
+  const queued = await db.jobs.create(app);
+  const insert = vi.spyOn(db.uploadHistory, 'create').mockRejectedValueOnce(new Error('offline'));
+  expect(await client.getQueuedJobs()).toMatchObject([{ id: queued.id }]);
+  await client.getQueuedJobs();
+  expect(insert).toHaveBeenCalledTimes(1);
+  expect(await policy()).toBeNull();
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 31_000 });
+  try {
+    await client.getQueuedJobs();
+    expect(await policy()).toMatchObject({ policy_type: 'auto_update' });
+    expect(await db.uploadHistory.listAll()).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('limits recovery to five deployments per poll and drains the remainder on the next poll', async () => {
+  for (let i = 0; i < 6; i++) {
+    const job = await db.jobs.create({ ...app, winget_id: 'Fixture.' + i });
+    await db.jobs.claim(job.id, 'worker');
+    await db.jobs.update(job.id, { status: 'deployed', intune_app_id: 'app-' + i,
+      package_config: { updatePolicy: 'auto_update', pendingPackagerPolicy: 'absent' } });
+  }
+  await client.getQueuedJobs();
+  expect(await db.uploadHistory.listAll()).toHaveLength(5);
+  await client.getQueuedJobs();
+  expect(await db.uploadHistory.listAll()).toHaveLength(6);
+  expect(await db.jobs.getPendingPackagerPolicies(5)).toEqual([]);
+});
+
+it('rejects upload and failure after timeout but keeps a late checkpoint and accepts success', async () => {
+  const job = await db.jobs.create(app);
+  await db.jobs.claim(job.id, 'worker');
+  const timeout = await db.jobs.update(job.id, {
+    status: 'failed', completed_at: '2025-01-01T00:00:00.000Z', error_message: 'timeout', error_code: 'TIMEOUT',
+  });
+  const refused = { updated: false, retryable: false };
+  expect(await client.updateJob(job.id, { status: 'uploading' })).toMatchObject(refused);
+  expect(await client.updateJob(job.id, { status: 'failed', error: 'refused' })).toMatchObject(refused);
+  expect(await db.jobs.getById(job.id)).toEqual(timeout);
+  expect((await client.updateJob(job.id, { status: 'failed', error: 'refused', intuneAppId: 'app' })).updated).toBe(true);
+  expect(await db.jobs.getById(job.id)).toMatchObject({
+    status: 'failed', completed_at: timeout!.completed_at, error_message: 'timeout', error_code: 'TIMEOUT', intune_app_id: 'app',
+  });
+  expect(await client.updateJob(job.id, { status: 'deployed', intuneAppId: 'other' })).toMatchObject(refused);
+  expect(await db.uploadHistory.listAll()).toHaveLength(0);
+  expect((await deploy(job.id)).updated).toBe(true);
+  expect(await db.jobs.getById(job.id)).toMatchObject({ status: 'deployed', error_message: null });
+});
+
+it.each(['history', 'policy', 'lease', 'edited', 'existing'].flatMap(failure =>
+  [false, true].map(childFirst => ({ failure, childFirst }))))(
+  'recovers split HTTP deployment after $failure (companion interrupted first = $childFirst)', async ({ failure, childFirst }) => {
+    const config = { separateUpdateOnlyApp: true, updatePolicy: 'auto_update', startOver: true };
+    const original = await db.jobs.create({ ...app, package_config: config });
+    const retry = failure !== 'history';
+    if (retry) await db.jobs.update(original.id, { status: 'failed' });
+    const standard = retry ? await db.jobs.create({ ...app, package_config: {
+      ...config, splitStandardJobId: original.id,
+    } }) : original;
+    const child = await db.jobs.create({ ...app, package_config: {
+      ...config, updateOnlyCompanion: true, updateOnlyCompanionOf: original.id, intuneDisplayName: 'Companion',
+    } });
+    const [first, second] = childFirst ? [child, standard] : [standard, child];
+    for (const job of [first, second]) await db.jobs.claim(job.id, 'worker');
+    const finish = (id: string) => client.updateJob(id, { status: 'deployed', intuneAppId: id });
+    if (failure === 'existing') {
+      await db.updatePolicies.upsert({ ...app, policy_type: 'ignore' });
+      vi.spyOn(db.updatePolicies, 'update').mockRejectedValueOnce(new Error('offline'));
+    } else if (failure === 'history') vi.spyOn(db.uploadHistory, 'create').mockRejectedValueOnce(new Error('offline'));
+    else vi.spyOn(db.updatePolicies, 'insertIfAbsent').mockRejectedValueOnce(new Error('offline'));
+    expect(await finish(first.id)).toMatchObject({ updated: false, retryable: true });
+    const expiry = Date.now() + 30_000;
+    if (failure === 'lease') await db.jobs.update(first.id, { package_config: {
+      ...(first.package_config as object), pendingPackagerPolicy: 'saving:' + expiry + ':absent',
+    } });
+    expect((await finish(second.id)).updated).toBe(true);
+    const current = (await policy())!;
+    const replacement = new ApiClient({
+      api: { url: baseUrl, key: 'fixture' }, packagerId: 'replacement',
+    } as ConstructorParameters<typeof ApiClient>[0]);
+    if (failure === 'edited') await db.updatePolicies.update(current.id, 'user', {
+      policy_type: 'ignore', updated_at: '2099-01-01T00:00:00.000Z',
+    });
+    if (failure === 'lease') {
+      await replacement.getQueuedJobs();
+      expect((await db.jobs.getById(first.id))?.package_config).toMatchObject({
+        pendingPackagerPolicy: 'saving:' + expiry + ':' + current.id + ':' + current.updated_at,
+      });
+      vi.useFakeTimers({ toFake: ['Date'], now: expiry + 1 });
+    }
+    try {
+      expect(await replacement.getQueuedJobs()).toEqual([]);
+      expect(await db.jobs.getPendingPackagerPolicies(5)).toEqual([]);
+      expect(await db.uploadHistory.listAll()).toHaveLength(2);
+      if (failure === 'edited') {
+        expect(await policy()).toMatchObject({ policy_type: 'ignore', deployment_config: current.deployment_config });
+      } else {
+        expect(await policy()).toMatchObject({ policy_type: 'auto_update', original_upload_history_id: standard.id,
+          deployment_config: { updateOnlyCompanion: { standardJobId: original.id, currentIntuneAppId: child.id,
+            uploadHistoryId: child.id } } });
+        expect((await policy())?.deployment_config).not.toHaveProperty('pendingStandard');
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+it.each((['deployed', 'failed', 'cancelled'] as const).flatMap(status =>
+  [false, true].map(edited => ({ status, edited }))
+))('recovers the automatic companion when the standard job is $status (edited = $edited)', async ({ status, edited }) => {
+  const saved = await db.updatePolicies.upsert({ ...app, policy_type: 'auto_update', deployment_config: {
+    displayName: 'Fixture', publisher: 'Fixture', architecture: 'x64', installerType: 'exe',
+    installCommand: 'install', uninstallCommand: 'uninstall', installScope: 'machine', detectionRules: [],
+    updateOnlyCompanion: { intuneDisplayName: 'Companion', assignments: [], currentIntuneAppId: 'old',
+      uploadHistoryId: 'old-job', deployedVersion: '1' },
+  } });
+  const automatic = { ...app, is_auto_update: true, auto_update_policy_id: saved.id };
+  const standard = await db.jobs.create(automatic);
+  await db.autoUpdateHistory.create({ packaging_job_id: standard.id, policy_id: saved.id, status: 'packaging',
+    from_version: '1', to_version: '2', update_type: 'major' });
+  const child = await db.jobs.create({ ...automatic, package_config: {
+    updateOnlyCompanion: true, updateOnlyCompanionOf: standard.id, intuneDisplayName: 'Companion',
+  } });
+  for (const job of [child, standard]) await db.jobs.claim(job.id, 'worker');
+  vi.spyOn(db.uploadHistory, 'create').mockRejectedValueOnce(new Error('offline'));
+  expect(await deploy(child.id)).toMatchObject({ updated: false, retryable: true });
+  if (edited) await db.updatePolicies.update(saved.id, 'user', {
+    policy_type: 'ignore', updated_at: '2099-01-01T00:00:00.000Z',
+  });
+  if (status === 'cancelled') await db.jobs.update(standard.id, { status, cancelled_at: new Date().toISOString() });
+  else expect((await client.updateJob(standard.id, status === 'deployed'
+    ? { status, intuneAppId: 'standard' } : { status, error: 'Packaging failed' })).updated).toBe(true);
+  await client.getQueuedJobs();
+  expect(await db.jobs.getPendingPackagerPolicies(5)).toEqual([]);
+  expect(await policy()).toMatchObject({ policy_type: edited ? 'ignore' : 'auto_update', consecutive_failures: status === 'deployed' ? 0 : 1,
+    deployment_config: { updateOnlyCompanion: { currentIntuneAppId: edited ? 'old' : 'app' } } });
+});
+
+it.each([false, true])('recovers the automatic standard upload link after a failed policy write (edited = %s)', async edited => {
+  const saved = await db.updatePolicies.upsert({ ...app, policy_type: 'auto_update', original_upload_history_id: 'prior',
+    deployment_config: {
+      displayName: 'Fixture', publisher: 'Fixture', architecture: 'x64', installerType: 'exe',
+      installCommand: 'install', uninstallCommand: 'uninstall', installScope: 'machine', detectionRules: [],
+      updateOnlyCompanion: { intuneDisplayName: 'Companion', assignments: [], currentIntuneAppId: 'child',
+        uploadHistoryId: 'child-job', deployedVersion: '2' },
+    } });
+  await db.updatePolicies.update(saved.id, 'user', { consecutive_failures: 1, updated_at: '2025-01-01T00:00:00.000Z' });
+  const job = await db.jobs.create({ ...app, is_auto_update: true, auto_update_policy_id: saved.id,
+    package_config: { separateUpdateOnlyApp: true } });
+  await db.autoUpdateHistory.create({ packaging_job_id: job.id, policy_id: saved.id, status: 'packaging',
+    from_version: '1', to_version: '2', update_type: 'major' });
+  await db.jobs.claim(job.id, 'worker');
+  vi.spyOn(db.updatePolicies, 'update').mockRejectedValueOnce(new Error('offline'));
+  expect(await deploy(job.id)).toMatchObject({ updated: false, retryable: true });
+  expect(await policy()).toMatchObject({ consecutive_failures: 0, original_upload_history_id: 'prior' });
+  if (edited) await db.updatePolicies.update(saved.id, 'user', { policy_type: 'ignore', updated_at: '2099-01-01T00:00:00.000Z' });
+  expect((await deploy(job.id)).updated).toBe(true);
+  expect(await policy()).toMatchObject({ original_upload_history_id: edited ? 'prior' : job.id,
+    policy_type: edited ? 'ignore' : 'auto_update', deployment_config: { updateOnlyCompanion: { currentIntuneAppId: 'child' } } });
+  expect(await db.uploadHistory.listAll()).toHaveLength(1);
+  expect((await db.jobs.getById(job.id))?.package_config).not.toHaveProperty('pendingPackagerPolicy');
+});
+
+it('leaves other owners, tenants, apps and pair identities on their original revisions', async () => {
+  const standard = await db.jobs.create({ ...app, package_config: { separateUpdateOnlyApp: true, updatePolicy: 'auto_update' } });
+  await db.jobs.claim(standard.id, 'worker');
+  const siblings = [];
+  for (const change of [{ user_id: 'other' }, { tenant_id: 'other' }, { winget_id: 'Other.App' }, {}]) {
+    const job = await db.jobs.create({ ...app, ...change });
+    await db.jobs.update(job.id, { status: 'deployed', package_config: {
+      updateOnlyCompanion: true, updateOnlyCompanionOf: Object.keys(change).length ? standard.id : 'unrelated',
+      pendingPackagerPolicy: 'absent',
+    } });
+    siblings.push(job.id);
+  }
+  expect((await deploy(standard.id)).updated).toBe(true);
+  for (const id of siblings) {
+    expect((await db.jobs.getById(id))?.package_config).toMatchObject({ pendingPackagerPolicy: 'absent' });
+  }
+});
+
+it.each([['auto_update', 'ignore'], ['ignore', 'auto_update'], ['auto_update', 'auto_update']].flatMap(
+  ([older, newer]) => [false, true].flatMap(newestFirst => ['empty', 'existing', 'edited'].map(state =>
+    ({ older, newer, newestFirst, state }))),
+))('recovers HTTP deployments $older → $newer (newest first=$newestFirst, $state)', async ({
+  older, newer, newestFirst, state,
+}) => {
+  if (state !== 'empty') await db.updatePolicies.upsert({ ...app, policy_type: 'notify' });
+  const jobs = [];
+  const outage = vi.spyOn(db.updatePolicies, state === 'empty' ? 'insertIfAbsent' : 'update');
+  outage.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));
+  for (const updatePolicy of [older, newer]) {
+    const job = await db.jobs.create({ ...app, package_config: { updatePolicy } });
+    await db.jobs.claim(job.id, 'worker');
+    expect(await deploy(job.id)).toMatchObject({ updated: false, retryable: true });
+    jobs.push(job.id);
+  }
+  const [first, second] = newestFirst ? [jobs[1], jobs[0]] : jobs;
+  expect((await deploy(first)).updated).toBe(true);
+  const saved = (await policy())!;
+  if (state === 'edited') await db.updatePolicies.update(saved.id, 'user', {
+    policy_type: 'notify', is_enabled: false, updated_at: '2099-01-01T00:00:00.000Z',
+  });
+  expect((await deploy(second)).updated).toBe(true);
+  expect(await policy()).toMatchObject(state === 'edited' ? { policy_type: 'notify', is_enabled: false }
+    : { policy_type: newer, original_upload_history_id: jobs[1] });
+  expect(await db.uploadHistory.listAll()).toHaveLength(2);
+  expect(await db.jobs.getPendingPackagerPolicies(5)).toEqual([]);
+});
+
+it('does not let a delayed initial report replace a later deployment during rewiring', async () => {
+  const first = await db.jobs.create({ ...app, package_config: { updatePolicy: 'auto_update' } });
+  const last = await db.jobs.create({ ...app, package_config: { updatePolicy: 'ignore' } });
+  for (const job of [first, last]) await db.jobs.claim(job.id, 'worker');
+  vi.spyOn(rewiring, 'rewireParentsAfterDeployment').mockImplementationOnce(async () => {
+    expect((await deploy(last.id)).updated).toBe(true);
+  });
+  expect((await deploy(first.id)).updated).toBe(true);
+  expect(await policy()).toMatchObject({ policy_type: 'ignore', original_upload_history_id: last.id });
+  expect(await db.uploadHistory.listAll()).toHaveLength(2);
+  expect(await db.jobs.getPendingPackagerPolicies(5)).toEqual([]);
+});
+
+it('captures the policy at deployment if an earlier job finished during the HTTP version read', async () => {
+  const first = await db.jobs.create({ ...app, package_config: { updatePolicy: 'auto_update' } });
+  const last = await db.jobs.create({ ...app, package_config: { updatePolicy: 'ignore' } });
+  for (const job of [first, last]) await db.jobs.claim(job.id, 'worker');
+  vi.spyOn(db.updatePolicies, 'getByKey').mockImplementationOnce(async () => {
+    expect((await deploy(first.id)).updated).toBe(true);
+    return null;
+  });
+  expect((await deploy(last.id)).updated).toBe(true);
+  expect(await policy()).toMatchObject({ policy_type: 'ignore', original_upload_history_id: last.id });
+  expect(await db.uploadHistory.listAll()).toHaveLength(2);
+  expect(await db.jobs.getPendingPackagerPolicies(5)).toEqual([]);
+});
+
+it.each(['admit', 'deployed', 'failed', 'cancelled', 'link', 'linkLast', 'pause'].flatMap(event =>
+  ['none', 'before', 'after'].map(edit => ({ event, edit })))
+)('preserves interrupted manual HTTP choices across automatic $event (edit=$edit)', async ({ event, edit }) => {
+  const saved = await db.updatePolicies.upsert({ ...app, policy_type: 'auto_update', consecutive_failures: event === 'pause' ? 2 : 0 });
+  const choice = event === 'pause' ? 'auto_update' : 'ignore';
+  const manual = await db.jobs.create({ ...app, package_config: { updatePolicy: choice } });
+  await db.jobs.claim(manual.id, 'worker');
+  const active = await db.jobs.create({ ...app, is_auto_update: true, auto_update_policy_id: saved.id,
+    package_config: event.startsWith('link') ? { separateUpdateOnlyApp: true } : {} });
+  await db.jobs.claim(active.id, 'worker');
+  await db.autoUpdateHistory.create({ packaging_job_id: active.id, policy_id: saved.id, status: 'packaging',
+    from_version: '1', to_version: '2', update_type: 'major' });
+  vi.spyOn(db.updatePolicies, 'update').mockRejectedValueOnce(new Error('offline'));
+  expect(await deploy(manual.id)).toMatchObject({ updated: false, retryable: true });
+  const save = () => db.updatePolicies.update(saved.id, 'user', {
+    policy_type: 'notify', is_enabled: false, updated_at: '2099-01-01T00:00:00.000Z',
+  });
+  if (edit === 'before') await save();
+  if (event === 'admit') await db.updatePolicies.update(saved.id, 'user', {
+    last_auto_update_at: '2026-04-04T00:00:00.000Z', last_auto_update_version: '2', updated_at: '2026-04-04T00:00:00.000Z',
+  });
+  else if (event === 'cancelled') await db.jobs.update(active.id, { status: 'cancelled' });
+  else if (event === 'failed' || event === 'pause') {
+    expect((await client.updateJob(active.id, { status: 'failed', error: 'Packaging failed' })).updated).toBe(true);
+  } else if (event === 'linkLast') {
+    vi.spyOn(db.updatePolicies, 'update').mockRejectedValueOnce(new Error('offline'));
+    expect(await deploy(active.id)).toMatchObject({ updated: false, retryable: true });
+  } else expect((await deploy(active.id)).updated).toBe(true);
+  if (edit === 'after') await save();
+  expect((await deploy(manual.id)).updated).toBe(true);
+  if (event === 'linkLast') expect((await deploy(active.id)).updated).toBe(true);
+  const result = await policy();
+  expect(result).toMatchObject({
+    policy_type: edit === 'none' ? choice : 'notify',
+    is_enabled: edit === 'none' && event !== 'pause',
+    consecutive_failures: event === 'pause' ? 3 : ['failed', 'cancelled'].includes(event) ? 1 : 0,
+  });
+  if (edit === 'none') expect(result?.original_upload_history_id).toBe(event.startsWith('link') ? active.id : manual.id);
+  expect(await db.jobs.getPendingPackagerPolicies(5)).toEqual([]);
+});
+
+it.each(['later', 'disable'])('guards an initial report after a failed version read against %s', async action => {
+  const saved = await db.updatePolicies.upsert({ ...app, policy_type: 'notify' });
+  const first = await db.jobs.create({ ...app, package_config: { updatePolicy: 'auto_update' } });
+  const last = await db.jobs.create({ ...app, package_config: { updatePolicy: 'ignore' } });
+  for (const job of [first, last]) await db.jobs.claim(job.id, 'worker');
+  vi.spyOn(db.updatePolicies, 'getByKey').mockRejectedValueOnce({ code: 'SQLITE_BUSY' });
+  vi.spyOn(rewiring, 'rewireParentsAfterDeployment').mockImplementationOnce(async () => {
+    if (action === 'later') expect((await deploy(last.id)).updated).toBe(true);
+    else await db.updatePolicies.update(saved.id, 'user', { is_enabled: false, updated_at: '2099-01-01T00:00:00.000Z' });
+  });
+  expect((await deploy(first.id)).updated).toBe(true);
+  expect(await policy()).toMatchObject(action === 'later' ? { policy_type: 'ignore', original_upload_history_id: last.id }
+    : { policy_type: 'notify', is_enabled: false });
+});
+
+it.each(['standard', 'companion', 'manual'].flatMap(kind =>
+  ['none', 'history', 'policy'].flatMap(outage => [false, true].map(edit => ({ kind, outage, edit })))
+))('captures the automatic HTTP revision after a failed lookup ($kind, outage=$outage, edit=$edit)', async ({
+  kind, outage, edit,
+}) => {
+  const prior = await db.updatePolicies.upsert({ ...app, policy_type: 'auto_update', deployment_config: {
+    displayName: 'Fixture', publisher: 'Fixture', architecture: 'x64', installerType: 'exe',
+    installCommand: 'install', uninstallCommand: 'uninstall', installScope: 'machine', detectionRules: [],
+    updateOnlyCompanion: { intuneDisplayName: 'Updates', currentIntuneAppId: 'old', uploadHistoryId: 'prior',
+      deployedVersion: '1', assignments: [] },
+  } });
+  const active = await db.jobs.create({ ...app, is_auto_update: true, auto_update_policy_id: prior.id,
+    package_config: kind === 'companion' ? { updateOnlyCompanion: true, intuneDisplayName: 'Updates' }
+      : { separateUpdateOnlyApp: true } });
+  await db.jobs.claim(active.id, 'worker');
+  if (kind !== 'companion') await db.autoUpdateHistory.create({ packaging_job_id: active.id, policy_id: prior.id,
+    status: 'packaging', from_version: '1', to_version: '2', update_type: 'major' });
+  if (kind === 'manual') {
+    const manual = await db.jobs.create({ ...app, package_config: { updatePolicy: 'ignore' } });
+    await db.jobs.claim(manual.id, 'worker');
+    vi.spyOn(db.updatePolicies, 'update').mockRejectedValueOnce(new Error('offline'));
+    expect(await deploy(manual.id)).toMatchObject({ updated: false, retryable: true });
+  }
+  vi.spyOn(db.updatePolicies, 'getByKey').mockRejectedValueOnce({ code: 'SQLITE_BUSY' });
+  if (outage === 'history') vi.spyOn(db.uploadHistory, 'create').mockRejectedValueOnce(new Error('offline'));
+  if (outage === 'policy') vi.spyOn(db.updatePolicies, 'update').mockRejectedValueOnce(new Error('offline'));
+  expect((await deploy(active.id)).updated).toBe(outage === 'none');
+  if (edit) await db.updatePolicies.update(prior.id, 'user', {
+    policy_type: 'notify', is_enabled: false, updated_at: '2099-01-01T00:00:00Z',
+  });
+  if (outage !== 'none') expect((await deploy(active.id)).updated).toBe(true);
+  await client.getQueuedJobs();
+  const saved = await policy();
+  expect(saved).toMatchObject({ policy_type: edit ? 'notify' : kind === 'manual' ? 'ignore' : 'auto_update', is_enabled: !edit });
+  if (kind === 'companion') expect(saved?.deployment_config?.updateOnlyCompanion?.uploadHistoryId).toBe(
+    edit && outage !== 'none' ? 'prior' : active.id);
+  else expect(saved?.original_upload_history_id).toBe(edit && outage !== 'none' ? null : active.id);
+  expect(await db.jobs.getPendingPackagerPolicies(5)).toEqual([]);
+});
+
+it.each(['standard', 'companion'].flatMap(kind =>
+  ['ignore', 'auto_update', 'split', 'settings', 'poll', 'duplicate', 'queuedBeforeEdit', 'queuedAfterEdit', 'pair'].map(action => ({ kind, action }))),
+)('guards a delayed automatic $kind during $action', async ({ kind, action }) => {
+  const prior = await db.updatePolicies.upsert({ ...app, policy_type: 'auto_update', deployment_config: {
+    displayName: 'Fixture', publisher: 'Fixture', architecture: 'x64', installerType: 'exe',
+    installCommand: 'install', uninstallCommand: 'uninstall', installScope: 'machine', detectionRules: [],
+    updateOnlyCompanion: { intuneDisplayName: 'Updates', currentIntuneAppId: 'old', uploadHistoryId: 'prior',
+      deployedVersion: '1', assignments: [] },
+  } });
+  const auto = { ...app, is_auto_update: true, auto_update_policy_id: prior.id };
+  const main = await db.jobs.create({ ...auto, package_config: { separateUpdateOnlyApp: true } });
+  await db.autoUpdateHistory.create({ packaging_job_id: main.id, policy_id: prior.id, status: 'packaging',
+    from_version: '1', to_version: '2', update_type: 'major' });
+  const child = await db.jobs.create({ ...auto, package_config: {
+    updateOnlyCompanion: true, updateOnlyCompanionOf: main.id, intuneDisplayName: 'Updates',
+  } });
+  const manual = await db.jobs.create({ ...app, package_config: action === 'split'
+    ? { updatePolicy: 'auto_update', separateUpdateOnlyApp: true, updateOnlyCompanion: true,
+      updateOnlyCompanionOf: 'other', intuneDisplayName: 'New updates' } :
+    { updatePolicy: action.startsWith('queued') ? 'ignore' : action } });
+  for (const job of [main, child, manual]) await db.jobs.claim(job.id, 'worker');
+  const choices = {
+    assignments: [{ type: 'group', groupId: 'new-group', intent: 'updateOnly' } as const],
+    categories: [{ id: 'new', displayName: 'New' }], intuneDisplayName: 'Edited updates',
+  };
+  const queueManual = async () => {
+    vi.spyOn(db.updatePolicies, 'update').mockRejectedValueOnce(new Error('offline'));
+    expect(await deploy(manual.id)).toMatchObject({ updated: false, retryable: true });
+  };
+  vi.spyOn(rewiring, 'rewireParentsAfterDeployment').mockImplementationOnce(async () => {
+    if (['settings', 'poll', 'duplicate'].includes(action) || action.startsWith('queued')) {
+      if (action === 'queuedBeforeEdit') await queueManual();
+      await db.updatePolicies.update(prior.id, 'user', {
+        policy_type: 'notify', is_enabled: false, updated_at: '2099-01-01T00:00:00Z',
+        deployment_config: { ...prior.deployment_config!, updateOnlyCompanion: {
+          ...prior.deployment_config!.updateOnlyCompanion!, ...choices,
+        } },
+      });
+      if (action === 'queuedAfterEdit') await queueManual();
+      if (action === 'poll') await client.getQueuedJobs();
+      if (action === 'duplicate') expect(await deploy(kind === 'standard' ? main.id : child.id))
+        .toMatchObject({ updated: false, retryable: true });
+      return;
+    }
+    const second = action === 'pair' ? (kind === 'standard' ? child : main) : manual;
+    expect((await deploy(second.id)).updated).toBe(true);
+  });
+  expect((await deploy(kind === 'standard' ? main.id : child.id)).updated).toBe(true);
+  if (action.startsWith('queued')) expect((await deploy(manual.id)).updated).toBe(true);
+  const saved = await policy();
+  if (action === 'queuedAfterEdit') expect(saved).toMatchObject({ policy_type: 'ignore', original_upload_history_id: manual.id });
+  else if (['settings', 'poll', 'duplicate', 'queuedBeforeEdit'].includes(action)) expect(saved).toMatchObject({ policy_type: 'notify', is_enabled: false,
+    original_upload_history_id: kind === 'standard' ? main.id : null,
+    deployment_config: { updateOnlyCompanion: { ...choices, ...(kind === 'standard' ? { uploadHistoryId: 'prior' } :
+      { currentIntuneAppId: 'app', deployedVersion: '2', uploadHistoryId: child.id }) } } });
+  else if (action === 'pair') expect(saved).toMatchObject({ original_upload_history_id: main.id,
+    deployment_config: { updateOnlyCompanion: { uploadHistoryId: child.id } } });
+  else if (action === 'split') expect(saved).toMatchObject({ original_upload_history_id: null,
+    deployment_config: { updateOnlyCompanion: { uploadHistoryId: manual.id } } });
+  else expect(saved).toMatchObject({ policy_type: action, original_upload_history_id: manual.id });
+  expect(await db.jobs.getPendingPackagerPolicies(5)).toEqual([]);
 });

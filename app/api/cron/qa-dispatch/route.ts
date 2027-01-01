@@ -287,6 +287,7 @@ export async function GET(request: Request) {
   const curated = await dispatchCuratedQueue(supabase, now);
   if (curated.handled) return NextResponse.json({ success: true, ...curated, reconciled });
   let scanned = 0;
+  let dispatchRejections = 0;
   let superseded = 0;
   let vtBudgetDeferred = 0;
   let lastInstallerQuarantine: { candidateId: string; code: string } | null = null;
@@ -586,11 +587,15 @@ export async function GET(request: Request) {
           // Persist an increasing cooldown on the same row and exact source.
           continue;
         }
-        await supabase
+        // A 422 explicitly rejects the workflow inputs. Give peers a turn
+        // without spending an installation attempt or retrying an ambiguous POST.
+        const rejected = error instanceof Error && 'dispatchStatus' in error && error.dispatchStatus === 422;
+        const { error: rollbackError } = await supabase
           .from('qa_candidates')
           .update({
             status: 'queued',
             attempts: candidate.attempts,
+            ...(rejected && { next_retry_at: new Date(Date.now() + 15 * 60_000).toISOString() }),
             dispatched_at: null,
             phase: null,
             phase_started_at: null,
@@ -599,7 +604,12 @@ export async function GET(request: Request) {
             updated_at: new Date().toISOString(),
           })
           .eq('id', claimed.id)
-          .eq('status', 'dispatched');
+          .eq('status', 'dispatched')
+          .eq('attempts', claimed.attempts)
+          .eq('dispatched_at', claimed.dispatched_at!);
+        if (rollbackError) throw rollbackError;
+        // Repeated rejections may also indicate a global workflow configuration error.
+        if (rejected && ++dispatchRejections < 3) continue;
         throw error;
       }
     }
@@ -607,7 +617,9 @@ export async function GET(request: Request) {
     if (!plannedPages && page.length < QUEUE_SCAN_PAGE_SIZE) break;
   }
 
-  const reason = lastInstallerQuarantine
+  const reason = dispatchRejections > 0
+    ? 'workflow_rejected'
+    : lastInstallerQuarantine
       ? 'installer_quarantined'
       : lastInstallerUnavailable
         ? 'installer_unavailable'

@@ -126,6 +126,17 @@ export class JobProcessor {
       throw new Error('JobProcessor requires a JobPoller instance to process jobs');
     }
     const poller = this.poller;
+    const report = async (app: IntuneAppResult) => {
+      await poller.updateJobStatus(job.id, 'deployed', {
+        intune_app_id: app.id, intune_app_url: app.url, progress_percent: 100,
+        warnings: app.warnings ?? [],
+        progress_message: app.warnings?.length ? 'Deployed with configuration warnings' : 'Deployment complete',
+      });
+    };
+    if (job.intune_app_id || (job.package_config as { localConfigurationRepair?: unknown } | null)?.localConfigurationRepair === true) {
+      const published = await this.uploader.resumePublished(job);
+      if (published) return report(published);
+    }
     const host = this.packagingPlatform();
     let jobWorkDir: string;
     if (host === 'linux') {
@@ -183,6 +194,7 @@ export class JobProcessor {
       // Step 7: Upload to Intune (70-95%)
       await poller.updateJobProgress(job.id, 75, 'Uploading to Intune...');
       let intuneApp;
+      let checkpoint: IntuneAppResult | undefined;
       try {
         intuneApp = await this.uploader.uploadToIntune(
           job,
@@ -197,6 +209,12 @@ export class JobProcessor {
             // Map upload progress (0-100) to overall progress (75-95)
             const overallPercent = 75 + Math.floor(percent * 0.2);
             await poller.updateJobProgress(job.id, overallPercent, message);
+          },
+          async app => {
+            checkpoint = app;
+            await poller.updateJobStatus(job.id, 'uploading', {
+              intune_app_id: app.id, intune_app_url: app.url,
+            });
           }
         );
       } catch (error) {
@@ -217,22 +235,16 @@ export class JobProcessor {
           });
           return;
         }
+        if (checkpoint) {
+          await poller.updateJobStatus(job.id, 'failed', {
+            intune_app_id: checkpoint.id, intune_app_url: checkpoint.url,
+            error_message: `App ${checkpoint.id} created. Upload not confirmed. ${error instanceof Error ? error.message : String(error)}`,
+          });
+          return;
+        }
         throw error;
       }
-
-      // Step 8: Mark as deployed (100%)
-      await poller.updateJobStatus(job.id, 'deployed', {
-        intune_app_id: intuneApp.id,
-        intune_app_url: intuneApp.url,
-        progress_percent: 100,
-        progress_message: 'Deployment complete',
-      });
-
-      this.logger.info('Job completed successfully', {
-        jobId: job.id,
-        intuneAppId: intuneApp.id,
-        displayName: job.display_name,
-      });
+      await report(intuneApp);
     } finally {
       // Cleanup job work directory
       try {

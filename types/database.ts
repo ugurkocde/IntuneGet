@@ -1662,6 +1662,7 @@ export interface Database {
           last_auto_update_version?: string | null;
           is_enabled?: boolean;
           consecutive_failures?: number;
+          scheduler_backfill?: boolean;
           created_at?: string;
           updated_at?: string;
         };

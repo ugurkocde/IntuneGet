@@ -1,0 +1,254 @@
+// Run after npm run build with node --test tests/local-deployment.fixture.cjs.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { createServer } = require('node:http');
+const { once } = require('node:events');
+const { GraphClient } = require('../dist/graph-client.js');
+const { IntuneUploader } = require('../dist/intune-uploader.js');
+const { JobProcessor } = require('../dist/job-processor.js');
+const { JobPoller } = require('../dist/job-poller.js');
+const { repairStepsFromWarnings, skippedAssignments } = require('../dist/configuration-repair.js');
+
+test('checkpoint, interrupted commits, paged move, throttling, warning and configuration-only resume', async t => {
+  const calls = [];
+  const reports = [];
+  const app = { id: 'new' };
+  const profile = {
+    '@odata.type': '#microsoft.graph.windows10EnrollmentCompletionPageConfiguration',
+    id: 'esp', selectedMobileAppIds: ['other'], showInstallationProgress: false,
+  };
+  const required = {
+    intent: 'required', target: { '@odata.type': '#microsoft.graph.groupAssignmentTarget', groupId: 'include',
+      deviceAndAppManagementAssignmentFilterId: 'filter', deviceAndAppManagementAssignmentFilterType: 'exclude' },
+    settings: { notifications: 'hideAll', deliveryOptimizationPriority: 'foreground',
+      installTimeSettings: { deadlineDateTime: '2027-01-03T00:00:00Z', useLocalTime: true },
+      restartSettings: { gracePeriodInMinutes: 45, countdownDisplayBeforeRestartInMinutes: 5 } },
+  };
+  const excluded = { intent: 'required', target: {
+    '@odata.type': '#microsoft.graph.exclusionGroupAssignmentTarget', groupId: 'exclude' }, settings: null };
+  let committed = false, moved = false, denied = true, attempts = 0;
+  let assignments = [];
+  const server = createServer(async (req, res) => {
+    const path = req.url.replace(/^\/beta/, '');
+    calls.push(req.method + ' ' + path);
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const send = data => res.end(JSON.stringify(data));
+    if (req.method === 'PUT') return res.end();
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {};
+    if (path === '/api/packager/esp-lease') {
+      assert.equal(req.headers.authorization, 'Bearer fixture');
+      assert.equal(body.tenantId, 'tenant');
+      assert.equal(body.profileId, 'esp');
+      return send({ changed: true });
+    }
+    if (path === '/api/packager/jobs') {
+      reports.push(body);
+      return send({ updated: true, job: { intune_app_id: body.intuneAppId } });
+    }
+    if (path === '/deviceAppManagement/mobileApps') {
+      app.notes = body.notes;
+      return send(app);
+    }
+    if (path.endsWith('/contentVersions')) return send({ id: '1' });
+    if (path.endsWith('/files')) return send({ id: 'file' });
+    if (path.endsWith('/files/file')) return send(committed ? { uploadState: 'commitFileSuccess' }
+      : { uploadState: 'azureStorageUriRequestSuccess', azureStorageUri: 'https://storage.invalid/blob?fixture' });
+    if (path.endsWith('/commit')) {
+      committed = true;
+      return res.destroy();
+    }
+    if (path.endsWith('/new')) {
+      if (req.method === 'PATCH') {
+        Object.assign(app, body);
+        return res.destroy();
+      }
+      return send(app);
+    }
+    if (path.endsWith('/old/assignments')) return send(moved ? { value: [] } : {
+      value: [required], '@odata.nextLink': 'https://graph.microsoft.com/beta' + path + '?page=2',
+    });
+    if (path.endsWith('/old/assignments?page=2')) return send({ value: [excluded] });
+    if (path.endsWith('/new/assign')) {
+      if (++attempts === 1) {
+        res.writeHead(429, { 'Retry-After': '0' });
+        return res.end();
+      }
+      assignments = body.mobileAppAssignments;
+      return res.destroy();
+    }
+    if (path.endsWith('/new/assignments')) return send({ value: assignments });
+    if (path.endsWith('/old/assign')) {
+      moved = body.mobileAppAssignments.length === 0;
+      return res.end();
+    }
+    if (path.endsWith('/esp')) {
+      if (req.method === 'PATCH') {
+        if (denied) return res.writeHead(403).end();
+        Object.assign(profile, body);
+      }
+      return send(profile);
+    }
+    if (path.endsWith('/stall')) return;
+    res.writeHead(400).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const config = {
+    mode: 'api', packagerId: 'fixture', api: { url: base, key: 'fixture' },
+    azure: { useManagedIdentity: true }, polling: { interval: 5000, staleJobTimeout: 300000 },
+    proxy: { fetch: async (url, init) => {
+      const { pathname, search } = new URL(url);
+      return (await import('node-fetch')).default(base + pathname + search, init);
+    } },
+  };
+  t.mock.method(GraphClient.prototype, 'getAccessToken', async () => 'fixture');
+  const job = {
+    id: 'job', display_name: 'fixture', tenant_id: 'tenant', architecture: 'x64', detection_rules: [],
+    package_config: { forceCreate: true, sourceIntuneAppId: 'old', allowAvailableUninstall: true,
+      carryOverAssignments: true, removeAssignmentsFromPreviousApp: true, espProfiles: [{ id: 'esp' }] },
+  };
+  const poller = new JobPoller(config);
+  const uploader = new IntuneUploader(config);
+  const size = require('node:fs').statSync(__filename).size;
+  const result = await uploader.uploadToIntune(job, 'fixture.intunewin', __filename, {},
+    { unencryptedSize: size, encryptedSize: size }, undefined,
+    async app => poller.updateJobStatus(job.id, 'uploading', { intune_app_id: app.id, intune_app_url: app.url }));
+  assert.equal(reports[0].intuneAppId, 'new');
+  assert.ok(calls.indexOf('PATCH /api/packager/jobs') < calls.findIndex(path => path.endsWith('/contentVersions')));
+  assert.equal(calls.filter(path => path.endsWith('/commit')).length, 1);
+  assert.equal(attempts, 2);
+  assert.equal(moved, true);
+  assert.deepEqual(assignments[0].target, required.target);
+  assert.deepEqual(assignments[0].settings, { '@odata.type': '#microsoft.graph.win32LobAppAssignmentSettings', ...required.settings });
+  assert.equal(assignments[1].settings, undefined);
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0], /Enrollment Status Page.*403/);
+  const processor = new JobProcessor(config, poller);
+  const retry = { ...job, intune_app_id: 'new' };
+  await processor.processJob(retry);
+  assert.equal(reports.at(-1).status, 'deployed');
+  assert.deepEqual(reports.at(-1).warnings, result.warnings);
+  denied = false;
+  await processor.processJob(retry);
+  assert.deepEqual(reports.at(-1).warnings, []);
+  assert.deepEqual(profile.selectedMobileAppIds, ['other', 'new']);
+  assert.equal(profile.showInstallationProgress, true);
+  assert.equal(calls.filter(path => path === 'POST /deviceAppManagement/mobileApps').length, 1);
+  assert.equal(calls.filter(path => path.endsWith('/contentVersions')).length, 1);
+  assert.equal(attempts, 2);
+  await assert.rejects(new GraphClient(config, 'tenant').post('/stall'), /timed out/);
+  assert.equal(calls.filter(path => path.endsWith('/stall')).length, 1);
+});
+
+test('repair uses only the outstanding steps on the verified app and preserves intervening edits', async t => {
+  const calls = [];
+  const app = { id: 'app', publishingState: 'published', notes: 'IntuneGet job job', rules: [{ ruleType: 'detection' }] };
+  const profiles = Object.fromEntries(['P', 'Q'].map(id => [id, {
+    '@odata.type': '#microsoft.graph.windows10EnrollmentCompletionPageConfiguration',
+    selectedMobileAppIds: [], showInstallationProgress: true,
+  }]));
+  let assignments = [], denied = true, configured = false;
+  const server = createServer(async (req, res) => {
+    const path = req.url.replace(/^\/beta/, '');
+    calls.push(req.method + ' ' + path);
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {};
+    const send = value => res.end(JSON.stringify(value));
+    if (path === '/api/packager/esp-lease') return send({ changed: true });
+    if (path.endsWith('/app')) {
+      if (req.method === 'PATCH') Object.assign(app, body);
+      return send(app);
+    }
+    if (path.endsWith('/assignments')) return send({ value: assignments });
+    if (path.endsWith('/assign')) { assignments = body.mobileAppAssignments; return res.end(); }
+    if (path.endsWith('/categories')) return send({ value: [] });
+    if (path.endsWith('/categories/$ref') || path.endsWith('/updateRelationships')) return res.end();
+    if (path.endsWith('/relationships')) return send({ value: configured ? [{ targetId: 'admin' }] : [] });
+    const profile = profiles[path.split('/').pop()];
+    if (!profile) return res.writeHead(404).end();
+    if (req.method === 'PATCH') {
+      if (profile === profiles.P && denied) return res.writeHead(403).end();
+      Object.assign(profile, body);
+    }
+    return send(profile);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  t.mock.method(GraphClient.prototype, 'getAccessToken', async () => 'fixture');
+  const uploader = new IntuneUploader({
+    mode: 'api', packagerId: 'fixture', api: { url: base, key: 'fixture' },
+    azure: { useManagedIdentity: true },
+    proxy: { fetch: async (url, init) => (await import('node-fetch')).default(base + new URL(url).pathname, init) },
+  });
+  const config = {
+    assignments: [{ type: 'group', groupId: 'A', intent: 'required' }],
+    requirementRules: [{ ruleType: 'requirement', path: 'original' }],
+    categoryIds: ['C', 'D'], relationships: [{ relationshipType: 'dependency', targetId: 'dependency' }],
+    espProfiles: [{ id: 'P' }, { id: 'Q' }],
+  };
+  const run = (extra = {}) => uploader.resumePublished({
+    id: 'job', tenant_id: 'tenant', intune_app_id: 'app', package_config: { ...config, ...extra },
+  });
+  const firstInstall = { updatePolicy: 'auto_update', carryOverAssignments: true, removeAssignmentsFromPreviousApp: true };
+  const oldWarnings = ['Assignments could not be confirmed. Check the published app in Intune.'];
+  const repaired = await uploader.resumePublished({
+    id: 'job', tenant_id: 'tenant', intune_app_id: 'app', warnings: oldWarnings,
+    package_config: { ...firstInstall, localConfigurationRepair: true,
+      localRepairSteps: repairStepsFromWarnings(firstInstall, oldWarnings) },
+  });
+  assert.deepEqual(repaired.warnings, []);
+  assert.deepEqual(calls, ['GET /deviceAppManagement/mobileApps/app']);
+  const first = await run();
+  configured = true;
+  const steps = repairStepsFromWarnings(config, first.warnings);
+  assert.deepEqual(steps, ['esp:P']);
+  assert.deepEqual(profiles.Q.selectedMobileAppIds, ['app']);
+  assert.equal(assignments[0].target.groupId, 'A');
+  assignments.push({ ...assignments[0], target: { ...assignments[0].target, groupId: 'B' } });
+  app.rules.push({ ruleType: 'requirement', path: 'manual' });
+  const before = structuredClone({ assignments, app });
+  const repair = localRepairSteps => run({ localConfigurationRepair: true, localRepairSteps });
+  calls.length = 0;
+  const repeated = await repair(steps);
+  assert.deepEqual(repairStepsFromWarnings(config, repeated.warnings), steps);
+  denied = false;
+  const saved = assignments;
+  assignments = [];
+  assert.equal((await repair(steps)).warnings.length, 1);
+  assert.deepEqual(profiles.P.selectedMobileAppIds, []);
+  assignments = saved;
+  assert.deepEqual((await repair(steps)).warnings, []);
+  assert.deepEqual((await repair(steps)).warnings, []);
+  assert.deepEqual(profiles.P.selectedMobileAppIds, ['app']);
+  assert.deepEqual({ assignments, app }, before);
+  assert.ok(calls.every(path => path.endsWith('/P') || path.endsWith('/esp-lease') ||
+    path.endsWith('/assignments') || path === 'GET /deviceAppManagement/mobileApps/app'));
+  calls.length = 0;
+  const conflict = await repair(['requirements', 'assignments', 'relationships']);
+  assert.ok(conflict.warnings.includes(skippedAssignments));
+  assert.deepEqual(repairStepsFromWarnings(config, conflict.warnings), ['requirements', 'assignments', 'relationships']);
+  app.rules = app.rules.slice(0, 2);
+  assert.deepEqual(repairStepsFromWarnings(config, (await repair(['assignments'])).warnings), ['assignments']);
+  app.rules = app.rules.slice(0, 1);
+  assert.deepEqual(repairStepsFromWarnings(config, (await repair(['assignments'])).warnings), ['assignments']);
+  assert.equal(repairStepsFromWarnings(config, [...first.warnings, 'Unknown warning']), null);
+  assert.equal(repairStepsFromWarnings(config, ['Categories could not be confirmed. Check the published app in Intune.']), null);
+  await assert.rejects(repair(['esp:unknown']), /pending configuration/);
+  await assert.rejects(repair(undefined), /pending configuration/);
+  assert.ok(calls.every(path => path.startsWith('GET ')));
+  calls.length = 0;
+  const categorySteps = repairStepsFromWarnings(config, ['Category D could not be confirmed. Check the published app in Intune.']);
+  assert.deepEqual(categorySteps, ['category:D']);
+  assert.deepEqual((await repair(categorySteps)).warnings, []);
+  assert.deepEqual(calls.filter(path => path.startsWith('POST ')), ['POST /deviceAppManagement/mobileApps/app/categories/$ref']);
+  calls.length = 0;
+  app.publishingState = 'notPublished';
+  await assert.rejects(repair(steps), /publication state/);
+  assert.ok(calls.every(path => path.startsWith('GET ')));
+});

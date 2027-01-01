@@ -30,6 +30,7 @@ import type { Json } from '@/types/database';
 import { verifyTenantConsent } from '@/lib/msp/consent-verification';
 import { extractSilentSwitches } from '@/lib/msp/silent-switches';
 import { queueWebhookDelivery } from '@/lib/msp/webhook-service';
+import { readBatchProgress, saveBatchCounters } from './batch-progress';
 import { createAuditLog } from '@/lib/audit-logger';
 import {
   describeQaGateError,
@@ -38,7 +39,7 @@ import {
   QaGateNotPassedError,
   type AnyQaGateError,
 } from '@/lib/qa/gate';
-import { ACTIVE_DEPLOYMENT_STATUSES } from '@/lib/deployment-status-groups';
+import { SUCCEEDED_DEPLOYMENT_STATUSES, TERMINAL_DEPLOYMENT_STATUSES } from '@/lib/deployment-status-groups';
 import { normalizeInstaller } from '@/lib/manifest-api';
 import { selectTrustedCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
 import type { WingetInstaller } from '@/types/winget';
@@ -180,26 +181,31 @@ export async function advanceInProgressBatches(deferredBatchIds: ReadonlySet<str
         if (staleItems && staleItems.length > 0) {
           const linkedIds = staleItems.flatMap(item => item.packaging_job_id ? [item.packaging_job_id] : []);
           const linked = linkedIds.length ? await supabase.from('packaging_jobs')
-            .select('id, status').in('id', linkedIds) : { data: [], error: null };
+            .select('id, status, error_message, completed_at').in('id', linkedIds) : { data: [], error: null };
           if (linked.error) {
             summary.errors.push(`Could not verify held batch jobs for ${batch.id}`);
             continue;
           }
-          const staleIds = staleItems.filter(item => {
-            const job = linked.data?.find(job => job.id === item.packaging_job_id);
-            return !job || !ACTIVE_DEPLOYMENT_STATUSES.includes(job.status);
-          }).map(item => item.id);
-          if (staleIds.length) {
-            await supabase
-              .from('msp_batch_deployment_items')
-              .update({
-                status: 'failed',
-                error_message: 'Timed out waiting for packaging',
-                completed_at: new Date().toISOString(),
-              })
-              .in('id', staleIds).eq('status', 'in_progress');
+          const jobs = new Map(linked.data?.map(job => [job.id, job]));
+          for (const item of staleItems) {
+            const job = item.packaging_job_id ? jobs.get(item.packaging_job_id) : undefined;
+            if (job && !TERMINAL_DEPLOYMENT_STATUSES.includes(job.status)) continue;
 
-            summary.staleItemsRecovered += staleIds.length;
+            const succeeded = job && SUCCEEDED_DEPLOYMENT_STATUSES.includes(job.status);
+            const failure = job?.status === 'cancelled' ? 'Packaging was cancelled'
+              : job?.status === 'qa_failed' ? 'QA failed' : 'Packaging failed';
+            const recovery = supabase.from('msp_batch_deployment_items')
+              .update({
+                status: succeeded ? 'completed' : 'failed',
+                error_message: succeeded ? null : job ? job.error_message || failure : 'Timed out waiting for packaging',
+                completed_at: job?.completed_at ?? new Date().toISOString(),
+              })
+              .eq('id', item.id).eq('status', 'in_progress');
+            const { data: recovered, error } = await (item.packaging_job_id
+              ? recovery.eq('packaging_job_id', item.packaging_job_id)
+              : recovery.is('packaging_job_id', null)).select('id').maybeSingle();
+            if (error) summary.errors.push(`Could not recover batch item ${item.id}`);
+            else if (recovered) summary.staleItemsRecovered++;
           }
         }
 
@@ -253,6 +259,8 @@ async function startBatchItems(batchId: string, deferredBatchIds?: Set<string>):
     console.error(`[BatchOrchestrator] Failed to load batch ${batchId}:`, databaseErrorCode(batchError?.code));
     return 0;
   }
+
+  if (batch.status !== 'in_progress') return 0;
 
   // Count currently in_progress items
   const { count: inProgressCount, error: countError } = await supabase
@@ -607,27 +615,18 @@ export async function onJobCompleted(
   const supabase = createServerClient();
 
   try {
-    // Find batch item linked to this job
-    const { data: item, error: itemError } = await supabase
-      .from('msp_batch_deployment_items')
-      .select('id, batch_id')
-      .eq('packaging_job_id', jobId)
-      .single();
-
-    if (itemError || !item) {
-      // Job is not part of a batch - nothing to do
-      return;
-    }
-
-    // Update the batch item
-    await supabase
+    const { data: item, error } = await supabase
       .from('msp_batch_deployment_items')
       .update({
         status,
         error_message: status === 'failed' ? (errorMessage || 'Packaging failed') : null,
         completed_at: new Date().toISOString(),
       })
-      .eq('id', item.id);
+      .eq('packaging_job_id', jobId)
+      .eq('status', 'in_progress')
+      .select('batch_id').maybeSingle();
+    if (error) throw error;
+    if (!item) return;
 
     // Start next pending items and check batch completion
     await startBatchItems(item.batch_id);
@@ -644,103 +643,63 @@ export async function onJobCompleted(
 async function advanceBatch(batchId: string): Promise<boolean> {
   const supabase = createServerClient();
 
-  // Get all items for this batch
-  const { data: items, error: itemsError } = await supabase
-    .from('msp_batch_deployment_items')
-    .select('status')
-    .eq('batch_id', batchId);
-
-  if (itemsError || !items) {
+  const { counters, total, skipped, unfinished } = await readBatchProgress(supabase, batchId);
+  if (unfinished) {
+    await saveBatchCounters(supabase, batchId, counters, ['in_progress', 'cancelled']);
     return false;
   }
 
-  const completed = items.filter((i) => i.status === 'completed').length;
-  const failed = items.filter((i) => i.status === 'failed').length;
-  const skipped = items.filter((i) => i.status === 'skipped').length;
-  const pending = items.filter((i) => i.status === 'pending').length;
-  const inProgress = items.filter((i) => i.status === 'in_progress').length;
-
-  // Update counters
-  await supabase
-    .from('msp_batch_deployments')
-    .update({
-      completed_tenants: completed,
-      failed_tenants: failed + skipped,
-    })
-    .eq('id', batchId);
-
-  // Check if all items are in a terminal state
-  const allDone = pending === 0 && inProgress === 0;
-  if (!allDone) {
+  // Only the worker that transitions the batch owns its completion events.
+  const finalStatus = counters.failed_tenants === total ? 'failed' : 'completed';
+  const { data: batch, error } = await supabase.from('msp_batch_deployments')
+    .update({ ...counters, status: finalStatus, completed_at: new Date().toISOString() })
+    .eq('id', batchId).eq('status', 'in_progress')
+    .select('*').maybeSingle();
+  if (error) throw error;
+  if (!batch) {
+    await saveBatchCounters(supabase, batchId, counters, ['cancelled']);
     return false;
   }
 
-  // Determine final batch status
-  const allFailed = failed + skipped === items.length;
-  const finalStatus = allFailed ? 'failed' : 'completed';
-
-  // Get batch details for webhook/audit
-  const { data: batch } = await supabase
-    .from('msp_batch_deployments')
-    .select('*')
-    .eq('id', batchId)
-    .single();
-
-  // Update batch to terminal state
-  await supabase
-    .from('msp_batch_deployments')
-    .update({
+  try {
+    await queueWebhookDelivery(batch.organization_id, 'batch.completed', {
+      batch_id: batchId,
+      winget_id: batch.winget_id,
+      display_name: batch.display_name,
+      version: batch.version,
       status: finalStatus,
-      completed_at: new Date().toISOString(),
-    })
-    .eq('id', batchId)
-    .eq('status', 'in_progress'); // Only if still in_progress (avoid overwriting cancelled)
+      total_tenants: total,
+      ...counters,
+      skipped_tenants: skipped,
+    });
+  } catch (err) {
+    console.error(`[BatchOrchestrator] Webhook delivery error for batch ${batchId}:`, errorForLog(err));
+  }
 
-  // Fire webhook and audit log
-  if (batch) {
-    const eventType = finalStatus === 'completed' ? 'batch.completed' : 'batch.completed';
-    try {
-      await queueWebhookDelivery(batch.organization_id, eventType, {
-        batch_id: batchId,
+  // Audit log
+  const auditAction = finalStatus === 'completed'
+    ? 'batch.deployment_completed' as const
+    : 'batch.deployment_failed' as const;
+
+  try {
+    await createAuditLog({
+      organization_id: batch.organization_id,
+      user_id: batch.created_by_user_id,
+      user_email: batch.created_by_email || '',
+      action: auditAction,
+      resource_type: 'batch_deployment',
+      resource_id: batchId,
+      details: {
         winget_id: batch.winget_id,
-        display_name: batch.display_name,
         version: batch.version,
         status: finalStatus,
-        total_tenants: items.length,
-        completed_tenants: completed,
-        failed_tenants: failed + skipped,
+        total_tenants: total,
+        ...counters,
         skipped_tenants: skipped,
-      });
-    } catch (err) {
-      console.error(`[BatchOrchestrator] Webhook delivery error for batch ${batchId}:`, errorForLog(err));
-    }
-
-    // Audit log
-    const auditAction = finalStatus === 'completed'
-      ? 'batch.deployment_completed' as const
-      : 'batch.deployment_failed' as const;
-
-    try {
-      await createAuditLog({
-        organization_id: batch.organization_id,
-        user_id: batch.created_by_user_id,
-        user_email: batch.created_by_email || '',
-        action: auditAction,
-        resource_type: 'batch_deployment',
-        resource_id: batchId,
-        details: {
-          winget_id: batch.winget_id,
-          version: batch.version,
-          status: finalStatus,
-          total_tenants: items.length,
-          completed_tenants: completed,
-          failed_tenants: failed + skipped,
-          skipped_tenants: skipped,
-        },
-      });
-    } catch (err) {
-      console.error(`[BatchOrchestrator] Audit log error for batch ${batchId}:`, errorForLog(err));
-    }
+      },
+    });
+  } catch (err) {
+    console.error(`[BatchOrchestrator] Audit log error for batch ${batchId}:`, errorForLog(err));
   }
 
   return true;

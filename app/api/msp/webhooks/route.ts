@@ -4,6 +4,7 @@
  * POST - Create a new webhook configuration
  */
 
+import { isSupportedWebhookEvent } from '@/lib/msp/webhook-events';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@/lib/supabase';
 import { parseAccessToken } from '@/lib/auth-utils';
@@ -11,17 +12,6 @@ import { hasPermission, type MspRole } from '@/lib/msp-permissions';
 import { createAuditLog } from '@/lib/audit-logger';
 import { generateWebhookSecret } from '@/lib/msp/webhook-signatures';
 import { validateWebhookDestination } from '@/lib/webhooks/destination';
-
-const VALID_EVENT_TYPES = [
-  'deployment.completed',
-  'deployment.failed',
-  'batch.completed',
-  'member.joined',
-  'member.removed',
-  'consent.granted',
-  'consent.expired',
-  'consent.revoked',
-];
 
 interface WebhookInput {
   name: string;
@@ -173,7 +163,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const invalidEventTypes = body.event_types.filter(et => !VALID_EVENT_TYPES.includes(et));
+    const invalidEventTypes = body.event_types.filter(et => !isSupportedWebhookEvent(et));
     if (invalidEventTypes.length > 0) {
       return NextResponse.json(
         { error: `Invalid event types: ${invalidEventTypes.join(', ')}` },

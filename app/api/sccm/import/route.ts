@@ -4,9 +4,11 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { ensureSccmProfile } from '@/lib/sccm/profile';
 import { createServerClient } from '@/lib/supabase';
 import { getAuthFromRequest } from '@/lib/auth/parse-token';
-import { logMigrationHistoryAsync, createSuccessEntry } from '@/lib/sccm/history-logger';
+import { sccmCsvRows } from '@/lib/sccm/import-file';
+import { logMigrationHistoryAsync } from '@/lib/sccm/history-logger';
 import type {
   SccmApplication,
   SccmCsvRow,
@@ -54,66 +56,6 @@ function normalizeSccmApplication(app: SccmApplication): SccmApplication {
 }
 
 /**
- * Parse CSV content to array of rows
- */
-function parseCsv(content: string): SccmCsvRow[] {
-  const lines = content.split(/\r?\n/).filter(line => line.trim());
-  if (lines.length < 2) {
-    return [];
-  }
-
-  // Parse header row
-  const headers = parseCSVLine(lines[0]);
-  const rows: SccmCsvRow[] = [];
-
-  for (let i = 1; i < lines.length; i++) {
-    const values = parseCSVLine(lines[i]);
-    if (values.length !== headers.length) {
-      continue; // Skip malformed rows
-    }
-
-    const row: Record<string, string> = {};
-    for (let j = 0; j < headers.length; j++) {
-      row[headers[j]] = values[j];
-    }
-    rows.push(row as unknown as SccmCsvRow);
-  }
-
-  return rows;
-}
-
-/**
- * Parse a single CSV line handling quoted fields
- */
-function parseCSVLine(line: string): string[] {
-  const result: string[] = [];
-  let current = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i];
-
-    if (char === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        // Escaped quote
-        current += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char === ',' && !inQuotes) {
-      result.push(current.trim());
-      current = '';
-    } else {
-      current += char;
-    }
-  }
-
-  result.push(current.trim());
-  return result;
-}
-
-/**
  * Convert CSV row to SCCM application
  */
 function csvRowToApp(row: SccmCsvRow): SccmApplication {
@@ -121,9 +63,9 @@ function csvRowToApp(row: SccmCsvRow): SccmApplication {
   let technology: SccmDeploymentTechnology = 'Unknown';
   if (row.Technology) {
     const tech = row.Technology.toLowerCase();
-    if (tech.includes('msi')) technology = 'MSI';
+    if (tech.includes('msix') || tech.includes('appx')) technology = 'MSIX';
+    else if (tech.includes('msi')) technology = 'MSI';
     else if (tech.includes('script')) technology = 'Script';
-    else if (tech.includes('msix') || tech.includes('appx')) technology = 'MSIX';
     else if (tech.includes('appv') || tech.includes('app-v')) technology = 'AppV';
   } else if (row.InstallCommand) {
     const cmd = row.InstallCommand.toLowerCase();
@@ -277,7 +219,7 @@ export async function POST(request: NextRequest) {
     // attempt: Buffer.from(x, 'base64') never throws, so decoding valid plain
     // JSON/CSV produces garbage that previously overwrote the real content.
     let content = body.fileContent;
-    if (body.fileContent.includes('base64,')) {
+    if (/^data:[^,]*;base64,/.test(body.fileContent)) {
       content = Buffer.from(body.fileContent.split('base64,')[1], 'base64').toString('utf-8');
     } else if (!isParseableContent(body.fileContent, body.fileType)) {
       const decoded = Buffer.from(body.fileContent, 'base64').toString('utf-8');
@@ -287,28 +229,13 @@ export async function POST(request: NextRequest) {
     }
 
     // Parse content based on file type
-    let applications: SccmApplication[] = [];
+    const applications: { row: number; app: SccmApplication }[] = [];
     const errors: SccmImportResponse['errors'] = [];
 
     if (body.fileType === 'csv') {
-      const rows = parseCsv(content);
-      if (rows.length === 0) {
-        return NextResponse.json(
-          { error: 'No valid data found in CSV file' },
-          { status: 400 }
-        );
-      }
-
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
-        if (!row.CI_ID || !row.LocalizedDisplayName) {
-          errors.push({
-            row: i + 2, // 1-indexed, plus header
-            message: 'Missing required fields: CI_ID or LocalizedDisplayName',
-          });
-          continue;
-        }
-        applications.push(csvRowToApp(row));
+      for (const { row, data, message } of sccmCsvRows(content)) {
+        if (data) applications.push({ row, app: csvRowToApp(data) });
+        else errors.push({ row, message });
       }
     } else if (body.fileType === 'json') {
       const parsed = parseJsonImport(content);
@@ -318,19 +245,13 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         );
       }
-      applications = parsed.applications.map(normalizeSccmApplication);
-
-      // Validate required fields
-      applications = applications.filter((app, i) => {
-        if (!app.ci_id || !app.localizedDisplayName) {
-          errors.push({
-            row: i + 1,
-            ciId: app.ci_id,
-            message: 'Missing required fields: ci_id or localizedDisplayName',
-          });
-          return false;
+      parsed.applications.forEach((app, index) => {
+        const row = index + 1;
+        if (!app?.ci_id || !app.localizedDisplayName) {
+          errors.push({ row, ciId: app?.ci_id, message: 'Missing required fields: ci_id or localizedDisplayName' });
+        } else {
+          applications.push({ row, app: normalizeSccmApplication(app) });
         }
-        return true;
       });
     } else {
       return NextResponse.json(
@@ -339,9 +260,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const totalApps = applications.length + errors.length;
     if (applications.length === 0) {
       return NextResponse.json(
         {
+          success: false, totalApps, validApps: 0, skippedApps: totalApps,
           error: 'No valid applications found in file',
           errors,
         },
@@ -351,14 +274,7 @@ export async function POST(request: NextRequest) {
 
     const supabase = createServerClient();
 
-    // Ensure user profile exists
-    await supabase
-      .from('user_profiles')
-      .upsert({
-        id: auth.userId,
-        email: 'import@intuneget.com',
-        updated_at: new Date().toISOString(),
-      }, { onConflict: 'id' });
+    await ensureSccmProfile(supabase, auth);
 
     // Create migration
     const { data: migration, error: migrationError } = await supabase
@@ -390,7 +306,7 @@ export async function POST(request: NextRequest) {
     for (let i = 0; i < applications.length; i += batchSize) {
       const batch = applications.slice(i, i + batchSize);
 
-      const appRecords = batch.map(app => {
+      const appRecords = batch.map(({ app }) => {
         const primaryDT = app.deploymentTypes[0];
         return {
           migration_id: migration.id,
@@ -414,59 +330,52 @@ export async function POST(request: NextRequest) {
         };
       });
 
-      const { error: insertError, data: inserted } = await supabase
-        .from('sccm_apps')
-        .insert(appRecords)
-        .select('id');
-
+      // A PostgREST bulk insert is atomic. Count submitted rows, independent
+      // of any cap on the number of records returned by the server.
+      const { error: insertError } = await supabase.from('sccm_apps').insert(appRecords);
       if (insertError) {
-        errors.push({
-          row: i,
-          message: `Failed to insert batch starting at row ${i + 1}: ${insertError.message}`,
-        });
+        for (const { row, app } of batch) {
+          errors.push({ row, ciId: app.ci_id, message: 'Could not save this batch. Retry this row.' });
+        }
       } else {
-        insertedCount += inserted?.length || batch.length;
+        insertedCount += batch.length;
       }
     }
 
-    // Update migration status
-    await supabase
+    const counts = { totalApps, validApps: insertedCount, skippedApps: errors.length };
+    const failed = insertedCount === 0;
+    const message = failed ? 'No applications could be saved. Try importing again.'
+      : errors.length ? `${errors.length} applications were skipped.` : null;
+    const { error: statusError } = await supabase
       .from('sccm_migrations')
       .update({
-        status: 'ready',
+        status: failed ? 'error' : 'ready',
+        error_message: message,
         total_apps: insertedCount,
         updated_at: new Date().toISOString(),
       })
       .eq('id', migration.id);
 
-    // Log history (fire-and-forget, don't block the response)
-    logMigrationHistoryAsync(
-      supabase,
-      createSuccessEntry(
-        migration.id,
-        auth.userId,
-        auth.tenantId,
-        'apps_imported',
-        {
-          totalApps: applications.length,
-          validApps: insertedCount,
-          skippedApps: errors.length,
-          fileName: body.fileName,
-        },
-        insertedCount
-      )
-    );
+    const error = statusError ? 'Could not finalize migration. Check saved applications before retrying.'
+      : failed ? message : undefined;
+    logMigrationHistoryAsync(supabase, {
+      migration_id: migration.id,
+      user_id: auth.userId,
+      tenant_id: auth.tenantId,
+      action: 'apps_imported',
+      success: !error,
+      error_message: error ?? undefined,
+      new_value: { ...counts, fileName: body.fileName },
+      affected_count: insertedCount,
+    });
 
     const response: SccmImportResponse = {
-      success: true,
+      success: !error,
       migrationId: migration.id,
-      totalApps: applications.length,
-      validApps: insertedCount,
-      skippedApps: errors.length,
-      errors: errors.length > 0 ? errors : undefined,
+      ...counts,
+      errors: errors.length ? errors.sort((a, b) => (a.row ?? 0) - (b.row ?? 0)) : undefined,
     };
-
-    return NextResponse.json(response, { status: 201 });
+    return NextResponse.json({ ...response, error }, { status: error ? 500 : 201 });
   } catch {
     return NextResponse.json(
       { error: 'Failed to import SCCM applications' },

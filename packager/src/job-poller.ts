@@ -27,6 +27,7 @@ export interface PackagingJob {
   install_scope: string;
   detection_rules: unknown[];
   package_config: unknown;
+  intune_app_id?: string | null;
   is_auto_update?: boolean | number | null;
   status: string;
   progress_percent: number;
@@ -66,7 +67,7 @@ export class JobPoller {
   private logger: Logger;
   private isRunning: boolean = false;
   private pollTimeout: NodeJS.Timeout | null = null;
-  private currentJobId: string | null = null;
+  private currentClaim: Pick<PackagingJob, 'id' | 'intune_app_id'> | null = null;
 
   constructor(config: PackagerConfig) {
     this.config = config;
@@ -139,8 +140,8 @@ export class JobPoller {
    */
   private async poll(handler: JobHandler): Promise<void> {
     // Skip if already processing a job
-    if (this.currentJobId) {
-      this.logger.debug('Skipping poll - already processing job', { jobId: this.currentJobId });
+    if (this.currentClaim) {
+      this.logger.debug('Skipping poll - already processing job', { jobId: this.currentClaim.id });
       return;
     }
 
@@ -152,7 +153,7 @@ export class JobPoller {
       const result = await this.claimNextJob();
 
       if (result.claimed && result.job) {
-        this.currentJobId = result.job.id;
+        this.currentClaim = { id: result.job.id, intune_app_id: result.job.intune_app_id };
         this.logger.info('Claimed job', {
           jobId: result.job.id,
           wingetId: result.job.winget_id,
@@ -175,7 +176,7 @@ export class JobPoller {
           });
         } finally {
           clearInterval(heartbeatInterval);
-          this.currentJobId = null;
+          this.currentClaim = null;
         }
       }
     } catch (error) {
@@ -332,11 +333,11 @@ export class JobPoller {
 
     const staleThreshold = new Date(Date.now() - this.config.polling.staleJobTimeout).toISOString();
 
-    // Find stale jobs (packaging status with old heartbeat)
+    // Preserve app checkpoints when reclaiming an interrupted upload.
     const { data: staleJobs, error } = await this.supabase!
       .from('packaging_jobs')
-      .select('id, packager_id, winget_id, packager_heartbeat_at')
-      .eq('status', 'packaging')
+      .select('id, status, packager_id, winget_id, packager_heartbeat_at, intune_app_id')
+      .in('status', ['packaging', 'uploading'])
       .is('archived_at', null)
       .is('cancelled_at', null)
       .lt('packager_heartbeat_at', staleThreshold);
@@ -350,6 +351,8 @@ export class JobPoller {
       this.logger.warn(`Found ${staleJobs.length} stale job(s), recovering...`);
 
       for (const job of staleJobs) {
+        // With no checkpoint, a lost create response may have left an orphan.
+        if (job.status === 'uploading' && !job.intune_app_id) continue;
         const reset = this.supabase!
           .from('packaging_jobs')
           .update({
@@ -362,7 +365,7 @@ export class JobPoller {
             packaging_started_at: null,
           })
           .eq('id', job.id)
-          .eq('status', 'packaging')
+          .eq('status', job.status)
           .is('archived_at', null)
           .is('cancelled_at', null)
           .eq('packager_heartbeat_at', job.packager_heartbeat_at);
@@ -421,7 +424,8 @@ export class JobPoller {
         packager_heartbeat_at: new Date().toISOString(),
       })
       .eq('id', jobId)
-      .eq('packager_id', this.config.packagerId);
+      .eq('packager_id', this.config.packagerId)
+      .abortSignal(AbortSignal.timeout(resultTimeout));
 
     if (error) {
       this.logger.warn('Failed to send heartbeat', { jobId, error: error.message });
@@ -442,6 +446,7 @@ export class JobPoller {
           error: additionalData?.error_message as string | undefined,
           intuneAppId: additionalData?.intune_app_id as string | undefined,
           intuneAppUrl: additionalData?.intune_app_url as string | undefined,
+          warnings: additionalData?.warnings as string[] | undefined,
           duplicateInfo: additionalData?.duplicate_info as
             | Record<string, unknown>
             | undefined,
@@ -450,6 +455,7 @@ export class JobPoller {
         });
         this.logger.info('Job status updated via API', { jobId, status });
       } catch (error) {
+        if (!isTerminal(status)) throw error;
         // Propagating a lost report would make the poll loop mark a completed deployment failed.
         this.logger.error('Failed to update job status via API', {
           jobId,
@@ -495,7 +501,16 @@ export class JobPoller {
       }
     }
 
-    const terminal = isTerminal(status);
+    if (status === 'deployed') {
+      Object.assign(updateData, {
+        error_message: null, error_code: null, error_category: null, error_stage: null,
+        error_details: null, status_message: updateData.status_message ?? null,
+      });
+    }
+
+    const appId = additionalData?.intune_app_id;
+    const checkpoint = status === 'uploading' && !!appId;
+    const retryResult = isTerminal(status) || status === 'uploading';
     let updatedJob;
     for (let attempt = 0; ; attempt++) {
       const write = this.supabase!
@@ -504,20 +519,56 @@ export class JobPoller {
         .eq('id', jobId)
         .eq('packager_id', this.config.packagerId)
         .neq('status', 'cancelled')
-        .neq('status', 'queued')
+        .neq('status', 'queued');
+      if (checkpoint) write.eq('status', 'uploading');
+      // Check the claim in the write before creating an Intune app. A worker
+      // waking after cleanup must also leave the original timeout intact.
+      else if (status === 'uploading' || status === 'failed') {
+        write.in('status', ['packaging', 'uploading']);
+      }
+      if (appId && (checkpoint || status === 'failed' || status === 'deployed')) {
+        write.or(`intune_app_id.is.null,intune_app_id.eq.${JSON.stringify(String(appId))}`);
+      } else if (status === 'uploading' || status === 'failed') {
+        // A reclaimed, unpublished app already has an ID before packaging.
+        // Proceed only if the checkpoint still matches the original claim.
+        const claimedApp = this.currentClaim?.id === jobId && this.currentClaim.intune_app_id;
+        if (claimedApp) write.eq('intune_app_id', claimedApp);
+        else write.is('intune_app_id', null);
+      }
+      const resultQuery = write
         .select('id, user_id, winget_id, version, display_name, publisher, tenant_id, intune_app_id, intune_app_url')
         .abortSignal(AbortSignal.timeout(resultTimeout));
       let retryable = true;
       try {
-        const result = await write.single();
+        const result = await resultQuery.single();
         if (!result.error && result.data) {
+          if (checkpoint && result.data.intune_app_id !== additionalData?.intune_app_id) {
+            retryable = false;
+            throw new Error('Supabase did not persist the app checkpoint');
+          }
           updatedJob = result.data;
           break;
         }
-        retryable = !!result.error && result.error.code !== 'PGRST116' && isTransient(result.status);
+        const noMatch = !result.error || result.error.code === 'PGRST116';
+        if (noMatch && status === 'failed' && appId) {
+          // Cleanup can win during app creation. Preserve its diagnosis and
+          // completion time while recording the app for a subsequent resume.
+          const url = additionalData?.intune_app_url;
+          const repair = await this.supabase!.from('packaging_jobs')
+            .update({ intune_app_id: appId, ...(url ? { intune_app_url: url } : {}) })
+            .eq('id', jobId)
+            .eq('packager_id', this.config.packagerId)
+            .eq('status', 'failed')
+            .is('intune_app_id', null)
+            .abortSignal(AbortSignal.timeout(resultTimeout));
+          if (!repair.error) return;
+          retryable = isTransient(repair.status);
+          throw new Error(repair.error.message);
+        }
+        retryable = !noMatch && isTransient(result.status);
         throw new Error(result.error?.message || 'Job update refused');
       } catch (error) {
-        if (!terminal || !retryable || attempt >= resultRetryDelays.length) throw error;
+        if (!retryResult || !retryable || attempt >= resultRetryDelays.length) throw error;
         await new Promise(resolve => setTimeout(resolve, resultRetryDelays[attempt]));
       }
     }
@@ -598,7 +649,8 @@ export class JobPoller {
       .from('packaging_jobs')
       .update(updateData)
       .eq('id', jobId)
-      .eq('packager_id', this.config.packagerId);
+      .eq('packager_id', this.config.packagerId)
+      .abortSignal(AbortSignal.timeout(resultTimeout));
 
     if (error) {
       this.logger.warn('Failed to update job progress', {

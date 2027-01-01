@@ -123,7 +123,7 @@ describe('batch deployments', () => {
   }, 30_000);
 
   function setup(minutes = 5, size = 1, batchError?: unknown, countError?: unknown) {
-    const batch = { id: 'batch', winget_id: 'Vendor.App', version: '2', architecture: 'x64', display_name: 'Browser title', concurrency_limit: size,
+    const batch = { id: 'batch', status: 'in_progress', winget_id: 'Vendor.App', version: '2', architecture: 'x64', display_name: 'Browser title', concurrency_limit: size,
       started_at: new Date(Date.now() - minutes * 60_000).toISOString(), created_at: new Date(0).toISOString() };
     const items = Array.from({ length: size }, (_, i) => ({ id: String(i), tenant_id: String(i), status: 'pending' }));
     const write = vi.fn();
@@ -142,7 +142,7 @@ describe('batch deployments', () => {
       const isBatch = table === 'msp_batch_deployments';
       const query = {
         select: () => query, order: () => query, limit: () => query, eq: () => query,
-        lt: async () => ({ data: [] }),
+        in: () => query, lte: () => query, lt: async () => ({ data: [] }),
         update: (value: unknown) => { (isBatch ? progress : write)(value); return query; },
         single: async () => ({ data: batch, error: batchError }), maybeSingle: async () => ({ data: { id: 1 } }),
         then: (resolve: (result: unknown) => unknown) => resolve({ data: isBatch ? [batch] : items, count: 0, error: isBatch ? null : countError }),

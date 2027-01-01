@@ -27,6 +27,8 @@ export interface UploadHistoryFilter {
   /** null selects catalog-name deployments. Omit to include all names. */
   intuneDisplayName?: string | null;
   packagingJobId?: string;
+  /** Resolve an exact policy link, including Update Only uploads. */
+  uploadId?: string;
 }
 
 /**
@@ -109,6 +111,7 @@ export interface PackagingJob {
   callback_run_id?: string | null;
   is_auto_update?: boolean | null;
   auto_update_policy_id?: string | null;
+  packager_policy_order?: number | null;
   packager_id: string | null;
   packager_heartbeat_at: string | null;
   claimed_at: string | null;
@@ -216,6 +219,9 @@ export interface DatabaseAdapter {
     delete(userId: string, tenantId: string, id: string): Promise<boolean>;
   };
   jobs: {
+    /** Oldest outstanding HTTP deployment completions, ordered by last attempt. */
+    getPendingPackagerPolicies(limit: number): Promise<PackagingJob[]>;
+
     /**
      * Get jobs by status
      */
@@ -290,7 +296,7 @@ export interface DatabaseAdapter {
     forceRelease(jobId: string, observed: PackagingJob): Promise<PackagingJob | null>;
 
     /**
-     * Get stale jobs (packaging status with old heartbeat)
+     * Get stale packaging jobs and recoverable local uploads with an app checkpoint.
      */
     getStaleJobs(staleThreshold: Date): Promise<PackagingJob[]>;
 
@@ -335,10 +341,10 @@ export interface DatabaseAdapter {
       filter?: UploadHistoryFilter,
     ): Promise<UploadHistoryRecord | null>;
 
-    /**
-     * Every recorded deployment, newest first. Used by the update check to scan
-     * the whole local fleet without knowing the user ids up front.
-     */
+    /** Complete scoped inventory for the SQLite scheduler. Newest upload per Intune object first. */
+    listForUpdateCheck?(userId?: string): Promise<Array<UploadHistoryRecord & { deployment_name: string }>>;
+
+    /** Recent deployment history, newest first. */
     listAll(limit?: number, excludeUpdateOnlyCompanions?: boolean): Promise<UploadHistoryRecord[]>;
   };
 

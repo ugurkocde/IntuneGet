@@ -906,7 +906,7 @@ describe('POST /api/updates/trigger', () => {
     if (terminal) {
       expect(writes[0].patch).toMatchObject({ status: 'failed', error_code: error.code });
       expect(writes[0].patch.error_details).toBeUndefined();
-      expect(writes[1]).toMatchObject({ table: 'auto_update_history', patch: { status: 'failed' }, guards: { id: 'history-2' } });
+      expect(writes).toHaveLength(1);
       expect(body.failed).toBe(1);
     } else {
       expect(writes).toHaveLength(kind === 'batch' ? 2 : 1);
@@ -968,13 +968,10 @@ describe('POST /api/updates/trigger', () => {
     const body = await response.json();
     expect(body).toMatchObject({ failed: 1, triggered: 0 });
     expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
-    expect(writes.map(w => [w.table, w.patch.status])).toEqual(field === 'read error'
-      ? [['packaging_jobs', 'failed'], ['auto_update_history', 'failed']] : field.startsWith('read error') ? [['packaging_jobs', 'failed']] : []);
+    expect(writes.map(w => [w.table, w.patch.status])).toEqual(field.startsWith('read error') ? [['packaging_jobs', 'failed']] : []);
     expect(response.status).toBe(200);
-    if (field === 'read error') {
-      expect(policyUpdatePayloads).toContainEqual(expect.objectContaining({ last_auto_update_version: null }));
-      expect(policyFilters).toEqual({ id: 'policy-1', user_id: 'user-1', tenant_id: 'tenant-1', last_auto_update_version: '2.0.0' });
-    } else expect(policyUpdatePayloads).toHaveLength(0);
+    expect(policyUpdatePayloads).toHaveLength(0);
+    expect(policyFilters).toEqual({});
     expect(JSON.stringify(body)).not.toContain('synthetic private');
   });
 

@@ -463,7 +463,6 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
       await db.updatePolicies.update(policy.id, policy.user_id, {
         last_auto_update_at: now,
         last_auto_update_version: updateInfo.latestVersion,
-        consecutive_failures: 0,
         updated_at: now,
       });
 
@@ -505,32 +504,47 @@ export async function runSqliteUpdateCheck(
   if (!options?.userId) await retryPendingDependencyRewires(db);
 
   const catalog = getCatalogSource();
-  const deployments = await db.uploadHistory.listAll(2000, true);
+  if (!db.uploadHistory.listForUpdateCheck) throw new Error('Complete deployment inventory unavailable');
+  const deployments = await db.uploadHistory.listForUpdateCheck(options?.userId);
   const now = options?.now ?? new Date();
   const nowIso = now.toISOString();
 
-  // Newest deployment per (user, tenant, app, intune app). listAll is newest first.
+  // Match hosted version precedence, breaking ties by deployment time. Keep
+  // differently named deployments (e.g. separate rollout groups) independent.
   const newest = new Map<string, UploadHistoryRecord>();
+  const deploymentKeys = new Map<string, string>();
   for (const deployment of deployments) {
-    if (options?.userId && deployment.user_id !== options.userId) continue;
-    const key = `${deployment.user_id}|${deployment.intune_tenant_id ?? ''}|${deployment.winget_id}|${deployment.intune_app_id}`;
-    if (!newest.has(key)) newest.set(key, deployment);
+    const key = JSON.stringify([deployment.user_id, deployment.intune_tenant_id ?? '',
+      deployment.winget_id, deployment.deployment_name.trim()]);
+    deploymentKeys.set(deployment.id, key);
+    const previous = newest.get(key);
+    if (!previous || compareVersions(deployment.version, previous.version) > 0) newest.set(key, deployment);
   }
 
   const wingetIds = [...new Set([...newest.values()].map((deployment) => deployment.winget_id))];
   const catalogFor = (id: string): UpdateCatalog => isCuratedPackageId(id) ? 'curated' : 'WinGet';
   const unavailable = new Set<UpdateCatalog>();
-  const apps = wingetIds.length > 0 ? await catalog.getAppsByWingetIds(wingetIds, name => unavailable.add(name))
-    .catch(() => {
-      for (const id of wingetIds) unavailable.add(catalogFor(id));
-      return [];
-    }) : [];
+  // The scoped inventory can exceed both the SQLite variable limit and
+  // a hosted catalog's URL limit. Fail closed per catalog on a partial scan.
+  const latestVersionByWinget = new Map<string, string>();
+  for (let offset = 0; offset < wingetIds.length; offset += 40) {
+    const ids = wingetIds.slice(offset, offset + 40);
+    try {
+      const apps = await catalog.getAppsByWingetIds(ids, name => unavailable.add(name));
+      for (const app of apps) {
+        if (app.latest_version) latestVersionByWinget.set(app.winget_id, app.latest_version);
+      }
+    } catch {
+      for (const id of ids) unavailable.add(catalogFor(id));
+    }
+  }
+  for (const id of wingetIds) if (unavailable.has(catalogFor(id))) latestVersionByWinget.delete(id);
   const catalogErrors = [...unavailable].map(name => `The ${name} catalog was unavailable.`);
   if (catalogErrors.length) console.warn('[check-updates]', catalogErrors.join(' '));
   if (unavailable.size && wingetIds.every(id => unavailable.has(catalogFor(id)))) {
     return { available: 0, triggered: 0, skipped: 0, errors: 0, catalogErrors };
   }
-  const latestVersionByWinget = new Map(apps.map((app) => [app.winget_id, app.latest_version]));
+
 
   const keepByScope = new Map<string, Array<{ wingetId: string; intuneAppId: string }>>();
   const allScopes = new Set<string>();
@@ -538,7 +552,9 @@ export async function runSqliteUpdateCheck(
 
   // Fetch policies once: they both drive triggering and mark scopes that must
   // be cleaned even when their app is no longer deployed.
-  const policies = await db.updatePolicies.listAll();
+  const policies = options?.userId
+    ? await db.updatePolicies.list(options.userId)
+    : await db.updatePolicies.listAll();
   for (const policy of policies) {
     // A user-scoped check (the on-demand refresh) must never clean another
     // user's scopes, so only their own policies seed the cleanup set.
@@ -581,7 +597,7 @@ export async function runSqliteUpdateCheck(
     const [userId, tenantId] = scopeKey.split('|');
     const keep = keepByScope.get(scopeKey) ?? [];
     if (unavailable.size) {
-      // Include dismissed results and apps outside the deployment history window.
+      // Keep dismissed results too when their catalog could not be checked.
       const stored = await db.updateCheckResults.list(userId, { tenantId, includeDismissed: true });
       for (const row of stored) {
         if (row.tenant_id === tenantId && unavailable.has(catalogFor(row.winget_id))) {
@@ -612,9 +628,13 @@ export async function runSqliteUpdateCheck(
     if (!retryFrom && policy.last_auto_update_version === latestVersion) continue;
     if (shouldSkipUpdate(policy, latestVersion)) continue;
 
-    const deployment = await db.uploadHistory.getLatest(policy.user_id, policy.tenant_id, policy.winget_id, {
+    // Use the last upload to identify the policy's deployment, then use the
+    // same winning version as detection. An older version may have finished last.
+    const lastUpload = await db.uploadHistory.getLatest(policy.user_id, policy.tenant_id, policy.winget_id, {
       intuneDisplayName: policy.deployment_config?.intuneDisplayName ?? null,
     });
+    const key = lastUpload && deploymentKeys.get(lastUpload.id);
+    const deployment = key && newest.get(key);
     if (!deployment) continue;
     if (retryFrom && deployment.packaging_job_id && compareVersions(deployment.version, latestVersion) === 0) {
       if (!autoUpdateScopeReason(policy.auto_update_scope, retryFrom, latestVersion)) {

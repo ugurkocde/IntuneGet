@@ -23,7 +23,8 @@ import { GET } from '@/app/api/updates/available/route';
 
 function createAwaitableQuery(
   result: { data: unknown; error: unknown },
-  operations: Array<{ method: string; args: unknown[] }>
+  operations: Array<{ method: string; args: unknown[] }>,
+  pageCap = Infinity,
 ) {
   const query: Record<string, unknown> = {};
 
@@ -46,7 +47,7 @@ function createAwaitableQuery(
       if (method === 'limit') end = Number(column);
       if (method === 'range') {
         start = Number(column);
-        end = Number(value) + 1;
+        end = Math.min(Number(value) + 1, start + pageCap);
       }
       if (method === 'abortSignal') (column as AbortSignal).throwIfAborted();
       return query;
@@ -62,6 +63,30 @@ describe('GET /api/updates/available', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sqliteModeMock.mockReturnValue(false);
+  });
+
+  it('counts later pages, reads all policies and bounds package lists even with a reduced server cap', async () => {
+    parseAccessTokenMock.mockResolvedValue({ userId: 'owner' });
+    const updates = Array.from({ length: 42 }, (_, i) => ({
+      id: String(i).padStart(2, '0'), user_id: 'owner', tenant_id: 'tenant', winget_id: 'App.' + i,
+      intune_app_id: 'app-' + i, current_version: '1', latest_version: '2', is_critical: true,
+    }));
+    const data: Record<string, unknown[]> = {
+      update_check_results: updates,
+      app_update_policies: updates.map((row, i) => ({ ...row, policy_type: 'notify',
+        last_auto_update_version: i === 41 ? null : '2' })),
+      upload_history: updates.map(row => ({ ...row, intune_tenant_id: 'tenant' })),
+    };
+    const ops: Array<{ method: string; args: unknown[] }> = [];
+    createServerClientMock.mockReturnValue({ from: (table: string) =>
+      createAwaitableQuery({ data: data[table] ?? [], error: null }, ops, 3) });
+    const result = await GET(new NextRequest('http://localhost/api/updates/available?tenant_id=tenant'));
+    expect(await result.json()).toMatchObject({ count: 1, criticalCount: 1,
+      updates: [{ id: '41', has_prior_deployment: true, policy: { id: '41' } }] });
+    const lists = ops.filter(op => op.method === 'in' && op.args[0] === 'winget_id');
+    expect(lists.length).toBeGreaterThanOrEqual(4);
+    for (const { args } of lists) expect((args[1] as unknown[]).length).toBeLessThanOrEqual(40);
+    expect(ops).toContainEqual({ method: 'range', args: [3, 502] });
   });
 
   it('19 hides a stale result for a removed app', async () => {

@@ -25,6 +25,7 @@ export interface PackagingJob {
   install_scope: string;
   detection_rules: unknown[];
   package_config: unknown;
+  intune_app_id?: string | null;
   is_auto_update?: boolean | number | null;
   status: string;
   progress_percent: number;
@@ -99,7 +100,7 @@ export class ApiClient {
 
     const options: RequestInit = {
       method,
-      signal,
+      signal: signal ?? AbortSignal.timeout(resultTimeout),
       headers: {
         'Authorization': `Bearer ${this.apiKey}`,
         'Content-Type': 'application/json',
@@ -126,6 +127,13 @@ export class ApiClient {
     }
 
     return response.json() as Promise<T>;
+  }
+
+  async changeEspLease(tenantId: string, profileId: string, holder: string, release: boolean, signal: AbortSignal) {
+    const result = await this.request<{ changed: boolean }>('POST', '/api/packager/esp-lease',
+      { tenantId, profileId, holder, release }, signal);
+    if (typeof result.changed !== 'boolean') throw new Error('Invalid ESP lease response');
+    return result.changed;
   }
 
   /**
@@ -176,6 +184,7 @@ export class ApiClient {
       error?: string;
       intuneAppId?: string;
       intuneAppUrl?: string;
+      warnings?: string[];
       duplicateInfo?: Record<string, unknown>;
     },
     signal?: AbortSignal
@@ -231,19 +240,26 @@ export class ApiClient {
       error?: string;
       intuneAppId?: string;
       intuneAppUrl?: string;
+      warnings?: string[];
       duplicateInfo?: Record<string, unknown>;
       progressPercent?: number;
       progressMessage?: string;
     }
   ): Promise<void> {
-    const terminal = isTerminal(status);
+    const retryResult = isTerminal(status) || status === 'uploading';
     for (let attempt = 0; ; attempt++) {
       const controller = new AbortController();
-      const timeout = terminal ? setTimeout(() => controller.abort(), resultTimeout) : undefined;
+      const timeout = setTimeout(() => controller.abort(), resultTimeout);
       const result = await this.updateJob(jobId, { status, ...additionalData }, controller.signal)
         .finally(() => clearTimeout(timeout));
-      if (result.updated) return;
-      if (!terminal || !result.retryable || attempt >= resultRetryDelays.length) {
+      if (result.updated) {
+        if (status === 'uploading' && additionalData?.intuneAppId &&
+            result.job?.intune_app_id !== additionalData.intuneAppId) {
+          throw new Error('Packager API did not persist the app checkpoint');
+        }
+        return;
+      }
+      if (!retryResult || !result.retryable || attempt >= resultRetryDelays.length) {
         throw new Error(result.error || 'Job update refused');
       }
       await new Promise(resolve => setTimeout(resolve, resultRetryDelays[attempt]));

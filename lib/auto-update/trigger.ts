@@ -17,7 +17,6 @@ import { notifyAutoUpdatePaused } from '@/lib/notification-service';
 import { supabaseDb } from '@/lib/db/supabase-adapter';
 import {
   AppUpdatePolicy,
-  AutoUpdateHistory,
   DeploymentConfig,
   AutoUpdateSafetyConfig,
   DEFAULT_SAFETY_CONFIG,
@@ -50,6 +49,7 @@ import { resolveUninstallDetection } from '@/lib/uninstall-detection';
 import { incompatibleInstaller, resolveUpdateInstallerScopes } from './installer-scope';
 import { splitAssignments } from '@/lib/split-app';
 import { companionHeld, companionRetryDue, companionBlock } from './companion-retry';
+import { hasUnknownWorkflowResult } from './resume-guard';
 import { companionAlreadyDeployed, companionUpdatePackageConfig } from './update-only-companion';
 import { deferDependencyUpdate, remapDependencyRelationships } from './dependency-relationships';
 import { normalizeInstaller } from '@/lib/manifest-api';
@@ -373,13 +373,19 @@ export class AutoUpdateTrigger {
         }
       }
 
-      // Reuse the dispatch lookup. Only uncertain dispatches can block after
-      // archival, and active jobs still count after a workflow run is linked.
+      // Active jobs still count after a workflow run is linked.
       const active = `and(archived_at.is.null,cancelled_at.is.null,status.in.(${ACTIVE_DEPLOYMENT_STATUSES.join(',')}))`;
       const uncertain = 'and(github_run_id.is.null,callback_run_id.is.null,' +
         'or(error_code.in.(WORKFLOW_DISPATCH_UNCONFIRMED,WORKFLOW_DISPATCH_UNRECONCILED),error_details->>workflow_dispatch_unconfirmed_at.not.is.null))';
       const readError = 'Could not verify earlier updates. No update was started. Try again shortly.';
       try {
+        // Only the confirmed manual bulk action bypasses scheduling limits.
+        // Scheduled split jobs must also respect an unknown result on either half.
+        if ((!options?.skipRateLimits || options.admitViaQaResume) &&
+            await hasUnknownWorkflowResult(this.supabase, policy, updateInfo.latestVersion)) {
+          return { success: false, skipped: true,
+            skipReason: 'An earlier workflow may have deployed this version. Check Intune before redeploying.' };
+        }
         const { data: existing, error } = await this.supabase
           .from('packaging_jobs').select('status, archived_at, cancelled_at')
           .eq('auto_update_policy_id', policy.id).eq('user_id', policy.user_id)
@@ -628,7 +634,7 @@ export class AutoUpdateTrigger {
       }
 
       // Only a standard job owns history and policy failure tracking.
-      const historyRecord = retryId ? undefined : await this.createHistoryRecord(policy.id, updateInfo, updateType);
+      const historyRecord = retryId ? undefined : await this.createHistoryRecord(policy.id, updateInfo, updateType, skipCompanion);
       historyId = historyRecord?.id;
 
       // Create packaging job
@@ -657,7 +663,8 @@ export class AutoUpdateTrigger {
           .filter((id): id is string => !!id);
         const now = new Date().toISOString();
         const cancelJobs = async () => this.supabase.from('packaging_jobs').update({
-            status: 'cancelled', cancelled_at: now, ...(!removed && { error_code: SOURCE_CHECK_ERROR }),
+            status: 'cancelled', cancelled_at: now, error_code: removed ? 'UPDATE_SOURCE_REMOVED' : SOURCE_CHECK_ERROR,
+            ...(!removed && { error_message: SOURCE_CHECK_CANCELLED }),
           })
             .in('id', ids).eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
             .in('status', ['queued', 'awaiting_qa']).is('github_run_id', null).is('callback_run_id', null).throwOnError();
@@ -669,10 +676,6 @@ export class AutoUpdateTrigger {
             .update({ last_auto_update_at: policy.last_auto_update_at, updated_at: policy.updated_at })
             .eq('id', policy.id).eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
             .eq('updated_at', claimVersion).throwOnError(),
-          historyRecord && this.updateHistoryRecord(historyRecord.id, {
-            status: 'cancelled', completed_at: now, packaging_job_id: packagingJob.id,
-            ...(!removed && { error_message: SOURCE_CHECK_CANCELLED }),
-          }),
         ]);
         if (cleanup.some(result => result.status === 'rejected')) {
           console.error('Stop tracking after job insert', 'CANCELLATION_INCOMPLETE');
@@ -681,22 +684,6 @@ export class AutoUpdateTrigger {
         throw new PolicyChangedError();
       }
       if (!historyRecord) return { success: true, companionPackagingJobId: packagingJob.companionPackagingJobId };
-
-      // Update history with job reference
-      await this.updateHistoryRecord(historyRecord.id, {
-        packaging_job_id: packagingJob.id,
-        ...(skipCompanion ? {
-          error_message: 'Hosted updates skipped the Update Only app. Turn off "Allow available uninstall" on the Update Only app to include it in future updates.',
-        } : {}),
-        status: qaDemand.state === 'passed'
-          ? 'packaging'
-          : qaDemand.state === 'waiting'
-            ? 'pending'
-            : 'failed',
-      });
-
-      // Update policy tracking
-      await this.updatePolicyTracking(policy.id, updateInfo.latestVersion);
 
       return {
         success: true,
@@ -714,13 +701,14 @@ export class AutoUpdateTrigger {
       if (!historyId && error instanceof CuratedCatalogError) {
         return { success: false, skipped: true, skipReason: error.message, code: error.code };
       }
+      let countFailure = !historyId;
       if (historyId) {
-        try { await this.markUpdateFailed(historyId, errorMessage); } catch {
+        try { countFailure = await this.markUpdateFailed(historyId, errorMessage); } catch {
           // Preserve the original failure even when its history cannot be saved.
         }
       }
       // Increment failure counter
-      if (!options?.retryStandardJobId) await this.incrementFailureCount(policy.id, errorMessage);
+      if (countFailure && !options?.retryStandardJobId) await this.incrementFailureCount(policy.id, errorMessage);
 
       return {
         success: false,
@@ -906,7 +894,8 @@ export class AutoUpdateTrigger {
   private async createHistoryRecord(
     policyId: string,
     updateInfo: UpdateInfo,
-    updateType: 'patch' | 'minor' | 'major'
+    updateType: 'patch' | 'minor' | 'major',
+    skipCompanion: boolean
   ): Promise<{ id: string }> {
     const { data, error } = await this.supabase
       .from('auto_update_history')
@@ -916,6 +905,11 @@ export class AutoUpdateTrigger {
         to_version: updateInfo.latestVersion,
         update_type: updateType,
         status: 'pending',
+        // Workers can finish as soon as the job is inserted. Store the warning
+        // before admission rather than modifying a possibly terminal history.
+        ...(skipCompanion ? {
+          error_message: 'Hosted updates skipped the Update Only app. Turn off "Allow available uninstall" on the Update Only app to include it in future updates.',
+        } : {}),
         triggered_at: new Date().toISOString(),
       })
       .select('id')
@@ -926,23 +920,6 @@ export class AutoUpdateTrigger {
     }
 
     return data;
-  }
-
-  /**
-   * Update auto-update history record
-   */
-  private async updateHistoryRecord(
-    historyId: string,
-    updates: Partial<AutoUpdateHistory>
-  ): Promise<void> {
-    const { error } = await this.supabase
-      .from('auto_update_history')
-      .update(updates)
-      .eq('id', historyId);
-
-    if (error) {
-      console.error('Failed to update history record:', databaseErrorCode(error.code));
-    }
   }
 
   /**
@@ -1041,7 +1018,7 @@ export class AutoUpdateTrigger {
 
     const updated_at = new Date(Math.max(Date.now(), Date.parse(policy.updated_at) + 1)).toISOString();
     const { data, error: writeError } = await this.supabase.from('app_update_policies')
-      .update({ original_upload_history_id: upload.id, updated_at })
+      .update({ original_upload_history_id: upload.id, updated_at, scheduler_backfill: true })
       .eq('id', policy.id).eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
       .eq('updated_at', policy.updated_at).is('original_upload_history_id', null).select('updated_at').maybeSingle();
     if (writeError) throw writeError;
@@ -1054,7 +1031,7 @@ export class AutoUpdateTrigger {
   private async savePolicyConfig(policy: AppUpdatePolicy, config: DeploymentConfig) {
     const updated_at = new Date(Math.max(Date.now(), Date.parse(policy.updated_at) + 1)).toISOString();
     const { data, error } = await this.supabase.from('app_update_policies')
-      .update({ deployment_config: config, updated_at })
+      .update({ deployment_config: config, updated_at, scheduler_backfill: true })
       .eq('id', policy.id).eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
       .eq('updated_at', policy.updated_at).select('updated_at').maybeSingle();
     if (error) return error;
@@ -1467,98 +1444,57 @@ export class AutoUpdateTrigger {
   }
 
   /**
-   * Update policy tracking after triggering update
-   */
-  private async updatePolicyTracking(
-    policyId: string,
-    newVersion: string
-  ): Promise<void> {
-    const { error } = await this.supabase
-      .from('app_update_policies')
-      .update({
-        last_auto_update_at: new Date().toISOString(),
-        last_auto_update_version: newVersion,
-        consecutive_failures: 0, // Reset on successful trigger
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', policyId);
-
-    if (error) {
-      console.error('Failed to update policy tracking:', databaseErrorCode(error.code));
-    }
-  }
-
-  /**
    * Increment failure count for circuit breaker
    */
   private async incrementFailureCount(policyId: string, lastError?: string): Promise<void> {
-    // Get current failure count
-    const { data: policy } = await this.supabase
-      .from('app_update_policies')
-      .select('consecutive_failures, policy_type, is_enabled, user_id, winget_id, tenant_id')
-      .eq('id', policyId)
-      .single();
+    // The database recognizes a single increment as scheduler bookkeeping.
+    // Never reset the count on a failed read or write a stale count after a race.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { data: policy, error: readError } = await this.supabase.from('app_update_policies')
+        .select('consecutive_failures, policy_type, is_enabled, user_id, winget_id, tenant_id, updated_at')
+        .eq('id', policyId).single();
+      if (readError || !policy) {
+        console.error('Failed to read failure count:', databaseErrorCode(readError?.code));
+        return;
+      }
 
-    const newCount = (policy?.consecutive_failures || 0) + 1;
-    const shouldDisable = policy?.policy_type === 'auto_update' &&
-      newCount >= this.safetyConfig.maxConsecutiveFailures;
-
-    const updates: Record<string, unknown> = {
-      consecutive_failures: newCount,
-      updated_at: new Date().toISOString(),
-    };
-
-    // Disable policy if circuit breaker threshold reached
-    if (shouldDisable) {
-      updates.is_enabled = false;
-      console.warn(`Circuit breaker triggered for policy ${policyId}: disabled after ${newCount} consecutive failures`);
+      const newCount = (policy.consecutive_failures ?? 0) + 1;
+      const shouldDisable = policy.policy_type === 'auto_update' && newCount >= this.safetyConfig.maxConsecutiveFailures;
+      const { data, error } = await this.supabase.from('app_update_policies')
+        .update({ consecutive_failures: newCount, updated_at: new Date().toISOString(),
+          ...(shouldDisable ? { is_enabled: false } : {}) })
+        .eq('id', policyId).eq('updated_at', policy.updated_at).select('id').maybeSingle();
+      if (error) {
+        console.error('Failed to update failure count:', databaseErrorCode(error.code));
+        return;
+      }
+      if (!data) continue;
+      if (policy.is_enabled && shouldDisable) {
+        console.warn(`Circuit breaker triggered for policy ${policyId}: disabled after ${newCount} consecutive failures`);
+        await notifyAutoUpdatePaused({ userId: policy.user_id, policyId, wingetId: policy.winget_id, tenantId: policy.tenant_id, failures: newCount, lastError });
+      }
+      return;
     }
-
-    const { error } = await this.supabase
-      .from('app_update_policies')
-      .update(updates)
-      .eq('id', policyId);
-
-    if (error) {
-      console.error('Failed to update failure count:', databaseErrorCode(error.code));
-    } else if (policy?.is_enabled && shouldDisable) {
-      await notifyAutoUpdatePaused({ userId: policy.user_id, policyId, wingetId: policy.winget_id, tenantId: policy.tenant_id, failures: newCount, lastError });
-    }
-  }
-
-  /**
-   * Mark an auto-update as completed
-   */
-  async markUpdateCompleted(historyId: string, packagingJobId: string): Promise<void> {
-    const { error } = await this.supabase
-      .from('auto_update_history')
-      .update({
-        status: 'completed',
-        completed_at: new Date().toISOString(),
-      })
-      .eq('id', historyId);
-
-    if (error) {
-      console.error('Failed to mark update as completed:', databaseErrorCode(error.code));
-    }
+    console.error('Failed to update failure count: policy kept changing');
   }
 
   /**
    * Mark an auto-update as failed
    */
-  async markUpdateFailed(historyId: string, errorMessage: string): Promise<void> {
-    const { error } = await this.supabase
+  async markUpdateFailed(historyId: string, errorMessage: string): Promise<boolean> {
+    // A lost insert response may hide an admitted (even completed) job.
+    const { error, data } = await this.supabase
       .from('auto_update_history')
       .update({
         status: 'failed',
         error_message: errorMessage,
         completed_at: new Date().toISOString(),
       })
-      .eq('id', historyId);
+      .eq('id', historyId).eq('status', 'pending').is('packaging_job_id', null)
+      .select('id').maybeSingle();
 
-    if (error) {
-      console.error('Failed to mark update as failed:', databaseErrorCode(error.code));
-    }
+    if (error) console.error('Failed to mark update as failed:', databaseErrorCode(error.code));
+    return !!data && !error;
   }
 
   /**

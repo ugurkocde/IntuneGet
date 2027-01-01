@@ -17,6 +17,16 @@ import { isAutoUpdatePaused, type AvailableUpdate } from '@/types/update-policie
 
 type PolicySummary = NonNullable<AvailableUpdate['policy']>;
 
+// PostgREST can cap a page below the requested range. Advance by returned
+// rows (historyPages) and bound each URL independently of the size of the fleet.
+async function readByIds<T>(ids: string[], load: (batch: string[]) => Promise<T[]>): Promise<T[]> {
+  const rows: T[] = [];
+  for (let i = 0; i < ids.length; i += 40) {
+    rows.push(...await load(ids.slice(i, i + 40)));
+  }
+  return rows;
+}
+
 async function addLinkActions<P extends PolicySummary & { original_upload_history_id: string | null }>(
   updates: AvailableUpdate[], policies: P[],
   lookup: (policy: P) => Promise<PolicySummary['link_action']>,
@@ -143,7 +153,8 @@ export async function GET(request: NextRequest) {
       .from('update_check_results')
       .select('*')
       .eq('user_id', user.userId)
-      .order('detected_at', { ascending: false });
+      .order('detected_at', { ascending: false })
+      .order('id');
 
     // Filter by tenant if specified
     if (tenantId) {
@@ -160,14 +171,7 @@ export async function GET(request: NextRequest) {
       query = query.eq('is_critical', true);
     }
 
-    const { data: updates, error: updatesError } = await query;
-
-    if (updatesError) {
-      return NextResponse.json(
-        { error: 'Failed to fetch updates' },
-        { status: 500 }
-      );
-    }
+    const updates = await historyPages((from, to) => query.range(from, to));
 
     if (!updates || updates.length === 0) {
       return NextResponse.json({
@@ -179,32 +183,31 @@ export async function GET(request: NextRequest) {
 
     // Get policies for these updates
     const wingetIds = [...new Set(updates.map((u) => u.winget_id))];
-    let policiesQuery = supabase
-      .from('app_update_policies')
-      .select(`
-        id, winget_id, tenant_id, policy_type, auto_update_scope, is_enabled, pinned_version,
-        last_auto_update_at, last_auto_update_version, consecutive_failures, original_upload_history_id,
-        architecture:deployment_config->>architecture, install_scope:deployment_config->>installScope,
-        intune_display_name:deployment_config->>intuneDisplayName, companion:deployment_config->updateOnlyCompanion,
-        display_name:deployment_config->>displayName, pending_standard:deployment_config->pendingStandard
-      `)
-      .eq('user_id', user.userId)
-      .in('winget_id', wingetIds);
-
-    if (tenantId) {
-      policiesQuery = policiesQuery.eq('tenant_id', tenantId);
-    }
-
-    const { data: policies, error: policyError } = await policiesQuery;
+    const policies = await readByIds(wingetIds, batch => {
+      let policiesQuery = supabase
+        .from('app_update_policies')
+        .select(`
+          id, winget_id, tenant_id, policy_type, auto_update_scope, is_enabled, pinned_version,
+          last_auto_update_at, last_auto_update_version, consecutive_failures, original_upload_history_id,
+          architecture:deployment_config->>architecture, install_scope:deployment_config->>installScope,
+          intune_display_name:deployment_config->>intuneDisplayName, companion:deployment_config->updateOnlyCompanion,
+          display_name:deployment_config->>displayName, pending_standard:deployment_config->pendingStandard
+        `)
+        .eq('user_id', user.userId)
+        .in('winget_id', batch)
+        .order('id');
+      if (tenantId) policiesQuery = policiesQuery.eq('tenant_id', tenantId);
+      return historyPages((from, to) => policiesQuery.range(from, to));
+    });
 
     const recentErrors = new Map<string, string>();
-    const pausedIds = (policies ?? []).filter(isAutoUpdatePaused).map(policy => policy.id);
-    if (pausedIds.length > 0) {
+    const pausedIds = policies.filter(isAutoUpdatePaused).map(policy => policy.id);
+    for (let i = 0; i < pausedIds.length; i += 40) {
       try {
         const { data: history, error: historyError } = await supabase
           .from('auto_update_history')
           .select('policy_id, error_message, triggered_at')
-          .in('policy_id', pausedIds)
+          .in('policy_id', pausedIds.slice(i, i + 40))
           .in('status', ['failed', 'cancelled'])
           .not('error_message', 'is', null)
           .order('triggered_at', { ascending: false })
@@ -222,18 +225,16 @@ export async function GET(request: NextRequest) {
     }
 
     // Query upload_history to determine which apps were deployed through IntuneGet
-    let deployedQuery = supabase
-      .from('upload_history')
-      .select('winget_id, intune_tenant_id, intune_app_id, removed_at, packaging_jobs(package_config, architecture, install_scope)')
-      .eq('user_id', user.userId)
-      .in('winget_id', wingetIds);
-
-    if (tenantId) {
-      deployedQuery = deployedQuery.eq('intune_tenant_id', tenantId);
-    }
-
-    deployedQuery = deployedQuery.order('id');
-    const deployedApps = await historyPages((from, to) => deployedQuery.range(from, to));
+    const deployedApps = await readByIds(wingetIds, batch => {
+      let deployedQuery = supabase
+        .from('upload_history')
+        .select('winget_id, intune_tenant_id, intune_app_id, removed_at, packaging_jobs(package_config, architecture, install_scope)')
+        .eq('user_id', user.userId)
+        .in('winget_id', batch)
+        .order('id');
+      if (tenantId) deployedQuery = deployedQuery.eq('intune_tenant_id', tenantId);
+      return historyPages((from, to) => deployedQuery.range(from, to));
+    });
     const removed = new Set(deployedApps.filter(d => d.removed_at).map(d => `${d.intune_tenant_id}:${d.intune_app_id}`));
     for (const d of deployedApps) if (!d.removed_at) removed.delete(`${d.intune_tenant_id}:${d.intune_app_id}`);
 
@@ -254,21 +255,19 @@ export async function GET(request: NextRequest) {
 
     // Create policy lookup
     const policyMap = new Map<string, AvailableUpdate['policy']>();
-    if (policies) {
-      policies.forEach((policy) => {
-        const key = `${policy.winget_id}:${policy.tenant_id}`;
-        if (policy.architecture || policy.install_scope) addTarget(key, policy);
-        policyMap.set(key, {
-          id: policy.id,
-          policy_type: policy.policy_type,
-            auto_update_scope: policy.auto_update_scope,
-          is_enabled: policy.is_enabled,
-          pinned_version: policy.pinned_version,
-          last_auto_update_at: policy.last_auto_update_at,
-          last_auto_update_version: policy.last_auto_update_version,
-          consecutive_failures: policy.consecutive_failures,
-          last_error: isAutoUpdatePaused(policy) ? recentErrors.get(policy.id) ?? null : null,
-        });
+    for (const policy of policies) {
+      const key = `${policy.winget_id}:${policy.tenant_id}`;
+      if (policy.architecture || policy.install_scope) addTarget(key, policy);
+      policyMap.set(key, {
+        id: policy.id,
+        policy_type: policy.policy_type,
+        auto_update_scope: policy.auto_update_scope,
+        is_enabled: policy.is_enabled,
+        pinned_version: policy.pinned_version,
+        last_auto_update_at: policy.last_auto_update_at,
+        last_auto_update_version: policy.last_auto_update_version,
+        consecutive_failures: policy.consecutive_failures,
+        last_error: isAutoUpdatePaused(policy) ? recentErrors.get(policy.id) ?? null : null,
       });
     }
 
@@ -289,7 +288,7 @@ export async function GET(request: NextRequest) {
       .filter((u) => u.policy?.last_auto_update_version !== u.latest_version)
       .filter((u) => includeUnmanaged || u.is_managed);
 
-    await addLinkActions(updatesWithPolicies, policies ?? [], async policy => {
+    await addLinkActions(updatesWithPolicies, policies, async policy => {
       const upload = await findDeploymentLink(supabase, { ...policy, user_id: user.userId }, policy.intune_display_name ?? null);
       if (upload) return undefined;
       // The policy route retains split settings and their existing null link.
@@ -297,15 +296,12 @@ export async function GET(request: NextRequest) {
       return await canRelinkFromDeployment(supabase, user.userId, policy.tenant_id, policy.winget_id) ? 'reselect' : 'redeploy';
     });
 
-    // A truncated policy list cannot establish that every installer is held.
-    if (!policyError && policies && policies.length < 1000) {
-      const holds = await loadUpdateHolds(supabase, updatesWithPolicies.map(update => ({
-        update, targets: targets.get(`${update.winget_id}:${update.tenant_id}`) ?? [],
-      }))).catch(() => null);
-      for (const update of updatesWithPolicies) {
-        const hold = holds?.get(update.id);
-        if (hold) update.hold = hold;
-      }
+    const holds = await loadUpdateHolds(supabase, updatesWithPolicies.map(update => ({
+      update, targets: targets.get(`${update.winget_id}:${update.tenant_id}`) ?? [],
+    }))).catch(() => null);
+    for (const update of updatesWithPolicies) {
+      const hold = holds?.get(update.id);
+      if (hold) update.hold = hold;
     }
 
     // Count critical updates

@@ -80,6 +80,7 @@ export function shouldApplyCallback(
   incomingStatus: PackageCallback['status'],
   currentUpdatedAt: string,
   heartbeatAt?: string,
+  confirmedOwner = false,
 ): boolean {
   if (currentStatus === 'awaiting_qa') return false;
   const normalizedCurrent = packageJobStatuses.includes(currentStatus as PackageJobStatus)
@@ -89,7 +90,8 @@ export function shouldApplyCallback(
   if (terminalPackageStatuses.has(normalizedCurrent)) return false;
   if (statusRank[incomingStatus] < statusRank[normalizedCurrent]) return false;
 
-  if (heartbeatAt) {
+  // Runner clocks cannot order final results against database timestamps.
+  if (heartbeatAt && !(confirmedOwner && terminalPackageStatuses.has(incomingStatus))) {
     const incomingTime = Date.parse(heartbeatAt);
     const savedTime = Date.parse(currentUpdatedAt);
     if (Number.isFinite(incomingTime) && Number.isFinite(savedTime) && incomingTime < savedTime) {

@@ -7,9 +7,11 @@
 import {
   cancelWorkflowRun,
   getWorkflowRun,
+  getWorkflowRunAttemptJobs,
   isGitHubActionsConfigured,
   UNSTARTED_WORKFLOW_RUN_STATUSES,
 } from '@/lib/github-actions';
+import { mayHaveDeploymentResult } from './workflow-result';
 import { storeStaleJobFailureFields } from '@/lib/store-deploy-recovery';
 
 // The workflow has a 60-minute timeout. Allow callback delivery and GitHub API
@@ -47,6 +49,7 @@ const hostedTimeouts = {
 };
 
 interface StaleJobFailureEvidence {
+  workflowResultUnknown?: boolean;
   status: string;
   app_source?: string | null;
   error_code?: string | null;
@@ -79,6 +82,11 @@ export function staleJobFailurePatch(
   };
   // Store requests can end after Graph has created an app. Preserve their repeat guard.
   if (job.app_source === 'store') return { ...patch, ...storeStaleJobFailureFields(job) };
+  if (job.workflowResultUnknown) {
+    const message = 'The workflow result could not be verified. The app may already exist in Intune. Check Intune before redeploying.';
+    return { ...patch, error_code: 'WORKFLOW_RESULT_UNKNOWN', error_stage: 'unknown',
+      error_category: 'system', error_message: message, status_message: message };
+  }
   if (job.error_code || (localPackager && !job.github_run_id && !job.callback_run_id)) return patch;
 
   // Rows written before callback ownership was stored can still show progress.
@@ -98,6 +106,7 @@ export function staleJobFailurePatch(
 }
 
 interface ReconciliableJob {
+  status?: string;
   github_run_id?: string | null;
   callback_run_id?: string | null;
   tenant_id?: string | null;
@@ -125,7 +134,7 @@ interface StaleJobOptions {
 export async function keepActuallyStaleJobs<T extends ReconciliableJob>(
   jobs: T[],
   options: StaleJobOptions = {},
-): Promise<T[]> {
+): Promise<Array<T & { workflowResultUnknown?: boolean }>> {
   if (!isGitHubActionsConfigured()) return jobs;
 
   const now = Date.now();
@@ -135,9 +144,16 @@ export async function keepActuallyStaleJobs<T extends ReconciliableJob>(
     const runId = owner ?? job.github_run_id;
     if (!runId) return job;
     const mismatchedCapture = owner !== null && owner !== job.github_run_id;
+    const unresolved = () => now - Date.parse(job.updated_at) >= MAX_RUNNER_WAIT_MS
+      ? { ...job, workflowResultUnknown: true } : null;
     try {
       const run = await getWorkflowRun(Number(runId));
       if (run.status === 'in_progress') return null;
+      if (run.conclusion === 'success') return unresolved();
+      if (owner && run.status === 'completed' && run.conclusion) {
+        const attempt = await getWorkflowRunAttemptJobs(Number(owner));
+        if (mayHaveDeploymentResult(attempt)) return unresolved();
+      }
       if (!UNSTARTED_WORKFLOW_RUN_STATUSES.includes(run.status)) return job;
       // The signed callback identifies the owner, but does not prove where a
       // different captured run came from. Never cancel either run on mismatch.
@@ -153,9 +169,10 @@ export async function keepActuallyStaleJobs<T extends ReconciliableJob>(
       return job;
     } catch (error) {
       console.warn(`Could not reconcile workflow run ${runId}:`, error);
+      if (owner || job.status === 'uploading') return unresolved();
       return now - new Date(job.updated_at).getTime() >= doubleTimeoutMs ? job : null;
     }
   }));
 
-  return jobs.filter((_, index) => results[index] !== null);
+  return results.flatMap<T & { workflowResultUnknown?: boolean }>(result => result === null ? [] : [result]);
 }

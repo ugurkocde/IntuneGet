@@ -9,6 +9,7 @@ import { createServerClient } from '@/lib/supabase';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { hasPermission, type MspRole } from '@/lib/msp-permissions';
 import { createAuditLog } from '@/lib/audit-logger';
+import { readBatchProgress, saveBatchCounters, summarizeBatchItems } from '@/lib/msp/batch-progress';
 
 interface RouteContext {
   params: Promise<{ id: string }>;
@@ -61,16 +62,22 @@ export async function GET(request: NextRequest, context: RouteContext) {
     }
 
     // Get batch deployment items
-    const { data: items } = await supabase
+    const { data: items, error: itemsError } = await supabase
       .from('msp_batch_deployment_items')
       .select('*')
       .eq('batch_id', id)
       .order('tenant_display_name', { ascending: true });
+    if (itemsError) throw itemsError;
 
+    // The tracker stops polling when the last running item disappears. That
+    // item can finish after the header read but before its counters are saved.
+    const progress = batch.status === 'cancelled' && items.length === batch.total_tenants
+      ? summarizeBatchItems(items).counters : undefined;
     return NextResponse.json({
       batch: {
         ...batch,
-        items: items || [],
+        ...progress,
+        items,
       },
     });
   } catch (error) {
@@ -135,23 +142,18 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
       );
     }
 
-    // Check if batch can be cancelled
-    if (batch.status === 'completed' || batch.status === 'cancelled') {
-      return NextResponse.json(
-        { error: 'Batch deployment cannot be cancelled in its current state' },
-        { status: 400 }
-      );
-    }
-
-    // Update batch status
-    const { error: updateError } = await supabase
+    // Completion and cancellation compete for the same transition.
+    const { data: cancelled, error: updateError } = await supabase
       .from('msp_batch_deployments')
       .update({
         status: 'cancelled',
         cancelled_at: new Date().toISOString(),
         cancelled_by_email: user.userEmail,
       })
-      .eq('id', id);
+      .eq('id', id)
+      .eq('organization_id', membership.msp_organization_id)
+      .in('status', ['pending', 'in_progress'])
+      .select('completed_tenants').maybeSingle();
 
     if (updateError) {
       return NextResponse.json(
@@ -160,28 +162,39 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
       );
     }
 
-    // Update pending items to skipped
-    await supabase
+    if (!cancelled && batch.status !== 'cancelled') {
+      return NextResponse.json(
+        { error: 'Batch deployment cannot be cancelled in its current state' },
+        { status: 400 }
+      );
+    }
+
+    // Retrying an interrupted cancellation can finish the skips and recount,
+    // but only the original transition owns the cancellation audit.
+    const { error: skipError } = await supabase
       .from('msp_batch_deployment_items')
-      .update({ status: 'skipped' })
+      .update({ status: 'skipped', completed_at: new Date().toISOString() })
       .eq('batch_id', id)
       .eq('status', 'pending');
-
-    // Create audit log
-    await createAuditLog({
-      organization_id: membership.msp_organization_id,
-      user_id: user.userId,
-      user_email: user.userEmail,
-      action: 'batch.deployment_cancelled',
-      resource_type: 'batch_deployment',
-      resource_id: id,
-      details: {
-        winget_id: batch.winget_id,
-        display_name: batch.display_name,
-        completed_tenants: batch.completed_tenants,
-        total_tenants: batch.total_tenants,
-      },
-    });
+    if (cancelled) {
+      await createAuditLog({
+        organization_id: membership.msp_organization_id,
+        user_id: user.userId,
+        user_email: user.userEmail,
+        action: 'batch.deployment_cancelled',
+        resource_type: 'batch_deployment',
+        resource_id: id,
+        details: {
+          winget_id: batch.winget_id,
+          display_name: batch.display_name,
+          completed_tenants: cancelled.completed_tenants,
+          total_tenants: batch.total_tenants,
+        },
+      });
+    }
+    if (skipError) throw skipError;
+    const { counters } = await readBatchProgress(supabase, id);
+    await saveBatchCounters(supabase, id, counters, ['cancelled']);
 
     return NextResponse.json({
       success: true,

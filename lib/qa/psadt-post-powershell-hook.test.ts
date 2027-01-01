@@ -90,8 +90,8 @@ describe.runIf(pwshAvailable && process.platform === 'win32')('hosted in-session
   it('leaves absent, empty and whitespace defaults byte identical', () => {
     const base = build({});
     expect(base.status, base.log).toBe(0);
-    // Golden from the identical inert fixture on the pre-hook generator.
-    expect(createHash('sha256').update(base.script).digest('hex')).toBe('eddddd32845d07d6171b5b8a82ac6dcb0d8b5a9d94c03460cb1e13c72f40682c');
+    // Inert fixture on ca8276f48 with the current install deadline, MSI restart handling and Chromium retries.
+    expect(createHash('sha256').update(base.script).digest('hex')).toBe('7200443c896af83632e620ad19298add7142186fe61c62c0e184437d274fd3a7');
     for (const config of [{ postInstallPowerShell: '', postUninstallPowerShell: '' }, { postInstallPowerShell: ' \r\n ', postUninstallPowerShell: '\t' }]) {
       const out = build(config);
       expect(out.status, out.log).toBe(0);

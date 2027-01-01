@@ -6,7 +6,11 @@ import { DEFAULT_SAFETY_CONFIG, type AppUpdatePolicy } from '@/types/update-poli
 import type { PackagingJob } from '@/lib/db/types';
 
 type Scope = Pick<AppUpdatePolicy, 'user_id' | 'tenant_id' | 'winget_id'>;
-type Attempt = Pick<PackagingJob, 'auto_update_policy_id' | 'cancelled_by' | 'archived_at' | 'status' | 'cancelled_at' | 'error_code' | 'error_details' | 'github_run_id' | 'callback_run_id'>;
+type Attempt = Pick<PackagingJob, 'auto_update_policy_id' | 'cancelled_by' | 'archived_at' | 'status' | 'cancelled_at' | 'error_code' | 'error_details' | 'github_run_id' | 'callback_run_id'> & {
+  pendingPackagerPolicy?: string | null;
+  packager_id?: string | null;
+  directPolicy?: { job_id: string } | { job_id: string }[] | null;
+};
 type Claim = Pick<AppUpdatePolicy, 'updated_at' | 'last_auto_update_at'>;
 
 export function companionRetryVersion(policy: AppUpdatePolicy, version: string) {
@@ -19,6 +23,7 @@ export function companionRetryVersion(policy: AppUpdatePolicy, version: string) 
 }
 
 function unresolved(row: Attempt) {
+  if (row.error_code === 'WORKFLOW_RESULT_UNKNOWN') return true;
   if (row.github_run_id || row.callback_run_id) return false;
   const details = row.error_details;
   return row.error_code === 'WORKFLOW_DISPATCH_UNCONFIRMED' || row.error_code === 'WORKFLOW_DISPATCH_UNRECONCILED' ||
@@ -29,12 +34,26 @@ function unresolved(row: Attempt) {
 // Manual retries have no policy ID. Include them and archived jobs in both reads.
 export async function companionAttempts(client: SupabaseClient | null, scope: Scope, version: string): Promise<Attempt[]> {
   if (!client) return (await import('@/lib/db/sqlite')).sqliteDeployedConfig.companionAttempts(scope, version);
-  const { data, error, count } = await client.from('packaging_jobs')
-    .select('status,archived_at,cancelled_at,cancelled_by,auto_update_policy_id,error_code,error_details,github_run_id,callback_run_id', { count: 'exact' })
-    .eq('user_id', scope.user_id).eq('tenant_id', scope.tenant_id).eq('winget_id', scope.winget_id)
-    .eq('version', version).eq('package_config->>updateOnlyCompanion', 'true');
-  if (error || !data || data.length !== count) throw new Error('Incomplete companion history');
-  return data;
+  const rows: Attempt[] = [];
+  let after: string | undefined;
+  let total: number | undefined;
+  for (;;) {
+    const query = client.from('packaging_jobs')
+      .select('id,status,archived_at,cancelled_at,cancelled_by,auto_update_policy_id,error_code,error_details,github_run_id,callback_run_id,packager_id,pendingPackagerPolicy:package_config->>pendingPackagerPolicy,directPolicy:direct_packager_policies(job_id)', { count: 'exact' })
+      .eq('user_id', scope.user_id).eq('tenant_id', scope.tenant_id).eq('winget_id', scope.winget_id)
+      .eq('version', version).eq('package_config->>updateOnlyCompanion', 'true').order('id').limit(500);
+    if (after) query.gt('id', after);
+    const { data, error, count } = await query;
+    if (error || !data || count == null || data.length > count || (total != null && rows.length + count !== total)) {
+      throw new Error('Incomplete companion history');
+    }
+    total ??= count;
+    rows.push(...data);
+    if (rows.length === total) return rows;
+    const last = data.at(-1)?.id;
+    if (!last || (after && last <= after)) throw new Error('Incomplete companion history');
+    after = last;
+  }
 }
 
 export const companionHeld = { success: false, skipped: true, skipReason: 'No Update Only retry is due.' };
@@ -50,7 +69,15 @@ function attemptStatus(row: Attempt) {
 }
 
 export function companionInProgress(rows: Attempt[]) {
-  return rows.some(row => ACTIVE_DEPLOYMENT_STATUSES.includes(attemptStatus(row)));
+  // A new standard attempt would invalidate an interrupted companion's
+  // checkpoint and could force another upload of the very same version.
+  return rows.some(row => {
+    if (ACTIVE_DEPLOYMENT_STATUSES.includes(attemptStatus(row))) return true;
+    // The primary-key relationship is one-to-one. Older PostgREST schemas
+    // can expose a reverse relationship as an array instead.
+    const direct = Array.isArray(row.directPolicy) ? row.directPolicy.length > 0 : !!row.directPolicy;
+    return row.status === 'deployed' && (typeof row.pendingPackagerPolicy === 'string' || direct);
+  });
 }
 
 export async function companionRetryDue(client: SupabaseClient | null, policy: AppUpdatePolicy, version: string) {
@@ -70,7 +97,24 @@ export async function companionBlock(
   claim: (patch: Claim) => Promise<boolean>,
 ) {
   if (!retryOnly) {
-    if (policy.deployment_config?.updateOnlyCompanion && companionInProgress(await companionAttempts(client, policy, version))) return companionActive;
+    if (!policy.deployment_config?.updateOnlyCompanion) return;
+    const attempts = await companionAttempts(client, policy, version);
+    if (companionInProgress(attempts)) return companionActive;
+    // The local worker can settle its checkpoint between the initial policy
+    // read and this check. Do not start a second copy from the old snapshot.
+    if (attempts.some(row => row.status === 'deployed' && row.packager_id)) {
+      if (client) {
+        const { data, error } = await client.from('app_update_policies').select('id')
+          .eq('id', policy.id).eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
+          .eq('winget_id', policy.winget_id).eq('updated_at', policy.updated_at).maybeSingle();
+        if (error) throw error;
+        if (!data) return companionActive;
+      } else {
+        const { sqliteDb } = await import('@/lib/db/sqlite');
+        const current = await sqliteDb.updatePolicies.getById(policy.id, policy.user_id);
+        if (!current || current.updated_at !== policy.updated_at) return companionActive;
+      }
+    }
     return;
   }
   // A concurrent settings save or another check invalidates this snapshot.

@@ -1,0 +1,5 @@
+{
+  "title": "More reliable deployment results and automatic updates",
+  "summary": "Automatic updates pause after three consecutive failures. Deployments keep assignment settings, split uploads show which app needs a retry, and SCCM imports report skipped apps and partial failures. If you host your own GitHub Actions workflow, update the web app first and then refresh your copy of the packaging workflow.",
+  "type": "fixed"
+}

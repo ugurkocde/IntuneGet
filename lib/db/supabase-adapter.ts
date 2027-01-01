@@ -77,6 +77,8 @@ interface CountResult {
  * Query builder interface for packaging_jobs table
  */
 interface PackagingJobsSelectQuery {
+  not(column: string, operator: 'is', value: null): PackagingJobsSelectQuery;
+  or(filters: string): PackagingJobsSelectQuery;
   eq(column: string, value: string): PackagingJobsSelectQuery;
   lt(column: string, value: string): PackagingJobsSelectQuery;
   is(column: string, value: null): PackagingJobsSelectQuery;
@@ -143,9 +145,22 @@ function getUploadHistoryQuery(supabase: ReturnType<typeof createServerClient>):
   return supabase.from('upload_history') as unknown as UploadHistoryQueryBuilder;
 }
 
-/**
- * Supabase implementation of the database adapter
- */
+async function visibleJobs(key: 'user_id' | 'tenant_id', identity: string, limit: number): Promise<PackagingJob[]> {
+  const client = createServerClient();
+  const read = (withArchive: boolean) => {
+    let query = client.from('packaging_jobs').select('*').eq(key, identity);
+    if (withArchive) query = query.is('archived_at', null);
+    return query.order('created_at', { ascending: false }).order('id', { ascending: false }).limit(limit);
+  };
+  let result = await read(true);
+  if (isMissingArchiveColumn(result.error)) result = await read(false);
+  if (result.error) {
+    logDatabaseError('Error fetching visible jobs', result.error);
+    throw result.error;
+  }
+  return (result.data ?? []) as unknown as PackagingJob[];
+}
+
 export const supabaseDb: DatabaseAdapter = {
   dependencyRewires: {
     async list(now, limit, replacementJobId) {
@@ -198,6 +213,20 @@ export const supabaseDb: DatabaseAdapter = {
     },
   },
   jobs: {
+    async getPendingPackagerPolicies(limit) {
+      const { data, error } = await getPackagingJobsQuery(createServerClient()).select('*')
+        .eq('status', 'deployed')
+        .not('packager_id', 'is', null)
+        .not('tenant_id', 'is', null)
+        .not('intune_app_id', 'is', null)
+        .not('package_config->>pendingPackagerPolicy', 'is', null)
+        .order('updated_at', { ascending: true })
+        .order('id', { ascending: true })
+        .limit(limit);
+      if (error) throw error;
+      return data || [];
+    },
+
     /**
      * Get jobs by status
      */
@@ -299,23 +328,7 @@ export const supabaseDb: DatabaseAdapter = {
     },
 
     async getByUserId(userId: string, limit: number = 50): Promise<PackagingJob[]> {
-      const supabase = createServerClient();
-
-      // Return the most recent jobs for the user with no age cutoff, so the
-      // Uploads (all activities) view shows older completed deployments too.
-      const { data, error } = await supabase
-        .from('packaging_jobs')
-        .select('*')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false })
-        .limit(limit);
-
-      if (isError(error)) {
-        logDatabaseError('Error fetching jobs by user ID', error);
-        throw error;
-      }
-
-      return ((data as unknown as PackagingJob[]) || []).filter((job) => !job.archived_at);
+      return visibleJobs('user_id', userId, limit);
     },
 
     async getAnalyticsJobs(scope: AnalyticsJobScope): Promise<AnalyticsJob[]> {
@@ -342,22 +355,7 @@ export const supabaseDb: DatabaseAdapter = {
     },
 
     async getByTenantId(tenantId: string, limit: number = 50): Promise<PackagingJob[]> {
-      const supabase = createServerClient();
-
-      // Every user's jobs in this tenant, most recent first, no age cutoff.
-      const { data, error } = await supabase
-        .from('packaging_jobs')
-        .select('*')
-        .eq('tenant_id', tenantId)
-        .order('created_at', { ascending: false })
-        .limit(limit);
-
-      if (isError(error)) {
-        logDatabaseError('Error fetching jobs by tenant ID', error);
-        throw error;
-      }
-
-      return ((data as unknown as PackagingJob[]) || []).filter((job) => !job.archived_at);
+      return visibleJobs('tenant_id', tenantId, limit);
     },
 
     async getUnresolvedStoreJob(tenantId, wingetId) {
@@ -536,14 +534,17 @@ export const supabaseDb: DatabaseAdapter = {
       const query = getPackagingJobsQuery(supabase);
 
       if (!observed.packager_heartbeat_at) return null;
+      const uploading = observed.status === 'uploading';
+      if (uploading ? !observed.packager_id || !observed.intune_app_id : observed.status !== 'packaging') return null;
       const claim = query.update(releasedClaim)
         .eq('packager_heartbeat_at', observed.packager_heartbeat_at);
+      if (uploading) claim.eq('intune_app_id', observed.intune_app_id!).is('github_run_id', null).is('callback_run_id', null);
       const owned = observed.packager_id === null
         ? claim.is('packager_id', null)
         : claim.eq('packager_id', observed.packager_id);
       const { data, error } = await owned
         .eq('id', jobId)
-        .eq('status', 'packaging')
+        .eq('status', observed.status)
         .is('archived_at', null)
         .is('cancelled_at', null)
         .lt('packager_heartbeat_at', new Date(Date.now() - PACKAGER_TIMEOUT_MS).toISOString())
@@ -562,7 +563,7 @@ export const supabaseDb: DatabaseAdapter = {
     },
 
     /**
-     * Get stale jobs (packaging status with old heartbeat)
+     * An interrupted upload can be reclaimed only with its original app checkpoint.
      */
     async getStaleJobs(staleThreshold: Date): Promise<PackagingJob[]> {
       const supabase = createServerClient();
@@ -570,7 +571,7 @@ export const supabaseDb: DatabaseAdapter = {
 
       const { data, error } = await query
         .select('*')
-        .eq('status', 'packaging')
+        .or('status.eq.packaging,and(status.eq.uploading,intune_app_id.not.is.null,packager_id.not.is.null,github_run_id.is.null,callback_run_id.is.null)')
         .is('archived_at', null)
         .is('cancelled_at', null)
         .lt('packager_heartbeat_at', staleThreshold.toISOString());

@@ -87,7 +87,7 @@ export async function repairSavedSettings(client: Client, policy: AppUpdatePolic
     let updated_at = new Date(Math.max(Date.now(), Date.parse(policy.updated_at) + 1)).toISOString();
     if (client) {
       const { data, error } = await client.from('app_update_policies')
-        .update({ deployment_config: next as unknown as Json, updated_at })
+        .update({ deployment_config: next as unknown as Json, updated_at, scheduler_backfill: true })
         .eq('id', policy.id).eq('user_id', policy.user_id).eq('tenant_id', policy.tenant_id)
         .eq('winget_id', policy.winget_id).eq('updated_at', policy.updated_at).select('updated_at').maybeSingle();
       if (error || !data) return false;

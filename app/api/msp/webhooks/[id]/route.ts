@@ -5,6 +5,7 @@
  * DELETE - Delete webhook
  */
 
+import { isSupportedWebhookEvent } from '@/lib/msp/webhook-events';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@/lib/supabase';
 import { parseAccessToken } from '@/lib/auth-utils';
@@ -44,17 +45,6 @@ interface WebhookQueryResult {
   created_at: MspWebhookConfiguration['created_at'];
   created_by_email: MspWebhookConfiguration['created_by_email'];
 }
-
-const VALID_EVENT_TYPES = [
-  'deployment.completed',
-  'deployment.failed',
-  'batch.completed',
-  'member.joined',
-  'member.removed',
-  'consent.granted',
-  'consent.expired',
-  'consent.revoked',
-];
 
 interface RouteContext {
   params: Promise<{ id: string }>;
@@ -221,7 +211,7 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         );
       }
 
-      const invalidEventTypes = body.event_types.filter(et => !VALID_EVENT_TYPES.includes(et));
+      const invalidEventTypes = body.event_types.filter(et => !isSupportedWebhookEvent(et));
       if (invalidEventTypes.length > 0) {
         return NextResponse.json(
           { error: `Invalid event types: ${invalidEventTypes.join(', ')}` },

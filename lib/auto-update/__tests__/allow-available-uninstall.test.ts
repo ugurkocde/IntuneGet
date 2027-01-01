@@ -96,7 +96,7 @@ function makeUpdateInfo(overrides: Partial<UpdateInfo> = {}): UpdateInfo {
 
 function buildSupabaseMock(opts: {
   newerCompanions?: number;
-  historyUpdates?: Array<Record<string, unknown>>;
+  insertedHistory?: Array<Record<string, unknown>>;
   priorJobPackageConfig?: Record<string, unknown> | null;
   insertedJobs: Array<Record<string, unknown>>;
   policyUpdates: Array<Record<string, unknown>>;
@@ -147,6 +147,7 @@ function buildSupabaseMock(opts: {
       });
       builder.insert = vi.fn((payload: Record<string, unknown>) => {
         if (table === 'packaging_jobs') opts.insertedJobs.push(payload);
+        if (table === 'auto_update_history') opts.insertedHistory?.push(payload);
         return {
           select: () => ({
             single: async () => ({ data: { id: `${table}-created-1` }, error: null }),
@@ -154,7 +155,6 @@ function buildSupabaseMock(opts: {
         };
       });
       builder.update = vi.fn((payload: Record<string, unknown>) => {
-        if (table === 'auto_update_history') opts.historyUpdates?.push(payload);
         if (table === 'app_update_policies') opts.policyUpdates.push(payload);
         return { eq: async () => ({ error: null }) };
       });
@@ -366,7 +366,7 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
   it('carries restart reporting to both automatic update jobs', async () => {
     const insertedJobs: Array<Record<string, unknown>> = [];
     vi.mocked(createClient).mockReturnValue(buildSupabaseMock({
-      priorJobPackageConfig: { allowAvailableUninstall: false }, insertedJobs, historyUpdates: [], policyUpdates: [],
+      priorJobPackageConfig: { allowAvailableUninstall: false }, insertedJobs, insertedHistory: [], policyUpdates: [],
     }) as never);
     const policy = makePolicy({
       psadtConfig: { ...DEFAULT_PSADT_CONFIG, restartRequired: true },
@@ -387,10 +387,10 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
   it.each(['2.0.0', '2.0'])('retries only the failed standard job after the companion deployed %s', async deployedVersion => {
     delete process.env.HOSTED_ALLOW_AVAILABLE_UNINSTALL_ENABLED;
     delete process.env.NEXT_PUBLIC_HOSTED_ALLOW_AVAILABLE_UNINSTALL;
-    const historyUpdates: Array<Record<string, unknown>> = [];
+    const insertedHistory: Array<Record<string, unknown>> = [];
     const insertedJobs: Array<Record<string, unknown>> = [];
     vi.mocked(createClient).mockReturnValue(buildSupabaseMock({
-      priorJobPackageConfig: { allowAvailableUninstall: false }, insertedJobs, historyUpdates, policyUpdates: [],
+      priorJobPackageConfig: { allowAvailableUninstall: false }, insertedJobs, insertedHistory, policyUpdates: [],
     }) as never);
     const policy = makePolicy({
       assignments: [{ type: 'allUsers', intent: 'updateOnly' }],
@@ -402,8 +402,9 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
     policy.consecutive_failures = 1;
     const trigger = new AutoUpdateTrigger('https://sb.test', 'key');
     const result = await trigger.triggerAutoUpdate(policy, makeUpdateInfo(), { skipRateLimits: true });
-    expect(historyUpdates).toMatchObject([{ status: 'packaging' }]);
-    expect(historyUpdates[0]).not.toHaveProperty('error_message');
+    expect(insertedHistory).toMatchObject([{ status: 'pending' }]);
+    expect(insertedJobs[0].package_config).toMatchObject({ autoUpdateHistoryId: 'auto_update_history-created-1' });
+    expect(insertedHistory[0]).not.toHaveProperty('error_message');
     expect(result.success).toBe(true);
     expect(insertedJobs).toHaveLength(1);
     expect(result.companionPackagingJobId).toBeUndefined();
@@ -414,10 +415,10 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
     delete process.env.HOSTED_ALLOW_AVAILABLE_UNINSTALL_ENABLED;
     delete process.env.NEXT_PUBLIC_HOSTED_ALLOW_AVAILABLE_UNINSTALL;
     const insertedJobs: Array<Record<string, unknown>> = [];
-    const historyUpdates: Array<Record<string, unknown>> = [];
+    const insertedHistory: Array<Record<string, unknown>> = [];
     vi.mocked(createClient).mockReturnValue(buildSupabaseMock({
       priorJobPackageConfig: { allowAvailableUninstall: standard },
-      newerCompanions: 4, insertedJobs, historyUpdates, policyUpdates: [],
+      newerCompanions: 4, insertedJobs, insertedHistory, policyUpdates: [],
     }) as never);
     const trigger = new AutoUpdateTrigger('https://sb.test', 'key');
     const result = await trigger.triggerAutoUpdate(makePolicy({
@@ -433,7 +434,7 @@ describe('AutoUpdateTrigger allowAvailableUninstall precedence and fail-closed G
     } else {
       expect(result.success).toBe(true);
       expect(insertedJobs).toMatchObject([{ package_config: { sourceIntuneAppId: SOURCE_APP_UUID } }]);
-      expect(historyUpdates).toMatchObject([{ error_message: expect.stringContaining('Turn off "Allow available uninstall"') }]);
+      expect(insertedHistory).toMatchObject([{ error_message: expect.stringContaining('Turn off "Allow available uninstall"') }]);
     }
     expect(mocks.readWin32AllowAvailableUninstall).not.toHaveBeenCalled();
   });

@@ -9,7 +9,7 @@ import { isAuthorizedCronRequest } from '@/lib/cron-auth';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { isEmailConfigured } from '@/lib/email/service';
 import { notifyUserOfPendingUpdates } from '@/lib/notifications/notify-user';
-import type { UpdateCheckResult } from '@/types/notifications';
+import { PENDING_UPDATE_COLUMNS, type PendingUpdate } from '@/lib/notifications/pending-updates';
 
 const USER_START_INTERVAL_MS = 500;
 
@@ -100,14 +100,14 @@ async function loadChannelUserIds(supabase: SupabaseClient): Promise<string[]> {
 async function loadPendingUpdates(
   supabase: SupabaseClient,
   userIds: string[]
-): Promise<UpdateCheckResult[]> {
-  const rows: UpdateCheckResult[] = [];
+): Promise<PendingUpdate[]> {
+  const rows: PendingUpdate[] = [];
   for (let i = 0; i < userIds.length; i += USER_CHUNK_SIZE) {
     const chunk = userIds.slice(i, i + USER_CHUNK_SIZE);
-    const chunkRows = await readAllByKey<UpdateCheckResult>((after) => {
+    const chunkRows = await readAllByKey<PendingUpdate>((after) => {
       let query = supabase
         .from('update_check_results')
-        .select('*')
+        .select(PENDING_UPDATE_COLUMNS)
         .in('user_id', chunk)
         .is('notified_at', null)
         .is('dismissed_at', null);
@@ -171,13 +171,13 @@ export async function GET(request: Request) {
 
     // Newest first within each user's notification, as the single read did. Ties
     // fall back to the id so the order is deterministic.
-    const detectedAt = (update: UpdateCheckResult) => update.detected_at ?? '';
+    const detectedAt = (update: PendingUpdate) => update.detected_at ?? '';
     pendingUpdates.sort(
       (a, b) => detectedAt(b).localeCompare(detectedAt(a)) || a.id.localeCompare(b.id)
     );
 
     // Group updates by user
-    const userUpdates = new Map<string, UpdateCheckResult[]>();
+    const userUpdates = new Map<string, PendingUpdate[]>();
     pendingUpdates.forEach((update) => {
       if (!userUpdates.has(update.user_id)) {
         userUpdates.set(update.user_id, []);

@@ -1,6 +1,6 @@
 import { sameAppScopeChangeMessage } from '@/lib/auto-update/stored-job-workflow-inputs';
 import { companionActive, companionAttempts, companionInProgress } from '@/lib/auto-update/companion-retry';
-import { mixesUpdateOnly, splitAssignments } from '@/lib/split-app';
+import { mixesUpdateOnly, splitAssignments, splitAppRole } from '@/lib/split-app';
 import { isQaMaintenanceMode } from '@/lib/qa/maintenance';
 import { CuratedCatalogError, isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { reconcileCuratedCartItem } from '@/lib/curated-catalog/server';
@@ -64,6 +64,8 @@ import {
   keepActuallyStaleJobs,
   staleJobFailurePatch,
 } from '@/lib/stale-jobs';
+import { canResumeLocalJob, hasLocalCheckpoint } from './local-resume';
+import { repairStepsFromWarnings, storedRepairSteps } from '@/packager/src/configuration-repair';
 import type { PackagingJob } from '@/lib/db/types';
 import type { CartItem, Win32CartItem, StoreCartItem } from '@/types/upload';
 import { isStoreCartItem, isWin32CartItem } from '@/types/upload';
@@ -102,6 +104,7 @@ export const maxDuration = 300;
 interface PackageRequestBody {
   items: CartItem[];
   forceCreate?: boolean;
+  resumeLocal?: { jobId: string; status: string; updatedAt: string };
   retryCompanionJobId?: string;
   retrySplitStandardJobId?: string;
 }
@@ -233,9 +236,37 @@ export async function POST(request: NextRequest) {
     }
 
     // Parse request body
-    const { items: submittedItems, forceCreate, retryCompanionJobId, retrySplitStandardJobId } =
+    const { items: submittedItems, forceCreate, resumeLocal, retryCompanionJobId, retrySplitStandardJobId } =
       (rawBody && typeof rawBody === 'object' ? rawBody : {}) as PackageRequestBody;
     let items = submittedItems;
+    let checkpoint: PackagingJob | undefined;
+    if (resumeLocal !== undefined) {
+      const features = getFeatureFlags();
+      if (!features.pipeline || !features.localPackager || !resumeLocal ||
+          typeof resumeLocal.jobId !== 'string' || !resumeLocal.jobId ||
+          submittedItems !== undefined || forceCreate !== undefined ||
+          retryCompanionJobId !== undefined || retrySplitStandardJobId !== undefined) {
+        return NextResponse.json({ error: 'Invalid local deployment retry.' }, { status: 400 });
+      }
+      const job = await getDatabase().jobs.getById(resumeLocal.jobId);
+      if (!job || !tenantId || job.user_id !== userId || job.tenant_id !== tenantId) {
+        return NextResponse.json({ error: 'Deployment not found.' }, { status: 404 });
+      }
+      if (!canResumeLocalJob(job) || job.status !== resumeLocal.status || job.updated_at !== resumeLocal.updatedAt) {
+        return NextResponse.json({ error: 'Cannot resume this deployment. Refresh Uploads and check Intune.' }, { status: 409 });
+      }
+      if ((job.package_config as Partial<Win32CartItem> & { updateOnlyCompanion?: boolean }).updateOnlyCompanion === true) {
+        const attempts = await companionAttempts(supabaseServerConfigured ? createServerClient() : null,
+          { user_id: userId, tenant_id: tenantId, winget_id: job.winget_id }, job.version);
+        if (companionInProgress(attempts)) {
+          return NextResponse.json({ error: companionActive.skipReason }, { status: 409 });
+        }
+      }
+      checkpoint = job;
+      // Validate a copy through the normal approval, licence, manifest and preflight checks.
+      // Keep the worker's original settings, including split deployment identity, intact.
+      items = [structuredClone(job.package_config) as unknown as Win32CartItem];
+    }
     let splitStandardJobId: string | undefined;
     let companionRetry: { updateOnlyCompanion: true; updateOnlyCompanionOf: string; separateUpdateOnlyApp?: true } | undefined;
 
@@ -248,19 +279,18 @@ export async function POST(request: NextRequest) {
       }) | null;
       const item = Array.isArray(items) && items.length === 1 ? items[0] : undefined;
       if (!job || job.user_id !== userId || job.tenant_id !== tenantId ||
+          (job.status === 'failed' && hasLocalCheckpoint(job)) ||
           !['failed', 'duplicate_skipped'].includes(job.status) || retryCompanionJobId !== undefined ||
           stored?.separateUpdateOnlyApp !== true || stored.updateOnlyCompanion === true ||
           !item || isStoreCartItem(item) || item.wingetId !== job.winget_id || item.version !== job.version) {
         return NextResponse.json({ error: 'The standard deployment could not be found for retry.' }, { status: 404 });
       }
       item.separateUpdateOnlyApp = true;
-      // The retry form may omit or change these fields. Only trust the failed job.
-      if (stored.startOver === true) {
-        item.startOver = true;
-        splitStandardJobId = stored.splitStandardJobId ?? job.id;
-      } else {
-        delete item.startOver;
-      }
+      // The companion refers to the first standard job across every retry,
+      // even when the user kept the existing policy settings.
+      splitStandardJobId = stored.splitStandardJobId ?? job.id;
+      if (stored.startOver === true) item.startOver = true;
+      else delete item.startOver;
     }
 
     if (retryCompanionJobId !== undefined) {
@@ -270,6 +300,7 @@ export async function POST(request: NextRequest) {
         sourceIntuneAppId?: string; autoSupersede?: boolean;
       }) | null;
       if (!job || job.user_id !== userId || job.tenant_id !== tenantId ||
+          (job.status === 'failed' && hasLocalCheckpoint(job)) ||
           (!['failed', 'duplicate_skipped'].includes(job.status) &&
             !(job.status === 'qa_failed' && stored?.updateMode === 'sameApp')) ||
           stored?.updateOnlyCompanion !== true || (stored.updateMode !== 'sameApp' && !stored.updateOnlyCompanionOf)) {
@@ -365,6 +396,9 @@ export async function POST(request: NextRequest) {
       }
       // A new deployment owns its list, even when seeded from saved settings.
       delete binding.pendingPackagerPolicy;
+      delete binding.pendingPackagerReportUntil;
+      delete binding.localConfigurationRepair;
+      delete binding.localRepairSteps;
       delete binding.assignmentsSource;
       delete binding.updateOnlyRequirement;
       delete binding.updateOnlyCompanion;
@@ -900,8 +934,47 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    if (checkpoint) {
+      const item = win32Items[0];
+      const stored = checkpoint.package_config as Record<string, import('@/types/database').Json>;
+      const repair = checkpoint.status === 'deployed' || stored.localConfigurationRepair === true;
+      const localRepairSteps = checkpoint.status === 'deployed'
+        ? repairStepsFromWarnings(stored, checkpoint.warnings) : storedRepairSteps(stored);
+      if (repair && !localRepairSteps) {
+        return NextResponse.json({ error: 'Cannot identify pending configuration. Check the published app in Intune.' }, { status: 409 });
+      }
+      const historyMatches = repair
+        ? (await db.uploadHistory.getLatest(userId, tenantId, checkpoint.winget_id,
+          { packagingJobId: checkpoint.id }))?.intune_app_id === checkpoint.intune_app_id
+        : !(await db.uploadHistory.hasForJob(checkpoint.id));
+      // The packager reads the original row. Never validate a replacement installer
+      // and then release a different payload. Claim-time QA still gates this job.
+      if (!item || !historyMatches || checkpoint.winget_id !== item.wingetId || checkpoint.version !== item.version ||
+          checkpoint.installer_url !== item.installerUrl || checkpoint.installer_type !== item.installerType ||
+          (checkpoint.architecture || 'x64') !== (item.architecture || 'x64') ||
+          (checkpoint.install_scope ?? '') !== (item.installScope ?? '') ||
+          (checkpoint.installer_sha256 ?? '').toLowerCase() !== (item.installerSha256 ?? '').toLowerCase()) {
+        return NextResponse.json({ error: 'The original deployment could not be verified. Check Intune before retrying.' }, { status: 409 });
+      }
+      const resumed = await db.jobs.update(checkpoint.id, {
+        status: 'queued', status_message: null, progress_percent: 0,
+        ...(!supabaseServerConfigured ? { progress_message: null } : {}),
+        packager_id: null, packager_heartbeat_at: null, claimed_at: null,
+        packaging_started_at: null, packaging_completed_at: null, upload_started_at: null,
+        completed_at: null, error_message: null, error_code: null, error_details: null,
+        error_stage: null, error_category: null,
+        ...(repair ? { package_config: { ...stored, localConfigurationRepair: true, localRepairSteps } } : {}),
+      }, {
+        user_id: userId, tenant_id: tenantId, status: checkpoint.status, updated_at: checkpoint.updated_at,
+        packager_id: checkpoint.packager_id, intune_app_id: checkpoint.intune_app_id,
+        archived_at: null, cancelled_at: null,
+      });
+      if (!resumed) return NextResponse.json({ error: 'Deployment changed. Refresh Uploads.' }, { status: 409 });
+      return NextResponse.json({ success: true, jobs: [{ id: resumed.id, status: resumed.status }] });
+    }
+
     const jobs: PackagingJobRecord[] = [];
-    const errors: { wingetId: string; itemId?: string; error: string; code?: string; jobId?: string }[] = [];
+    const errors: { variant?: 'standard' | 'companion'; wingetId: string; itemId?: string; error: string; code?: string; jobId?: string }[] = [];
     // Store results already have their own redacted log line (#2245). The generic loop below
     // would add the job id, version, status or the customer message, so it skips these entries.
     const storeLogged = new Set<object>();
@@ -960,6 +1033,7 @@ export async function POST(request: NextRequest) {
             try {
               // Deploy via Graph API
               const result = await deployStoreApp(item, accessToken!, {
+                tenantId,
                 deadline: requestStartedAt + maxDuration * 1000 - STORE_DEPLOY_RESERVE_MS,
               });
 
@@ -1234,15 +1308,36 @@ export async function POST(request: NextRequest) {
               Array.isArray(item.assignments) ? item.assignments : [];
             const { standard: standardAssignments, companion: updateAssignments } = splitAssignments(candidates);
             const split = mixesUpdateOnly(candidates);
+            let siblingStandardId: string | undefined;
+            let siblingCompanionOf: string | undefined;
+            if (item.splitSiblingJobId !== undefined) {
+              const sibling = typeof item.splitSiblingJobId === 'string'
+                ? await db.jobs.getById(item.splitSiblingJobId) : null;
+              const config = sibling?.package_config as (Partial<Win32CartItem> & { updateOnlyCompanionOf?: string }) | null;
+              const role = splitAppRole(config);
+              if (!split && sibling && sibling.user_id === userId && sibling.tenant_id === tenantId &&
+                  sibling.winget_id === item.wingetId && sibling.version === item.version &&
+                  config?.id === item.id && config?.separateUpdateOnlyApp && !companionRetry && !retrySplitStandardJobId) {
+                if (role === 'standard' && updateAssignments.length) siblingStandardId = sibling.id;
+                if (role === 'companion' && standardAssignments.some(a => a.type !== 'exclusionGroup')) {
+                  siblingCompanionOf = config.updateOnlyCompanionOf;
+                }
+              }
+              if (!siblingStandardId && !siblingCompanionOf) {
+                errors.push({ wingetId: item.wingetId, itemId: item.id, error: 'Could not verify the other split deployment.' });
+                continue;
+              }
+              delete item.splitSiblingJobId;
+            }
             // A retry sends the saved standard job, whose Update Only assignments
             // were already moved to the companion.
             const retryingSplitStandard = retrySplitStandardJobId !== undefined &&
               standardAssignments.some(a => a.type !== 'exclusionGroup') &&
               !updateAssignments.some(a => a.type !== 'exclusionGroup');
-            if (!split && !retryingSplitStandard) delete item.separateUpdateOnlyApp;
+            if (!split && !siblingStandardId && !siblingCompanionOf && !retryingSplitStandard) delete item.separateUpdateOnlyApp;
             const productCode = item.detectionRules?.find(rule => rule.type === 'msi')?.productCode;
             const companionName = `${item.intuneDisplayName ?? item.displayName} (Update Only)`;
-            if (split && !normalizeIntuneDisplayName(companionName).ok) {
+            if ((split || siblingStandardId) && !normalizeIntuneDisplayName(companionName).ok) {
               errors.push({ wingetId: item.wingetId, itemId: item.id, error: 'Shorten the app name to publish an Update Only companion.' });
               continue;
             }
@@ -1254,28 +1349,41 @@ export async function POST(request: NextRequest) {
               );
             }
 
-            const variants = split ? [
-              { id: jobId, item: { ...item, assignments: standardAssignments,
+            const variants = split || siblingStandardId || siblingCompanionOf ? [
+              { id: jobId, item: { ...item, ...(siblingCompanionOf ? { splitStandardJobId: siblingCompanionOf } : {}), assignments: standardAssignments,
                 requirementRules: removeUpdateOnlyRequirementRules(item.requirementRules, productCode) } },
               { id: crypto.randomUUID(), item: { ...item, assignments: updateAssignments,
-                intuneDisplayName: companionName, updateOnlyCompanion: true, updateOnlyCompanionOf: jobId,
+                intuneDisplayName: companionName, updateOnlyCompanion: true, updateOnlyCompanionOf: siblingStandardId ?? jobId,
                 requirementRules: refreshUpdateOnlyRequirementRules(
                   item.displayName, item.installerType, item.version, true, item.requirementRules, productCode, item,
                 ),
               } },
-            ] : [{ id: jobId, item: {
+            ].filter(({ item }) => siblingStandardId ? splitAppRole(item) === 'companion'
+              : siblingCompanionOf ? splitAppRole(item) === 'standard' : true) : [{ id: jobId, item: {
               ...item,
               ...companionRetry,
-              ...(retryingSplitStandard && item.startOver && splitStandardJobId ? { splitStandardJobId } : {}),
+              ...(retryingSplitStandard && splitStandardJobId ? { splitStandardJobId } : {}),
             } }];
 
             for (const { id: jobId, item } of variants) {
-              const jobRecord = await db.jobs.create({
-                ...jobData, id: jobId, package_config: item as unknown as import('@/types/database').Json,
-              });
+              let jobRecord;
+              try {
+                jobRecord = await db.jobs.create({
+                  ...jobData, id: jobId, package_config: item as unknown as import('@/types/database').Json,
+                });
+              } catch (error) {
+                const variant = splitAppRole(item);
+                if (!variant) throw error;
+                const failure: typeof errors[number] = { wingetId: item.wingetId, itemId: item.id, variant, error: 'Failed to create job record' };
+                const text = databaseErrorText(error);
+                if (text) databaseFailures.set(failure, text);
+                errors.push(failure);
+                continue;
+              }
               if (!jobRecord) {
-                errors.push({ wingetId: item.wingetId, error: 'Failed to create job record' });
-                break;
+                errors.push({ wingetId: item.wingetId, itemId: item.id, variant: splitAppRole(item) ?? undefined,
+                  error: 'Failed to create job record' });
+                continue;
               }
 
               if ((qaDemand?.state === 'waiting' && !qaDeferred) || qaDemand?.state === 'failed') {
@@ -1454,7 +1562,7 @@ export async function POST(request: NextRequest) {
                 winget_id: dispatch.item.wingetId, version: dispatch.item.version,
                 display_name: dispatch.item.displayName, publisher: dispatch.item.publisher,
                 status: 'awaiting_qa', package_config: dispatch.item, created_at: dispatch.createdAt });
-              else errors.push({ wingetId: dispatch.item.wingetId, ...(uncertainCode ? { code: uncertainCode } : {}),
+              else errors.push({ wingetId: dispatch.item.wingetId, itemId: dispatch.item.id, variant: splitAppRole(dispatch.item) ?? undefined, ...(uncertainCode ? { code: uncertainCode } : {}),
                 error: retryWriteFailed
                   ? 'Packaging could not schedule its automatic retry. Refresh the deployment status.'
                   : 'Packaging status changed before the retry could be scheduled. Refresh the deployment status.' });
@@ -1497,8 +1605,9 @@ export async function POST(request: NextRequest) {
                 status: 'awaiting_qa', package_config: dispatch.item, created_at: dispatch.createdAt });
               continue;
             }
-            const failure = {
+            const failure: typeof errors[number] = {
               wingetId: dispatch?.item.wingetId || 'unknown',
+              ...(splitAppRole(dispatch?.item) ? { itemId: dispatch.item.id, variant: splitAppRole(dispatch.item) ?? undefined, jobId: dispatch.jobId } : {}),
               error: dispatchError,
               ...(scopeChange ? { code: scopeChange.code, itemId: dispatch?.item.id } : {}),
               ...(uncertainCode ? { code: uncertainCode } : {}),
@@ -1531,7 +1640,10 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       success: totalJobs > 0,
-      jobs,
+      jobs: jobs.map(job => {
+        const variant = splitAppRole(job.package_config);
+        return variant ? { ...job, itemId: job.package_config.id, variant } : job;
+      }),
       errors: errors.length > 0 ? errors : undefined,
       message: errors.length > 0
         ? `${totalJobs} job(s) processed, ${errors.length} failed`
@@ -1585,6 +1697,8 @@ async function healStaleJobs(
   const { localPackager } = getFeatureFlags();
   const healedById = new Map<string, PackagingJob>();
   await Promise.all(staleJobs.map(async (job) => {
+    // Let the cron perform its final receipt check before settling an unknown result.
+    if (job.workflowResultUnknown) return;
     const patch = staleJobFailurePatch(job, now, localPackager);
     try {
       const updated = await db.jobs.update(job.id, patch, {

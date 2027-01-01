@@ -1182,6 +1182,21 @@ describe('GET /api/cron/qa-resume', () => {
         return { jobs, history, lookup, candidates, writes, sizes, run: () => GET(request()) };
       }
 
+      it.each([false, true])('retires waiting copies after an unknown publication, companion %s', async companion => {
+        getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+        const { jobs, run } = repeats({}, 'capped');
+        if (companion) for (const job of jobs) (job.package_config as Row).updateOnlyCompanion = true;
+        Object.assign(jobs[0], { status: 'failed', archived_at: 'earlier', error_code: 'WORKFLOW_RESULT_UNKNOWN',
+          github_run_id: '123', callback_run_id: '123' });
+        await run();
+        await run();
+        expect(jobs.map(job => job.status)).toEqual(['failed', 'duplicate_skipped', 'duplicate_skipped']);
+        for (const job of jobs.slice(1)) {
+          expect(job.status_message).toBe('Skipped because the earlier deployment result was unknown. Check Intune before redeploying.');
+        }
+        expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      });
+
       it('resumes a lost update runner once and keeps its history open', async () => {
         getFeatureFlagsMock.mockReturnValue({ localPackager: false });
         triggerPackagingWorkflowMock.mockResolvedValue({ runId: 123 });
@@ -1218,6 +1233,7 @@ describe('GET /api/cron/qa-resume', () => {
         const { jobs, run } = repeats({ status });
         await run();
         expect(jobs.map(job => job.status)).toEqual(['duplicate_skipped', 'duplicate_skipped', status]);
+        expect(jobs[0].status_message).toBe('Skipped because another automatic update covers this version.');
       });
 
       it('retires a covered update instead of saving a terminal demand failure after release', async () => {
@@ -3595,9 +3611,12 @@ describe('GET /api/cron/qa-resume', () => {
           if (reading) { reading = false; return chain({ data: [structuredClone(store.row)], error: null }); }
           const query = store.updateQuery();
           const select = query.select;
-          query.select = (columns: string) => columns.includes('auto_update_policy_id')
-            ? chain({ data: [structuredClone(store.row)], error: null, count: 1 })
-            : (select as () => unknown)();
+          query.select = (columns: string) => {
+            if (columns.includes('auto_update_policy_id')) return chain({ data: [structuredClone(store.row)], error: null, count: 1 });
+            // Read-only existence checks return an array, unlike the job store's single-row writes.
+            if (columns === 'id' && vi.isMockFunction(query.update) && !query.update.mock.calls.length) return chain({ data: [], error: null });
+            return (select as () => unknown)();
+          };
           return query;
         }
         if (table === 'qa_candidates') return chain({ data: {

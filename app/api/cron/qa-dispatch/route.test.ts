@@ -1211,6 +1211,21 @@ describe('GET /api/cron/qa-dispatch', () => {
     expect(claimedIds).toEqual([valid.id]);
   });
 
+  it('defers a repeatable HTTP 422 and gives the next ordinary candidate a turn', async () => {
+    const rejected = { ...candidate('catalog-default'), id: testUuid(50), attempts: 2 };
+    const peer = { ...candidate('catalog-default'), id: testUuid(51) };
+    const { client, claimedIds, rollbackPayloads } = createSupabaseStub([rejected, peer]);
+    createServerClientMock.mockReturnValue(client);
+    dispatchQaCandidateMock.mockImplementation(async row => {
+      if (row.id === rejected.id) throw Object.assign(new Error('Invalid workflow inputs'), { dispatchStatus: 422 });
+    });
+    const before = Date.now();
+    expect(await (await GET(cronRequest())).json()).toMatchObject({ dispatched: true, candidateId: peer.id });
+    expect(claimedIds).toEqual([rejected.id, peer.id]);
+    expect(rollbackPayloads).toMatchObject([{ attempts: 2, status: 'queued', dispatched_at: null }]);
+    expect(Date.parse(String(rollbackPayloads[0].next_retry_at))).toBeGreaterThan(before);
+  });
+
   it('rolls a claim back to queued when workflow dispatch fails', async () => {
     const row = candidate('catalog-default');
     const { client, rollbackIds } = createSupabaseStub([row]);

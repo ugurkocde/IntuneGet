@@ -4,6 +4,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import type { DatabaseAdapter, PackagingJob } from '@/lib/db/types';
 import { logValue } from '@/lib/server-log';
 import { getDatabase, isSqliteMode, verifyPackagerApiKey } from '@/lib/db';
 import { databaseErrorText, errorForLog } from '@/lib/db/error-log';
@@ -12,12 +13,15 @@ import { isSupabaseServerConfigured } from '@/lib/supabase';
 import { enforceQaGate, describeQaGateError, isQaGateError } from '@/lib/qa/gate';
 import type { Database } from '@/types/database';
 import type { Win32CartItem } from '@/types/upload';
+import type { AppUpdatePolicy } from '@/types/update-policies';
 import { getFeatureFlags } from '@/lib/features';
 import { ensureUpdatePolicy, parseCartUpdatePolicy } from '@/lib/update-policies/ensure-policy';
 import { validateCuratedPackagingJob } from '@/lib/curated-catalog/server';
 import { assertCuratedLicenceAccepted, CuratedLicenceError } from '@/lib/curated-catalog/licence';
 import { isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
 import { withoutTenantCompanyMarkerInJob } from '@/lib/package-defaults';
+
+const POLICY_LEASE_MS = 30_000;
 
 function safeErrorCode(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
@@ -63,6 +67,7 @@ export async function GET(request: NextRequest) {
     const limit = Math.min(parseInt(searchParams.get('limit') || '10'), 50);
     const status = searchParams.get('status') || 'queued';
 
+    if (status === 'queued') await reconcileDeployments(db);
     const jobs = await db.jobs.getByStatus(status, limit, true);
 
     return NextResponse.json({ jobs: (jobs || []).map(withoutTenantCompanyMarkerInJob) });
@@ -233,10 +238,24 @@ export async function PATCH(request: NextRequest) {
     }
 
     // Handle status transitions
+    const active = existingJob?.status === 'packaging' || existingJob?.status === 'uploading';
     if (status === 'uploading') {
+      if (!active) {
+        return NextResponse.json({ error: 'Job is no longer available for upload' }, { status: 409 });
+      }
+      if (intuneAppId) {
+        if (existingJob?.status !== 'uploading' || (existingJob.intune_app_id && existingJob.intune_app_id !== intuneAppId)) {
+          return NextResponse.json({ error: 'Invalid app checkpoint' }, { status: 409 });
+        }
+        updateData.intune_app_id = intuneAppId;
+        if (intuneAppUrl) updateData.intune_app_url = intuneAppUrl;
+      }
       updateData.upload_started_at = now;
       updateData.packaging_completed_at = now;
     } else if (status === 'deployed') {
+      if (Array.isArray(body.warnings)) {
+        Object.assign(updateData, { warnings: body.warnings.filter((w: unknown) => typeof w === 'string') });
+      }
       updateData.error_message = null;
       updateData.error_stage = null;
       updateData.error_category = null;
@@ -248,6 +267,10 @@ export async function PATCH(request: NextRequest) {
     } else if (status === 'failed') {
       updateData.completed_at = now;
       if (errorMessage) updateData.error_message = errorMessage;
+      if (intuneAppId && !existingJob?.intune_app_id) {
+        updateData.intune_app_id = intuneAppId;
+        if (intuneAppUrl) updateData.intune_app_url = intuneAppUrl;
+      }
     } else if (status === 'duplicate_skipped') {
       // Same handling as the hosted callback route: link the existing app and
       // keep duplicateInfo in error_details for the uploads UI; no
@@ -266,38 +289,73 @@ export async function PATCH(request: NextRequest) {
     if (status && (!existingJob || ['cancelled', 'queued'].includes(existingJob.status))) {
       return NextResponse.json({ error: 'Job unavailable or cancelled' }, { status: 409 });
     }
+    const storedConfig = existingJob?.package_config;
+    const repairing = status === 'deployed' && storedConfig && typeof storedConfig === 'object'
+      && !Array.isArray(storedConfig) && storedConfig.localConfigurationRepair === true;
+    if (repairing && (!intuneAppId || existingJob?.intune_app_id !== intuneAppId ||
+        existingJob.packager_id !== packagerId || !(await db.uploadHistory.hasForJob(jobId)))) {
+      return NextResponse.json({ error: 'Configuration repair does not match the recorded deployment' }, { status: 409 });
+    }
     const repeat = status === 'deployed' && existingJob?.status === 'deployed';
+    if (status === 'deployed' && existingJob?.intune_app_id && existingJob.intune_app_id !== intuneAppId) {
+      return NextResponse.json({ error: 'Deployment does not match the app checkpoint' }, { status: 409 });
+    }
     if (repeat && (!intuneAppId || existingJob.packager_id !== packagerId || existingJob.intune_app_id !== intuneAppId)) {
       return NextResponse.json({ error: 'Deployment does not match the stored result' }, { status: 409 });
     }
 
-    // Persist the policy version with the transition. A missing policy on a later
-    // report might mean the user deleted it, so never infer intent from absence.
-    if (!repeat && status === 'deployed' && existingJob?.tenant_id && existingJob.packager_id === packagerId) {
+    // Every local deployment needs a durable upload-history record. Use the
+    // same recovery lease even when there is no cart policy to apply.
+    let initialPolicy: AppUpdatePolicy | null | undefined;
+    if (!repeat && !repairing && status === 'deployed' && existingJob?.tenant_id && existingJob.packager_id === packagerId) {
       const config = existingJob.package_config;
       const variant = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
+      let pendingPackagerPolicy = 'history';
       if (variant.updateMode !== 'sameApp' && (!existingJob.is_auto_update || parseCartUpdatePolicy(config) ||
           variant.separateUpdateOnlyApp === true || variant.updateOnlyCompanion === true)) {
-        // An unknown version can never match a policy or 'absent' on replay.
-        let pendingPackagerPolicy = 'unknown';
+        // The deployment trigger captures the manual revision and fills in
+        // any failed lookup, including one for an automatic deployment.
+        pendingPackagerPolicy = 'unknown';
         try {
           const policy = await db.updatePolicies.getByKey(existingJob.user_id, existingJob.tenant_id, existingJob.winget_id);
+          if (!existingJob.is_auto_update) initialPolicy = policy;
           pendingPackagerPolicy = policy ? policy.id + ':' + policy.updated_at : 'absent';
         } catch (error) {
           console.error(`[Packager Jobs API] Policy version read failed for job ${logValue(existingJob.id)} (code: ${safeErrorCode(error)})`);
         }
-        data.package_config = { ...variant, pendingPackagerPolicy };
       }
+      // Only this report has the original policy snapshot. Reserve it in
+      // the deployment write, before history insertion and dependency work.
+      data.package_config = { ...variant, pendingPackagerPolicy, pendingPackagerReportUntil: Date.now() + POLICY_LEASE_MS };
     }
-    let job = repeat ? existingJob : await db.jobs.update(jobId, data, {
-      packager_id: packagerId,
-      ...(status && existingJob ? { status: existingJob.status } : {}),
-    });
+    let job = repeat ? existingJob : null;
+    if (!repeat && (status !== 'failed' || active)) {
+      job = await db.jobs.update(jobId, data, {
+        packager_id: packagerId,
+        ...(status && existingJob ? { status: existingJob.status } : {}),
+        ...(updateData.intune_app_id && (status === 'failed' || status === 'uploading' || status === 'deployed')
+          ? { intune_app_id: existingJob?.intune_app_id ?? null } : {}),
+      });
+    }
+
+    if (!job && status === 'failed') {
+      // A worker can report a failed create after cleanup already timed it out.
+      // Only fill a missing checkpoint. Keep the original error and completion.
+      const checkpoint = intuneAppId && await db.jobs.update(jobId, {
+        intune_app_id: intuneAppId, ...(intuneAppUrl ? { intune_app_url: intuneAppUrl } : {}),
+      }, { packager_id: packagerId, status: 'failed', intune_app_id: null });
+      return checkpoint
+        ? NextResponse.json({ updated: true, job: withoutTenantCompanyMarkerInJob(checkpoint) })
+        : NextResponse.json({ error: 'Job is no longer active' }, { status: 409 });
+    }
 
     let transitioned = !!job && !repeat;
     if (!job && updateData.completed_at) {
       // Cleanup can fail the job between the read and write without releasing the claim.
-      job = await db.jobs.update(jobId, data, { packager_id: packagerId, status: 'failed' });
+      job = await db.jobs.update(jobId, data, {
+        packager_id: packagerId, status: 'failed',
+        ...(status === 'deployed' ? { intune_app_id: existingJob?.intune_app_id ?? null } : {}),
+      });
       transitioned = !!job;
       if (!job && status === 'deployed' && intuneAppId) {
         const current = await db.jobs.getById(jobId);
@@ -309,7 +367,7 @@ export async function PATCH(request: NextRequest) {
     if (!job) {
       return NextResponse.json(
         { error: 'Failed to update job or job not owned by this packager' },
-        { status: 400 }
+        { status: status === 'uploading' ? 409 : 400 }
       );
     }
 
@@ -327,94 +385,9 @@ export async function PATCH(request: NextRequest) {
     }
 
     // Record deployments in upload_history so update checks can track versions.
-    if (status === 'deployed' && job.intune_app_id) {
-      const config = job.package_config;
-      let variant = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
-      if (!(await db.uploadHistory.hasForJob(job.id))) {
-        // Older reports used random IDs. Concurrent inserts now share the job key.
-        try {
-          await db.uploadHistory.create({
-            id: job.id,
-            packaging_job_id: job.id,
-            user_id: job.user_id,
-            winget_id: job.winget_id,
-            version: job.version,
-            display_name: job.display_name,
-            publisher: job.publisher,
-            intune_app_id: job.intune_app_id,
-            intune_app_url: job.intune_app_url,
-            intune_tenant_id: job.tenant_id,
-          });
-        } catch (historyError) {
-          const code = safeErrorCode(historyError);
-          if (!(await db.uploadHistory.hasForJob(job.id).catch(() => false))) {
-            console.error(`[Packager Jobs API] History write failed for job ${logValue(job.id)} (code: ${code})`);
-            throw new Error('Upload history unavailable');
-          }
-          if (!variant.pendingPackagerPolicy && (code === '23505' || code === 'SQLITE_CONSTRAINT_PRIMARYKEY')) {
-            return NextResponse.json({ updated: true, job: withoutTenantCompanyMarkerInJob(job) });
-          }
-        }
-      }
-
-      await rewireParentsAfterDeployment(db, job);
-
-      // Heartbeats and settings saves can change updated_at during rewiring.
-      // Retry with fresh settings so clearing the marker never overwrites a save.
-      const { tenant_id: tenantId, intune_app_id: appId } = job;
-      for (let attempt = 0; tenantId && typeof variant.pendingPackagerPolicy === 'string'; attempt++) {
-        const { pendingPackagerPolicy, ...settings } = variant;
-        const claimed = await db.jobs.update(job.id, { package_config: settings }, {
-          status: 'deployed', packager_id: packagerId, intune_app_id: appId,
-          updated_at: job.updated_at, 'package_config->>pendingPackagerPolicy': pendingPackagerPolicy,
-        });
-        if (!claimed) {
-          const latest = await db.jobs.getById(job.id);
-          if (latest?.packager_id !== packagerId || latest?.intune_app_id !== appId || latest.status !== 'deployed') {
-            return NextResponse.json({ error: 'Deployment changed' }, { status: 409 });
-          }
-          job = latest;
-          const current = latest.package_config;
-          variant = current && typeof current === 'object' && !Array.isArray(current) ? current : {};
-          if (!variant.pendingPackagerPolicy) break;
-          if (attempt >= 2) throw new Error('Deployment settings changed during policy claim');
-          continue;
-        }
-        const policyResult = await ensureUpdatePolicy({
-          userId: job.user_id,
-          tenantId,
-          wingetId: job.winget_id,
-          policyType: parseCartUpdatePolicy(settings),
-          // First reports merge concurrent saves. Replays must respect later edits.
-          expectedPolicy: transitioned ? undefined : pendingPackagerPolicy,
-          deployedVersion: job.version,
-          packagingJobId: job.id,
-          ...(job.is_auto_update ? { isAutoUpdate: true } : {}),
-          ...(!job.is_auto_update && variant?.startOver === true ? {
-            startOver: true,
-            ...(typeof variant.splitStandardJobId === 'string' ? { splitStandardJobId: variant.splitStandardJobId } : {}),
-            ...(variant.updateOnlyCompanion === true && typeof variant.updateOnlyCompanionOf === 'string'
-              ? { updateOnlyCompanionOf: variant.updateOnlyCompanionOf } : {}),
-          } : {}),
-          ...(variant?.separateUpdateOnlyApp === true ? { separateUpdateOnlyApp: true } : {}),
-          ...(variant?.updateOnlyCompanion === true ? { updateOnlyCompanion: true, intuneAppId: appId } : {}),
-        });
-        job = claimed;
-        if (policyResult.status !== 'saved' &&
-            !(policyResult.status === 'skipped' && policyResult.reason === 'no_policy_change')) {
-          console.warn(`[Packager Jobs API] Update policy not saved for job ${job.id}:`,
-            policyResult.status === 'error' ? { ...policyResult, error: errorForLog(policyResult.error) } : policyResult);
-        }
-        break;
-      }
-
-      if (tenantId && job.completed_at && variant.updateOnlyCompanion !== true) {
-        try {
-          await db.updateCheckResults.deleteBeforeDeployment(job.user_id, tenantId, job.winget_id, job.completed_at);
-        } catch (error) {
-          console.error(`[Packager Jobs API] Cleanup failed for job ${logValue(job.id)} (code: ${safeErrorCode(error)})`);
-        }
-      }
+    if (!repairing && status === 'deployed' && job.intune_app_id) {
+      const result = await finishDeployment(db, job, transitioned ? 'initial' : 'retry', initialPolicy);
+      if (result) return result;
     }
 
     return NextResponse.json({ updated: true, job: withoutTenantCompanyMarkerInJob(job) });
@@ -425,6 +398,173 @@ export async function PATCH(request: NextRequest) {
       { status: 500 }
     );
   }
+}
+
+// A packager may exit before its terminal retries succeed. Keep the queue
+// available even if an individual deployment or the maintenance scan fails.
+async function reconcileDeployments(db: DatabaseAdapter) {
+  try {
+    const pending = await db.jobs.getPendingPackagerPolicies(5);
+    for (const job of pending) {
+      try {
+        await finishDeployment(db, job, 'poll');
+      } catch (error) {
+        console.error(`[Packager Jobs API] Deployment recovery failed for job ${logValue(job.id)} (code: ${safeErrorCode(error)})`);
+      }
+    }
+  } catch (error) {
+    console.error(`[Packager Jobs API] Deployment scan failed (code: ${safeErrorCode(error)})`);
+  }
+}
+
+async function recordDeployment(db: DatabaseAdapter, job: PackagingJob, pending: boolean) {
+  if (!job.intune_app_id) throw new Error('Missing deployed app');
+  if (!(await db.uploadHistory.hasForJob(job.id))) {
+    // Older reports used random IDs. Concurrent inserts now share the job key.
+    try {
+      await db.uploadHistory.create({
+        id: job.id,
+        packaging_job_id: job.id,
+        user_id: job.user_id,
+        winget_id: job.winget_id,
+        version: job.version,
+        display_name: job.display_name,
+        publisher: job.publisher,
+        intune_app_id: job.intune_app_id,
+        intune_app_url: job.intune_app_url,
+        intune_tenant_id: job.tenant_id,
+        deployed_at: job.completed_at ?? undefined,
+      });
+    } catch (historyError) {
+      const code = safeErrorCode(historyError);
+      if (!(await db.uploadHistory.hasForJob(job.id).catch(() => false))) {
+        console.error(`[Packager Jobs API] History write failed for job ${logValue(job.id)} (code: ${code})`);
+        throw new Error('Upload history unavailable');
+      }
+      if (!pending && (code === '23505' || code === 'SQLITE_CONSTRAINT_PRIMARYKEY')) {
+        return false;
+      }
+    }
+  }
+
+  await rewireParentsAfterDeployment(db, job);
+
+  return true;
+}
+
+async function finishDeployment(db: DatabaseAdapter, job: PackagingJob, source: 'initial' | 'retry' | 'poll',
+  initialPolicy?: AppUpdatePolicy | null) {
+  if (!job.intune_app_id) return;
+  const { packager_id: packagerId } = job;
+  const config = job.package_config;
+  let variant = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
+  const reportUntil = variant.pendingPackagerReportUntil;
+  if (source !== 'initial' && typeof reportUntil === 'number' && reportUntil > Date.now()) {
+    if (source === 'poll') return;
+    return NextResponse.json({ error: 'Deployment is still being recorded' }, { status: 503 });
+  }
+  if (source !== 'poll') {
+    try {
+      if (!await recordDeployment(db, job, !!variant.pendingPackagerPolicy)) {
+        return NextResponse.json({ updated: true, job: withoutTenantCompanyMarkerInJob(job) });
+      }
+    } catch (error) {
+      // Release a failed report immediately. Tracking or a paired deployment
+      // may have advanced the revision since the original status write.
+      if (source === 'initial' && typeof reportUntil === 'number') {
+        const latest = await db.jobs.getById(job.id);
+        const current = latest?.package_config;
+        if (latest && current && typeof current === 'object' && !Array.isArray(current) &&
+            current.pendingPackagerReportUntil === reportUntil && typeof current.pendingPackagerPolicy === 'string') {
+          const { pendingPackagerReportUntil: _until, ...pending } = current;
+          await db.jobs.update(job.id, { package_config: pending }, {
+            status: 'deployed', packager_id: packagerId, intune_app_id: job.intune_app_id,
+            updated_at: latest.updated_at, 'package_config->>pendingPackagerPolicy': current.pendingPackagerPolicy,
+          });
+        }
+      }
+      throw error;
+    }
+  }
+  const { tenant_id: tenantId, intune_app_id: appId } = job;
+  for (let attempt = 0; tenantId && typeof variant.pendingPackagerPolicy === 'string'; attempt++) {
+    const { pendingPackagerPolicy, pendingPackagerReportUntil: _until, ...settings } = variant;
+    const lease = /^saving:(\d+):(.+)$/.exec(pendingPackagerPolicy);
+    const revision = lease?.[2] ?? pendingPackagerPolicy;
+    const busy = lease && Number(lease[1]) > Date.now();
+    const token = 'saving:' + (Date.now() + POLICY_LEASE_MS) + ':' + revision;
+    const claimed = busy ? null : await db.jobs.update(job.id, {
+      package_config: { ...settings, pendingPackagerPolicy: token },
+    }, {
+      status: 'deployed', packager_id: packagerId, intune_app_id: appId,
+      updated_at: job.updated_at, 'package_config->>pendingPackagerPolicy': pendingPackagerPolicy,
+    });
+    if (!claimed) {
+      if (source === 'poll') return;
+      if (busy) await new Promise(resolve => setTimeout(resolve, 25));
+      const latest = await db.jobs.getById(job.id);
+      if (latest?.packager_id !== packagerId || latest?.intune_app_id !== appId || latest.status !== 'deployed') {
+        return NextResponse.json({ error: 'Deployment changed' }, { status: 409 });
+      }
+      job = latest;
+      const current = latest.package_config;
+      variant = current && typeof current === 'object' && !Array.isArray(current) ? current : {};
+      if (!variant.pendingPackagerPolicy) break;
+      if (attempt >= 2) return NextResponse.json({ error: 'Deployment policy is still being saved' }, { status: 503 });
+      continue;
+    }
+    // Claim before poll-side history work so a failed insert rotates to the
+    // back of the queue and a crashed writer can be reclaimed after expiry.
+    if (source === 'poll') await recordDeployment(db, claimed, true);
+    const policyResult = revision === 'history'
+      ? { status: 'skipped', reason: 'no_policy_change' } as const
+      : await ensureUpdatePolicy({
+        userId: job.user_id,
+        tenantId,
+        wingetId: job.winget_id,
+        policyType: parseCartUpdatePolicy(settings),
+        // Only a first report may merge concurrent edits. A replay must
+        // still respect the policy revision captured at deployment.
+        expectedPolicy: revision,
+        initialPolicy: source === 'initial' && !lease ? initialPolicy : undefined,
+        initialAutomaticJob: source === 'initial' && !lease && job.is_auto_update ? claimed : undefined,
+        deployedVersion: job.version,
+        packagingJobId: job.id,
+        ...(job.is_auto_update ? { isAutoUpdate: true } : {}),
+        ...(!job.is_auto_update && variant?.startOver === true ? {
+          startOver: true,
+          ...(typeof variant.splitStandardJobId === 'string' ? { splitStandardJobId: variant.splitStandardJobId } : {}),
+          ...(variant.updateOnlyCompanion === true && typeof variant.updateOnlyCompanionOf === 'string'
+            ? { updateOnlyCompanionOf: variant.updateOnlyCompanionOf } : {}),
+        } : {}),
+        ...(variant?.separateUpdateOnlyApp === true ? { separateUpdateOnlyApp: true } : {}),
+        ...(variant?.updateOnlyCompanion === true ? { updateOnlyCompanion: true, intuneAppId: appId } : {}),
+      });
+    const settled = policyResult.status === 'saved' ||
+      (policyResult.status === 'skipped' && policyResult.reason === 'no_policy_change');
+    const saved = await db.jobs.update(job.id, {
+      package_config: settled ? settings : { ...settings, pendingPackagerPolicy: revision },
+    }, {
+      status: 'deployed', packager_id: packagerId, intune_app_id: appId,
+      updated_at: claimed.updated_at, 'package_config->>pendingPackagerPolicy': token,
+    });
+    if (!settled) {
+      console.warn(`[Packager Jobs API] Update policy not saved for job ${job.id}:`,
+        policyResult.status === 'error' ? { ...policyResult, error: errorForLog(policyResult.error) } : policyResult);
+    }
+    if (!settled || !saved) return NextResponse.json({ error: 'Deployment policy needs a retry' }, { status: 503 });
+    job = saved;
+    break;
+  }
+
+  if (tenantId && job.completed_at && variant.updateOnlyCompanion !== true) {
+    try {
+      await db.updateCheckResults.deleteBeforeDeployment(job.user_id, tenantId, job.winget_id, job.completed_at);
+    } catch (error) {
+      console.error(`[Packager Jobs API] Cleanup failed for job ${logValue(job.id)} (code: ${safeErrorCode(error)})`);
+    }
+  }
+  if (source !== 'poll') return NextResponse.json({ updated: true, job: withoutTenantCompanyMarkerInJob(job) });
 }
 
 /**

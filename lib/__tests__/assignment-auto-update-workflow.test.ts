@@ -2,10 +2,14 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
-function project(assignments: unknown[]) {
+function workflowStep(name: string) {
   const workflow = parse(readFileSync('.github/workflows-reference/package-intunewin.yml','utf8'));
   const steps = Object.values(workflow.jobs).flatMap((job: unknown) => (job as {steps?: {name?:string;run?:string}[]}).steps ?? []);
-  const source = steps.find(step => step.name === 'Apply assignments')!.run!;
+  return steps.find(step => step.name === name)!.run!;
+}
+
+function project(assignments: unknown[]) {
+  const source = workflowStep('Apply assignments');
   const begin = source.indexOf('if ($hasExplicitAssignments) {');
   const end = source.indexOf('} elseif ($carryOver -and $hasSourceApp)', begin);
   expect(begin).toBeGreaterThan(-1); expect(end).toBeGreaterThan(begin);
@@ -30,4 +34,75 @@ describe('hosted assignment conversion',()=>{
     expect(rows[3].settings).not.toHaveProperty('autoUpdateSettings');
     expect(rows[4]).not.toHaveProperty('settings');
   });
+});
+
+// The web repo's CI runs without the hosted workflows checkout. Exercise the
+// same source-edit and uncertain-write cases on the self-hosted template.
+function checkTemplateStep(name: string, start: string, setup: string, verify: string) {
+  const source = workflowStep(name);
+  const begin = source.indexOf(start);
+  expect(begin).toBeGreaterThan(-1);
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    $env:GITHUB_ENV = [IO.Path]::GetTempFileName()
+    $env:INTUNE_APP_ID = 'new'
+    function Send-Callback { return @{success=$true} }
+    function Assert-ActivePackagingJob {}
+    function Start-Sleep {}
+    try {
+      ${setup}
+      & { ${source.slice(begin).replaceAll('exit 0', 'return')} }
+      $warnings = [IO.File]::ReadAllText($env:GITHUB_ENV)
+      ${verify}
+    } finally { Remove-Item -LiteralPath $env:GITHUB_ENV }
+  `;
+  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP },
+  });
+  expect(result.status, result.stderr || result.error?.message).toBe(0);
+}
+
+it('keeps the previous assignments when the source gains restart settings', () => {
+  checkTemplateStep('Apply assignments', '$assignmentsJson =', `
+    $env:ASSIGNMENTS = '[]'
+    $env:CARRY_OVER_ASSIGNMENTS = $env:REMOVE_ASSIGNMENTS_FROM_PREVIOUS_APP = 'true'
+    $env:SOURCE_INTUNE_APP_ID = 'old'
+    $script:events = @()
+    function Invoke-GraphRequest($Uri, $Method, $Body) {
+      $app = $Uri.Split('/')[-2]
+      $script:events += "$Method-$app"
+      if ($Method -eq 'POST') { return }
+      $settings = @{notifications='hideAll'}
+      if ($app -eq 'old' -and 'POST-new' -in $script:events) {
+        $settings.restartSettings = @{gracePeriodInMinutes=60}
+      }
+      return @{value=@(@{intent='required';target=@{'@odata.type'='#microsoft.graph.allDevicesAssignmentTarget'};settings=$settings})}
+    }
+  `, `
+    if (($script:events -join ' ') -ne 'GET-old POST-new GET-new GET-old' -or $warnings -notmatch 'ASSIGN_WARNING') {
+      throw "Unexpected source recheck: $script:events"
+    }
+  `);
+});
+
+it('keeps the ESP lease when verification returns a scalar instead of the membership list', () => {
+  checkTemplateStep('Apply ESP profiles', 'function Assert-EspProfile', `
+    $espJson = '[{"id":"profile","displayName":"Test"}]'
+    $script:events = @()
+    function Set-EspLease($ProfileId, $Holder, $Release) {
+      $script:events += $(if ($Release) { 'release' } else { 'acquire' })
+      return $true
+    }
+    function Invoke-GraphRequest($Method) {
+      $script:events += $Method
+      if ($Method -eq 'PATCH') { return }
+      if ('PATCH' -in $script:events) { return [pscustomobject]@{id='profile';selectedMobileAppIds='new'} }
+      return [pscustomobject]@{id='profile';selectedMobileAppIds=@()}
+    }
+  `, `
+    if (($script:events -join ' ') -ne 'acquire GET PATCH GET' -or $warnings -notmatch 'ESP_WARNING') {
+      throw "Unexpected ESP verification: $script:events"
+    }
+  `);
 });

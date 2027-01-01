@@ -81,6 +81,7 @@ vi.mock('@/catalog/curated/catalog.json', async (importOriginal) => {
 
 vi.mock('@/lib/db', () => ({
   getDatabase: getDatabaseMock,
+  verifyPackagerApiKey: (key: string) => key === 'fixture-worker',
   isSqliteMode: () => !isSupabaseServerConfiguredMock(),
 }));
 vi.mock('@/lib/customer-qa-status', () => ({ enrichCustomerQaStatus: enrichQaMock }));
@@ -699,6 +700,111 @@ describe('POST /api/package (workflow dispatch)', () => {
     }
   });
 
+  describe('checkpointed local retry', () => {
+    beforeEach(() => {
+      isSupabaseServerConfiguredMock.mockReturnValue(false);
+      getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: true });
+    });
+
+    function resume(job: PackagingJob, extra = {}) {
+      return POST(new NextRequest('http://localhost/api/package', {
+        method: 'POST', headers: { Authorization: 'Bearer fixture' },
+        body: JSON.stringify({ resumeLocal: { jobId: job.id, status: job.status, updatedAt: job.updated_at }, ...extra }),
+      }));
+    }
+
+    it.each(['failed', 'deployed'])('releases the original %s job once and preserves its checkpoint through claim', async status => {
+      vi.stubEnv('DATABASE_PATH', ':memory:');
+      const { sqliteDb, closeSqliteDb } = await import('@/lib/db/sqlite');
+      onTestFinished(() => { closeSqliteDb(); vi.unstubAllEnvs(); });
+      getDatabaseMock.mockReturnValue(sqliteDb);
+      const item = makeWin32Item({ updateOnlyCompanion: true, updateOnlyCompanionOf: 'original' });
+      const job = await sqliteDb.jobs.create({
+        user_id: 'user-1', tenant_id: 'tenant-1', winget_id: item.wingetId, version: item.version,
+        display_name: item.displayName, installer_type: item.installerType, installer_url: item.installerUrl,
+        installer_sha256: item.installerSha256, architecture: item.architecture, install_scope: item.installScope,
+        package_config: item, status,
+      });
+      const saved = (await sqliteDb.jobs.update(job.id, {
+        packager_id: 'first', intune_app_id: 'app', progress_percent: 95, completed_at: new Date().toISOString(),
+        ...(status === 'failed' ? { error_message: 'Upload interrupted' } : {
+          warnings: ['Assignments could not be confirmed. Check the published app in Intune.'],
+        }),
+      }))!;
+      if (status === 'deployed') expect((await resume(saved)).status).toBe(409);
+      if (status === 'deployed') await sqliteDb.uploadHistory.create({
+        user_id: job.user_id, intune_tenant_id: job.tenant_id, winget_id: job.winget_id, version: job.version,
+        display_name: job.display_name, packaging_job_id: job.id, intune_app_id: 'app',
+      });
+      expect((await resume(saved, { items: [item] })).status).toBe(400);
+      expect((await resume({ ...saved, updated_at: 'old' })).status).toBe(409);
+      const results = await Promise.all([resume(saved), resume(saved)]);
+      expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+      expect(await results.find(r => r.ok)!.json()).toEqual({ success: true, jobs: [{ id: job.id, status: 'queued' }] });
+      expect(enforceInstallerPreflightMock).toHaveBeenCalled();
+      expect(await sqliteDb.jobs.getByUserId(job.user_id)).toHaveLength(1);
+      const worker = await import('@/app/api/packager/jobs/route');
+      const report = (method: 'POST' | 'PATCH') => worker[method](new NextRequest('http://localhost/api/packager/jobs', {
+        method, headers: { Authorization: 'Bearer fixture-worker' },
+        body: JSON.stringify({ jobId: job.id, packagerId: 'second',
+          ...(method === 'PATCH' ? { status: 'deployed', intuneAppId: 'app', warnings: [] } : {}) }),
+      }));
+      const claim = await report('POST');
+      expect(claim.status).toBe(200);
+      expect((await claim.json()).job).toMatchObject({
+        id: job.id, intune_app_id: 'app', status: 'packaging', packager_id: 'second', completed_at: null,
+        error_message: null, package_config: { ...item, ...(status === 'deployed' ? {
+          localConfigurationRepair: true, localRepairSteps: ['assignments'],
+        } : {}) },
+      });
+      expect(await sqliteDb.uploadHistory.getByUserId(job.user_id)).toHaveLength(status === 'deployed' ? 1 : 0);
+      const policyRead = vi.spyOn(sqliteDb.updatePolicies, 'getByKey');
+      try {
+        expect((await report('PATCH')).status).toBe(200);
+        const reads = policyRead.mock.calls.length;
+        expect((await report('PATCH')).status).toBe(200);
+        expect(await sqliteDb.jobs.getById(job.id)).toMatchObject({ status: 'deployed', intune_app_id: 'app', warnings: [] });
+        expect(await sqliteDb.uploadHistory.getByUserId(job.user_id)).toHaveLength(1);
+        expect(policyRead).toHaveBeenCalledTimes(status === 'deployed' ? 0 : reads);
+      } finally { policyRead.mockRestore(); }
+      if (status === 'deployed') {
+        // A subsequent report supersedes the last repair plan. A worker
+        // failure before another report must keep the narrowed plan intact.
+        const partial = (await sqliteDb.jobs.update(job.id, {
+          package_config: { ...item, espProfiles: [{ id: 'P' }, { id: 'Q' }],
+            localConfigurationRepair: true, localRepairSteps: ['esp:P', 'esp:Q'] },
+          warnings: ['Enrollment Status Page P could not be confirmed (Graph HTTP 403). Check the published app in Intune.'],
+        }))!;
+        expect((await resume(partial)).status).toBe(200);
+        const interrupted = (await sqliteDb.jobs.update(job.id, { status: 'failed', packager_id: 'third' }))!;
+        expect(interrupted.package_config).toMatchObject({ localRepairSteps: ['esp:P'] });
+        expect((await resume(interrupted)).status).toBe(200);
+        expect((await sqliteDb.jobs.getById(job.id))?.package_config).toMatchObject({ localRepairSteps: ['esp:P'] });
+      }
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { user_id: 'foreign' }, { tenant_id: 'foreign' }, { status: 'queued' }, { status: 'deployed' },
+      { is_auto_update: true }, { auto_update_policy_id: 'policy' }, { packager_id: null }, { intune_app_id: null },
+      { github_run_id: '1' }, { callback_run_id: '2' }, { error_category: 'approval' },
+      { error_code: 'WORKFLOW_DISPATCH_UNCONFIRMED' }, { error_code: 'WORKFLOW_DISPATCH_UNRECONCILED' },
+      { error_details: { workflow_dispatch_unconfirmed_at: 'now' } }, { app_source: 'store' },
+      { error_code: 'STORE_DEPLOY_OUTCOME_UNKNOWN' }, { archived_at: 'now' }, { cancelled_at: 'now' },
+      { package_config: { pendingPackagerPolicy: 'absent' } },
+      { status: 'deployed', warnings: ['Assignments incomplete'] },
+      { status: 'deployed', warnings: ['Enrollment Status Page unknown could not be confirmed. Check the published app in Intune.'] },
+      { package_config: { localConfigurationRepair: true } },
+    ])('refuses unsafe checkpoint %j', async patch => {
+      const job = makeJob({ user_id: 'user-1', tenant_id: 'tenant-1', status: 'failed',
+        packager_id: 'first', intune_app_id: 'app', package_config: makeWin32Item(), ...patch });
+      getDatabaseMock.mockReturnValue({ jobs: { getById: async () => job, update: updateMock, create: createMock } });
+      expect([404, 409]).toContain((await resume(job)).status);
+      expect(updateMock).not.toHaveBeenCalled();
+      expect(createMock).not.toHaveBeenCalled();
+    });
+  });
+
   it('creates a queued local-packager job without Supabase or QA', async () => {
     isSupabaseServerConfiguredMock.mockReturnValue(false);
     getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: true });
@@ -1165,6 +1271,35 @@ describe('POST /api/package (workflow dispatch)', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it.each(['create standard', 'create companion', 'dispatch standard', 'dispatch companion'])(
+    'retries only the missing split job after a failure at %s', async scenario => {
+      const standard = { type: 'allDevices', intent: 'required' };
+      const companion = { type: 'allUsers', intent: 'updateOnly' };
+      const item = { ...makeWin32Item({ assignments: [standard, companion], separateUpdateOnlyApp: true }), id: 'cart-split' };
+      const submit = async (value: unknown) => (await POST(new NextRequest('http://localhost/api/package', {
+        method: 'POST', headers: { Authorization: 'Bearer test-token' }, body: JSON.stringify({ items: [value] }),
+      }))).json();
+      const failedStandard = scenario.endsWith('standard');
+      const fail = scenario.startsWith('create') ? createMock : triggerPackagingWorkflowMock;
+      if (!failedStandard) fail.mockResolvedValueOnce({ success: true });
+      fail.mockRejectedValueOnce(new Error('fixture failure'));
+      const result = await submit(item);
+      const variant = failedStandard ? 'standard' : 'companion';
+      expect(result.errors).toMatchObject([{ itemId: item.id, variant }]);
+      expect(result.jobs).toHaveLength(1);
+      const sibling = result.jobs[0];
+      getDatabaseMock().jobs.getById = vi.fn().mockResolvedValue(sibling);
+      createMock.mockClear();
+      triggerPackagingWorkflowMock.mockClear();
+      const retry = await submit({ ...item, splitSiblingJobId: sibling.id, assignments: [failedStandard ? standard : companion] });
+      expect(retry.jobs).toMatchObject([{ variant }]);
+      expect(createMock).toHaveBeenCalledTimes(1);
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(1);
+      expect(retry.jobs[0].package_config).toMatchObject(failedStandard
+        ? { splitStandardJobId: sibling.package_config.updateOnlyCompanionOf, assignments: [standard] }
+        : { updateOnlyCompanionOf: sibling.id, intuneDisplayName: 'Test App (Update Only)', assignments: [companion] });
+    });
+
   it.each([true, false])('publishes the Update Only app separately when selected (%s)', async separateUpdateOnlyApp => {
     const required = { type: 'allDevices', intent: 'required' } as const;
     const updateOnly = { type: 'allUsers', intent: 'updateOnly' } as const;
@@ -1241,7 +1376,7 @@ describe('POST /api/package (workflow dispatch)', () => {
       const job = createMock.mock.calls[attempt][0];
       stored = job.package_config;
       expect(stored.startOver).toBe(startOver ? true : undefined);
-      expect(job.package_config.splitStandardJobId).toBe(startOver ? 'original' : undefined);
+      expect(job.package_config.splitStandardJobId).toBe('original');
       retrySplitStandardJobId = job.id;
     }
   });
@@ -1489,9 +1624,13 @@ describe('POST /api/package (workflow dispatch)', () => {
       });
 
       it('strips a pending packager policy from a redeployed job', async () => {
-        withPrevious({ pendingPackagerPolicy: 'absent' });
-        expect((await post(sameApp({ pendingPackagerPolicy: 'absent' }))).status).toBe(200);
+        const checkpoint = { pendingPackagerPolicy: 'absent', pendingPackagerReportUntil: Date.now() + 30_000 };
+        withPrevious(checkpoint);
+        expect((await post(sameApp({ ...checkpoint, localConfigurationRepair: true, localRepairSteps: ['assignments'] }))).status).toBe(200);
         expect(createMock.mock.calls[0][0].package_config).not.toHaveProperty('pendingPackagerPolicy');
+        expect(createMock.mock.calls[0][0].package_config).not.toHaveProperty('pendingPackagerReportUntil');
+        expect(createMock.mock.calls[0][0].package_config).not.toHaveProperty('localConfigurationRepair');
+        expect(createMock.mock.calls[0][0].package_config).not.toHaveProperty('localRepairSteps');
       });
 
       it('ignores forged companion markers on a standard content update', async () => {

@@ -27,6 +27,7 @@ const ASSIGN_CALL_RESERVE_MS = 10_000;
 const NOT_PUBLISHED_MESSAGE = /\bpublishingstate\s+is\s+not\s+['"]?published\b/i;
 
 export interface StoreDeployOptions {
+  tenantId?: string;
   /**
    * Absolute epoch ms by which the publish wait and assign retries must stop.
    * The caller sets it from its own request start so the whole invocation fits its time limit.
@@ -205,7 +206,7 @@ export async function deployStoreApp(
   const warnings: string[] = [];
   if (item.espProfiles && item.espProfiles.length > 0) {
     try {
-      await applyEspProfiles(intuneAppId, item.espProfiles, accessToken);
+      await applyEspProfiles(intuneAppId, item.espProfiles, accessToken, options.tenantId);
     } catch {
       // The exception can carry a Graph response body, so nothing from it is logged.
       logStoreDeployIssue('error', item.wingetId, 'STORE_ESP_PROFILE_FAILED');
@@ -406,10 +407,11 @@ async function waitForPublished(
 async function applyEspProfiles(
   appId: string,
   espProfiles: EspProfileSelection[],
-  accessToken: string
+  accessToken: string,
+  tenantId?: string
 ): Promise<void> {
   for (const profile of espProfiles) {
-    await addAppToEspProfile(accessToken, profile.id, appId);
+    await addAppToEspProfile(accessToken, profile.id, appId, tenantId);
   }
 }
 

@@ -170,7 +170,9 @@ export async function dispatchQaCandidate(candidate: QaDispatchCandidate): Promi
   });
 
   if (!response.ok) {
-    const detail = (await response.text()).slice(0, 1000);
-    throw new Error(`QA workflow dispatch failed (${response.status}): ${detail}`);
+    const detail = (await response.text().catch(() => '')).slice(0, 1000);
+    throw Object.assign(new Error(`QA workflow dispatch failed (${response.status}): ${detail}`), {
+      dispatchStatus: response.status,
+    });
   }
 }

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { sqliteDb as db, closeSqliteDb } from './sqlite';
+import { staleJobFailurePatch } from '../stale-jobs';
 
 let dir: string;
 beforeEach(() => {
@@ -94,6 +95,19 @@ describe('SQLite auto-update completion', () => {
 describe('SQLite claim release', () => {
   const old = '2020-01-01T00:00:00.000Z';
   const progress = { progress_percent: 65, progress_message: 'Working', status_message: 'Working' };
+  it('only requeues a stale upload with an unchanged local app checkpoint', async () => {
+    const { job } = await seed();
+    await db.jobs.update(job.id, { status: 'uploading', packager_heartbeat_at: old });
+    expect(await db.jobs.getStaleJobs(new Date())).toEqual([]);
+    await db.jobs.update(job.id, { intune_app_id: 'app' });
+    const [stale] = await db.jobs.getStaleJobs(new Date());
+    await db.jobs.update(job.id, { callback_run_id: 'hosted' });
+    expect(await db.jobs.getStaleJobs(new Date())).toEqual([]);
+    expect(await db.jobs.forceRelease(job.id, stale)).toBeNull();
+    await db.jobs.update(job.id, { callback_run_id: null });
+    expect(await db.jobs.forceRelease(job.id, stale)).toMatchObject({ status: 'queued', intune_app_id: 'app' });
+    expect(await db.jobs.claim(job.id, 'next')).toMatchObject({ status: 'packaging', intune_app_id: 'app' });
+  });
   it.each([{ archived_at: old }, { cancelled_at: old }, { status: 'deployed' }, { packager_id: 'other' }, { packager_heartbeat_at: new Date().toISOString() }] as const)(
     'preserves a concurrent change after stale detection %o', async change => {
       const { job } = await seed();
@@ -113,11 +127,21 @@ describe('SQLite claim release', () => {
   });
 });
 
-it('reverses only the failure from this job once and leaves the policy disabled', async () => {
+it.each(['restart', 'settings', 'other worker', 'different app', 'ordinary failure'])(
+  'only reverses a pause owned by this timeout after %s', async scenario => {
   const { policy, job } = await seed();
-  await db.jobs.update(job.id, { status: 'failed', error_message: 'timeout' });
-  for (let i = 0; i < 2; i++) await db.jobs.update(job.id, { status: 'deployed', error_message: null });
+  await db.jobs.update(job.id, { ...staleJobFailurePatch(job, new Date().toISOString(), true), intune_app_id: 'app',
+    ...(scenario === 'ordinary failure' ? { error_message: 'Installer failed' } : {}) });
+  closeSqliteDb();
+  if (scenario === 'settings') await db.updatePolicies.update(policy.id, 'user', { policy_type: 'ignore' });
+  for (let i = 0; i < 2; i++) await db.jobs.update(job.id, { status: 'deployed', error_message: null,
+    packager_id: scenario === 'other worker' ? 'other' : 'worker',
+    intune_app_id: scenario === 'different app' ? 'other' : 'app' });
+  const verified = scenario === 'restart' || scenario === 'settings';
   expect((await db.autoUpdateHistory.list('user', { limit: 10, offset: 0 }))[0])
-    .toMatchObject({ status: 'completed', error_message: null });
-  expect(await db.updatePolicies.getById(policy.id, 'user')).toMatchObject({ consecutive_failures: 2, is_enabled: false });
+    .toMatchObject(verified ? { status: 'completed', error_message: null } : { status: 'failed' });
+  const restored = scenario === 'restart';
+  expect(await db.updatePolicies.getById(policy.id, 'user')).toMatchObject({
+    consecutive_failures: restored ? 0 : 3, is_enabled: restored, last_auto_update_version: restored ? '2.0' : null,
+  });
 });

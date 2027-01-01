@@ -139,6 +139,7 @@ jobs:
               [Parameter(Mandatory=$true)]
               [string]$CallbackSecret,
               [int]$MaxRetries = 3,
+              [switch]$CheckpointOnly,
               [int]$InitialDelaySeconds = 2
             )
 
@@ -162,6 +163,38 @@ jobs:
             $hmac = [System.Security.Cryptography.HMACSHA256]::new([System.Text.Encoding]::UTF8.GetBytes($CallbackSecret))
             $signature = [Convert]::ToBase64String($hmac.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($json)))
 
+            $terminal = $Body.status -in @('deployed', 'duplicate_skipped', 'failed')
+            if ($terminal) {
+              # Independent check annotation. Never publish a usable HTTP signature or raw Graph errors.
+              $receipt = @{ jobId = $Body.jobId; status = $Body.status; attemptId = $Body.attemptId }
+              if ($Body.status -eq 'failed') {
+                if ($env:RESULT_RECORDED -eq 'true') { throw 'A deployment result is already recorded' }
+                foreach ($field in @('errorCode','errorCategory','errorStage','retryable')) {
+                  if ($Body.ContainsKey($field)) { $receipt[$field] = $Body[$field] }
+                }
+                $receipt.message = 'Packaging failed. Review the workflow for details.'
+              } else {
+                if (-not $Body.intuneAppId) { throw 'Missing Intune app ID' }
+                if ($CheckpointOnly) { $receipt.phase = 'checkpoint' }
+                $receipt.intuneAppId = $Body.intuneAppId
+                $receipt.intuneAppUrl = $Body.intuneAppUrl
+                $receipt.message = $Body.message
+                if ($Body.warnings) {
+                  # Keep the annotation small even with long, escaped or multibyte names.
+                  $receipt.warnings = $Body.warnings
+                  if ([Text.Encoding]::UTF8.GetByteCount(($receipt | ConvertTo-Json -Compress -Depth 5)) -gt 3000) {
+                    $receipt.warnings = @('Deployment completed with warnings. Review the workflow and confirm the app configuration in Intune.')
+                  }
+                }
+                $env:RESULT_RECORDED = 'true'
+                if ($env:GITHUB_ENV) { "RESULT_RECORDED=true" >> $env:GITHUB_ENV }
+              }
+              $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($receipt | ConvertTo-Json -Compress -Depth 5)))
+              $proof = [Convert]::ToBase64String($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes("intuneget-result-v1:$encoded")))
+              Write-Host "::notice::intuneget-result-v1:${encoded}:$proof"
+              if ($CheckpointOnly) { return }
+            }
+
             $headers = @{
               "Content-Type" = "application/json"
               "X-Signature" = $signature
@@ -175,6 +208,12 @@ jobs:
               $attempt++
               try {
                 $response = Invoke-RestMethod -Uri $CallbackUrl -Method POST -Headers $headers -Body $json -TimeoutSec 30
+                if ($terminal -and ($response.success -isnot [bool] -or -not $response.success -or
+                    $response.job.id -cne $Body.jobId -or $response.job.status -cne $Body.status -or
+                    [string]$response.job.callback_run_id -cne $env:GITHUB_RUN_ID -or
+                    ($Body.status -ne 'failed' -and $response.job.intune_app_id -cne $Body.intuneAppId))) {
+                  throw 'Saved job does not acknowledge the final result'
+                }
                 $success = $true
                 Write-Host "Callback sent successfully (attempt $attempt)"
                 return $response
@@ -191,8 +230,24 @@ jobs:
 
             if (-not $success) {
               Write-Warning "All callback attempts failed. Last error: $($lastError.Exception.Message)"
-              # Don't throw - allow workflow to continue even if callback fails
+              if ($terminal) { throw 'Final result acknowledgement unavailable' }
             }
+          }
+
+          function Set-EspLease {
+            param([string]$ProfileId, [guid]$Holder, [bool]$Release)
+            # Use only the origin and job captured before checkout.
+            if (-not '__TRUSTED_AUTHORITY__' -or -not '__BOUND_JOB_ID__' -or
+                $env:JOB_ID -cne '__BOUND_JOB_ID__' -or -not $env:CALLBACK_SECRET) { throw 'Lease request refused' }
+            $json = @{
+              jobId = '__BOUND_JOB_ID__'; attemptId = "$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+              tenantId = $env:TENANT_ID; profileId = $ProfileId; holder = $Holder.ToString(); release = $Release
+            } | ConvertTo-Json -Compress
+            $hmac = [Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($env:CALLBACK_SECRET))
+            $signature = [Convert]::ToBase64String($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($json)))
+            $response = Invoke-RestMethod -Uri '__TRUSTED_AUTHORITY__/api/package/esp-lease' -Method POST -MaximumRedirection 0 -TimeoutSec 10 -ErrorAction Stop -ContentType 'application/json' -Headers @{ 'X-Signature' = $signature } -Body $json
+            if ($response.changed -isnot [bool]) { throw 'Lease acknowledgement missing' }
+            return $response.changed
           }
 
           function Assert-ActivePackagingJob {
@@ -477,9 +532,9 @@ jobs:
             # receiving API already defaults to for this error code.
             if ($null -ne $Retryable) { $body.retryable = [bool]$Retryable }
 
-            Send-Callback -Body $body -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET -MaxRetries 5 | Out-Null
             $env:ERROR_SENT = "true"
             echo "ERROR_SENT=true" >> $env:GITHUB_ENV
+            Send-Callback -Body $body -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET -MaxRetries 5 | Out-Null
             Write-Host "Error callback sent: $Code - $Message"
           }
           '@
@@ -780,7 +835,8 @@ jobs:
               [string]$ContentType = "application/json",
               [int]$MaxRetries = 3,
               [switch]$Idempotent,
-              [string]$ApprovalJustification
+              [string]$ApprovalJustification,
+              [Diagnostics.Stopwatch]$LeaseTimer
             )
 
             $normalizedMethod = $Method.ToUpperInvariant()
@@ -831,6 +887,16 @@ jobs:
                 }
                 if ($Body) {
                   $params["Body"] = $Body
+                }
+                if ($LeaseTimer) {
+                  # Recheck after token acquisition, immediately before sending.
+                  $remaining = [Math]::Floor(30 - $LeaseTimer.Elapsed.TotalSeconds)
+                  if ($remaining -lt 1) { throw 'ESP lease deadline exceeded' }
+                  $params.TimeoutSec = [int]$remaining
+                  if ($PSVersionTable.PSVersion -ge [version]'7.4') {
+                    $params.OperationTimeoutSeconds = [int]$remaining
+                  }
+                  $params.MaximumRedirection = 0
                 }
                 return (Invoke-RestMethod @params)
               } catch {
@@ -3154,6 +3220,12 @@ jobs:
 
           $intuneUrl = "https://intune.microsoft.com/#view/Microsoft_Intune_Apps/SettingsMenu/~/0/appId/$appId"
           echo "INTUNE_APP_URL=$intuneUrl" >> $env:GITHUB_ENV
+          # Later configuration stages can stop if the app is unreachable.
+          Send-Callback -CheckpointOnly -Body @{
+            jobId = $env:JOB_ID; status = 'deployed'; intuneAppId = $appId; intuneAppUrl = $intuneUrl
+            message = 'Deployed to Intune'
+            warnings = @('Follow-up configuration could not be confirmed. Review the app in Intune.')
+          } -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET
 
           Write-Host "========================================"
           Write-Host "SUCCESS: Package deployed to Intune"
@@ -3304,6 +3376,84 @@ jobs:
           } -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET
           Assert-ActivePackagingJob -Response $jobResponse -ExpectedJobId $env:JOB_ID
 
+          function Get-AppAssignments([string]$AppId) {
+            $base = "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$AppId/assignments"
+            $next = $base
+            $seen = [Collections.Generic.HashSet[string]]::new()
+            while ($next) {
+              if (($next -cne $base -and -not $next.StartsWith("${base}?", [StringComparison]::Ordinal)) -or
+                  -not $seen.Add($next) -or $seen.Count -gt 100) { throw 'Unexpected assignment page' }
+              $page = Invoke-GraphRequest -Uri $next -Method GET
+              if ($page.value -isnot [array]) { throw 'Incomplete assignment page' }
+              foreach ($item in $page.value) {
+                if (-not $item.intent -or -not $item.target.'@odata.type') { throw 'Incomplete assignment' }
+                $item
+              }
+              $next = $page.'@odata.nextLink'
+            }
+          }
+
+          function ConvertTo-Assignment($Item) {
+            $type = $Item.target.'@odata.type'
+            $target = @{ '@odata.type' = $type }
+            if ($type -match 'groupAssignmentTarget$') {
+              if (-not $Item.target.groupId) { throw 'Missing group ID' }
+              $target.groupId = $Item.target.groupId
+            } elseif ($type -notin @('#microsoft.graph.allLicensedUsersAssignmentTarget', '#microsoft.graph.allDevicesAssignmentTarget')) {
+              throw 'Unsupported assignment target'
+            }
+            if ($Item.target.deviceAndAppManagementAssignmentFilterId) {
+              $target.deviceAndAppManagementAssignmentFilterId = $Item.target.deviceAndAppManagementAssignmentFilterId
+              $target.deviceAndAppManagementAssignmentFilterType = $Item.target.deviceAndAppManagementAssignmentFilterType
+              if (-not $target.deviceAndAppManagementAssignmentFilterType) { throw 'Missing assignment filter type' }
+            }
+            $copy = @{ '@odata.type' = '#microsoft.graph.mobileAppAssignment'; target = $target; intent = $Item.intent }
+            if ($type -notmatch 'exclusionGroupAssignmentTarget$' -and $Item.settings) {
+              $copy.settings = @{ '@odata.type' = '#microsoft.graph.win32LobAppAssignmentSettings' }
+              foreach ($key in @('notifications','deliveryOptimizationPriority','installTimeSettings','restartSettings','autoUpdateSettings')) {
+                if ($null -ne $Item.settings.$key) { $copy.settings[$key] = $Item.settings.$key }
+              }
+            }
+            return $copy
+          }
+
+          # Compare the writable fields recursively, independent of Graph property and page order.
+          function Test-AssignmentFields($Expected, $Actual, [bool]$InSettings = $false) {
+            if ($null -eq $Expected) { return $null -eq $Actual }
+            if ($null -eq $Actual) { return $false }
+            if ($Expected -is [Collections.IDictionary] -or $Expected -is [PSCustomObject]) {
+              $keys = if ($Expected -is [Collections.IDictionary]) { $Expected.Keys } else { $Expected.PSObject.Properties.Name }
+              foreach ($key in $keys) {
+                # Graph omits type annotations on nested, declared settings such as autoUpdateSettings.
+                if ($InSettings -and $key -eq '@odata.type') { continue }
+                if (-not (Test-AssignmentFields $Expected.$key $Actual.$key ($InSettings -or $key -eq 'settings'))) { return $false }
+              }
+              return $true
+            }
+            return $Expected -ceq $Actual
+          }
+
+          function Assert-Assignments([string]$AppId, $Expected, [switch]$RecheckSource) {
+            $remaining = [Collections.ArrayList]@($Expected)
+            foreach ($item in @(Get-AppAssignments $AppId)) {
+              $actual = ConvertTo-Assignment $item
+              $found = $false
+              for ($index = 0; $index -lt $remaining.Count; $index++) {
+                $wanted = $remaining[$index]
+                # Graph can fill in destination defaults. On the source, even
+                # newly added settings are a change since the first read.
+                if ((Test-AssignmentFields $wanted $actual) -and (Test-AssignmentFields $actual.target $wanted.target) -and
+                    (-not $RecheckSource -or (Test-AssignmentFields $actual.settings $wanted.settings $true))) {
+                  $remaining.RemoveAt($index)
+                  $found = $true
+                  break
+                }
+              }
+              if (-not $found) { throw 'Unexpected assignment' }
+            }
+            if ($remaining.Count) { throw 'Missing assignments' }
+          }
+
           $graphAssignments = @()
 
           if ($hasExplicitAssignments) {
@@ -3370,53 +3520,13 @@ jobs:
             # Carry over assignments from the previous app version
             Write-Host "Carrying over assignments from previous app $sourceAppId..."
             try {
-              $response = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$sourceAppId/assignments" -Method GET
-              $existingAssignments = $response.value
-              if ($existingAssignments -and $existingAssignments.Count -gt 0) {
-                foreach ($existing in $existingAssignments) {
-                  $targetType = $existing.target.'@odata.type'
-                  if (-not $targetType) { continue }
-
-                  $intent = switch ($existing.intent) {
-                    'required'  { 'required' }
-                    'available' { 'available' }
-                    'uninstall' { 'uninstall' }
-                    default     { $existing.intent }
-                  }
-
-                  $target = @{ '@odata.type' = $targetType }
-                  if ($existing.target.groupId) {
-                    $target['groupId'] = $existing.target.groupId
-                  }
-                  if ($existing.target.deviceAndAppManagementAssignmentFilterId) {
-                    $target['deviceAndAppManagementAssignmentFilterId'] = $existing.target.deviceAndAppManagementAssignmentFilterId
-                    $target['deviceAndAppManagementAssignmentFilterType'] = if ($existing.target.deviceAndAppManagementAssignmentFilterType) { $existing.target.deviceAndAppManagementAssignmentFilterType } else { 'include' }
-                  }
-
-                  $graphAssignment = @{
-                    '@odata.type' = '#microsoft.graph.mobileAppAssignment'
-                    intent = $intent
-                    target = $target
-                    settings = @{
-                      '@odata.type' = '#microsoft.graph.win32LobAppAssignmentSettings'
-                      notifications = 'showAll'
-                      deliveryOptimizationPriority = 'notConfigured'
-                    }
-                  }
-
-                  # Exclusion assignments do not support settings
-                  if ($targetType -like '*exclusion*') {
-                    $graphAssignment.Remove('settings')
-                  }
-
-                  $graphAssignments += $graphAssignment
-                }
-                Write-Host "Fetched $($graphAssignments.Count) assignment(s) from previous app"
-              } else {
-                Write-Host "Previous app has no assignments to carry over"
-              }
+              $graphAssignments = @(foreach ($existing in @(Get-AppAssignments $sourceAppId)) {
+                ConvertTo-Assignment $existing
+              })
             } catch {
-              Write-Host "::warning::Failed to fetch assignments from previous app ${sourceAppId}: $($_.Exception.Message)"
+              Write-Host "::warning::Could not read all previous assignments"
+              "ASSIGN_WARNING=Could not read all previous assignments. The previous app was left unchanged. Review assignments in Intune." >> $env:GITHUB_ENV
+              exit 0
             }
           }
 
@@ -3490,18 +3600,20 @@ jobs:
             Write-Host "Applied $($graphAssignments.Count) assignment(s) to app"
           }
 
-          # Remove assignments from the previous app independently of
-          # which assignment source was used (explicit or carry-over).
-          # This runs as long as the new app got its assignments successfully.
-          if ($assignSuccess -and $hasSourceApp -and $removeFromPrevious) {
+          if ($assignSuccess) {
             try {
-              $emptyBody = @{
-                mobileAppAssignments = @()
-              } | ConvertTo-Json -Depth 10
-              Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$sourceAppId/assign" -Method POST -Body $emptyBody
-              Write-Host "Removed assignments from previous app $sourceAppId"
+              Assert-Assignments $env:INTUNE_APP_ID $graphAssignments
+              if ($hasSourceApp -and $removeFromPrevious) {
+                if ($sourceAppId -eq $env:INTUNE_APP_ID) { throw 'Cannot clear the destination' }
+                # A source change while copying must not silently lose a group.
+                if (-not $hasExplicitAssignments) { Assert-Assignments $sourceAppId $graphAssignments -RecheckSource }
+                $emptyBody = @{ mobileAppAssignments = @() } | ConvertTo-Json -Depth 10
+                Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$sourceAppId/assign" -Method POST -Body $emptyBody
+                Write-Host "Removed assignments from previous app $sourceAppId"
+              }
             } catch {
-              Write-Host "::warning::Failed to remove assignments from previous app ${sourceAppId}: $($_.Exception.Message)"
+              Write-Host "::warning::Could not verify or finish assignment transfer"
+              "ASSIGN_WARNING=Assignment transfer could not be verified or completed. Review both apps in Intune." >> $env:GITHUB_ENV
             }
           }
 
@@ -3586,13 +3698,41 @@ jobs:
           } -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET
           Assert-ActivePackagingJob -Response $jobResponse -ExpectedJobId $env:JOB_ID
 
-          $espProfiles = $espJson | ConvertFrom-Json
+          function Assert-EspProfile($Data, [string]$ProfileId) {
+            if (-not $Data -or $Data.id -ne $ProfileId -or
+                'selectedMobileAppIds' -notin $Data.PSObject.Properties.Name -or
+                ($null -ne $Data.selectedMobileAppIds -and $Data.selectedMobileAppIds -isnot [array])) {
+              throw 'Incomplete ESP profile'
+            }
+            foreach ($member in $Data.selectedMobileAppIds) {
+              if ($member -isnot [string]) { throw 'Invalid ESP app list' }
+            }
+          }
+
+          $espProfiles = @($espJson | ConvertFrom-Json)
           $failedProfiles = @()
 
           foreach ($profile in $espProfiles) {
+            $holder = [guid]::NewGuid()
+            $acquired = $false
+            $pendingWrite = $false
             try {
-              # Get current profile configuration
-              $profileData = Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceManagement/deviceEnrollmentConfigurations/$($profile.id)" -Method GET
+              if ($profile.id -isnot [string] -or $profile.id -cnotmatch '\A[a-zA-Z0-9_-]{1,512}\z') { throw 'Invalid ESP profile' }
+              $wait = [Diagnostics.Stopwatch]::StartNew()
+              do {
+                # Count the acquisition round trip against the 45 second lease.
+                $timer = [Diagnostics.Stopwatch]::StartNew()
+                $acquired = Set-EspLease -ProfileId $profile.id -Holder $holder -Release $false
+                if ($acquired) { break }
+                Start-Sleep -Milliseconds 500
+              } while ($wait.Elapsed.TotalSeconds -lt 30)
+              if (-not $acquired) { throw 'ESP profile busy' }
+              $graph = @{
+                Uri = "https://graph.microsoft.com/beta/deviceManagement/deviceEnrollmentConfigurations/$($profile.id)"
+                LeaseTimer = $timer; MaxRetries = 0
+              }
+              $profileData = Invoke-GraphRequest @graph -Method GET
+              Assert-EspProfile $profileData $profile.id
 
               $currentAppIds = @()
               if ($profileData.selectedMobileAppIds) {
@@ -3637,11 +3777,37 @@ jobs:
               }
 
               $patchJson = $patchBody | ConvertTo-Json -Depth 5
-              Invoke-GraphRequest -Uri "https://graph.microsoft.com/beta/deviceManagement/deviceEnrollmentConfigurations/$($profile.id)" -Method PATCH -Body $patchJson
+              $pendingWrite = $true
+              try {
+                Invoke-GraphRequest @graph -Method PATCH -Body $patchJson | Out-Null
+              } catch {
+                # Only a definite rejection of this single PATCH makes it safe
+                # to release early. A failed verification GET proves nothing.
+                $statusCode = [int]$_.Exception.Response.StatusCode
+                if ($statusCode -ge 400 -and $statusCode -lt 500 -and $statusCode -ne 408) {
+                  $pendingWrite = $false
+                }
+                throw
+              }
+              $verified = Invoke-GraphRequest @graph -Method GET
+              Assert-EspProfile $verified $profile.id
+              foreach ($expected in $updatedIds) {
+                if ($verified.selectedMobileAppIds -notcontains $expected) {
+                  throw 'ESP membership verification failed'
+                }
+              }
+              $pendingWrite = $false
               Write-Host "Added app to ESP profile '$($profile.displayName)'"
             } catch {
-              Write-Host "::warning::Failed to add app to ESP profile '$($profile.displayName)': $($_.Exception.Message)"
+              Write-Host "::warning::Could not coordinate or verify the ESP profile update."
               $failedProfiles += $profile.displayName
+            } finally {
+              # A timed-out PATCH may still commit. Let an uncertain lease expire.
+              if ($acquired -and -not $pendingWrite) {
+                try {
+                  if (-not (Set-EspLease -ProfileId $profile.id -Holder $holder -Release $true)) { throw 'Lease expired' }
+                } catch { Write-Host "::warning::ESP lease release unconfirmed. The lease expires automatically." }
+              }
             }
           }
 
@@ -3808,7 +3974,7 @@ jobs:
           if ($env:ESP_WARNING) { $warnings += $env:ESP_WARNING }
           if ($env:RELATIONSHIP_WARNING) { $warnings += $env:RELATIONSHIP_WARNING }
           if ($warnings.Count -gt 0) {
-            $callbackBody['warnings'] = $warnings
+            $callbackBody['warnings'] = @($warnings | ForEach-Object { $_.Substring(0, [Math]::Min(1000, $_.Length)) })
           }
 
           Send-Callback -Body $callbackBody -CallbackUrl $env:CALLBACK_URL -CallbackSecret $env:CALLBACK_SECRET -MaxRetries 5 | Out-Null
@@ -3857,6 +4023,10 @@ jobs:
           PRIVATE_CHECKOUT_OUTCOME: ${{ steps.private_checkout.outcome }}
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
         run: |
+          if ($env:RESULT_RECORDED -eq 'true') {
+            Write-Host 'Deployment result recorded for reconciliation. Skipping failure callback.'
+            return
+          }
           # Only send fallback error if a specific error callback wasn't already sent
           if ($env:ERROR_SENT -ne "true") {
             try {

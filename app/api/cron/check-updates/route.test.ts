@@ -4,6 +4,30 @@ import { beforeEach, afterEach, onTestFinished, describe, expect, it, vi } from 
 
 type Row = Record<string, unknown>;
 
+// The PostgREST double does not run track_automatic_packaging_job. Mirror
+// admission and pre-dispatch cancellation here. The SQL is exercised with
+// PostgreSQL in tracking-postgres.test.ts.
+function trackJob(job: Row) {
+  const config = job.package_config as Row | undefined;
+  if (!job.is_auto_update || !config?.autoUpdateHistoryId || config.updateOnlyCompanion) return;
+  const history = state.tables.auto_update_history?.find(row => row.id === config.autoUpdateHistoryId);
+  const policy = state.tables.app_update_policies?.find(row => row.id === job.auto_update_policy_id);
+  if (!history || !policy || history.policy_id !== policy.id) return;
+  if (job.status === 'cancelled' && history.packaging_job_id === job.id) {
+    history.status = 'cancelled';
+    history.error_message = job.error_message ?? 'Job cancelled';
+    if (policy.active_update_history_id === history.id) {
+      policy.active_update_history_id = null;
+      policy.last_auto_update_version = null;
+    }
+  } else if (job.status === 'queued' || job.status === 'awaiting_qa') {
+    history.packaging_job_id = job.id;
+    history.status = job.status === 'queued' ? 'packaging' : 'pending';
+    policy.active_update_history_id = history.id;
+    policy.last_auto_update_version = job.version;
+  }
+}
+
 const state = vi.hoisted(() => ({
   tables: {} as Record<string, Array<Record<string, unknown>>>,
   catalog: [] as Array<{ winget_id: string; latest_version: string }>,
@@ -17,7 +41,7 @@ const state = vi.hoisted(() => ({
   // PostgREST returns at most this many rows per response (1000 by default).
   maxRows: 1000,
   // Called after every read, to simulate concurrent writes between pages.
-  afterSelect: null as null | ((table: string) => void),
+  afterSelect: null as null | ((table: string, projection?: string) => void),
   demand: vi.fn(),
   dispatch: vi.fn(),
   isRateLimited: vi.fn(),
@@ -57,6 +81,7 @@ function query(table: string) {
   const run = () => {
     if (conflict) return { data: null, error: { code: '23505' } };
     const operation = inserting ? 'insert' : mode === 'delete' ? (inFilterChars ? 'stale' : 'cleanup')
+      : table === 'packaging_jobs' && eqPairs.includes('package_config->>updateOnlyCompanion=true') ? 'companion-attempts'
       : table === 'auto_update_history' ? (inFilterChars ? 'count' : 'cooldown') : projection;
     if (state.failQuery === table + ':' + operation) return { data: null, error: state.failure };
     if (inFilterChars > MAX_IN_FILTER_CHARS) {
@@ -71,6 +96,7 @@ function query(table: string) {
     if (table === 'upload_history' && single && projection !== 'removed_at') state.uploadLookup(eqPairs);
     const matched = rows().filter((row) => filters.every((filter) => filter(row)));
     if (changes) matched.forEach(row => Object.assign(row, changes));
+    if (table === 'packaging_jobs' && (inserting || changes?.status === 'cancelled')) matched.forEach(trackJob);
     if (mode === 'delete') {
       state.tables[table] = rows().filter((row) => !matched.includes(row));
       return { data: null, error: null };
@@ -87,6 +113,12 @@ function query(table: string) {
     if (single && limited.length > 1) return { data: null, error: { code: 'PGRST116' } };
     const copies = limited.map(row => ({
       ...row,
+      ...(projection?.includes('pendingPackagerPolicy:package_config->>pendingPackagerPolicy') ? {
+        pendingPackagerPolicy: (row.package_config as Row)?.pendingPackagerPolicy ?? null,
+      } : {}),
+      ...(projection?.includes('directPolicy:direct_packager_policies(job_id)') ? {
+        directPolicy: state.tables.direct_packager_policies?.find(item => item.job_id === row.id) ?? null,
+      } : {}),
       ...(projection?.includes('upload_history(') ? {
         upload_history: state.tables.upload_history.filter(upload => upload.packaging_job_id === row.id &&
           (historyUser === undefined || upload.user_id === historyUser)),
@@ -98,7 +130,7 @@ function query(table: string) {
         ? { packaging_jobs: projectJob(row.packaging_job_id) }
         : {}),
     }));
-    state.afterSelect?.(table);
+    state.afterSelect?.(table, projection);
     return { count: exactCount ? matched.length : null, data: single ? copies[0] ?? null : copies, error: null };
   };
 
@@ -688,11 +720,13 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       expect(state.tables.auto_update_history[0].status).toBe('cancelled');
       expect(state.dispatch).not.toHaveBeenCalled();
       if (failure) {
-        expect(state.tables.app_update_policies[0]).toEqual(before);
+        expect(state.tables.app_update_policies[0]).toEqual({ ...before, last_auto_update_version: null, active_update_history_id: null });
         state.afterSelect = null;
         state.failQuery = null;
         expect((await runCron()).autoUpdates.triggered).toBe(1);
-        expect(state.tables.auto_update_history.map(row => row.status)).toEqual(['cancelled', 'packaging']);
+        // Admission via QA resume leaves the second attempt pending until QA clears.
+        expect(state.tables.packaging_jobs[2].status).toBe('awaiting_qa');
+        expect(state.tables.auto_update_history.map(row => row.status)).toEqual(['cancelled', 'pending']);
       } else {
         expect(state.tables.app_update_policies[0]).toMatchObject({ deployment_config: null, policy_type: 'notify' });
       }
@@ -721,6 +755,34 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       state.tables.upload_history.push({ ...deployment('history', 'Own.Outdated', 'new', '2.0.0'), packaging_job_id: 'old' });
       return policy;
     }
+
+    it.each(['pending', 'settled'])('defers a direct companion that completes after refresh (%s)', async phase => {
+      const policy = directDeployment();
+      const job = state.tables.packaging_jobs[0];
+      job.status = 'uploading';
+      const recover = () => {
+        state.tables.direct_packager_policies = [];
+        const config = policy.deployment_config as Row;
+        policy.deployment_config = { ...config, updateOnlyCompanion: {
+          ...config.updateOnlyCompanion as Row, currentIntuneAppId: 'new', uploadHistoryId: 'history', deployedVersion: '2.0.0',
+        } };
+        policy.updated_at = '2026-07-14T05:10:01.000Z';
+      };
+      state.afterSelect = (table, projection) => {
+        if (table + ':' + projection !== lookup) return;
+        state.afterSelect = null;
+        job.status = 'deployed';
+        state.tables.direct_packager_policies = [{ job_id: job.id }];
+        if (phase === 'settled') recover();
+      };
+      expect((await runCron()).autoUpdates.triggered).toBe(0);
+      expect(state.afterSelect).toBeNull();
+      expect(state.tables.packaging_jobs).toHaveLength(1);
+      expect(state.tables.auto_update_history).toHaveLength(0);
+      if (phase === 'pending') recover();
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+      expect(state.tables.packaging_jobs.slice(1)).toMatchObject([{ package_config: { separateUpdateOnlyApp: true } }]);
+    });
 
     it('reuses the direct deployment when only the standard app needs another job', async () => {
       const policy = directDeployment();
@@ -1153,13 +1215,57 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       expect(state.tables.packaging_jobs).toHaveLength(1);
     });
 
-    it('holds a capped attempt read', async () => {
+    it.each(['failed', 'deployed'])('reads a second companion page before retrying after %s', async status => {
       const policy = failedSplit();
       state.maxRows = 1;
       const jobs = state.tables.packaging_jobs;
-      jobs.push({ ...jobs[0], id: 'hidden', status: 'deployed' });
-      expect((await runCron()).autoUpdates.failed).toBe(1);
-      expect(policy.last_auto_update_at).toBeUndefined();
+      jobs.push({ ...jobs[0], id: 'z-last', status });
+      expect((await runCron()).autoUpdates).toMatchObject({ failed: 0, triggered: status === 'failed' ? 1 : 0 });
+      if (status === 'deployed') expect(policy.last_auto_update_at).toBeUndefined();
+    });
+
+    it.each(['standard', 'split', 'companion'])('holds an unknown %s publication across checks but schedules a new release', async mode => {
+      const policy = failedSplit();
+      const jobs = state.tables.packaging_jobs;
+      const unknown = jobs[0];
+      if (mode !== 'companion') state.tables.upload_history[0].version = '1.0.0';
+      if (mode === 'standard') {
+        delete (policy.deployment_config as Row).updateOnlyCompanion;
+        unknown.package_config = {};
+      }
+      Object.assign(unknown, { archived_at: recent(), error_code: 'WORKFLOW_RESULT_UNKNOWN',
+        github_run_id: '123', callback_run_id: '123', auto_update_policy_id: mode === 'split' ? null : policy.id });
+      state.maxRows = 1;
+      jobs.unshift({ ...unknown, id: 'first', error_code: null, auto_update_policy_id: null });
+      for (const marker of ['2.0.0', null]) {
+        policy.last_auto_update_version = marker;
+        expect((await runCron()).autoUpdates).toMatchObject({ triggered: 0, skipped: 1, failed: 0 });
+        expect(jobs).toHaveLength(2);
+        expect(state.tables.auto_update_history).toHaveLength(0);
+        expect(policy.last_auto_update_at).toBeUndefined();
+      }
+      state.catalog[0].latest_version = '3.0.0';
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+      expect(jobs.slice(2).map(job => job.version)).toEqual(mode === 'standard' ? ['3.0.0'] : ['3.0.0', '3.0.0']);
+    });
+
+    it.each(['user_id', 'tenant_id', 'winget_id'])('ignores unknown publications for another %s', async field => {
+      failedSplit();
+      const jobs = state.tables.packaging_jobs;
+      jobs.push({ ...jobs[0], id: 'other', [field]: 'other', error_code: 'WORKFLOW_RESULT_UNKNOWN', github_run_id: '123' });
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+    });
+
+    it('rechecks unknown results after claiming a companion retry', async () => {
+      const policy = failedSplit();
+      state.afterSelect = table => {
+        if (table === 'app_update_policies' && policy.last_auto_update_at) {
+          Object.assign(state.tables.packaging_jobs[0], { error_code: 'WORKFLOW_RESULT_UNKNOWN', callback_run_id: '123' });
+        }
+      };
+      expect((await runCron()).autoUpdates.triggered).toBe(0);
+      expect(policy.last_auto_update_at).toBeTruthy();
+      expect(state.tables.packaging_jobs).toHaveLength(1);
     });
 
     it('finds a split policy beyond a capped first page', async () => {
@@ -1215,9 +1321,22 @@ describe('check-updates cron stale cleanup (hosted)', () => {
       expect((await runCron()).autoUpdates.triggered).toBe(0);
     });
 
+    it('holds a standard update while the deployed companion still has a pending policy write', async () => {
+      const policy = failedSplit('deployed');
+      policy.last_auto_update_version = null;
+      state.tables.upload_history[0].version = '1.0.0';
+      const config = state.tables.packaging_jobs[0].package_config as Row;
+      config.pendingPackagerPolicy = 'saving:1:absent';
+      expect((await runCron()).autoUpdates.triggered).toBe(0);
+      expect(state.tables.packaging_jobs).toHaveLength(1);
+      expect(policy.last_auto_update_at).toBeUndefined();
+      delete config.pendingPackagerPolicy;
+      expect((await runCron()).autoUpdates.triggered).toBe(1);
+    });
+
     it('fails closed on a companion read error without charging the policy', async () => {
       const policy = failedSplit();
-      state.failQuery = 'packaging_jobs:status,archived_at,cancelled_at,cancelled_by,auto_update_policy_id,error_code,error_details,github_run_id,callback_run_id';
+      state.failQuery = 'packaging_jobs:companion-attempts';
       expect((await runCron()).autoUpdates.failed).toBe(1);
       expect(state.tables.packaging_jobs).toHaveLength(1);
       expect(policy.consecutive_failures).toBe(1);
@@ -1226,7 +1345,7 @@ describe('check-updates cron stale cleanup (hosted)', () => {
 
     it('does not read companion jobs for an unsplit update', async () => {
       delete (state.tables.app_update_policies[0].deployment_config as Row).updateOnlyCompanion;
-      state.failQuery = 'packaging_jobs:status,archived_at,cancelled_at,cancelled_by,auto_update_policy_id,error_code,error_details,github_run_id,callback_run_id';
+      state.failQuery = 'packaging_jobs:companion-attempts';
       expect((await runCron()).autoUpdates.triggered).toBe(1);
       expect(state.tables.packaging_jobs).toHaveLength(1);
     });

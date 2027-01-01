@@ -12,6 +12,19 @@ const linked = (row: Pick<Job, 'github_run_id' | 'callback_run_id' | 'intune_app
 const active = ['queued', 'packaging', 'uploading'];
 const main = (job: Job) => job.is_auto_update && job.auto_update_policy_id && !isUpdateOnlyCompanion(job.package_config);
 
+// A run ID proves dispatch, not whether Intune was changed. Search before
+// limiting so archived jobs, manual retries and replaced policies all count.
+export async function hasUnknownWorkflowResult(
+  client: SupabaseClient, scope: Pick<Job, 'user_id' | 'tenant_id' | 'winget_id'>, version: string,
+) {
+  const { data, error } = await client.from('packaging_jobs').select('id')
+    .eq('user_id', scope.user_id).eq('tenant_id', scope.tenant_id)
+    .eq('winget_id', scope.winget_id).eq('version', version)
+    .eq('error_code', 'WORKFLOW_RESULT_UNKNOWN').limit(1);
+  if (error || !data) throw new Error('Could not verify workflow results');
+  return data.length > 0;
+}
+
 // Date.parse handles offsets but drops the last three digits of Postgres microseconds.
 function after(end: string, start: string) {
   const micros = (value: string) => (value.match(/\.(\d+)/)?.[1] ?? '').padEnd(6, '0').slice(3, 6);
@@ -48,6 +61,15 @@ export function automaticUpdateGuard(client: SupabaseClient<Database>, jobs: Job
   let snapshot: ReturnType<typeof loadSiblings> | undefined;
   const retired = new Set<string>();
   async function allowOutcome(job: Job) {
+    if (!job.is_auto_update || !job.auto_update_policy_id) return true;
+    try {
+      if (await hasUnknownWorkflowResult(client, job, job.version)) {
+        await retire([job.id], job, 'unknown');
+        return false;
+      }
+    } catch {
+      return false;
+    }
     if (!main(job)) return true;
     const siblings = await (snapshot ??= loadSiblings(client, jobs));
     const matches = siblings?.filter(row => row.auto_update_policy_id === job.auto_update_policy_id &&
@@ -71,7 +93,7 @@ export function automaticUpdateGuard(client: SupabaseClient<Database>, jobs: Job
     try {
       for (let i = 0; i < targets.length; i += 40) {
         const batch = targets.slice(i, i + 40).map(row => row.id);
-        if (!await retire(batch, job, covered)) return false;
+        if (!await retire(batch, job, covered ? 'covered' : 'superseded')) return false;
       }
       return winner;
     } catch {
@@ -79,7 +101,7 @@ export function automaticUpdateGuard(client: SupabaseClient<Database>, jobs: Job
     }
   }
 
-  async function retire(batch: string[], job: Job, covered: boolean) {
+  async function retire(batch: string[], job: Job, reason: 'unknown' | 'covered' | 'superseded') {
     // Holds and retest links can change updated_at earlier in this same tick.
     const fresh = await client.from('packaging_jobs').select(columns).in('id', batch).eq('is_auto_update', true);
     if (fresh.error || fresh.data?.length !== batch.length) return false;
@@ -87,14 +109,17 @@ export function automaticUpdateGuard(client: SupabaseClient<Database>, jobs: Job
     if (!targets.length) return true;
     if (targets.some(row => row.auto_update_policy_id !== job.auto_update_policy_id ||
       row.user_id !== job.user_id || row.tenant_id !== job.tenant_id || row.version !== job.version ||
-      row.companion === true || !waiting.includes(row.status) || row.archived_at || row.cancelled_at ||
-      linked(row) || (uncertain(row) && !covered))) return false;
+      (row.companion === true) !== isUpdateOnlyCompanion(job.package_config) ||
+      !waiting.includes(row.status) || row.archived_at || row.cancelled_at ||
+      linked(row) || (uncertain(row) && reason === 'superseded'))) return false;
 
     const now = new Date().toISOString();
     // Retain dispatch evidence when another deployment already covers an uncertain copy.
     const { data, error } = await client.from('packaging_jobs').update({
       status: 'duplicate_skipped', completed_at: now, archived_at: now,
-      status_message: 'Skipped because another automatic update covers this version.',
+      status_message: reason === 'unknown'
+        ? 'Skipped because the earlier deployment result was unknown. Check Intune before redeploying.'
+        : 'Skipped because another automatic update covers this version.',
     }).or(targets.map(row => `and(id.eq.${row.id},updated_at.eq.${row.updated_at})`).join(','))
       .in('status', waiting).is('archived_at', null).is('cancelled_at', null)
       .is('github_run_id', null).is('callback_run_id', null).is('intune_app_id', null).select('id');

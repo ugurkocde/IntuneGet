@@ -161,11 +161,12 @@ export const sqliteDeployedConfig = {
   },
 
   companionAttempts(policy: Pick<AppUpdatePolicy, 'user_id' | 'tenant_id' | 'winget_id'>, version: string) {
-    const rows = getDb().prepare(`SELECT * FROM packaging_jobs
+    const rows = getDb().prepare(`SELECT *, json_extract(package_config, '$.pendingPackagerPolicy') AS pendingPackagerPolicy
+      FROM packaging_jobs
       WHERE winget_id = ? AND user_id = ? AND tenant_id = ? AND version = ?
         AND json_extract(package_config, '$.updateOnlyCompanion') = 1`)
       .all(policy.winget_id, policy.user_id, policy.tenant_id, version) as Record<string, unknown>[];
-    return rows.map(parseJobRow);
+    return rows.map(row => ({ ...parseJobRow(row), pendingPackagerPolicy: row.pendingPackagerPolicy as string | null }));
   },
 
   uploadJob(policy: AppUpdatePolicy, uploadId: string, appId: string) {
@@ -176,8 +177,17 @@ export const sqliteDeployedConfig = {
   },
 
   savePolicySettings(policy: AppUpdatePolicy, config: AppUpdatePolicy['deployment_config'], updatedAt: string) {
+    // A settings backfill must not supersede a manual choice awaiting recovery.
     return getDb().prepare(`UPDATE app_update_policies SET deployment_config = ?, updated_at = ?
-      WHERE id = ? AND user_id = ? AND tenant_id = ? AND winget_id = ? AND updated_at = ?`)
+      WHERE id = ? AND user_id = ? AND tenant_id = ? AND winget_id = ? AND updated_at = ?
+        AND NOT EXISTS (
+          SELECT 1 FROM packaging_jobs j WHERE j.user_id = app_update_policies.user_id
+            AND j.tenant_id = app_update_policies.tenant_id AND j.winget_id = app_update_policies.winget_id
+            AND j.status = 'deployed' AND j.is_auto_update IS NOT 1
+            AND (json_extract(j.package_config, '$.pendingPackagerPolicy') = app_update_policies.id || ':' || app_update_policies.updated_at
+              OR json_extract(j.package_config, '$.pendingPackagerPolicy') GLOB
+                ('saving:[0-9]*:' || app_update_policies.id || ':' || app_update_policies.updated_at))
+        )`)
       .run(JSON.stringify(config), updatedAt, policy.id, policy.user_id, policy.tenant_id, policy.winget_id, policy.updated_at).changes === 1;
   },
 
@@ -351,6 +361,17 @@ export const sqliteDb: DatabaseAdapter = {
     },
   },
   jobs: {
+    async getPendingPackagerPolicies(limit) {
+      const rows = getDb().prepare(`
+        SELECT * FROM packaging_jobs
+        WHERE status = 'deployed' AND packager_id IS NOT NULL
+          AND tenant_id IS NOT NULL AND intune_app_id IS NOT NULL
+          AND json_type(package_config, '$.pendingPackagerPolicy') = 'text'
+        ORDER BY updated_at, id LIMIT ?
+      `).all(limit) as Record<string, unknown>[];
+      return rows.map(parseJobRow);
+    },
+
     /**
      * Get jobs by status
      */
@@ -610,7 +631,14 @@ export const sqliteDb: DatabaseAdapter = {
       const result = database.transaction(() => {
         const failure = data.status === 'deployed'
           ? database.prepare(`SELECT COALESCE(completed_at, updated_at) AS failed_at FROM packaging_jobs
-              WHERE id = ? AND status = 'failed' AND is_auto_update = 1`).get(id) as { failed_at: string } | undefined
+              WHERE id = ? AND status = 'failed' AND is_auto_update = 1
+                AND packager_id IS NOT NULL AND packager_id = coalesce(?, packager_id)
+                AND github_run_id IS NULL AND callback_run_id IS NULL
+                AND (intune_app_id IS NULL OR intune_app_id = coalesce(?, intune_app_id))
+                AND (error_message LIKE 'Job timed out after % minutes without progress.%'
+                  OR error_code IN ('WORKFLOW_START_UNCONFIRMED', 'WORKFLOW_PACKAGING_CALLBACK_TIMEOUT',
+                    'WORKFLOW_UPLOAD_CALLBACK_TIMEOUT'))`)
+            .get(id, data.packager_id ?? null, data.intune_app_id ?? null) as { failed_at: string } | undefined
           : undefined;
         const result = stmt.run(...values);
         if (result.changes > 0) syncSqliteAutoUpdate(database, id, failure?.failed_at);
@@ -660,21 +688,26 @@ export const sqliteDb: DatabaseAdapter = {
      */
     async forceRelease(jobId: string, observed: PackagingJob): Promise<PackagingJob | null> {
       if (!observed.packager_heartbeat_at) return null;
+      const uploading = observed.status === 'uploading';
+      if (uploading ? !observed.packager_id || !observed.intune_app_id : observed.status !== 'packaging') return null;
       return this.update(jobId, releasedClaim, {
-        status: 'packaging', archived_at: null, cancelled_at: null,
+        status: observed.status, archived_at: null, cancelled_at: null,
+        ...(uploading ? { intune_app_id: observed.intune_app_id, github_run_id: null, callback_run_id: null } : {}),
         packager_id: observed.packager_id,
         packager_heartbeat_at: observed.packager_heartbeat_at,
       });
     },
 
     /**
-     * Get stale jobs (packaging status with old heartbeat)
+     * An interrupted upload can be reclaimed only with its original app checkpoint.
      */
     async getStaleJobs(staleThreshold: Date): Promise<PackagingJob[]> {
       const database = getDb();
       const stmt = database.prepare(`
         SELECT * FROM packaging_jobs
-        WHERE status = 'packaging' AND archived_at IS NULL AND cancelled_at IS NULL
+        WHERE (status = 'packaging' OR (status = 'uploading' AND intune_app_id IS NOT NULL
+          AND packager_id IS NOT NULL AND github_run_id IS NULL AND callback_run_id IS NULL))
+        AND archived_at IS NULL AND cancelled_at IS NULL
         AND packager_heartbeat_at < ?
       `);
       const rows = stmt.all(staleThreshold.toISOString()) as Record<string, unknown>[];
@@ -810,7 +843,11 @@ export const sqliteDb: DatabaseAdapter = {
         filters.push('history.packaging_job_id = ?');
         params.push(filter.packagingJobId);
       }
-      if (filter?.packagingJobId === undefined) {
+      if (filter?.uploadId !== undefined) {
+        filters.push('history.id = ?');
+        params.push(filter.uploadId);
+      }
+      if (filter?.packagingJobId === undefined && filter?.uploadId === undefined) {
         filters.push("json_extract(job.package_config, '$.updateOnlyCompanion') IS NOT 1");
       }
       if (filter?.intuneDisplayName !== undefined) {
@@ -827,11 +864,33 @@ export const sqliteDb: DatabaseAdapter = {
           `SELECT history.* FROM upload_history AS history
            LEFT JOIN packaging_jobs AS job ON job.id = history.packaging_job_id
            WHERE ${filters.join(' AND ')}
-           ORDER BY history.deployed_at DESC
+           ORDER BY history.deployed_at DESC, history.rowid DESC
            LIMIT 1`
         )
         .get(...params) as UploadHistoryRecord | undefined;
       return row ?? null;
+    },
+
+    async listForUpdateCheck(userId) {
+      // A replacement may have a new Intune id. First discard obsolete versions
+      // of the same object, then let the scheduler compare replacement objects.
+      return getDb().prepare(`
+        WITH ranked AS (
+          SELECT history.rowid AS upload_row, ROW_NUMBER() OVER (
+            PARTITION BY history.user_id, history.intune_tenant_id, history.winget_id, history.intune_app_id
+            ORDER BY history.deployed_at DESC, history.rowid DESC
+          ) AS position,
+          COALESCE(NULLIF(TRIM(json_extract(job.package_config, '$.intuneDisplayName')), ''), history.display_name) AS deployment_name
+          FROM upload_history AS history
+          LEFT JOIN packaging_jobs AS job ON job.id = history.packaging_job_id
+          WHERE history.removed_at IS NULL
+            AND json_extract(job.package_config, '$.updateOnlyCompanion') IS NOT 1
+            ${userId ? 'AND history.user_id = ?' : ''}
+        )
+        SELECT history.*, ranked.deployment_name FROM ranked
+        JOIN upload_history AS history ON history.rowid = ranked.upload_row
+        WHERE ranked.position = 1 ORDER BY history.deployed_at DESC, history.rowid DESC
+      `).all(...(userId ? [userId] : [])) as Array<UploadHistoryRecord & { deployment_name: string }>;
     },
 
     async listAll(limit: number = 1000, excludeUpdateOnlyCompanions = false): Promise<UploadHistoryRecord[]> {
@@ -1215,17 +1274,13 @@ export const sqliteDb: DatabaseAdapter = {
           .run(userId, tenantId);
         return result.changes;
       }
-      const tuples = keep.map(() => '(?, ?)').join(', ');
-      const values: unknown[] = [];
-      for (const entry of keep) {
-        values.push(entry.wingetId, entry.intuneAppId);
-      }
-      const result = database
-        .prepare(
-          `DELETE FROM update_check_results
-           WHERE user_id = ? AND tenant_id = ? AND (winget_id, intune_app_id) NOT IN (${tuples})`
+      // Bind one JSON array so a large fleet cannot exceed SQLite's variable limit.
+      const result = database.prepare(`
+        DELETE FROM update_check_results
+        WHERE user_id = ? AND tenant_id = ? AND (winget_id, intune_app_id) NOT IN (
+          SELECT json_extract(value, '$.wingetId'), json_extract(value, '$.intuneAppId') FROM json_each(?)
         )
-        .run(userId, tenantId, ...values);
+      `).run(userId, tenantId, JSON.stringify(keep));
       return result.changes;
     },
   },

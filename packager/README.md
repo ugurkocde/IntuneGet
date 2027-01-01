@@ -55,6 +55,11 @@ PACKAGER_API_KEY=your-shared-packager-api-key
 # SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
 ```
 
+For direct Supabase mode, apply the database migrations shipped with the web app before starting workers.
+Schedule an authenticated GET to `/api/cron/cleanup-stale-jobs` every five minutes with
+`Authorization: Bearer <CRON_SECRET>` on the web server. The scheduled job reconciles deployment
+policies after local uploads and retries interrupted follow-up work. Keep the cron secret on the server.
+
 ### Optional Variables
 
 ```env

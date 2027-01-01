@@ -2,12 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const github = vi.hoisted(() => ({
   getWorkflowRun: vi.fn(),
+  getWorkflowRunAttemptJobs: vi.fn(),
   cancelWorkflowRun: vi.fn(),
 }));
 
 vi.mock('@/lib/github-actions', () => ({
   isGitHubActionsConfigured: () => true,
   getWorkflowRun: github.getWorkflowRun,
+  getWorkflowRunAttemptJobs: github.getWorkflowRunAttemptJobs,
   cancelWorkflowRun: github.cancelWorkflowRun,
   UNSTARTED_WORKFLOW_RUN_STATUSES: ['queued', 'waiting', 'pending', 'requested'],
 }));
@@ -32,6 +34,13 @@ describe('keepActuallyStaleJobs', () => {
   it('keeps running workflows alive', async () => {
     github.getWorkflowRun.mockResolvedValue({ status: 'in_progress' });
     expect(await keepActuallyStaleJobs([job()], { tenantsWithExecutingJobs: new Set() })).toEqual([]);
+  });
+
+  it.each(['success', 'failure'])('defers a published app to receipt recovery (%s)', async conclusion => {
+    github.getWorkflowRun.mockResolvedValue({ status: 'completed', conclusion });
+    github.getWorkflowRunAttemptJobs.mockResolvedValue({ jobs: [{ steps: [{ name: 'Upload to Intune', conclusion: 'success' }] }] });
+    expect(await keepActuallyStaleJobs([job({ callback_run_id: '42', status: 'uploading',
+      updated_at: new Date(Date.now() - 180 * 60_000).toISOString() })])).toEqual([]);
   });
 
   it('fails jobs whose workflow completed without a callback', async () => {
