@@ -763,12 +763,15 @@ export async function GET(request: Request) {
               profile = await currentProfile(candidate);
             } catch (error) {
               if (!(error instanceof WingetDependencyCompatibilityError)) throw error;
-              // Demand independently confirms and records the block. The next tick
-              // applies the normal compatibility outcome without guessing a profile.
-              await requestValidation(buildStoredJobWorkflowInputs(job, item, {
+              // Scope-specific failures leave the shared machine installer unblocked.
+              const demand = await requestValidation(buildStoredJobWorkflowInputs(job, item, {
                 callbackUrl, qaOverride: false, sanitizeAssignments: false,
               }));
-              await deferRelease('dependency compatibility check', validationPending);
+              if (demand.state === 'failed' && !demand.candidateId) {
+                await saveDemand(demand.identity, demand, true, validationPending);
+              } else {
+                await deferRelease('dependency compatibility check', validationPending);
+              }
               continue;
             }
             const { inputs, identity, packageDependencies } = profile;

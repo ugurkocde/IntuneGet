@@ -283,7 +283,7 @@ foreach ($dependency in $PackageDependencies) {
                 $null -eq ($rMinimum -as [version]) -or [version]"$rVersion.0" -lt [version]$rMinimum)) -or
             ([string]$dependency.architecture) -cne 'x64' -or
             $rSha -notmatch '\A[a-f0-9]{64}\z' -or
-            [string]$dependency.silentArgs -cne '/ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS="recordversion"' -or
+            [string]$dependency.silentArgs -cne '/ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS="recordversion,!desktopicon"' -or
             $dependency.nestedInstallerType -or $dependency.nestedInstallerPath -or $dependency.nestedInstallerFiles -or
             (-not [string]::Equals([string]$dependency.installerUrl, "$rBase/$rFile", [StringComparison]::Ordinal) -and
              -not [string]::Equals([string]$dependency.installerUrl, "$rBase/old/$rVersion/$rFile", [StringComparison]::Ordinal))) {
@@ -2652,37 +2652,27 @@ foreach ($dependency in @($PackageDependencies | Sort-Object order)) {
         $rCheck = @'
     function Test-MachineR {
         $minimum = [version]'__MINIMUM__'
-        # RStudio Desktop also ships an x86 session for pre-4.2 R. Other
-        # consumers of the x64 dependency must have the native executable.
+        # Only machine R-core registrations identify R installations to RStudio.
         $profiles = @()
         try {
             $profiles = @(Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\*' -ErrorAction Stop |
                 ForEach-Object { if ($_.ProfileImagePath) { [Environment]::ExpandEnvironmentVariables($_.ProfileImagePath).TrimEnd('\') + '\' } })
         } catch { return $false }
         foreach ($view in 'HKLM:\SOFTWARE', 'HKLM:\SOFTWARE\WOW6432Node') {
-            foreach ($key in 'R-core\R64', 'R-core\R64\*', 'R-core\R', 'R-core\R\*', 'Microsoft\Windows\CurrentVersion\Uninstall\R for Windows *_is1') {
+            foreach ($key in 'R-core\R64', 'R-core\R64\*', 'R-core\R', 'R-core\R\*') {
                 try { $entries = @(Get-ItemProperty -Path "$view\$key" -ErrorAction Stop) }
                 catch { continue }
                 foreach ($entry in $entries) {
                     try {
-                        if ($key -like '*Uninstall*') {
-                            $number = [string]$entry.DisplayVersion
-                            if ($entry.PSChildName -ne "R for Windows $($number)_is1") { continue }
-                            $location = [string]$entry.InstallLocation
-                        } else {
-                            $number = if ($entry.PSChildName -in 'R','R64') { $entry.'Current Version' } else { $entry.PSChildName }
-                            $location = [string]$entry.InstallPath
-                        }
-                        if ($number -notmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z' -or [version]"$number.0" -lt $minimum -or
-                            $location -notmatch '\A[A-Za-z]:\\') { continue }
+                        $versionText = if ($entry.PSChildName -in 'R','R64') { $entry.'Current Version' } else { $entry.PSChildName }
+                        if ([string]$versionText -notmatch '\A([0-9]+\.[0-9]+\.[0-9]+)(?: .+)?\z') { continue }
+                        $location = [string]$entry.InstallPath
+                        if ([version]"$($Matches[1]).0" -lt $minimum -or $location -notmatch '\A[A-Za-z]:\\') { continue }
                         $root = [IO.Path]::GetFullPath($location).TrimEnd('\') + '\'
                         if ($root -match '\\Users\\|\\AppData\\' -or
                             ($profiles | Where-Object { $root.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })) { continue }
-                        foreach ($exe in 'bin\x64\R.exe','bin\x64\Rterm.exe') {
-                            if (Test-Path -LiteralPath ($root + $exe) -PathType Leaf -ErrorAction Stop) { return $true }
-                        }
-                        if (__RSTUDIO__ -and [version]$number -lt [version]'4.2.0' -and
-                            (Test-Path -LiteralPath ($root + 'bin\i386\Rterm.exe') -PathType Leaf -ErrorAction Stop)) { return $true }
+                        if ((Test-Path -LiteralPath ($root + 'bin\x64\Rterm.exe') -PathType Leaf -ErrorAction Stop) -and
+                            (Test-Path -LiteralPath ($root + 'bin\x64\R.dll') -PathType Leaf -ErrorAction Stop)) { return $true }
                     } catch { continue }
                 }
             }
@@ -2694,8 +2684,7 @@ foreach ($dependency in @($PackageDependencies | Sort-Object order)) {
             throw 'RProject.R SHA-256 mismatch.'
         }
 '@
-        $rStudio = if ($WingetId -eq 'Posit.RStudio') { '$true' } else { '$false' }
-        $dependencyInstallLines += $rCheck.Replace('__MINIMUM__', $minimumR).Replace('__SHA__', $dependency.installerSha256).Replace('__RSTUDIO__', $rStudio)
+        $dependencyInstallLines += $rCheck.Replace('__MINIMUM__', $minimumR).Replace('__SHA__', $dependency.installerSha256)
         $installIndent = '        '
     }
     if ($isRuntimeDependency) {
@@ -2867,7 +2856,7 @@ public static class RuntimePlatform {
         } else {
             " -ArgumentList '$dependencyArgumentsEscaped'"
         }
-        $dependencyTimeout = if ($isWebView2Dependency) { $MainInstallerTimeoutMinutes } else { 10 }
+        $dependencyTimeout = if ($isRDependency) { 30 } elseif ($isWebView2Dependency) { $MainInstallerTimeoutMinutes } else { 10 }
         $dependencyInstallLines += "${installIndent}`$dependencyResult = Start-ADTProcess -FilePath `$dependencyPath$dependencyArgumentListFragment -WindowStyle Hidden -WaitForMsiExec -Timeout (New-TimeSpan -Minutes $dependencyTimeout) -TimeoutAction Stop -SuccessExitCodes @($dependencySuccessLiteral) -RebootExitCodes @($dependencyRebootLiteral) -PassThru"
     }
     $dependencyInstallLines += @(

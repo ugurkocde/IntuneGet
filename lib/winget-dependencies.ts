@@ -29,7 +29,7 @@ const DOTNET_ASPNETCORE_RUNTIME_PACKAGE_PATTERN =
 const EDGE_WEBVIEW2_RUNTIME_PACKAGE_PATTERN =
   /^Microsoft\.EdgeWebView2Runtime$/i;
 const R_PROJECT = /^RProject\.R$/;
-const R_INSTALL_ARGS = '/ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS="recordversion"';
+const R_INSTALL_ARGS = '/ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS="recordversion,!desktopicon"';
 const WINDOWS_APP_RUNTIME_2 = /^Microsoft\.WindowsAppRuntime\.2$/i;
 const VCLIBS_PACKAGE_PATTERN = /^Microsoft\.VCLibs\.(?:Desktop\.)?14$/i;
 const REVIEWED_VCLIBS_14 = {
@@ -472,7 +472,8 @@ export async function resolveWingetPackageDependencies(
             selectedVersion.split('.').some(part => Number(part) > 2147483647) ||
             ![base + file, base + 'old/' + selectedVersion + '/' + file].includes(selectedInstaller.url) ||
             selectedInstaller.architecture !== 'x64' || selectedInstaller.scope !== 'machine' ||
-            ('nestedInstallerFiles' in selectedInstaller && selectedInstaller.nestedInstallerFiles) ||
+            ('nestedInstallerFiles' in selectedInstaller && selectedInstaller.nestedInstallerFiles != null &&
+              (!Array.isArray(selectedInstaller.nestedInstallerFiles) || selectedInstaller.nestedInstallerFiles.length > 0)) ||
             selectedInstaller.nestedInstallerType || selectedInstaller.nestedInstallerPath ||
             selectedInstaller.sha256.trim() !== selectedInstaller.sha256) {
           throw new Error('Unreviewed RProject.R metadata');

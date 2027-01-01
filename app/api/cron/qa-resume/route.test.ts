@@ -2032,7 +2032,7 @@ describe('GET /api/cron/qa-resume', () => {
 
   it.each(['failed candidate', 'failed result', 'blocked app', 'passed result', 'queue busy', 'read error',
     'stale failure', 'changed profile', 'missing profile', 'invalid profile', 'reactivation',
-    'compatibility', 'completion error', 'renewed hold', 'hold read error', 'held replacement', 'ordinary pass'])('handles demand after release: %s', async kind => {
+    'compatibility', 'machine required', 'completion error', 'renewed hold', 'hold read error', 'held replacement', 'ordinary pass'])('handles demand after release: %s', async kind => {
     const packageDependencies: PackagedWingetDependency[] = kind === 'blocked app' ? [{
       packageIdentifier: 'Vendor.Prerequisite', version: '1.0', architecture: 'x64',
       installerUrl: 'https://example.test/dependency.exe', installerSha256: 'D'.repeat(64),
@@ -2053,6 +2053,11 @@ describe('GET /api/cron/qa-resume', () => {
       blocks.push(row);
       return { error: null };
     });
+    if (kind === 'machine required') {
+      dependencyResolverMock.mockRejectedValue(
+        new WingetDependencyCompatibilityError('private detail', 'user_scope_machine_dependencies', true)
+      );
+    }
     if (kind === 'compatibility') {
       const eligibility = await vi.importActual<typeof import('@/lib/package-eligibility')>('@/lib/package-eligibility');
       getPackageCompatibilityBlockMock.mockImplementation(eligibility.getPackageCompatibilityBlock);
@@ -2156,11 +2161,19 @@ describe('GET /api/cron/qa-resume', () => {
       expect(triggerPackagingWorkflowMock).toHaveBeenCalledOnce();
       return;
     }
-    if (kind === 'compatibility') {
-      expect(block).toHaveBeenCalledWith(expect.objectContaining({ block_code: 'trusted_installer_tuple_unavailable' }), expect.anything());
-      expect(store.row.status).toBe('awaiting_qa');
-      await tick();
-      expect(store.row.error_code).toBe('QA_PACKAGE_COMPATIBILITY_BLOCKED');
+    if (kind === 'compatibility' || kind === 'machine required') {
+      if (kind === 'compatibility') {
+        expect(block).toHaveBeenCalledWith(expect.objectContaining({ block_code: 'trusted_installer_tuple_unavailable' }), expect.anything());
+      } else {
+        expect(block).not.toHaveBeenCalled();
+      }
+      const message = kind === 'machine required'
+        ? 'This app requires machine-wide dependencies. Select a machine install instead of a user install.'
+        : 'This app is not currently available for deployment.';
+      expect(result).toMatchObject({ failed: 1, waiting: 0 });
+      expect(store.row).toMatchObject({
+        status: 'qa_failed', qa_candidate_id: null, status_message: message, error_message: message,
+      });
       expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledOnce();
       expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
       return;

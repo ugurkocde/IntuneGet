@@ -3978,12 +3978,12 @@ describe('PSADT offline dependency contract', () => {
       fileName: 'RProject.R-R-4.6.2-win.exe', installerType: 'inno', order: 1,
       installerUrl: 'https://cloud.r-project.org/bin/windows/base/old/4.6.2/R-4.6.2-win.exe',
       installerSha256: createHash('sha256').update('dependency-fixture').digest('hex'),
-      silentArgs: '/ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS="recordversion"', successCodes: [0], rebootCodes: [1641, 3010],
+      silentArgs: '/ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS="recordversion,!desktopicon"', successCodes: [0], rebootCodes: [1641, 3010],
     };
     const pack = (scope: 'user' | 'machine', overrides = {}) => generateRegistryUninstallPackage(
       'nullsoft', 'RStudio', [], {}, [{ ...dependency, ...overrides }], 'Posit.RStudio', 'RStudio',
       '2026.12.1+304', 'REGISTRY_UNINSTALL:RStudio', '/S /allusers', scope);
-    const generated = pack('machine');
+    const generated = pack('machine', { nestedInstallerFiles: [] });
     expect(generated).toContain('RequireAdmin = $True');
     expect(generated.slice(generated.indexOf('function Uninstall-ADTDeployment'))).not.toContain('RProject.R');
     expect(() => pack('user')).toThrow(/RProject.R metadata/);
@@ -3992,6 +3992,7 @@ describe('PSADT offline dependency contract', () => {
       generated.indexOf('# Snapshot uninstall entries'));
     const fixture = String.raw`
 $ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Utility
 $adtSession = @{ DirFiles = $PWD.Path }
 function Write-ADTLogEntry {}
 function Get-FileHash { [pscustomobject]@{ Hash = $hash } }
@@ -4005,6 +4006,8 @@ function Get-ItemProperty {
     else {
         switch ($case) {
             'newer' { $version = '4.7.1' }
+            'patched' { $version = '4.6.2 Patched' }
+            'prerelease' { $version = '4.7.0 Pre-release' }
             'older' { $version = '3.2.9' }
             'profile' { $location = 'D:\Profiles\person\R' }
             'unreadable' { throw 'Access denied' }
@@ -4021,10 +4024,10 @@ function Get-ItemProperty {
             }
         }
     }
-    if ($case -eq 'legacy' -and $Path -eq 'HKLM:\SOFTWARE\WOW6432Node\R-core\R\*') {
+    if ($case -eq 'wow64' -and $Path -eq 'HKLM:\SOFTWARE\WOW6432Node\R-core\R\*') {
         [pscustomobject]@{ PSChildName = $version; InstallPath = $location }
     }
-    if ($case -notin 'current','legacy' -and $Path -eq 'HKLM:\SOFTWARE\R-core\R64\*') {
+    if ($case -notin 'current','wow64' -and $Path -eq 'HKLM:\SOFTWARE\R-core\R64\*') {
         [pscustomobject]@{ PSChildName = $version; InstallPath = $location }
     }
     if ($case -eq 'current' -and $Path -eq 'HKLM:\SOFTWARE\R-core\R') {
@@ -4035,13 +4038,16 @@ function Test-Path {
     param($LiteralPath, $PathType)
     if ($LiteralPath -like '*Dependencies\*.exe') { return $true }
     if ($case -eq 'broken' -and !$script:starts) { return $false }
-    if ($case -eq 'current') { return $LiteralPath.EndsWith('\bin\x64\Rterm.exe') }
-    if ($case -eq 'legacy' -and !$script:starts) { return $LiteralPath.EndsWith('\bin\i386\Rterm.exe') }
-    return $LiteralPath.EndsWith('\bin\x64\R.exe')
+    if (!$script:starts) {
+        if ($case -eq 'exeOnly') { return $LiteralPath.EndsWith('\bin\x64\R.exe') }
+        if ($case -eq 'noDll') { return $LiteralPath.EndsWith('\bin\x64\Rterm.exe') }
+        if ($case -eq 'noTerm') { return $LiteralPath.EndsWith('\bin\x64\R.dll') }
+    }
+    return $LiteralPath.EndsWith('\bin\x64\Rterm.exe') -or $LiteralPath.EndsWith('\bin\x64\R.dll')
 }
 function Start-ADTProcess {
     param($FilePath, $ArgumentList, $Timeout, $TimeoutAction)
-    if ($ArgumentList -ne '${dependency.silentArgs}' -or $Timeout.TotalMinutes -ne 10 -or
+    if ($ArgumentList -ne '${dependency.silentArgs}' -or $Timeout.TotalMinutes -ne 30 -or
         $TimeoutAction -ne 'Stop' -or !$FilePath.EndsWith('${dependency.fileName}')) { throw 'Unexpected invocation' }
     $script:starts++
     [pscustomobject]@{ ExitCode = if ($case -eq 'reboot') { 3010 } else { 0 } }
@@ -4049,7 +4055,8 @@ function Start-ADTProcess {
 function Invoke-Fixture {
 ${block}
 }
-foreach ($case in 'minimum','newer','current','legacy','arp','older','profile','unreadable','user','malformed','broken','noResult','tampered','reboot') {
+$failures = @()
+foreach ($case in 'minimum','newer','current','wow64','patched','prerelease','arp','exeOnly','noDll','noTerm','older','profile','unreadable','user','malformed','broken','noResult','tampered','reboot') {
     $script:starts = 0
     $script:DependencyRebootExitCode = 0
     $hash = if ($case -eq 'tampered') { 'bad' } else { '${dependency.installerSha256}' }
@@ -4060,9 +4067,10 @@ foreach ($case in 'minimum','newer','current','legacy','arp','older','profile','
         throw
     }
     if ($case -eq 'reboot' -and $script:DependencyRebootExitCode -ne 3010) { throw 'Lost reboot result' }
-    $expected = [int]($case -notin 'minimum','newer','current','legacy','arp')
-    if ($script:starts -ne $expected -or $case -in 'noResult','tampered') { throw "Unexpected result for $case ($script:starts)" }
+    $expected = [int]($case -notin 'minimum','newer','current','wow64','patched','prerelease')
+    if ($script:starts -ne $expected -or $case -in 'noResult','tampered') { $failures += $case }
 }
+if ($failures) { throw "Unexpected install counts for $failures" }
 'passed'
 `;
     for (const shell of ['pwsh', 'powershell.exe']) {

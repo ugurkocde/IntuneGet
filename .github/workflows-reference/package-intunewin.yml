@@ -1403,7 +1403,7 @@ jobs:
                           $null -eq ($minimum -as [version]) -or [version]"$version.0" -lt [version]$minimum)) -or
                       ([string](Get-IntuneQADependencyProperty $Dependency 'architecture')) -cne 'x64' -or
                       $sha -notmatch '\A[a-f0-9]{64}\z' -or
-                      [string](Get-IntuneQADependencyProperty $Dependency 'silentArgs') -cne '/ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS="recordversion"' -or
+                      [string](Get-IntuneQADependencyProperty $Dependency 'silentArgs') -cne '/ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS="recordversion,!desktopicon"' -or
                       $nestedInstallerType -or $nestedInstallerPath -or (Get-IntuneQADependencyProperty $Dependency 'nestedInstallerFiles') -or
                       (-not [string]::Equals($installerUrl, "$base/$file", [StringComparison]::Ordinal) -and
                        -not [string]::Equals($installerUrl, "$base/old/$version/$file", [StringComparison]::Ordinal))) {

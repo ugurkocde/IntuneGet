@@ -142,10 +142,14 @@ describe('resolveWingetPackageDependencies', () => {
       }, { [packageIdentifier]: ['4.6.2'] }));
     }
 
+    it('accepts an empty nested installer list', async () => {
+      const metadata = { type: 'inno', nestedInstallerFiles: [] } as const;
+      await expect(resolve(metadata)).resolves.toHaveLength(1);
+    });
     it.each([url, base + 'R-4.6.2-win.exe'])('bundles %s', async url => {
       await expect(resolve({ url })).resolves.toMatchObject([{
         packageIdentifier: id, minimumVersion: '3.3.0', version: '4.6.2', architecture: 'x64',
-        installerType: 'inno', silentArgs: '/ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS="recordversion"',
+        installerType: 'inno', silentArgs: '/ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS="recordversion,!desktopicon"',
         successCodes: [0], rebootCodes: [1641, 3010],
       }]);
     });
