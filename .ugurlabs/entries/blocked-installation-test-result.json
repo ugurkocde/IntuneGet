@@ -1,5 +1,5 @@
 {
-  "title": "Deployments now close when installation test results stay blocked",
-  "summary": "When a test finished more than seven days ago and its result is blocked, Deployments explains that nothing was deployed and directs you to the newest version in the app catalog.",
+  "title": "Manual deployments can now close when installation test results stay blocked",
+  "summary": "If a manual deployment closes because a test finished more than seven days ago and its result is still blocked, Deployments explains that nothing was deployed and directs you to the newest version in the app catalog.",
   "type": "fixed"
 }

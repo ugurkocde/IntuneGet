@@ -400,19 +400,13 @@ export class AutoUpdateTrigger {
           return { success: false, skipped: true,
             skipReason: 'An earlier workflow may have deployed this version. Check Intune before redeploying.' };
         }
-        const unavailable = !options?.skipRateLimits || options.admitViaQaResume
-          ? ',and(status.eq.failed,error_code.eq.QA_RESULT_UNAVAILABLE)' : '';
         const { data: existing, error } = await this.supabase
-          .from('packaging_jobs').select('status, archived_at, cancelled_at, error_code')
+          .from('packaging_jobs').select('status, archived_at, cancelled_at')
           .eq('auto_update_policy_id', policy.id).eq('user_id', policy.user_id)
           .eq('tenant_id', policy.tenant_id).eq('version', updateInfo.latestVersion)
-          .or(`${active},${uncertain}${unavailable}`).limit(1).maybeSingle();
+          .or(`${active},${uncertain}`).limit(1).maybeSingle();
         if (error) return { success: false, error: readError };
         if (existing) {
-          if (existing.error_code === 'QA_RESULT_UNAVAILABLE') {
-            return { success: false, skipped: true,
-              skipReason: 'The installation test for this version could not be confirmed. Choose a newer version in the app catalog.' };
-          }
           if (!existing.archived_at && !existing.cancelled_at && ACTIVE_DEPLOYMENT_STATUSES.includes(existing.status)) {
             return { success: false, skipped: true, code: 'UPDATE_IN_PROGRESS',
               skipReason: `An update to version ${updateInfo.latestVersion} is already in progress. Check Deployments for its status.` };

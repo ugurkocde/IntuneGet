@@ -2567,8 +2567,7 @@ describe('unfinished hosted auto-updates', () => {
           && !(condition.includes('cancelled_at.is.null') && job.cancelled_at);
         const uncertain = condition.includes('github_run_id.is.null,callback_run_id.is.null')
           && !job.github_run_id && !job.callback_run_id && codes.includes(String(job.error_code));
-        return active || uncertain || (condition.includes('and(status.eq.failed,error_code.eq.QA_RESULT_UNAVAILABLE)')
-          && job.status === 'failed' && job.error_code === 'QA_RESULT_UNAVAILABLE');
+        return active || uncertain;
       });
       return { data: data ?? null, error: null };
     });
@@ -2632,15 +2631,6 @@ describe('unfinished hosted auto-updates', () => {
       archived_at: 'earlier', auto_update_policy_id: null, is_auto_update: false, state });
     expect(await run()).toMatchObject(held ? { skipped: true, skipReason: expect.stringContaining('Check Intune') } : { success: true });
     expect(history).toHaveBeenCalledTimes(held ? 1 : 2);
-    expect(await run('3.0.0')).toMatchObject({ success: true });
-  });
-
-  it('does not automatically repeat an unavailable test result for the same version', async () => {
-    const { jobs, run, history } = setup();
-    await run();
-    Object.assign(jobs[0], { status: 'failed', error_code: 'QA_RESULT_UNAVAILABLE' });
-    expect(await run()).toMatchObject({ skipped: true, skipReason: expect.stringContaining('installation test') });
-    expect(history).toHaveBeenCalledOnce();
     expect(await run('3.0.0')).toMatchObject({ success: true });
   });
 
