@@ -51,6 +51,19 @@ it('allows retrying a refused split create without an upload checkpoint', () => 
   expect(renderToStaticMarkup(createElement(UploadsPage))).toContain('Retry safely');
 });
 
+it('directs a deployment with an unavailable installation result to the catalog', () => {
+  fixture.status = 'failed';
+  const message = 'We could not confirm the installation test for this version, so we ended this deployment and nothing was deployed. Version 2.0 passed validation. Choose the newest version in the app catalog and deploy again.';
+  fixture.patch = { error_code: 'QA_RESULT_UNAVAILABLE', error_stage: 'validation', error_category: 'installer',
+    error_message: message, qa_status: { category: 'unavailable', reasonCode: 'QA_RESULT_UNAVAILABLE', message, nextEventAt: null } };
+  const html = renderToStaticMarkup(createElement(UploadsPage));
+  expect(html).toContain(message);
+  expect(html).toContain('href="/dashboard/apps?search=Example.App"');
+  expect(html).toContain('Choose a newer version');
+  expect(html).not.toContain('Retry safely');
+  expect(html).not.toContain('unsupported installer format');
+});
+
 it('keeps the validation error and replaces retry only with a newer passed version', () => {
   fixture.status = 'qa_failed';
   fixture.patch = { version: '2.7.0', error_message: 'Installation test failed.' };

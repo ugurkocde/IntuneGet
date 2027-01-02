@@ -223,6 +223,13 @@ it('does not query for completed jobs or invalid candidate ids', async () => {
   expect((await enrichCustomerQaStatus([job({ qa_candidate_id: 'untrusted' })]))[0].qa_status?.category).toBe('unavailable'); expect(from).not.toHaveBeenCalled();
 });
 
+it('shows the stored unavailable result on a failed deployment card', async () => {
+  const message = 'The installation test could not be confirmed. Version 2.0 passed validation.';
+  const [ended] = await enrichCustomerQaStatus([job({ status: 'failed', error_code: 'QA_RESULT_UNAVAILABLE', error_message: message })]);
+  expect(ended.qa_status).toEqual({ category: 'unavailable', reasonCode: 'QA_RESULT_UNAVAILABLE', message, nextEventAt: null });
+  expect(from).not.toHaveBeenCalled();
+});
+
 it('shows the stored supersession message as a terminal status', async () => {
   const message = 'A security check is still holding this version. Version 2.0 has since passed validation. Deploy 2.0 instead.';
   const [superseded] = await enrichCustomerQaStatus([job({

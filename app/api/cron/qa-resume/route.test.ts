@@ -2363,6 +2363,94 @@ describe('GET /api/cron/qa-resume', () => {
     return { job, inputs };
   }
 
+  async function visitPublication(kind: string) {
+    getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+    dependencyResolverMock.mockResolvedValue([]);
+    triggerPackagingWorkflowMock.mockResolvedValue({ runId: '987654321' });
+    const { job, inputs } = publicationJob();
+    const profile = buildQaPackageIdentityFromWorkflowInput({
+      ...inputs, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies: [],
+    });
+    job.execution_profile_sha256 = profile.executionProfileSha256;
+    const prior = JSON.parse(profile.canonicalJson);
+    prior.toolchain.packagerCommit = 'a'.repeat(40);
+    const canonical = canonicalQaJson(prior);
+    if (['held', 'relink', 'same demand'].includes(kind)) job.execution_profile_sha256 = qaSha256(canonical);
+    const candidate = {
+      ...job, id: job.qa_candidate_id, status: 'error', phase: 'publishing', github_run_id: '123456789',
+      finished_at: kind === 'invalid' ? 'unknown' : new Date(Date.now() - (kind === 'recent' ? 6 : 8) * 86400000).toISOString(),
+      package_profile_sha256: job.execution_profile_sha256,
+      test_config: { profileKind: prior.profileKind, packageProfileCanonicalJson: canonical, packageProfileSha256: job.execution_profile_sha256 },
+    };
+    securityHoldsMock.mockResolvedValue(kind === 'held' ? new Map([[job.installer_sha256.toLowerCase(), {}]]) : new Map());
+    ensureQaDemandMock.mockResolvedValue({ identity: profile, candidateId: kind === 'relink' ? 'replacement' : candidate.id, state: 'waiting' });
+    const store = jobStore(job);
+    const repair = { winget_id: job.winget_id, version: job.version, architecture: job.architecture,
+      qa_candidates: { installer_sha256: job.installer_sha256 }, status: 'blocked' };
+    const rows = kind === 'none' ? [] : kind === 'reopened' ? [{ ...repair, status: 'pending' }, repair] : [repair];
+    const repairs = chain({ data: rows, count: kind === 'truncated' ? 2 : rows.length, error: kind === 'read error' ? {} : null });
+    repairs.ilikeAnyOf = repairs.abortSignal = vi.fn(() => repairs);
+    let reads = 0;
+    let results = 0;
+    const from = vi.fn((table: string) => {
+      if (table === 'packaging_jobs') {
+        if (!reads++) return chain({ data: [structuredClone(job)], error: null });
+        if (kind === 'write error') {
+          const query = store.updateQuery();
+          const update = query.update as (patch: object) => unknown;
+          query.update = (patch: { status?: string }) => patch.status === 'failed' ? chain({ data: null, error: {} }) : update(patch);
+          return query;
+        }
+        return store.updateQuery();
+      }
+      if (table === 'qa_candidates') return candidateQuery([candidate]);
+      if (table === 'qa_results') return candidateQuery(kind === 'held' ? [candidate] : []);
+      if (table === 'qa_repair_requests') {
+        if (kind === 'race') store.row.qa_candidate_id = 'replacement';
+        return repairs;
+      }
+      if (table === 'qa_package_results') {
+        if (!results++ && kind !== 'same demand') return chain({ data: kind === 'pass' ? { outcome: 'Passed' } : null, error: null });
+        const newer = chain({ data: kind === 'newer' ? [{ tested_version: '2.0', tested_at_utc: '2027-01-03T00:00:00Z',
+          installer_sha256: 'C'.repeat(64) }] : [], error: kind === 'lookup error' ? {} : null });
+        newer.gt = vi.fn(() => newer);
+        return newer;
+      }
+      throw new Error('Unexpected table ' + table);
+    });
+    createServerClientMock.mockReturnValue({ from });
+    const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
+    return { ...store, from, counts: await response.json() };
+  }
+
+  it.each(['blocked', 'newer', 'lookup error', 'same demand'])('ends an old blocked publication: %s', async kind => {
+    const { row, counts } = await visitPublication(kind);
+    expect(counts).toMatchObject({ failed: 1, waiting: 0, resumed: 0 });
+    expect(row).toMatchObject({ status: 'failed', error_code: 'QA_RESULT_UNAVAILABLE', error_stage: 'validation',
+      error_category: 'installer', completed_at: expect.any(String), qa_completed_at: null,
+      status_message: expect.stringContaining('nothing was deployed'), error_message: row.status_message });
+    expect(row.error_message).toContain(kind === 'newer' ? '2.0' : 'newest version');
+    expect(handleAutoUpdateJobCompletionMock).toHaveBeenCalledExactlyOnceWith(row.id, 'failed', row.error_message);
+    expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['recent', 'invalid', 'reopened', 'none', 'read error', 'truncated', 'held', 'pass', 'relink', 'race', 'write error'])(
+    'distinguishes a blocked publication from %s', async kind => {
+      const { row, counts, from } = await visitPublication(kind);
+      expect(counts).toMatchObject({ failed: 0, resumed: Number(kind === 'pass'), waiting: Number(!['race', 'pass'].includes(kind)) });
+      if (kind !== 'pass') expect(row.status).toBe('awaiting_qa');
+      if (['race', 'relink'].includes(kind)) expect(row.qa_candidate_id).toBe('replacement');
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(Number(kind === 'pass'));
+      expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+      if (['recent', 'invalid', 'held', 'pass', 'relink'].includes(kind)) {
+        expect(from).not.toHaveBeenCalledWith('qa_repair_requests');
+        expect((await visitPublication('blocked')).counts.failed).toBe(1);
+      } else {
+        expect(from).toHaveBeenCalledWith('qa_repair_requests');
+      }
+    },
+  );
+
   it.each(['failed candidate', 'failed result', 'blocked app', 'blocked app with dependency error', 'passed result', 'queue busy', 'read error',
     'stale failure', 'changed profile', 'missing profile', 'invalid profile', 'reactivation',
     'compatibility', 'unreviewed_dependency', 'machine required', 'machine required lookup error',

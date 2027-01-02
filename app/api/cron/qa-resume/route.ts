@@ -36,6 +36,7 @@ import { QA_PRIORITY_AUTO_UPDATE_CUSTOMER, QA_PRIORITY_CUSTOMER } from '@/lib/qa
 import { InstallerPreflightError, isRetryableForBackgroundDispatch } from '@/lib/installer-preflight';
 import { fetchAvailableVersionsLive, getLiveInstallers } from '@/lib/manifest-api';
 import { resolveListedWingetVersion } from '@/lib/winget-version';
+import { blockedPublications } from '@/lib/customer-qa-status';
 import { findNewerPassedVersion } from '@/lib/qa/newer-passed-version';
 import { UninstallDetectionError } from '@/lib/uninstall-detection';
 import { reconcileCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
@@ -597,11 +598,40 @@ export async function GET(request: Request) {
         }
       };
 
-      // A completed VM run may still be awaiting result publication. Keep its
-      // customer jobs waiting for normal QA reconciliation, including during
-      // continuity, without treating publication failure as installer failure.
+      // A completed VM run may still be awaiting result publication. Give
+      // reconciliation and an independent customer pass precedence.
       if (!skipCandidateQa && candidateStatus === 'error' &&
           candidate?.phase === 'publishing' && candidate.github_run_id) {
+        const linked = candidate;
+        let checkOnError = true;
+        const endBlockedPublication = async () => {
+          checkOnError = false;
+          const finished = Date.parse(linked.finished_at ?? '');
+          if (!Number.isFinite(finished) || Date.now() - finished <= 7 * 86400000 ||
+              linked.id !== observed.qa_candidate_id || linked.winget_id !== job.winget_id || linked.version !== job.version ||
+              !linked.architecture || linked.architecture !== observed.architecture ||
+              !linked.installer_sha256 || linked.installer_sha256.toUpperCase() !== observed.installer_sha256?.toUpperCase()) return false;
+          const blocked = await blockedPublications(supabase, [{
+            winget_id: linked.winget_id, version: linked.version, architecture: linked.architecture, installer_sha256: linked.installer_sha256,
+          }]);
+          if (!blocked.length) return false;
+          if (await stopRepeat()) return true;
+          const newer = await findNewerPassedVersion(supabase, job.winget_id, linked.architecture, job.version, job.created_at, startedAt + PICKUP_CUTOFF_MS);
+          const message = 'We could not confirm the installation test for this version, so we ended this deployment and nothing was deployed. ' +
+            (newer ? `Version ${newer} passed validation. ` : '') + 'Choose the newest version in the app catalog and deploy again.';
+          const { data, error } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
+            status: 'failed', status_message: message, error_message: message,
+            error_code: 'QA_RESULT_UNAVAILABLE', error_stage: 'validation', error_category: 'installer',
+            qa_completed_at: null, completed_at: new Date().toISOString(),
+          }).eq('id', job.id).eq('status', 'awaiting_qa')).select('id').maybeSingle();
+          if (error) throw new Error('Could not end blocked publication');
+          if (data) {
+            failed++;
+            try { await handleAutoUpdateJobCompletion(job.id, 'failed', message); }
+            catch { console.error('[QA Resume] Could not finish auto update tracking after blocked publication.'); }
+          }
+          return true;
+        };
         // Publication state belongs to the linked QA candidate. A different
         // customer profile may already have its own exact passing result.
         // Recompute from dispatch inputs and today's trusted dependency graph;
@@ -630,6 +660,9 @@ export async function GET(request: Request) {
             // this request, do not persist a profile other than the one observed.
             if (demand.identity.executionProfileSha256 !== identity.executionProfileSha256 ||
                 (demand.state === 'waiting' && !demand.candidateId)) throw new Error('Requalification pending');
+            if (demand.state === 'waiting' && demand.candidateId === linked.id && await endBlockedPublication()) continue;
+            // A failed relink write is not evidence that the new demand stalled.
+            checkOnError = false;
             await saveDemand(identity, demand, demand.state === 'failed', 'Waiting for installation validation before deployment');
             // No claim or dispatch in the requalification cycle. The next tick
             // observes the new candidate through all existing security gates.
@@ -647,6 +680,7 @@ export async function GET(request: Request) {
           customerResultRecovered = true;
           customerResultDependencies = packageDependencies;
         } catch {
+          if (checkOnError && await endBlockedPublication().catch(() => false)) continue;
           waiting++; continue;
         }
       }

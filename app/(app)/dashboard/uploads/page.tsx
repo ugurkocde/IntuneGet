@@ -944,7 +944,7 @@ function UploadJobCard({
   const prefersReducedMotion = useReducedMotion();
 
   const newerVersion = job.status === 'qa_failed' && job.newer_passed_version;
-  const superseded = job.status === 'failed' && job.error_code === 'QA_SUPERSEDED_BY_NEWER_VERSION';
+  const superseded = job.status === 'failed' && (job.error_code === 'QA_SUPERSEDED_BY_NEWER_VERSION' || job.error_code === 'QA_RESULT_UNAVAILABLE');
   const securityBlocked = job.status === 'qa_failed' && job.qa_status?.category === 'installer_security_hold';
   const recordedScanMessage = job.status === 'qa_failed' && !job.qa_status
     && job.error_code === 'QA_FAILED_EXECUTION_PROFILE'

@@ -14,6 +14,15 @@ vi.mock('gt-next', () => ({
 beforeEach(() => { translation.messages = []; translation.localized = false; });
 
 describe('ErrorDisplay QA failure stage', () => {
+  it('shows the unavailable test result without package creation advice', () => {
+    const errorMessage = 'The installation test could not be confirmed. Choose the newest version in the app catalog.';
+    const html = renderToStaticMarkup(createElement(ErrorDisplay, {
+      errorCode: 'QA_RESULT_UNAVAILABLE', errorStage: 'validation', errorCategory: 'installer', errorMessage,
+    }));
+    expect(html).toContain(errorMessage);
+    expect(html).not.toContain('unsupported installer format');
+  });
+
   it.each(['installer', null])('explains an installer security refusal without package creation guidance: %s', errorCategory => {
     const html = renderToStaticMarkup(createElement(ErrorDisplay, {
       errorCode: 'QA_SECURITY_FLAGGED_CURRENT_VERSION', errorStage: 'validation', errorCategory,
