@@ -8,6 +8,7 @@ import { createServerClient } from '@/lib/supabase';
 import { firstCatalogInstaller, isUnityHubConverter, isUnityHubMsix } from '@/lib/packaging-adapters';
 import { getCatalogSource } from '@/lib/catalog';
 import { getAuthFromRequest } from '@/lib/auth/parse-token';
+import { requireTenantWriteAccess } from '@/lib/auth/tenant-write-access';
 import { logMigrationHistoryAsync, createSuccessEntry } from '@/lib/sccm/history-logger';
 import {
   prepareMigrations,
@@ -234,6 +235,10 @@ export async function POST(request: NextRequest) {
       dryRun: action === 'preview',
     };
 
+    // Migration data is shared by everyone in the tenant.
+    const denied = await requireTenantWriteAccess({ user: auth, authHeader: request.headers.get('Authorization'), tenantId: auth.tenantId });
+    if (denied) return denied;
+
     const supabase = createServerClient();
 
     // Verify migration ownership
@@ -436,6 +441,10 @@ export async function PATCH(request: NextRequest) {
         { status: 400 }
       );
     }
+
+    // Migration data is shared by everyone in the tenant.
+    const denied = await requireTenantWriteAccess({ user: auth, authHeader: request.headers.get('Authorization'), tenantId: auth.tenantId });
+    if (denied) return denied;
 
     const supabase = createServerClient();
 

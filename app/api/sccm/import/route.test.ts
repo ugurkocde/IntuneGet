@@ -6,7 +6,7 @@ import { skippedImportFile } from '@/lib/sccm/import-file';
 import { POST as importApps } from './route';
 import { POST as createMigration } from '../migrations/route';
 
-const identity = { userId: 'user', tenantId: 'tenant', email: 'account@example.test' };
+const identity = { userId: 'user', tenantId: 'tenant', email: 'account@example.test', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] };
 const sendMail = vi.hoisted(() => vi.fn(async () => ({ success: true })));
 vi.mock('@/lib/auth/parse-token', () => ({ getAuthFromRequest: async () => identity }));
 vi.mock('@/lib/email/service', () => ({

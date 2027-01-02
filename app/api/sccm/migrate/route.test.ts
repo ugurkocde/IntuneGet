@@ -4,7 +4,7 @@ import { POST } from './route';
 
 const catalog = vi.hoisted(() => ({ getVersionInstallerInfo: vi.fn() }));
 vi.mock('@/lib/catalog', () => ({ getCatalogSource: () => catalog }));
-vi.mock('@/lib/auth/parse-token', () => ({ getAuthFromRequest: () => ({ tenantId: 'tenant' }) }));
+vi.mock('@/lib/auth/parse-token', () => ({ getAuthFromRequest: () => ({ tenantId: 'tenant', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] }) }));
 vi.mock('@/lib/supabase', () => ({ createServerClient: () => ({
   from: () => ({
     select() { return this; }, eq() { return this; },

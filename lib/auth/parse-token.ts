@@ -16,6 +16,8 @@ export interface ParsedAuthToken {
   tenantId: string;
   email?: string;
   name?: string;
+  /** Entra directory role template ids. Undefined means unknown, see TokenUserInfo. */
+  directoryRoles?: string[];
 }
 
 /**
@@ -34,6 +36,7 @@ export async function parseAuthToken(authHeader: string | null): Promise<ParsedA
     tenantId: info.tenantId,
     email: info.userEmail !== 'unknown' ? info.userEmail : undefined,
     name: info.userName ?? undefined,
+    directoryRoles: info.directoryRoles,
   };
 }
 

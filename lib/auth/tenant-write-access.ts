@@ -24,7 +24,7 @@ export type DeployAccess =
   | { allowed: false; isAdministrator: false; reason: DeniedReason };
 
 interface Caller {
-  user: TokenUserInfo;
+  user: Pick<TokenUserInfo, 'userId' | 'tenantId' | 'directoryRoles'>;
   authHeader: string | null;
 }
 

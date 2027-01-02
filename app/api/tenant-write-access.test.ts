@@ -95,6 +95,10 @@ interface GatedRoute {
 const licensed = CURATED_APPS.find((app) => app.licenceAttestation)!;
 const claim = { discoveredAppId: 'app', discoveredAppName: 'App', wingetPackageId: 'Vendor.App' };
 const batch = { winget_id: 'Vendor.App', display_name: 'App', version: '1', tenant_ids: [TENANT] };
+const sccmImport = {
+  migrationName: 'Migration', fileType: 'json',
+  fileContent: JSON.stringify([{ ci_id: 1, localizedDisplayName: 'App' }]),
+};
 const GATED: GatedRoute[] = [
   { route: 'package', method: 'POST', load: () => import('./package/route'), body: { items: [{ id: '1', wingetId: 'Vendor.App' }] } },
   { route: 'package/skip-security-check', method: 'POST', load: () => import('./package/skip-security-check/route'), body: { jobId: ID, confirmed: true }, modes: ['hosted'] },
@@ -115,6 +119,14 @@ const GATED: GatedRoute[] = [
   },
   { route: 'curated-catalog/settings-verification', method: 'POST', load: () => import('./curated-catalog/settings-verification/route'), body: { items: [] } },
   { route: 'msp/batch-deployments', method: 'POST', load: () => import('./msp/batch-deployments/route'), body: batch, modes: ['hosted'] },
+  { route: 'sccm/import', method: 'POST', load: () => import('./sccm/import/route'), body: sccmImport, modes: ['hosted'] },
+  { route: 'sccm/match', method: 'POST', load: () => import('./sccm/match/route'), body: { migrationId: ID }, modes: ['hosted'] },
+  { route: 'sccm/match', method: 'PATCH', load: () => import('./sccm/match/route'), body: { appId: ID, wingetPackageId: 'Vendor.App' }, modes: ['hosted'] },
+  { route: 'sccm/migrate', method: 'POST', load: () => import('./sccm/migrate/route'), body: { migrationId: ID, appIds: [ID] }, query: '?action=execute', modes: ['hosted'] },
+  { route: 'sccm/migrate', method: 'PATCH', load: () => import('./sccm/migrate/route'), body: { appId: ID }, modes: ['hosted'] },
+  { route: 'sccm/migrations', method: 'POST', load: () => import('./sccm/migrations/route'), body: { name: 'Migration' }, modes: ['hosted'] },
+  { route: 'sccm/migrations', method: 'PATCH', load: () => import('./sccm/migrations/route'), body: { id: ID, name: 'Renamed' }, modes: ['hosted'] },
+  { route: 'sccm/migrations', method: 'DELETE', load: () => import('./sccm/migrations/route'), query: `?id=${ID}`, modes: ['hosted'] },
 ];
 const CASES = GATED.flatMap((entry) => (entry.modes ?? ['hosted', 'sqlite'] as const).map((mode) => ({ ...entry, mode })));
 
@@ -144,6 +156,8 @@ beforeEach(() => {
     msp_organizations: { primary_tenant_id: TENANT },
     msp_managed_tenants: [{ id: 'row', tenant_id: TENANT, display_name: 'Home' }],
     msp_batch_deployments: { id: 'batch' },
+    sccm_migrations: { id: ID, name: 'Migration', status: 'ready' },
+    sccm_apps: { id: ID, migration_id: ID, display_name: 'App', match_status: 'matched' },
   };
   signIn(TENANT);
   vi.stubEnv('INTUNEGET_DEPLOYER_GROUP_ID', '');
@@ -200,31 +214,94 @@ describe('batch deployments and the primary tenant', () => {
   });
 });
 
-/** Write handlers that resolve a tenant and stay open to every user, with the reason. */
+/** Write handlers that stay open to every user or use another check, with the reason. */
 const OPEN: Record<string, string> = {
+  'apps/[id]/rate POST': "The user's own rating.",
+  'auth/track-signin POST': 'Counts sign-ins.',
   'auth/verify-consent POST': 'Checks consent and caches the answer.',
+  'community/detection-feedback POST': "The user's own feedback.",
+  'community/suggestions POST': "The user's own suggestion.",
+  'community/suggestions/[id]/vote POST': "The user's own vote.",
+  'community/suggestions/[id]/vote DELETE': "The user's own vote.",
+  'cron/qa-dispatch POST': 'Needs the cron secret.',
+  'cron/qa-enqueue POST': 'Needs the cron secret.',
+  'curated-catalog/verification-profile POST': 'Needs the operator token.',
   'custom-apps POST': "Stores the user's own saved app. Deploying it goes through the package route.",
   'custom-apps DELETE': "Removes the user's own saved app.",
+  'diagnostics/page-error POST': 'Logs a browser error.',
   'intune/apps/deployed/config DELETE': "Stops tracking the user's own deployment. Changes nothing in Intune.",
   'intune/unmanaged-apps POST': 'Returns statistics. POST carries the filter.',
+  'msp/batch-deployments/[id] DELETE': 'Needs the batch_deploy MSP role. Only stops work.',
+  'msp/invitations POST': 'Needs the invite_members MSP role.',
+  'msp/invitations PATCH': 'Needs the invite_members MSP role.',
+  'msp/invitations DELETE': 'Needs the invite_members MSP role.',
+  'msp/invitations/accept POST': "Changes the user's own membership.",
+  'msp/members/[id] PATCH': 'Needs the change_roles MSP role.',
+  'msp/members/[id] DELETE': 'Needs the remove_members MSP role.',
+  'msp/organization POST': 'Creates an organization. Its primary tenant stays behind the deploy role.',
+  'msp/tenants POST': 'Needs the manage_tenants MSP role. The customer approves the link.',
+  'msp/tenants DELETE': 'Needs the manage_tenants MSP role. Only removes access.',
+  'msp/tenants/[id]/consent-url POST': 'Needs the manage_tenants MSP role. Returns a link.',
+  'msp/tenants/consent-approval POST': 'Needs an administrator role of the customer tenant.',
+  'msp/webhooks POST': 'Needs the manage_policies MSP role.',
+  'msp/webhooks/[id] PUT': 'Needs the manage_policies MSP role.',
+  'msp/webhooks/[id] DELETE': 'Needs the manage_policies MSP role.',
+  'msp/webhooks/[id]/test POST': 'Needs the manage_policies MSP role.',
+  'notifications/mark-all-read POST': "The user's own notifications.",
+  'notifications/mark-read POST': "The user's own notifications.",
+  'notifications/preferences PUT': "The user's own preferences.",
+  'package/callback POST': 'Needs the callback signature.',
+  'package/cancel POST': "Only stops the user's own job.",
+  'package/cleanup POST': 'Needs the cleanup secret.',
+  'package/clear-history POST': "Only archives the user's own finished jobs.",
+  'package/esp-lease POST': 'Needs the callback signature.',
+  'packager/esp-lease POST': 'Needs the packager key.',
+  'packager/jobs POST': 'Needs the packager key.',
+  'packager/jobs PATCH': 'Needs the packager key.',
+  'packager/jobs DELETE': 'Needs the packager key.',
+  'profile/image PUT': "The user's own picture.",
+  'profile/image DELETE': "The user's own picture.",
+  'qa/live/frame POST': 'Needs the ingest secret.',
+  'qa/live/frame DELETE': 'Needs the ingest secret.',
+  'qa/live/session POST': 'Needs a signed request.',
+  'qa/live/session/frame POST': 'Needs a signed request.',
+  'qa/live/session/frame DELETE': 'Needs a signed request.',
+  'revalidate/apps POST': 'Needs the callback signature.',
+  'stats/track-signin POST': 'Counts sign-ins.',
+  'tenant/deployer-group PUT': 'Needs an administrator role. Membership of the group is not enough.',
+  'tenant/deployer-group DELETE': 'Needs an administrator role. Membership of the group is not enough.',
+  'update-policies/[id] DELETE': "Only stops the user's own policy.",
+  'updates/available PATCH': "Hides or shows updates in the user's own list.",
+  'user/settings PATCH': "The user's own settings.",
+  'webhooks POST': "The user's own webhooks.",
+  'webhooks/[id] PUT': "The user's own webhooks.",
+  'webhooks/[id] DELETE': "The user's own webhooks.",
+  'webhooks/[id]/test POST': "The user's own webhooks.",
+  'webhooks/github POST': 'Needs the GitHub signature.',
 };
 
 describe('coverage of write routes', () => {
   const root = join(process.cwd(), 'app/api');
   const files = (dir: string): string[] => readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
-    return statSync(path).isDirectory() ? files(path) : name === 'route.ts' ? [path] : [];
+    return statSync(path).isDirectory() ? files(path) : /^route\.[jt]sx?$/.test(name) ? [path] : [];
+  });
+  const sources = files(root).map((file) => ({
+    route: relative(root, file).replace(/\\/g, '/').replace(/\/route\.[jt]sx?$/, ''),
+    source: readFileSync(file, 'utf8'),
+  }));
+
+  it('knows every write handler under app/api', () => {
+    const found = sources.flatMap(({ route, source }) =>
+      [...source.matchAll(/^export\s+(?:async\s+)?(?:function|const|let|var)\s+(POST|PUT|PATCH|DELETE)\b/gm)]
+        .map((match) => `${route} ${match[1]}`));
+    const known = [...GATED.map((entry) => `${entry.route} ${entry.method}`), ...Object.keys(OPEN)];
+    expect(found.sort()).toEqual(known.sort());
   });
 
-  it('knows every write handler that resolves a tenant', () => {
-    const found = files(root).flatMap((file) => {
-      const source = readFileSync(file, 'utf8');
-      if (!/resolveTargetTenantId|requireTenantWriteAccess/.test(source)) return [];
-      const route = relative(root, file).replace(/\\/g, '/').replace(/\/route\.ts$/, '');
-      return [...source.matchAll(/export async function (POST|PUT|PATCH|DELETE)\b/g)].map((match) => `${route} ${match[1]}`);
-    });
-    const known = [...GATED.map((entry) => `${entry.route} ${entry.method}`), ...Object.keys(OPEN)];
-    // DELETE only stops the caller's own policy.
-    expect(found.filter((entry) => entry !== 'update-policies/[id] DELETE').sort()).toEqual(known.sort());
+  it('has no handler exported in a form the scan above cannot read', () => {
+    const hidden = sources.filter(({ source }) =>
+      /^export\s*(?:\*|\{[^}]*\b(?:POST|PUT|PATCH|DELETE)\b|(?:const|let|var)\s*[{[])/m.test(source));
+    expect(hidden.map(({ route }) => route)).toEqual([]);
   });
 });
