@@ -199,3 +199,45 @@ ${upload.slice(start)}`;
   expect(result.stdout + result.stderr).not.toContain(approvalId);
   expect(result.stderr).toContain('Intune approval required');
 });
+
+for (const mode of ['bad request', 'activation pending', 'cleanup failed']) {
+  it(`keeps Graph diagnostics private on ${mode}`, { timeout: 60_000 }, () => {
+    const start = upload.indexOf('          } catch {', upload.indexOf('SUCCESS: Package deployed to Intune'));
+    expect(start).toBeGreaterThan(0);
+    const marker = 'private-graph-body-42';
+    const script = `
+$ErrorActionPreference = 'Stop'
+$activationPending = $env:MODE -eq 'activation pending'
+$appId = if ($env:MODE -ne 'bad request') { 'new-app' }
+function Remove-UncommittedJobApp { throw "cleanup: $env:MARKER" }
+function Send-ErrorCallback($Code, $Details, $Message) {
+  if ($activationPending) {
+    if ($Code -ne 'WORKFLOW_RESULT_UNKNOWN' -or $Details.intuneResourceState -ne 'activation_unconfirmed') {
+      throw 'Missing activation guard'
+    }
+  } elseif ($Code -ne 'INTUNE_BAD_REQUEST' -or $Details.statusCode -ne 400 -or
+      !$Details.errorDetail.Contains($env:MARKER) -or !$Message.Contains($env:MARKER)) {
+    throw 'Missing Graph details'
+  }
+  Write-Host 'Private callback verified'
+}
+try {
+  $failure = [Exception]::new("Bad request: $env:MARKER")
+  $failure | Add-Member Response ([pscustomobject]@{ StatusCode = 400 })
+  $failure.Data['CreateRefused'] = $true
+  $record = [Management.Automation.ErrorRecord]::new($failure, 'Graph', 'InvalidOperation', $null)
+  $record.ErrorDetails = [Management.Automation.ErrorDetails]::new("body: $env:MARKER")
+  throw $record
+${upload.slice(start)}`;
+    const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, MARKER: marker, MODE: mode },
+    });
+    if (result.error) throw result.error;
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('Private callback verified');
+    expect(result.stdout + result.stderr).not.toContain(marker);
+    expect(result.stderr).toContain('Intune upload failed');
+  });
+}

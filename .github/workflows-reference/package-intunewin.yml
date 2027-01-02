@@ -2770,7 +2770,7 @@ jobs:
                 $lookupUri = "${mobileAppsUri}?`$filter=$filter&`$select=id,displayName,notes,createdDateTime&`$top=100"
                 $lookup = Invoke-GraphRequest -Uri $lookupUri -MaxRetries 3
               } catch {
-                Write-Warning "Could not reconcile app creation for job $env:JOB_ID`: $($_.Exception.Message)"
+                Write-Warning 'Could not reconcile app creation for this job.'
                 return @{ App = $null }
               }
 
@@ -2901,7 +2901,7 @@ jobs:
               if ($contentCleanupState -ne 'deleted_uncommitted_app') { break }
             } catch {
               if ($_.Exception.Data['IntuneApprovalRequired']) { throw }
-              Write-Warning "Could not safely reconcile or remove failed Intune app ${appId}: $($_.Exception.Message)"
+              Write-Warning 'Could not safely reconcile or remove the failed Intune app.'
               break
             }
 
@@ -3344,7 +3344,7 @@ jobs:
                 break
               }
             } catch {
-              Write-Warning "Could not reconcile commit through the parent app: $($_.Exception.Message)"
+              Write-Warning 'Could not reconcile the commit through the parent app.'
             }
 
             $observedCommitState = if ($fileStatus) { $fileStatus.uploadState } else { "temporarily unavailable" }
@@ -3494,7 +3494,7 @@ jobs:
                   -Message 'The app may already exist in Intune. Check its content version before redeploying.' `
                   -Retryable $false -Details @{ intuneAppId = $appId; intuneResourceState = 'activation_unconfirmed' }
               }
-              throw
+              throw 'Intune upload failed. Verify the app content version before retrying.'
             }
 
             # Remove an app only when Graph confirms that no content version was
@@ -3544,7 +3544,7 @@ jobs:
                     $orphanCleanupState = 'retained_pending_approval'
                   } else {
                     $orphanCleanupState = 'retained_reconciliation_failed'
-                    Write-Warning "Could not safely reconcile or remove failed Intune app ${appId}: $($_.Exception.Message)"
+                    Write-Warning 'Could not safely reconcile or remove the failed Intune app.'
                   }
                 }
               }
@@ -3604,10 +3604,9 @@ jobs:
                   -Details @{ statusCode = $statusCode; error = $errorMsg; errorDetail = $errorDetail; intuneResourceState = $orphanCleanupState }
               }
             }
-            # PowerShell renders an unhandled Graph error on stderr, including
-            # any private approval code. Keep that evidence in the callback.
+            # A bare rethrow prints the private Graph response on stderr.
             if ($isApprovalRequired) { throw 'Intune approval required. Review the request in Intune.' }
-            throw
+            throw 'Intune upload failed. See the deployment details in IntuneGet.'
           }
 
       - name: Apply assignments
