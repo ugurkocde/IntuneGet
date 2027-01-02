@@ -358,7 +358,7 @@ export function UploadCart() {
               const retryable = errorData.retryable === true;
               clearPending(storeIds);
               setError({ code: errorData.code, packageId: errorData.package?.wingetId,
-                title: errorData.code === 'MANIFEST_UNAVAILABLE' ? 'Selected version is no longer available' : retryable ? 'Installer verification temporarily unavailable' : 'Deployment blocked before upload',
+                title: errorData.code === 'DEPLOY_ROLE_REQUIRED' ? 'You need a deploy role' : errorData.code === 'DEPLOY_ACCESS_UNAVAILABLE' ? 'Your deploy access could not be checked' : errorData.code === 'MANIFEST_UNAVAILABLE' ? 'Selected version is no longer available' : retryable ? 'Installer verification temporarily unavailable' : 'Deployment blocked before upload',
                 message: errorData.message || errorData.error || 'The installer could not be verified safely.', retryable,
                 blockedBeforeDispatch: true, startedCount: startedJobs.length, packageName: errorData.package?.displayName, packageVersion: errorData.package?.version });
               return;

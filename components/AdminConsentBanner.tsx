@@ -383,7 +383,7 @@ export function AdminConsentBanner({ onConsentGranted }: AdminConsentBannerProps
           )}
 
           <p className="text-xs text-text-muted mt-4">
-            This is a one-time setup. After consent is granted, any user with Intune permissions can use IntuneGet.
+            This is a one-time setup. After consent is granted, Global, Privileged Role and Intune Administrators can deploy apps, and so can members of the deployer group chosen in Settings.
           </p>
         </div>
       </div>

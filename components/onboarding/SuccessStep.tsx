@@ -111,8 +111,9 @@ export function SuccessStep({ userName, callbackUrl }: SuccessStepProps) {
 
       {/* Additional info */}
       <p className="text-xs text-text-muted mt-6">
-        <T>Any user with Intune permissions in your organization can now use
-        IntuneGet.</T>
+        <T>Global Administrators, Privileged Role Administrators and Intune
+        Administrators in your organization can now deploy apps. To allow more
+        people, choose a deployer group in Settings.</T>
       </p>
     </div>
   );
