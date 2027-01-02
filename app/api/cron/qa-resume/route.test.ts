@@ -2363,6 +2363,135 @@ describe('GET /api/cron/qa-resume', () => {
     return { job, inputs };
   }
 
+  async function visitPublication(kind: string) {
+    getFeatureFlagsMock.mockReturnValue({ localPackager: false });
+    dependencyResolverMock.mockResolvedValue([]);
+    triggerPackagingWorkflowMock.mockResolvedValue({ runId: '987654321' });
+    const { job, inputs } = publicationJob(kind === 'automatic');
+    const dependencyError = ['removed', 'listed', 'empty', 'list error', 'timeout', 'dependency with pass', 'dependency with hold'].includes(kind);
+    if (dependencyError) dependencyResolverMock.mockRejectedValueOnce(new Error('Manifest unavailable'));
+    vi.mocked(fetchAvailableVersionsLive).mockReset().mockResolvedValue(
+      kind === 'empty' ? [] : kind === 'listed' ? [`v${job.version}`, '2.0'] : ['2.0'],
+    );
+    if (kind === 'list error' || kind === 'timeout') {
+      vi.mocked(fetchAvailableVersionsLive).mockRejectedValue(new Error(kind));
+    }
+    const profile = buildQaPackageIdentityFromWorkflowInput({
+      ...inputs, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies: [],
+    });
+    job.execution_profile_sha256 = profile.executionProfileSha256;
+    const prior = JSON.parse(profile.canonicalJson);
+    prior.toolchain.packagerCommit = 'a'.repeat(40);
+    const canonical = canonicalQaJson(prior);
+    if (['held', 'relink', 'same demand', 'hold read error', 'demand error'].includes(kind)) job.execution_profile_sha256 = qaSha256(canonical);
+    const candidate = {
+      ...job, id: job.qa_candidate_id, status: 'error', phase: 'publishing', github_run_id: '123456789',
+      finished_at: kind === 'invalid' ? 'unknown' : new Date(Date.now() - (kind === 'recent' ? 6 : 8) * 86400000).toISOString(),
+      package_profile_sha256: job.execution_profile_sha256,
+      test_config: { profileKind: prior.profileKind, packageProfileCanonicalJson: canonical, packageProfileSha256: job.execution_profile_sha256 },
+    };
+    const heldHash = kind === 'current hold' ? 'c'.repeat(64) : job.installer_sha256.toLowerCase();
+    const held = ['held', 'unchanged hold', 'dependency with hold', 'current hold'].includes(kind);
+    securityHoldsMock.mockImplementation(async (_client, hashes: string[]) =>
+      held && hashes.includes(heldHash) ? new Map([[heldHash, {}]]) : new Map());
+    ensureQaDemandMock.mockResolvedValue({ identity: profile, candidateId: kind === 'relink' ? 'replacement' : candidate.id, state: 'waiting' });
+    if (kind === 'demand error') ensureQaDemandMock.mockRejectedValueOnce(new Error('Demand unavailable'));
+    const store = jobStore(job);
+    const repair = { winget_id: job.winget_id, version: job.version, architecture: job.architecture,
+      qa_candidates: { installer_sha256: job.installer_sha256 }, status: 'blocked' };
+    const rows = kind === 'none' ? [] : kind === 'reopened' ? [{ ...repair, status: 'pending' }, repair] : [repair];
+    const repairs = chain({ data: rows, count: kind === 'truncated' ? 2 : rows.length, error: kind === 'read error' ? {} : null });
+    repairs.ilikeAnyOf = repairs.abortSignal = vi.fn(() => repairs);
+    let reads = 0;
+
+    const from = vi.fn((table: string) => {
+      if (table === 'packaging_jobs') {
+        if (!reads++) return chain({ data: [structuredClone(job)], error: null });
+        if (kind === 'write error') {
+          const query = store.updateQuery();
+          const update = query.update as (patch: object) => unknown;
+          query.update = (patch: { status?: string }) => patch.status === 'failed' ? chain({ data: null, error: {} }) : update(patch);
+          return query;
+        }
+        return store.updateQuery();
+      }
+      if (table === 'qa_candidates') return candidateQuery([candidate]);
+      if (table === 'qa_results') {
+        if (kind === 'hold read error') return chain({ data: null, error: {} });
+        const current = candidateQuery(held ? [{ installer_sha256: heldHash, winget_id: job.winget_id }] : []);
+        current.abortSignal = vi.fn(() => current);
+        return current;
+      }
+      if (table === 'qa_repair_requests') {
+        if (kind === 'race') store.row.qa_candidate_id = 'replacement';
+        return repairs;
+      }
+      if (table === 'qa_package_results') {
+        const passes = ['pass', 'dependency with pass', 'other profile'].includes(kind);
+        const result = kind === 'result error' ? chain({ data: null, error: {} }) : candidateQuery(passes ? [{
+          winget_id: job.winget_id, tested_version: job.version, architecture: job.architecture,
+          installer_sha256: job.installer_sha256, outcome: 'Passed',
+          package_profile_sha256: kind === 'other profile' ? 'D'.repeat(64) : job.execution_profile_sha256,
+        }] : []);
+        result.abortSignal = vi.fn(() => result);
+        const newer = chain({ data: kind === 'newer' ? [{ tested_version: '2.0', tested_at_utc: '2027-01-03T00:00:00Z',
+          installer_sha256: 'C'.repeat(64) }] : [], error: kind === 'lookup error' ? {} : null });
+        newer.gt = vi.fn(() => newer);
+        return { select: (columns: string) => columns === 'outcome' ? (result.select as (value: string) => unknown)(columns) : newer };
+      }
+      throw new Error('Unexpected table ' + table);
+    });
+    createServerClientMock.mockReturnValue({ from });
+    const response = await GET(new Request('https://example.test/api/cron/qa-resume', { headers: { authorization: 'Bearer secret' } }));
+    return { ...store, from, counts: await response.json() };
+  }
+
+  it.each(['blocked', 'newer', 'lookup error', 'same demand', 'removed'])('ends an old blocked publication: %s', async kind => {
+    const { row, counts } = await visitPublication(kind);
+    expect(counts).toMatchObject({ failed: 1, waiting: 0, resumed: 0 });
+    expect(row).toMatchObject({ status: 'failed', error_code: 'QA_RESULT_UNAVAILABLE', error_stage: 'validation',
+      error_category: 'installer', completed_at: expect.any(String), qa_completed_at: null,
+      status_message: expect.stringContaining('nothing was deployed'), error_message: row.status_message });
+    expect(row.error_message).toContain(kind === 'newer' ? '2.0' : 'newest version');
+    expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+    if (kind === 'removed') expect(fetchAvailableVersionsLive).toHaveBeenCalledWith(row.winget_id, { strict: true });
+    else expect(fetchAvailableVersionsLive).not.toHaveBeenCalled();
+    expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['recent', 'invalid', 'reopened', 'none', 'read error', 'truncated', 'held', 'pass', 'relink', 'race', 'write error'])(
+    'distinguishes a blocked publication from %s', async kind => {
+      const { row, counts, from } = await visitPublication(kind);
+      expect(counts).toMatchObject({ failed: 0, resumed: Number(kind === 'pass'), waiting: Number(!['race', 'pass'].includes(kind)) });
+      if (kind !== 'pass') expect(row.status).toBe('awaiting_qa');
+      if (['race', 'relink'].includes(kind)) expect(row.qa_candidate_id).toBe('replacement');
+      expect(triggerPackagingWorkflowMock).toHaveBeenCalledTimes(Number(kind === 'pass'));
+      expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+      if (['recent', 'invalid', 'held', 'pass', 'relink'].includes(kind)) {
+        expect(from).not.toHaveBeenCalledWith('qa_repair_requests');
+        expect((await visitPublication('blocked')).counts.failed).toBe(1);
+      } else {
+        expect(from).toHaveBeenCalledWith('qa_repair_requests');
+      }
+    },
+  );
+
+  it.each(['result error', 'dependency with pass', 'hold read error', 'dependency with hold', 'unchanged hold',
+    'demand error', 'listed', 'empty', 'list error', 'timeout', 'other profile', 'automatic', 'current hold'])(
+    'keeps a blocked publication waiting: %s', async kind => {
+      const { row, counts } = await visitPublication(kind);
+      expect(counts).toMatchObject({ failed: 0, resumed: 0, waiting: 1 });
+      expect(row.status).toBe('awaiting_qa');
+      expect(handleAutoUpdateJobCompletionMock).not.toHaveBeenCalled();
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+      if (['listed', 'empty', 'list error', 'timeout'].includes(kind)) {
+        expect(fetchAvailableVersionsLive).toHaveBeenCalledWith(row.winget_id, { strict: true });
+      } else {
+        expect(fetchAvailableVersionsLive).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it.each(['failed candidate', 'failed result', 'blocked app', 'blocked app with dependency error', 'passed result', 'queue busy', 'read error',
     'stale failure', 'changed profile', 'missing profile', 'invalid profile', 'reactivation',
     'compatibility', 'unreviewed_dependency', 'machine required', 'machine required lookup error',

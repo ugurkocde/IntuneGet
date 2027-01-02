@@ -20,7 +20,7 @@ export type CustomerUpstreamReason = 'UPSTREAM_SOURCE_BACKOFF' | 'UPSTREAM_METAD
 
 export interface CustomerQaStatus {
   category: 'blocked_upstream' | 'installer_security_hold' | 'source_retry' | 'automatic_retry' | 'reputation_unknown' | 'publication' | 'queued' | 'testing' | 'unavailable';
-  reasonCode?: CustomerUpstreamReason | 'VERSION_UNAVAILABLE' | 'PACKAGE_UNAVAILABLE' | 'ARCHITECTURE_UNAVAILABLE' | 'QA_SUPERSEDED_BY_NEWER_VERSION' | 'PUBLICATION_BLOCKED';
+  reasonCode?: CustomerUpstreamReason | 'VERSION_UNAVAILABLE' | 'PACKAGE_UNAVAILABLE' | 'ARCHITECTURE_UNAVAILABLE' | 'QA_SUPERSEDED_BY_NEWER_VERSION' | 'QA_RESULT_UNAVAILABLE' | 'PUBLICATION_BLOCKED';
   message: string;
   nextEventAt: string | null;
   installerFindings?: CustomerInstallerFindings;

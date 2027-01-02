@@ -94,7 +94,9 @@ function storedAvailabilityStatus(job: PackagingJob): CustomerQaStatus | null {
   return { category: 'unavailable', reasonCode: disposition.code, message: disposition.message, nextEventAt: null };
 }
 
-async function blockedPublications(client: ReturnType<typeof createServerClient>, candidates: Candidate[]) {
+export async function blockedPublications<T extends Pick<Candidate, 'winget_id' | 'version' | 'architecture' | 'installer_sha256'>>(
+  client: ReturnType<typeof createServerClient>, candidates: T[],
+) {
   const { data, error, count } = await client.from('qa_repair_requests')
     .select('winget_id,version,architecture,status,qa_candidates!inner(installer_sha256)', { count: 'exact' })
     .ilikeAnyOf('qa_candidates.installer_sha256', [...new Set(candidates.map(row => row.installer_sha256))])
@@ -115,7 +117,7 @@ async function blockedPublications(client: ReturnType<typeof createServerClient>
 async function enrichExistingCustomerQaStatus<T extends PackagingJob>(jobs: T[]): Promise<Array<T & { qa_status?: CustomerQaStatus }>> {
   jobs = jobs.map(job => {
     if (job.status === 'blocked_upstream') return { ...job, qa_status: customerUpstreamStatus(job.error_code) };
-    if (job.status === 'failed' && job.error_code === 'QA_SUPERSEDED_BY_NEWER_VERSION') {
+    if (job.status === 'failed' && (job.error_code === 'QA_SUPERSEDED_BY_NEWER_VERSION' || job.error_code === 'QA_RESULT_UNAVAILABLE')) {
       const superseded: CustomerQaStatus = {
         category: 'unavailable', reasonCode: job.error_code,
         message: job.error_message || job.status_message || 'Choose a newer version from the app catalog.',

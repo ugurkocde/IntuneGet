@@ -36,6 +36,7 @@ import { QA_PRIORITY_AUTO_UPDATE_CUSTOMER, QA_PRIORITY_CUSTOMER } from '@/lib/qa
 import { InstallerPreflightError, isRetryableForBackgroundDispatch } from '@/lib/installer-preflight';
 import { fetchAvailableVersionsLive, getLiveInstallers } from '@/lib/manifest-api';
 import { resolveListedWingetVersion } from '@/lib/winget-version';
+import { blockedPublications } from '@/lib/customer-qa-status';
 import { findNewerPassedVersion } from '@/lib/qa/newer-passed-version';
 import { UninstallDetectionError } from '@/lib/uninstall-detection';
 import { reconcileCatalogInstaller } from '@/lib/catalog-installer-reconciliation';
@@ -52,13 +53,14 @@ const TERMINAL_MANIFEST_CODES = new Set(['MANIFEST_UNAVAILABLE', 'INSTALLER_TYPE
 export const maxDuration = 300;
 
 // Only qa_results mirrors the current qaResult. Package history can retain discarded rows.
-async function hasHeldCurrentResult(client: ReturnType<typeof createServerClient>, wingetId: string) {
-  const { data, error } = await client.from('qa_results')
-    .select('installer_sha256').eq('winget_id', wingetId).maybeSingle();
+async function hasHeldCurrentResult(client: ReturnType<typeof createServerClient>, wingetId: string, signal?: AbortSignal) {
+  const query = client.from('qa_results').select('installer_sha256').eq('winget_id', wingetId);
+  if (signal) query.abortSignal(signal);
+  const { data, error } = await query.maybeSingle();
   if (error) throw new Error('Publication result unavailable');
   const hash = data?.installer_sha256?.toLowerCase();
   if (!hash) return false;
-  return (await loadInstallerSecurityHolds(client, [hash])).has(hash);
+  return (await loadInstallerSecurityHolds(client, [hash], signal)).has(hash);
 }
 
 function securityResumeDueAt(next: number, now: number, malicious: number | undefined) {
@@ -534,6 +536,7 @@ export async function GET(request: Request) {
       }
 
       // Rebuild the profile from the stored dispatch inputs and current trusted dependencies.
+      let dependencyLookupFailed = false;
       const currentProfile = async (linked: NonNullable<typeof candidate>) => {
         const inputs = buildStoredJobWorkflowInputs(job, item, {
           callbackUrl, qaOverride: false, sanitizeAssignments: false,
@@ -549,6 +552,9 @@ export async function GET(request: Request) {
         const packageDependencies = await resolveWingetPackageDependencies({
           wingetId: inputs.wingetId, version: inputs.version, architecture: inputs.architecture,
           installerSha256: inputs.installerSha256, installScope,
+        }).catch(error => {
+          dependencyLookupFailed = true;
+          throw error;
         });
         const identity = buildQaPackageIdentityFromWorkflowInput({ ...inputs, installScope, psadtConfig: JSON.stringify(QA_DEPLOYMENT_TEST_PSADT_CONFIG), packageDependencies });
         return { inputs, installScope, identity, packageDependencies };
@@ -597,11 +603,55 @@ export async function GET(request: Request) {
         }
       };
 
-      // A completed VM run may still be awaiting result publication. Keep its
-      // customer jobs waiting for normal QA reconciliation, including during
-      // continuity, without treating publication failure as installer failure.
+      // A completed VM run may still be awaiting result publication. Give
+      // reconciliation and an independent customer pass precedence.
       if (!skipCandidateQa && candidateStatus === 'error' &&
           candidate?.phase === 'publishing' && candidate.github_run_id) {
+        const linked = candidate;
+        const endBlockedPublication = async (requireMissingVersion = false) => {
+          const deadline = startedAt + PICKUP_CUTOFF_MS;
+          if (job.is_auto_update !== false || Date.now() >= deadline) return false;
+          const finished = Date.parse(linked.finished_at ?? '');
+          if (!Number.isFinite(finished) || Date.now() - finished <= 7 * 86400000 ||
+              linked.id !== observed.qa_candidate_id || linked.winget_id !== job.winget_id || linked.version !== job.version ||
+              !linked.architecture || linked.architecture !== observed.architecture ||
+              !linked.installer_sha256 || linked.installer_sha256.toUpperCase() !== observed.installer_sha256?.toUpperCase()) return false;
+          const blocked = await blockedPublications(supabase, [{
+            winget_id: linked.winget_id, version: linked.version, architecture: linked.architecture, installer_sha256: linked.installer_sha256,
+          }]);
+          if (!blocked.length) return false;
+
+          // A hold or a pass under any profile takes precedence over a blocked repair.
+          const hash = linked.installer_sha256.toLowerCase();
+          const signal = AbortSignal.timeout(3000);
+          const holds = await loadInstallerSecurityHolds(supabase, [hash], signal);
+          if (holds.has(hash) || await hasHeldCurrentResult(supabase, job.winget_id, signal)) return false;
+          const { data: pass, error: passError } = await supabase.from('qa_package_results')
+            .select('outcome').eq('winget_id', job.winget_id).eq('tested_version', job.version)
+            .eq('architecture', linked.architecture).eq('installer_sha256', hash.toUpperCase())
+            .eq('outcome', 'Passed').limit(1).abortSignal(signal).maybeSingle();
+          if (passError || pass || signal.aborted) return false;
+
+          // A dependency error alone says nothing about whether a manifest still exists.
+          if (requireMissingVersion) {
+            if (Date.now() + 5000 >= deadline) return false;
+            const versions = await fetchAvailableVersionsLive(job.winget_id, { strict: true });
+            if (!versions.length || resolveListedWingetVersion(job.version, versions)) return false;
+          }
+          if (Date.now() >= deadline) return false;
+          if (await stopRepeat()) return true;
+          const newer = await findNewerPassedVersion(supabase, job.winget_id, linked.architecture, job.version, job.created_at, deadline);
+          const message = 'We could not confirm the installation test for this version, so we ended this deployment and nothing was deployed. ' +
+            (newer ? `Version ${newer} passed validation. ` : '') + 'Choose the newest version in the app catalog and deploy again.';
+          const { data, error } = await guardObservedIdentity(supabase.from('packaging_jobs').update({
+            status: 'failed', status_message: message, error_message: message,
+            error_code: 'QA_RESULT_UNAVAILABLE', error_stage: 'validation', error_category: 'installer',
+            qa_completed_at: null, completed_at: new Date().toISOString(),
+          }).eq('id', job.id).eq('status', 'awaiting_qa').eq('is_auto_update', false)).select('id').maybeSingle();
+          if (error) throw new Error('Could not end blocked publication');
+          if (data) failed++;
+          return true;
+        };
         // Publication state belongs to the linked QA candidate. A different
         // customer profile may already have its own exact passing result.
         // Recompute from dispatch inputs and today's trusted dependency graph;
@@ -630,6 +680,7 @@ export async function GET(request: Request) {
             // this request, do not persist a profile other than the one observed.
             if (demand.identity.executionProfileSha256 !== identity.executionProfileSha256 ||
                 (demand.state === 'waiting' && !demand.candidateId)) throw new Error('Requalification pending');
+            if (demand.state === 'waiting' && demand.candidateId === linked.id && await endBlockedPublication()) continue;
             await saveDemand(identity, demand, demand.state === 'failed', 'Waiting for installation validation before deployment');
             // No claim or dispatch in the requalification cycle. The next tick
             // observes the new candidate through all existing security gates.
@@ -641,12 +692,17 @@ export async function GET(request: Request) {
             .eq('architecture', (inputs.architecture || 'x64').toLowerCase())
             .eq('installer_sha256', inputs.installerSha256.toUpperCase())
             .eq('outcome', 'Passed').limit(1).maybeSingle();
-          if (error || result?.outcome !== 'Passed') throw new Error('Customer result unavailable');
+          if (error || result?.outcome !== 'Passed') {
+            if (!error && await endBlockedPublication()) continue;
+            waiting++;
+            continue;
+          }
           candidateStatus = 'passed';
           appVersionAlreadyPassed = true;
           customerResultRecovered = true;
           customerResultDependencies = packageDependencies;
         } catch {
+          if (dependencyLookupFailed && await endBlockedPublication(true).catch(() => false)) continue;
           waiting++; continue;
         }
       }
