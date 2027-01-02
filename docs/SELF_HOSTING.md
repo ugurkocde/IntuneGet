@@ -247,7 +247,7 @@ preferences and send a test email. Webhook delivery does not require Resend.
 
 ### Who can deploy
 
-Deploying apps, changing app settings and managing update policies needs one of these Entra roles: Global Administrator, Privileged Role Administrator or Intune Administrator. Other accounts of your tenant can sign in and view data.
+Deploying apps, changing app settings, managing update policies and editing SCCM migrations needs one of these Entra roles: Global Administrator, Privileged Role Administrator or Intune Administrator. Other accounts of your tenant can sign in and view data.
 
 To let more people deploy, for example people with a custom Intune role, put them in a security group:
 

@@ -89,6 +89,9 @@ function isMicrosoftApp(app: UnmanagedApp): boolean {
   );
 }
 
+/** The server refused the claim itself, so the app must not stay in the cart. */
+const isClaimRefused = (status: number, code: unknown) => status === 403 || code === 'DEPLOY_ACCESS_UNAVAILABLE';
+
 export function useUnmanagedApps(): UseUnmanagedAppsReturn {
   const { getAccessToken, isAuthenticated } = useMicrosoftAuth();
   const { isMspUser, selectedTenantId } = useMspOptional();
@@ -456,8 +459,10 @@ export function useUnmanagedApps(): UseUnmanagedAppsReturn {
           await fetchApps();
           throw new Error(errorData.error || 'This app is already deploying or deployed.');
         }
-        if (claimResponse.status === 403) {
-          throw new Error('Permission denied. You may not have access to claim apps.');
+        if (isClaimRefused(claimResponse.status, errorData.code)) {
+          const cart = useCartStore.getState();
+          if (addedCartItem && cart.items.includes(addedCartItem)) cart.removeItem(addedCartItem.id);
+          throw new Error(errorData.message || errorData.error || 'Permission denied. You may not have access to claim apps.');
         } else if (claimResponse.status >= 500) {
           throw new Error('Server error while recording claim. The app was added to your cart.');
         }
@@ -487,7 +492,7 @@ export function useUnmanagedApps(): UseUnmanagedAppsReturn {
   const claimSingleApp = useCallback(async (
     app: UnmanagedApp,
     accessToken: string
-  ): Promise<{ app: UnmanagedApp; success: boolean }> => {
+  ): Promise<{ app: UnmanagedApp; success: boolean; refusal?: string }> => {
     try {
       const manifestResponse = await fetch(
         `/api/winget/manifest?id=${encodeURIComponent(app.matchedPackageId!)}&arch=x64`
@@ -564,11 +569,16 @@ export function useUnmanagedApps(): UseUnmanagedAppsReturn {
       });
 
       if (!claimResponse.ok) {
+        const errorData = await claimResponse.json().catch(() => ({}));
+        if (isClaimRefused(claimResponse.status, errorData.code)) {
+          const cart = useCartStore.getState();
+          if (addedCartItem && cart.items.includes(addedCartItem)) cart.removeItem(addedCartItem.id);
+          return { app, success: false, refusal: errorData.message || errorData.error || 'You may not have access to claim apps.' };
+        }
         if (claimResponse.status === 409) {
           const cart = useCartStore.getState();
           if (addedCartItem && cart.items.includes(addedCartItem)) cart.removeItem(addedCartItem.id);
           await fetchApps();
-          const errorData = await claimResponse.json().catch(() => ({}));
           toast({ title: 'App claim changed', description: errorData.error || 'This app is already deploying or deployed.', variant: 'destructive' });
         }
         return { app, success: false };
@@ -601,6 +611,7 @@ export function useUnmanagedApps(): UseUnmanagedAppsReturn {
 
     const BATCH_SIZE = 5;
     const successfulAppIds: string[] = [];
+    let refusalShown = false;
 
     for (let i = 0; i < appsToProcess.length; i += BATCH_SIZE) {
       if (claimAllCancelledRef.current) {
@@ -635,6 +646,13 @@ export function useUnmanagedApps(): UseUnmanagedAppsReturn {
       const results = await Promise.allSettled(
         batch.map((app) => claimSingleApp(app, accessToken))
       );
+
+      // The reason is the same for every app, so it is shown once.
+      const refused = results.find((result) => result.status === 'fulfilled' && result.value.refusal);
+      if (!refusalShown && refused?.status === 'fulfilled') {
+        refusalShown = true;
+        toast({ title: 'Apps were not claimed', description: refused.value.refusal, variant: 'destructive' });
+      }
 
       setClaimAllModal((prev) => {
         if (!prev) return null;
@@ -738,7 +756,7 @@ export function useUnmanagedApps(): UseUnmanagedAppsReturn {
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.error || 'Failed to create mapping');
+        throw new Error(errorData.message || errorData.error || 'Failed to create mapping');
       }
 
       const responseData = await response.json();

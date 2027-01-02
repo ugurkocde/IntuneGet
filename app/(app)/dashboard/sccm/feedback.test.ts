@@ -1,21 +1,23 @@
 // @vitest-environment happy-dom
 import { act, createElement, Suspense, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ token: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn(), push: vi.fn() }));
 vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ getAccessToken: mocks.token }) }));
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.push }) }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.push }), useSearchParams: () => new URLSearchParams('apps=a') }));
 vi.mock('next/link', () => ({ default: ({ children }: { children: ReactNode }) => children }));
-vi.mock('sonner', () => ({ toast: { success: mocks.success, warning: mocks.warning, error: mocks.error } }));
+vi.mock('sonner', () => ({ toast: { success: mocks.success, warning: mocks.warning, error: mocks.error, info: vi.fn() } }));
 vi.mock('gt-next', () => ({ T: ({ children }: { children: ReactNode }) => children }));
 vi.mock('framer-motion', () => ({ AnimatePresence: ({ children }: { children: ReactNode }) => children,
   motion: { div: ({ children }: { children: ReactNode }) => createElement('div', null, children) } }));
-vi.mock('@/components/dashboard', () => ({ PageHeader: () => null, AnimatedStatCard: () => null,
+vi.mock('@/components/dashboard', () => ({ PageHeader: ({ actions }: { actions?: ReactNode }) => actions ?? null, AnimatedStatCard: () => null,
   StatCardGrid: ({ children }: { children: ReactNode }) => children, SkeletonGrid: () => null }));
 vi.mock('@/components/sccm', () => ({ SccmManualMatchModal: () => null, SccmMigrationStepper: () => null }));
 import MigrationPage from './[migrationId]/page';
 import ImportPage from './new/page';
+import MigratePage from './[migrationId]/migrate/page';
+import ListPage from './page';
 
 let node: HTMLDivElement;
 let root: Root;
@@ -159,4 +161,67 @@ it('clears previous row errors when an import retry fails before receiving a res
   expect(node.textContent).toContain('Fixture network failure');
   expect(node.querySelector('ul[aria-label="Import errors"]')).toBeNull();
   expect(node.textContent).not.toContain('Old row failure');
+});
+
+describe('a refused change', () => {
+  const message = 'Ask an administrator.';
+  const migration = { id: 'migration-1', name: 'Fixture', status: 'ready', totalApps: 1, matchedApps: 1, partialMatchApps: 0,
+    unmatchedApps: 0, excludedApps: 0, migratedApps: 0, failedApps: 0, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' };
+  const apps = [{ id: 'a', migration_id: 'migration-1', display_name: 'Fixture a', manufacturer: 'Fixture', version: '1.0', technology: 'MSI',
+    is_deployed: false, deployment_count: 0, match_status: 'pending', match_confidence: 0, partial_matches: [] }];
+  const params = Promise.resolve({ migrationId: 'migration-1' });
+  const show = (page: unknown, props = {}) => act(async () => {
+    root.render(createElement(Suspense, { fallback: null }, createElement(page as typeof MigrationPage, props as { params: typeof params })));
+    await params;
+  });
+  const click = async (text: string) => {
+    const button = [...node.querySelectorAll('button')].find(b => b.textContent?.trim().startsWith(text));
+    expect(button, `${text} in ${node.textContent}`).toBeDefined();
+    await act(async () => button!.click());
+  };
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+      if (options?.method) return response({ code: 'DEPLOY_ROLE_REQUIRED', error: 'Refused', message }, 403);
+      if (url.startsWith('/api/sccm/match?')) return response({ apps, total: 1 });
+      return response({ migration, migrations: [migration], stats: {} });
+    }));
+  });
+
+  it('explains itself when matching and when excluding apps', async () => {
+    await show(MigrationPage, { params });
+    await act(async () => (node.querySelector('input[type="checkbox"]') as HTMLInputElement).click());
+    await click('Exclude Selected');
+    expect(mocks.error).toHaveBeenLastCalledWith(`Excluded 0 of 1 apps; 1 failed. ${message}`);
+    await click('Run Matching');
+    expect(mocks.error).toHaveBeenLastCalledWith(message);
+  });
+
+  it('explains itself on the migrate page', async () => {
+    await show(MigratePage, { params });
+    expect(mocks.error).toHaveBeenLastCalledWith(message);
+    expect(node.textContent).toContain(message);
+  });
+
+  it('explains itself on the import page', async () => {
+    await show(ImportPage);
+    const input = node.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(input, 'files', { configurable: true,
+      value: [new File(['CI_ID,LocalizedDisplayName\n1,App'], 'fixture.csv', { type: 'text/csv' })] });
+    await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })));
+    await click('Import Applications');
+    expect(mocks.error).toHaveBeenLastCalledWith(message);
+  });
+
+  it('explains itself when deleting a migration', async () => {
+    await show(ListPage);
+    const trash = node.querySelector('svg.lucide-trash-2, svg.lucide-trash2')?.closest('button');
+    expect(trash).toBeTruthy();
+    await act(async () => trash!.click());
+    const confirm = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Delete');
+    expect(confirm).toBeDefined();
+    await act(async () => confirm!.click());
+    expect(mocks.error).toHaveBeenLastCalledWith(message);
+    expect(mocks.success).not.toHaveBeenCalled();
+  });
 });

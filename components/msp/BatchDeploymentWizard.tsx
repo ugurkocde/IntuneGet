@@ -85,7 +85,7 @@ export function BatchDeploymentWizard({ initialApp, onComplete }: BatchDeploymen
 
       if (!response.ok) {
         const data = await response.json();
-        throw new Error(data.error || 'Failed to create batch deployment');
+        throw new Error(data.message || data.error || 'Failed to create batch deployment');
       }
 
       return response.json();

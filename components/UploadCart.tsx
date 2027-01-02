@@ -732,6 +732,7 @@ export function UploadCart() {
                     items={curatedSettings.curatedItems}
                     statuses={curatedSettings.data?.items}
                     unavailable={curatedSettings.isError}
+                    refusal={curatedSettings.refusal}
                     checking={curatedSettings.isFetching}
                     onRetry={() => { void curatedSettings.refetch(); }}
                     onDefaults={(id, psadtConfig) => { updateItem(id, { psadtConfig, curatedSettingsMode: 'tested-defaults' }); setError(null); }}
@@ -798,7 +799,7 @@ export function UploadCart() {
                           </Button>
                         </div>
                       )}
-                      {error.blockedBeforeDispatch && !error.retryable && !needsVersionReview && (
+                      {error.blockedBeforeDispatch && !error.retryable && !needsVersionReview && error.code !== 'DEPLOY_ROLE_REQUIRED' && (
                         <p className="text-text-muted mt-1">
                           {error.code === 'SAME_APP_RUN_AS_ACCOUNT_CHANGE'
                             ? 'Remove this update from the cart and deploy it as a new app.'
@@ -875,7 +876,7 @@ export function UploadCart() {
                         <Shield className="w-4 h-4 mr-2" />
                         {permissionError === 'network_error' ? 'Retry Check' : 'Grant Permissions'}
                       </>
-                    ) : awaitingCuratedSettings ? (
+                    ) : awaitingCuratedSettings && curatedSettings.refusal?.retryable !== false ? (
                       <>
                         <Clock className="w-4 h-4 mr-2" />
                         Awaiting verification

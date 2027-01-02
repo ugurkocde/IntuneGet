@@ -91,3 +91,20 @@ it('shows the message of a failed request', async () => {
   await settle();
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('temporarily unavailable');
 });
+
+it('clears an earlier load error after a successful load', async () => {
+  const getAccessToken = auth.getAccessToken;
+  try {
+    fetchMock.mockResolvedValueOnce(Response.json({ error: 'Temporarily unavailable.' }, { status: 503 }));
+    await act(async () => root.render(createElement(DeployAccessCard)));
+    await settle();
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
+    // A new session gives the card a new token function, which loads again.
+    auth.getAccessToken = async () => 'next-token';
+    await render(administrator);
+    expect(text()).toContain('No group chosen');
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    auth.getAccessToken = getAccessToken;
+  }
+});

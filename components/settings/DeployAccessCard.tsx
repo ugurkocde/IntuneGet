@@ -40,7 +40,11 @@ export function DeployAccessCard() {
   useEffect(() => {
     let cancelled = false;
     request('/api/tenant/deployer-group')
-      .then((data) => { if (!cancelled) setAccess(data); })
+      .then((data) => {
+        if (cancelled) return;
+        setError(null);
+        setAccess(data);
+      })
       .catch((err: Error) => { if (!cancelled) setError(err.message); });
     return () => { cancelled = true; };
   }, [request]);

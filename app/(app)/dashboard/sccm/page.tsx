@@ -36,6 +36,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { cn } from '@/lib/utils';
 import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
+import { responseMessage } from '@/lib/response-message';
 import { PageHeader, AnimatedStatCard, StatCardGrid, AnimatedEmptyState, SkeletonGrid } from '@/components/dashboard';
 import type { SccmMigration, SccmDashboardStats } from '@/types/sccm';
 
@@ -108,7 +109,7 @@ export default function SccmMigrationsPage() {
       });
 
       if (!response.ok) {
-        throw new Error('Failed to delete migration');
+        throw new Error(await responseMessage(response, 'Failed to delete migration'));
       }
 
       toast.success('Migration deleted successfully');

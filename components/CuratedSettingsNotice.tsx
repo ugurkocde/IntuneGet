@@ -4,28 +4,31 @@ import { Clock, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { CartItem, Win32CartItem } from '@/types/upload';
 import type { CuratedSettingsStatus } from '@/types/curated-verification';
+import type { CuratedSettingsRefusal } from '@/hooks/use-curated-settings';
 
 interface Props {
   items: CartItem[];
   statuses?: CuratedSettingsStatus[];
   unavailable: boolean;
+  refusal?: CuratedSettingsRefusal;
   checking: boolean;
   onRetry: () => void;
   onDefaults: (itemId: string, config: Win32CartItem['psadtConfig']) => void;
 }
 
-export function CuratedSettingsNotice({ items, statuses, unavailable, checking, onRetry, onDefaults }: Props) {
+export function CuratedSettingsNotice({ items, statuses, unavailable, refusal, checking, onRetry, onDefaults }: Props) {
+  const roleRequired = refusal?.retryable === false;
   return (
     <div role="status" className="flex max-h-56 overflow-y-auto items-start gap-3 p-3 bg-accent-cyan/10 border border-accent-cyan/20 rounded-lg">
       {checking ? <Loader2 className="w-5 h-5 text-accent-cyan shrink-0 mt-0.5 animate-spin" />
         : <Clock className="w-5 h-5 text-accent-cyan shrink-0 mt-0.5" />}
       <div className="min-w-0 text-sm space-y-2">
-        <p className="text-accent-cyan font-medium">{unavailable ? 'Settings check unavailable' : 'Deployment settings verification'}</p>
+        <p className="text-accent-cyan font-medium">{roleRequired ? 'You need a deploy role' : unavailable ? 'Settings check unavailable' : 'Deployment settings verification'}</p>
         <p className="text-text-secondary">
-          {unavailable ? 'We could not check these settings. Retry the check before deploying.'
+          {refusal ? refusal.message : unavailable ? 'We could not check these settings. Retry the check before deploying.'
             : 'Custom settings are tested automatically before deployment. This cart updates when they are ready.'}
         </p>
-        {items.map(item => {
+        {!roleRequired && items.map(item => {
           const state = statuses?.find(status => status.itemId === item.id);
           if (state?.status === 'ready') return null;
           const label = !state ? 'Checking settings…' : state.status === 'requested' ? 'Queued for verification'
@@ -40,7 +43,7 @@ export function CuratedSettingsNotice({ items, statuses, unavailable, checking, 
             </Button>}
           </div>;
         })}
-        {unavailable && <Button size="sm" variant="outline" disabled={checking} onClick={onRetry}>Retry settings check</Button>}
+        {unavailable && !roleRequired && <Button size="sm" variant="outline" disabled={checking} onClick={onRetry}>Retry settings check</Button>}
       </div>
     </div>
   );

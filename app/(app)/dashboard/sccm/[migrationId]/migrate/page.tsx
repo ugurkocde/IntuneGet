@@ -24,6 +24,7 @@ import { T } from 'gt-next';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
+import { responseMessage } from '@/lib/response-message';
 import { useCartStore } from '@/stores/cart-store';
 import { PageHeader } from '@/components/dashboard';
 import { SccmMigrationStepper } from '@/components/sccm';
@@ -101,7 +102,7 @@ export default function MigratePage({ params }: PageProps) {
         }),
       });
 
-      if (!response.ok) throw new Error('Failed to generate preview');
+      if (!response.ok) throw new Error(await responseMessage(response, 'Failed to generate preview'));
 
       const data: SccmMigrationPreviewResponse = await response.json();
       setPreview(data);
@@ -144,7 +145,7 @@ export default function MigratePage({ params }: PageProps) {
         }),
       });
 
-      if (!response.ok) throw new Error('Migration failed');
+      if (!response.ok) throw new Error(await responseMessage(response, 'Migration failed'));
 
       const data = await response.json();
       setResult(data);
