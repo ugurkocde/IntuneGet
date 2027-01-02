@@ -11,7 +11,7 @@ const state = vi.hoisted(() => {
 });
 vi.mock('@/lib/auth-utils', () => ({
   parseAccessToken: async () => state.user
-    ? { userId: state.user, tenantId: state.tenant, userEmail: 'fixture@example.test', userName: 'Fixture' } : null,
+    ? { userId: state.user, tenantId: state.tenant, userEmail: 'fixture@example.test', userName: 'Fixture', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] } : null,
 }));
 vi.mock('@/lib/supabase', async () => {
   const actual = await vi.importActual<typeof import('@/lib/supabase')>('@/lib/supabase');

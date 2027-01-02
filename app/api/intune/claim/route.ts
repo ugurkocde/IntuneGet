@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
+import { requireTenantWriteAccess } from '@/lib/auth/tenant-write-access';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { getDatabase, isSqliteMode } from '@/lib/db';
 import type { ClaimedAppRecord } from '@/lib/db';
@@ -108,6 +109,8 @@ export async function POST(request: NextRequest) {
     }
 
     if (storage === 'sqlite') {
+      const denied = await requireTenantWriteAccess({ user, authHeader: request.headers.get('Authorization'), tenantId: user.tenantId });
+      if (denied) return denied;
       const claim = await getDatabase().claimedApps.upsert({
         user_id: user.userId,
         tenant_id: user.tenantId,
@@ -138,6 +141,8 @@ export async function POST(request: NextRequest) {
     }
 
     const tenantId = tenantResolution.tenantId;
+    const denied = await requireTenantWriteAccess({ user, authHeader: request.headers.get('Authorization'), tenantId });
+    if (denied) return denied;
 
     // Ensure user profile exists (required for foreign key constraint)
     await ensureUserProfile(supabase, user.userId, tenantId, user.userEmail, user.userName);
@@ -325,6 +330,8 @@ export async function PATCH(request: NextRequest) {
     }
 
     if (storage === 'sqlite') {
+      const denied = await requireTenantWriteAccess({ user, authHeader: request.headers.get('Authorization'), tenantId: user.tenantId });
+      if (denied) return denied;
       if (status !== undefined && !CLAIM_STATUSES.includes(status)) {
         return NextResponse.json({ error: 'Invalid claim status' }, { status: 400 });
       }
@@ -357,6 +364,8 @@ export async function PATCH(request: NextRequest) {
     }
 
     const tenantId = tenantResolution.tenantId;
+    const denied = await requireTenantWriteAccess({ user, authHeader: request.headers.get('Authorization'), tenantId });
+    if (denied) return denied;
 
     const updates: ClaimedAppUpdate = {};
     if (status) updates.status = status;

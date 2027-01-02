@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/auth-utils', () => ({
-  parseAccessToken: async () => ({ userId: 'user-1', tenantId: state.tenantId, userEmail: 'admin@contoso-fixture.example' }),
+  parseAccessToken: async () => ({ userId: 'user-1', tenantId: state.tenantId, userEmail: 'admin@contoso-fixture.example', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] }),
 }));
 vi.mock('@/lib/msp/tenant-resolution', () => ({ resolveTargetTenantId: mocks.resolveTargetTenantId }));
 vi.mock('@/lib/msp/consent-cache', () => ({ checkStoredConsent: mocks.checkStoredConsent }));

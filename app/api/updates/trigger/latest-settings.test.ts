@@ -15,8 +15,8 @@ import { ensureUpdatePolicy, parseCartUpdatePolicy } from '@/lib/update-policies
 
 const { installer, hosted } = vi.hoisted(() => ({ installer: vi.fn(), hosted: vi.fn() }));
 vi.mock('@/lib/db', async original => ({ ...await original<object>(), getDatabase: () => sqliteDb }));
-vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => ({ userId: 'owner', tenantId: 'tenant' }) }));
-vi.mock('@/lib/msp/tenant-resolution', () => ({ resolveTargetTenantId: async () => ({}) }));
+vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => ({ userId: 'owner', tenantId: 'tenant', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] }) }));
+vi.mock('@/lib/msp/tenant-resolution', () => ({ resolveTargetTenantId: async () => ({ tenantId: 'tenant' }) }));
 vi.mock('@/lib/supabase', () => ({ createServerClient: () => client, isSupabaseServerConfigured: hosted }));
 vi.mock('@/lib/features', () => ({ getFeatureFlags: () => ({ localPackager: true }) }));
 vi.mock('@/lib/auto-update/trigger', async original => ({

@@ -6,7 +6,7 @@ const session = vi.hoisted(() => {
   vi.stubEnv('DATABASE_MODE', 'sqlite');
   return { tenant: 'tenant-one', signedIn: true, sqlite: true };
 });
-vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => session.signedIn ? { userId: 'fixture-user', tenantId: session.tenant } : null }));
+vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => session.signedIn ? { userId: 'fixture-user', tenantId: session.tenant, directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] } : null }));
 vi.mock('@/lib/supabase', () => ({ isSupabaseServerConfigured: () => false, createServerClient: vi.fn(() => { throw Error('Hosted database must not be used'); }) }));
 vi.mock('@/lib/db', async () => {
   const { sqliteDb } = await vi.importActual<typeof import('@/lib/db/sqlite')>('@/lib/db/sqlite');

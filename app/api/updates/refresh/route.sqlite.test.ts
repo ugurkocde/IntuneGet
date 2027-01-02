@@ -17,7 +17,7 @@ beforeEach(async () => {
   process.env.DATABASE_PATH = join(tempDir, 'app.db');
   process.env.PACKAGER_API_KEY = 'test';
   parseAccessTokenMock.mockReset();
-  parseAccessTokenMock.mockResolvedValue({ userId: 'u1', tenantId: 't1' });
+  parseAccessTokenMock.mockResolvedValue({ userId: 'u1', tenantId: 't1', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] });
   vi.doMock('@/lib/db', async () => {
     const sqlite = await import('@/lib/db/sqlite');
     return {

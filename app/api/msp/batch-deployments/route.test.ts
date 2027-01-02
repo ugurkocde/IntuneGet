@@ -5,7 +5,7 @@ import { createServerClient } from '@/lib/supabase';
 import { POST } from './route';
 
 vi.mock('@/lib/supabase', () => ({ createServerClient: vi.fn() }));
-vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => ({ userId: 'user' }) }));
+vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => ({ userId: 'user', tenantId: 'home' }) }));
 vi.mock('@/lib/msp-permissions', () => ({ hasPermission: () => true }));
 vi.mock('@/lib/audit-logger', () => ({ createAuditLog: vi.fn() }));
 
@@ -17,7 +17,7 @@ describe('batch architecture', () => {
       vi.mocked(createServerClient).mockReturnValue({ from() {
         const query = {
           select: () => query, eq: () => query, insert: (row: unknown) => { insert(row); return query; },
-          single: async () => ({ data: { id: 'batch', role: 'owner' } }),
+          single: async () => ({ data: { id: 'batch', role: 'owner', primary_tenant_id: 'home' } }),
           in: async () => ({ data: [{ tenant_id: 'tenant' }] }),
         };
         return query;

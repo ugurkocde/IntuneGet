@@ -8,7 +8,7 @@ const state = vi.hoisted(() => {
   return { userId: 'fixture-owner', authenticated: true, missing: '', assign: vi.fn(), uninstall: vi.fn(), categories: vi.fn(), graphFails: false, relationships: vi.fn() };
 });
 vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => state.authenticated
-  ? { userId: state.userId, tenantId: 'fixture-tenant' } : null }));
+  ? { userId: state.userId, tenantId: 'fixture-tenant', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] } : null }));
 vi.mock('@/lib/catalog', () => ({ getCatalogSource: () => ({ getAppForInstaller: async () => null }) }));
 vi.mock('@/lib/supabase', () => ({ getServerClientOrNull: () => null }));
 vi.mock('@/lib/intune/graph-client', () => ({ getServicePrincipalToken: async () => 'fixture-token' }));

@@ -9,6 +9,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
+import { requireTenantWriteAccess } from '@/lib/auth/tenant-write-access';
 import { hasPermission, type MspRole } from '@/lib/msp-permissions';
 import { getDatabase } from '@/lib/db';
 import { databaseErrorText } from '@/lib/db/error-log';
@@ -91,6 +92,9 @@ export async function POST(request: NextRequest) {
         );
       }
     }
+
+    const denied = await requireTenantWriteAccess({ user, authHeader: request.headers.get('Authorization'), tenantId });
+    if (denied) return denied;
 
     const body = await request.json().catch(() => null) as {
       appId?: unknown; attestationId?: unknown; attestationVersion?: unknown; accepted?: unknown;

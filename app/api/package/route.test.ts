@@ -562,6 +562,7 @@ describe('POST /api/package (workflow dispatch)', () => {
       userEmail: 'user@example.com',
       tenantId: 'tenant-1',
       userName: 'User',
+      directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'],
     });
     checkStoredConsentMock.mockResolvedValue(true);
     getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: false });
@@ -648,6 +649,44 @@ describe('POST /api/package (workflow dispatch)', () => {
     isSupabaseServerConfiguredMock.mockReturnValue(true);
   });
 
+  describe.each([true, false])('deploy role (Supabase configured: %s)', (supabaseConfigured) => {
+    const send = (body: unknown) => POST(new NextRequest('http://localhost:3000/api/package', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }));
+    beforeEach(() => {
+      vi.stubEnv('INTUNEGET_DEPLOYER_GROUP_ID', '');
+      isSupabaseServerConfiguredMock.mockReturnValue(supabaseConfigured);
+      actualDispatch.realSupabase = true;
+      onTestFinished(() => { actualDispatch.realSupabase = false; });
+      reputationFetch.mockImplementation(async () => Response.json([]));
+    });
+
+    it.each([
+      ['new', () => ({ items: [makeWin32Item()] })],
+      ['store', () => ({ items: [{ appSource: 'store', wingetId: '9NBLGGH4NNS1', packageIdentifier: '9NBLGGH4NNS1' }] })],
+      ['retry', () => ({ items: [makeWin32Item()], retryJobId: 'job-1' })],
+      ['resumeLocal', () => ({ resumeLocal: { jobId: 'job-1', status: 'failed', updatedAt: '2026-01-01T00:00:00Z' } })],
+    ])('refuses a user without a role for a %s deployment', async (_mode, body) => {
+      parseAccessTokenMock.mockResolvedValue({ userId: 'user-1', userEmail: 'user@example.com', tenantId: 'tenant-1', userName: 'User', directoryRoles: [] });
+      vi.spyOn(console, 'warn').mockImplementationOnce(() => {});
+      const response = await send(body());
+      expect(response.status).toBe(403);
+      expect((await response.json()).code).toBe('DEPLOY_ROLE_REQUIRED');
+      expect(checkStoredConsentMock).not.toHaveBeenCalled();
+      expect(getDatabaseMock).not.toHaveBeenCalled();
+      expect(createMock).not.toHaveBeenCalled();
+      expect(triggerPackagingWorkflowMock).not.toHaveBeenCalled();
+    });
+
+    it('accepts an administrator', async () => {
+      actualDispatch.realSupabase = false;
+      expect((await send({ items: [makeWin32Item()] })).status).toBe(200);
+      expect(createMock).toHaveBeenCalledOnce();
+    });
+  });
+
   it.each([
     { updateMode: 'sameApp' },
     { targetIntuneAppId: '11111111-1111-4111-8111-111111111111' },
@@ -679,7 +718,7 @@ describe('POST /api/package (workflow dispatch)', () => {
   });
 
   it('rechecks the current retry user and resolved MSP tenant against deployment history', async () => {
-    parseAccessTokenMock.mockResolvedValue({ userId: 'retry-user', tenantId: 'token-tenant', userEmail: 'fixture@example.test' });
+    parseAccessTokenMock.mockResolvedValue({ userId: 'retry-user', tenantId: 'token-tenant', userEmail: 'fixture@example.test', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] });
     getLatestDeployedMock.mockResolvedValue(null);
     const response = await POST(new NextRequest('http://localhost/api/package', { method: 'POST', headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json', 'X-MSP-Tenant-Id': 'resolved-tenant' }, body: JSON.stringify({ items: [makeWin32Item({ updateMode: 'sameApp', targetIntuneAppId: '11111111-1111-4111-8111-111111111111' })] }) }));
     expect(response.status).toBe(409);
@@ -4978,7 +5017,7 @@ describe('POST /api/package (curated licence attestation)', () => {
     });
     createMock.mockImplementation(async (data: Record<string, unknown>) => ({ ...data, created_at: new Date().toISOString() }));
     updateMock.mockResolvedValue({});
-    parseAccessTokenMock.mockResolvedValue({ userId: 'user-1', userEmail: 'user@example.com', tenantId: 'tenant-1', userName: 'User' });
+    parseAccessTokenMock.mockResolvedValue({ userId: 'user-1', userEmail: 'user@example.com', tenantId: 'tenant-1', userName: 'User', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] });
     checkStoredConsentMock.mockResolvedValue(true);
     getFeatureFlagsMock.mockReturnValue({ pipeline: true, localPackager: false });
     isGitHubActionsConfiguredMock.mockReturnValue(true);

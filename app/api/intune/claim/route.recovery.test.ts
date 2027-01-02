@@ -4,7 +4,7 @@ import { NextRequest } from 'next/server';
 const state = vi.hoisted(() => ({
   row: {} as Record<string, unknown>, transition: '', writes: 0,
 }));
-vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => ({ userId: 'fixture-user', tenantId: 'fixture-tenant' }) }));
+vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => ({ userId: 'fixture-user', tenantId: 'fixture-tenant', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] }) }));
 vi.mock('@/lib/db', () => ({ isSqliteMode: () => false }));
 vi.mock('@/lib/msp/tenant-resolution', () => ({ resolveTargetTenantId: async () => ({ tenantId: 'fixture-tenant' }) }));
 vi.mock('@/lib/supabase', () => ({

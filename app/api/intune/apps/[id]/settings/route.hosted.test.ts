@@ -5,7 +5,7 @@ const state = vi.hoisted(() => ({
   msix: false, rules: vi.fn(),
   filters: [] as Array<[string, unknown]>, saved: false, race: false,
 }));
-vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => ({ userId: 'owner', tenantId: 'tenant' }) }));
+vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => ({ userId: 'owner', tenantId: 'tenant', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] }) }));
 vi.mock('@/lib/msp/tenant-resolution', () => ({ resolveTargetTenantId: async () => ({ tenantId: 'tenant', errorResponse: null }) }));
 vi.mock('@/lib/intune/graph-client', () => ({ getServicePrincipalToken: async () => 'fixture-token' }));
 vi.mock('@/lib/intune-api', () => ({ getApp: async () => ({ id: 'fixture-app', '@odata.type': '#microsoft.graph.win32LobApp' }),

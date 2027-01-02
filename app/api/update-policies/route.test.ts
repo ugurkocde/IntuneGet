@@ -179,7 +179,7 @@ describe('POST /api/update-policies', () => {
     expect(updatePayloads).toContainEqual(expect.objectContaining({ is_enabled: true, consecutive_failures: 0 }));
   });
   it('rejects invalid scopes before a hosted write and saves an explicit supported scope', async () => {
-    parseAccessTokenMock.mockResolvedValue({ userId: 'user-1', tenantId: 'tenant-1' });
+    parseAccessTokenMock.mockResolvedValue({ userId: 'user-1', tenantId: 'tenant-1', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] });
     const { supabase, insertPayloads } = createSupabaseMock({ existing_policy: null });
     createServerClientMock.mockReturnValue(supabase);
     const base = { winget_id: 'Vendor.Scope', tenant_id: 'tenant-1', policy_type: 'notify' };

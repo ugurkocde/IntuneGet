@@ -4,6 +4,7 @@ import { getDatabase } from '@/lib/db';
 import { databaseErrorCode, errorForLog } from '@/lib/db/error-log';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
+import { requireTenantWriteAccess } from '@/lib/auth/tenant-write-access';
 import { loadInstallerSecurityHolds } from '@/lib/qa/installer-security-holds';
 import { normalizeInstallerSha256 } from '@/lib/qa/security-hold-skip';
 import {
@@ -158,6 +159,9 @@ export async function POST(request: NextRequest) {
         { status: 403 }
       );
     }
+
+    const denied = await requireTenantWriteAccess({ user, authHeader: request.headers.get('Authorization'), tenantId });
+    if (denied) return denied;
 
     if (job.github_run_id || job.callback_run_id || job.intune_app_id) {
       return NextResponse.json(

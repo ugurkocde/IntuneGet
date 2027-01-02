@@ -4,7 +4,7 @@ import { CuratedConfigVerificationError } from '@/lib/curated-catalog/custom-con
 import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 
 const state = vi.hoisted(() => ({
-  user: { userId: 'user', userEmail: 'admin@example.test', tenantId: 'tenant' } as object | null,
+  user: { userId: 'user', userEmail: 'admin@example.test', tenantId: 'tenant', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] } as object | null,
   role: 'operator', tenantError: false, reconcile: vi.fn(),
 }));
 vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => state.user }));
@@ -33,13 +33,13 @@ const call = (items: unknown = [item], tenant?: string) => POST(new NextRequest(
 
 describe('advance curated settings verification', () => {
   beforeEach(() => {
-    state.user = { userId: 'user', userEmail: 'admin@example.test', tenantId: 'tenant' };
+    state.user = { userId: 'user', userEmail: 'admin@example.test', tenantId: 'tenant', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] };
     state.role = 'operator'; state.tenantError = false; state.reconcile.mockReset().mockResolvedValue({});
   });
   it('requires authentication and an authorized target tenant before queuing', async () => {
     state.user = null;
     expect((await call()).status).toBe(401);
-    state.user = { userId: 'user', tenantId: 'tenant' }; state.tenantError = true;
+    state.user = { userId: 'user', tenantId: 'tenant', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] }; state.tenantError = true;
     expect((await call([item], 'foreign')).status).toBe(403);
     state.tenantError = false; state.role = 'viewer';
     expect((await call([item], 'customer')).status).toBe(403);

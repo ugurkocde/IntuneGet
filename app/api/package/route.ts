@@ -40,6 +40,7 @@ import { hasMsixExtension, isMsixInstallerPath, isMsixVersion, MSIX_URL_ERROR, M
 import { isCustomInstallerType, isValidInstallerUrl, isValidSha256 } from '@/lib/custom-app';
 import { verifyTenantConsent } from '@/lib/msp/consent-verification';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
+import { requireTenantWriteAccess } from '@/lib/auth/tenant-write-access';
 import { checkStoredConsent } from '@/lib/msp/consent-cache';
 import { extractSilentSwitches, isExplicitInstallCommandOverride } from '@/lib/msp/silent-switches';
 import { buildIntuneAppDescription } from '@/lib/intune-description';
@@ -311,6 +312,9 @@ export async function POST(request: NextRequest) {
     if (tenantError) {
       return tenantError;
     }
+
+    const denied = await requireTenantWriteAccess({ user, authHeader: request.headers.get('Authorization'), tenantId });
+    if (denied) return denied;
 
     // Verify admin consent for the target tenant before accepting jobs
     // This prevents jobs from being queued when uploads will ultimately fail.

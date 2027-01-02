@@ -21,7 +21,7 @@ beforeEach(async () => {
   process.env.DATABASE_PATH = join(tempDir, 'app.db');
   process.env.PACKAGER_API_KEY = 'test';
   parseAccessTokenMock.mockReset();
-  parseAccessTokenMock.mockResolvedValue({ userId: 'u1', tenantId: 't1' });
+  parseAccessTokenMock.mockResolvedValue({ userId: 'u1', tenantId: 't1', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] });
   // vitest cannot resolve the CommonJS require() that lib/db uses to lazy-load
   // the SQLite adapter, so hand the routes the real adapter directly. doMock is
   // re-applied per test so each gets the test's fresh database.
@@ -247,7 +247,7 @@ it('validates scopes and preserves them on omitted POST and scope only PATCH', a
   expect((await idRoute.PATCH(request('invalid'), params)).status).toBe(400);
   const patched = await (await idRoute.PATCH(request('minor'), params)).json();
   expect(patched.policy).toMatchObject({ auto_update_scope: 'minor', policy_type: 'notify', deployment_config: null });
-  parseAccessTokenMock.mockResolvedValue({ userId: 'u2', tenantId: 't2' });
+  parseAccessTokenMock.mockResolvedValue({ userId: 'u2', tenantId: 't2', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] });
   expect((await idRoute.PATCH(request('all'), params)).status).toBe(404);
 });
 

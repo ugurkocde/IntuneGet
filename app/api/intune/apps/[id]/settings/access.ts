@@ -3,6 +3,7 @@ import { getServerClientOrNull } from '@/lib/supabase';
 import type { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
 import { getServicePrincipalToken } from '@/lib/intune/graph-client';
 import { parseAccessToken } from '@/lib/auth-utils';
+import { requireTenantWriteAccess } from '@/lib/auth/tenant-write-access';
 import type { DeploymentPair } from '@/lib/split-app';
 import type { SettingsPatch } from './apply';
 
@@ -49,6 +50,8 @@ export async function withSettingsAccess(
     }
 
     const tenantId = tenantResolution.tenantId;
+    const denied = await requireTenantWriteAccess({ user, authHeader: request.headers.get('Authorization'), tenantId });
+    if (denied) return denied;
 
     phase = 'consent';
     // Verify admin consent
