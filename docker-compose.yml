@@ -42,6 +42,8 @@ services:
       - NEXT_PUBLIC_AZURE_AD_CLIENT_ID=${NEXT_PUBLIC_AZURE_AD_CLIENT_ID}
       - AZURE_CLIENT_ID=${NEXT_PUBLIC_AZURE_AD_CLIENT_ID}
       - AZURE_AD_CLIENT_SECRET=${AZURE_AD_CLIENT_SECRET}
+      # Optional Entra group whose members may deploy without an administrator role
+      - INTUNEGET_DEPLOYER_GROUP_ID=${INTUNEGET_DEPLOYER_GROUP_ID:-}
 
       # ===========================================
       # Packager Mode
