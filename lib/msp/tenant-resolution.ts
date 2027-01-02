@@ -43,6 +43,9 @@ interface MembershipWithOrg {
 const CUSTOMER_ONLY_ERROR =
   'Your MSP membership is limited to customer tenants. Select a customer tenant to continue.';
 
+export const PRIMARY_TENANT_ERROR =
+  "Only accounts of your organization's primary tenant can work in that tenant. Select a customer tenant to continue.";
+
 /**
  * Resolve the effective tenant for MSP users and enforce tenant access checks.
  * Falls back to token tenant when no override is requested.
@@ -95,6 +98,17 @@ export async function resolveTargetTenantId({
         { error: 'Not authorized to access other tenants' },
         { status: 403 }
       ),
+    };
+  }
+
+  // The organization's own tenant is listed as managed when the organization is
+  // created, without an administrator of that tenant approving it. Only
+  // accounts of that tenant may act in it.
+  if (targetTenantId.toLowerCase() === membership.msp_organizations.primary_tenant_id.toLowerCase() &&
+      targetTenantId.toLowerCase() !== tokenTenantId.toLowerCase()) {
+    return {
+      tenantId: tokenTenantId,
+      errorResponse: NextResponse.json({ error: PRIMARY_TENANT_ERROR }, { status: 403 }),
     };
   }
 

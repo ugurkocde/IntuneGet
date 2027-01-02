@@ -223,3 +223,25 @@ describe('resolveTargetTenantId role enforcement in customer tenants', () => {
     expect(result.tenantId).toBe(PRIMARY);
   });
 });
+
+describe("resolveTargetTenantId and the organization's primary tenant", () => {
+  const external = (requestedTenantId: string) => resolveTargetTenantId({
+    supabase: makeSupabase({ membership: { ...fullMembership, role: 'owner' }, managedTenant: { id: 'mt-1' } }),
+    userId: 'u1',
+    tokenTenantId: 'external-tenant-id',
+    requestedTenantId,
+    requiredPermission: 'deploy_apps',
+  });
+
+  it.each([PRIMARY, PRIMARY.toUpperCase()])('refuses a member from another tenant for %s', async (requested) => {
+    const result = await external(requested);
+    expect(result.errorResponse?.status).toBe(403);
+    expect(result.tenantId).toBe('external-tenant-id');
+  });
+
+  it('still lets that member work in a customer tenant', async () => {
+    const result = await external(CUSTOMER);
+    expect(result.errorResponse).toBeNull();
+    expect(result.tenantId).toBe(CUSTOMER);
+  });
+});
