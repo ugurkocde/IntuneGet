@@ -60,5 +60,12 @@ it('admits installed or unconfirmed exit 0 dependency hashes from the same run a
       expect(result.rows[0].allowed).toBe(false);
     }
     await f.pg.exec(lookup);
+    const newest = f.read('../../supabase/tests/qa_vt_newest_bundled_dependency.sql');
+    await expect(f.pg.exec(newest)).rejects.toThrow(/Newest bundled prerequisite missing/);
+    await f.pg.exec('rollback');
+    await f.pg.exec(f.read('../../supabase/migrations/20270101010001_qa_vt_newest_bundled_dependency.sql'));
+    await f.pg.exec(newest);
+    await f.pg.exec(customer);
+    await f.pg.exec(lookup);
   }finally{await f.pg.close();}
 },30000);

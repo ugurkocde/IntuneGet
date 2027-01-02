@@ -608,6 +608,10 @@ def contracts():
     denied(lookup, 'Customer dependency refused at 300', role='fixture_owner')
     sql(migration('20261227130000_qa_vt_dependency_lookup_budget'))
     sql(lookup)
+    newest = (ROOT/'supabase/tests/qa_vt_newest_bundled_dependency.sql').read_text()
+    denied(newest, 'Newest bundled prerequisite missing', role='fixture_owner')
+    sql(migration('20270101010001_qa_vt_newest_bundled_dependency'))
+    sql(newest)
     print('PASS installed and unconfirmed dependency admission, shared hash lease, finite quota, 404 hold and covered verdict')
     print("LIMIT: CI cannot observe unmetered production callers; fresh live S3 caller-drain proof remains required.")
 
