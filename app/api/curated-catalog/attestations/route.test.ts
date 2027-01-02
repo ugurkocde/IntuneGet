@@ -4,7 +4,7 @@ import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
 import type { CuratedLicenceAttestationInput, CuratedLicenceAttestationRecord } from '@/lib/db/types';
 
 const state = vi.hoisted(() => ({
-  user: null as null | { userId: string; userEmail: string; tenantId: string },
+  user: null as null | { userId: string; userEmail: string; tenantId: string; directoryRoles: string[] },
   records: [] as CuratedLicenceAttestationRecord[],
   role: 'operator',
   tenantError: false,
@@ -55,7 +55,7 @@ const acceptance = { appId: acrobat.id, attestationId: attestation.id, attestati
 
 describe('curated licence attestation API', () => {
   beforeEach(() => {
-    state.user = { userId: 'user-1', userEmail: 'admin@contoso.test', tenantId: 'tenant-1' };
+    state.user = { userId: 'user-1', userEmail: 'admin@contoso.test', tenantId: 'tenant-1', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] };
     state.records = [];
     state.role = 'operator';
     state.tenantError = false;
@@ -90,7 +90,7 @@ describe('curated licence attestation API', () => {
       accepted_by_user_id: 'user-1', accepted_by_email: 'admin@contoso.test',
     })]);
     expect((await (await call('GET')).json()).attestations[0]).toMatchObject({ accepted: true, acceptedByEmail: 'admin@contoso.test' });
-    state.user = { userId: 'user-2', userEmail: 'other@fabrikam.test', tenantId: 'tenant-2' };
+    state.user = { userId: 'user-2', userEmail: 'other@fabrikam.test', tenantId: 'tenant-2', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] };
     expect((await (await call('GET')).json()).attestations[0].accepted).toBe(false);
   });
 

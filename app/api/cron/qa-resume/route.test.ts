@@ -82,7 +82,7 @@ vi.mock('@/lib/catalog-installer-reconciliation', () => ({
 }));
 
 const manualMocks = vi.hoisted(() => ({ installer: vi.fn(), trigger: vi.fn() }));
-vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => ({ userId: 'user-test', tenantId: 'tenant-test' }) }));
+vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => ({ userId: 'user-test', tenantId: 'tenant-test', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] }) }));
 vi.mock('@/lib/msp/tenant-resolution', () => ({ resolveTargetTenantId: async () => ({ tenantId: 'tenant-test', errorResponse: null }) }));
 vi.mock('@/lib/auto-update/trigger', () => ({
   AutoUpdateTrigger: class { triggerAutoUpdate = manualMocks.trigger; }, getLatestInstallerInfo: manualMocks.installer,

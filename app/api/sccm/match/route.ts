@@ -7,6 +7,7 @@ import { errorForLog } from '@/lib/db/error-log';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@/lib/supabase';
 import { getAuthFromRequest } from '@/lib/auth/parse-token';
+import { requireTenantWriteAccess } from '@/lib/auth/tenant-write-access';
 import { logMigrationHistoryAsync, createSuccessEntry, createAppEntry } from '@/lib/sccm/history-logger';
 import { matchSccmApp, type SccmMatchResult } from '@/lib/matching/sccm-matcher';
 import { quotePostgrestLikePattern } from '@/lib/catalog/postgrest-filter';
@@ -52,6 +53,10 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
+
+    // Migration data is shared by everyone in the tenant.
+    const denied = await requireTenantWriteAccess({ user: auth, authHeader: request.headers.get('Authorization'), tenantId: auth.tenantId });
+    if (denied) return denied;
 
     const supabase = createServerClient();
 
@@ -246,6 +251,10 @@ export async function PATCH(request: NextRequest) {
         { status: 400 }
       );
     }
+
+    // Migration data is shared by everyone in the tenant.
+    const denied = await requireTenantWriteAccess({ user: auth, authHeader: request.headers.get('Authorization'), tenantId: auth.tenantId });
+    if (denied) return denied;
 
     const supabase = createServerClient();
 

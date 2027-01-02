@@ -243,6 +243,22 @@ preferences and send a test email. Webhook delivery does not require Resend.
 | `BEEHIIV_API_KEY` | Newsletter integration | (disabled) |
 | `AZURE_AUTH_MODE` | Set to `managed-identity` to authenticate via an Azure [managed identity](#managed-identity-no-client-secret) instead of a client secret | (client secret) |
 | `AZURE_MANAGED_IDENTITY_CLIENT_ID` | Client id of a user-assigned managed identity (omit for system-assigned) | (system-assigned) |
+| `INTUNEGET_DEPLOYER_GROUP_ID` | Object id of an Entra security group whose members can [deploy](#who-can-deploy) without an administrator role | (none) |
+
+### Who can deploy
+
+Deploying apps, changing app settings, managing update policies and editing SCCM migrations needs one of these Entra roles: Global Administrator, Privileged Role Administrator or Intune Administrator. Other accounts of your tenant can sign in and view data.
+
+To let more people deploy, for example people with a custom Intune role, put them in a security group:
+
+- **Without Supabase:** set `INTUNEGET_DEPLOYER_GROUP_ID` to the object id of the group and restart IntuneGet.
+- **With Supabase:** an administrator chooses the group under **Settings > Permissions > Who can deploy**. The environment variable replaces this choice when it is set.
+
+Use a security group with assigned members. Members of nested groups count as well, and everyone who can manage the members decides who can deploy. IntuneGet reads the membership with the `GroupMember.Read.All` application permission. Without that permission only administrators can deploy.
+
+A role that was just activated, for example with Privileged Identity Management, takes effect after signing out and signing in again.
+
+As an optional extra layer, you can limit [who can sign in](AZURE_AD_SETUP.md#who-can-use-intuneget) at all.
 
 ### Managed identity (no client secret)
 

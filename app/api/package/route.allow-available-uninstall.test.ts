@@ -99,7 +99,7 @@ function makeWin32Item(overrides: Record<string, unknown> = {}) {
 describe('POST /api/package, update-policies, and GitHub Actions dispatch for allowAvailableUninstall', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.parseAccessToken.mockResolvedValue({ userId: 'user-1', tenantId: 'tenant-1' });
+    mocks.parseAccessToken.mockResolvedValue({ userId: 'user-1', tenantId: 'tenant-1', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] });
     mocks.localPackager = false;
     delete process.env.HOSTED_ALLOW_AVAILABLE_UNINSTALL_ENABLED;
     delete process.env.NEXT_PUBLIC_HOSTED_ALLOW_AVAILABLE_UNINSTALL;

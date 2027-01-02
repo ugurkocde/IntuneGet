@@ -36,7 +36,7 @@ export const TENANT_APPROVER_ROLE_NAMES = [
  * determined. Null must be treated as "not allowed", never as "no roles".
  */
 export async function resolveDirectoryRoles(
-  user: TokenUserInfo,
+  user: Pick<TokenUserInfo, 'directoryRoles'>,
   authHeader: string | null
 ): Promise<string[] | null> {
   if (user.directoryRoles !== undefined) {

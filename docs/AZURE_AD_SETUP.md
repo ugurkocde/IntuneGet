@@ -113,6 +113,20 @@ Example:
 https://login.microsoftonline.com/contoso.onmicrosoft.com/adminconsent?client_id=12345678-1234-1234-1234-123456789abc&redirect_uri=https://intuneget.com
 ```
 
+## Who Can Use IntuneGet
+
+After consent, accounts of the tenant can sign in. Deploying and changing apps needs the Global Administrator, Privileged Role Administrator or Intune Administrator role, or membership of the deployer group. See [Who can deploy](SELF_HOSTING.md#who-can-deploy) for the group and the `INTUNEGET_DEPLOYER_GROUP_ID` variable.
+
+### Optional: limit who can sign in
+
+Entra can also restrict sign-in to people you assign:
+
+1. Go to **Microsoft Entra ID** > **Enterprise applications** and open IntuneGet
+2. Open **Properties**, set **Assignment required?** to **Yes** and save
+3. Open **Users and groups** and assign the people or groups that should use IntuneGet
+
+This is an extra layer. Assigned people still need a role or the deployer group to deploy.
+
 ## GitHub Actions Configuration
 
 Follow the [GitHub Actions setup guide](GITHUB_ACTIONS_SETUP.md) to add a federated credential for the private repository and its default branch. The workflow uses OIDC. Keep the Azure client secret out of Actions.

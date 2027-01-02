@@ -25,6 +25,7 @@ import { PageHeader } from '@/components/dashboard';
 import { NotificationSettings } from '@/components/settings/NotificationSettings';
 import { WebhookManager } from '@/components/settings/WebhookManager';
 import { PackageDefaultsSettings } from '@/components/settings/PackageDefaultsSettings';
+import { DeployAccessCard } from '@/components/settings/DeployAccessCard';
 import { useUserSettings } from '@/components/providers/UserSettingsProvider';
 import { cn } from '@/lib/utils';
 import { useCartStore } from '@/stores/cart-store';
@@ -527,6 +528,10 @@ export default function SettingsPage() {
                   animate="visible"
                   className="space-y-6"
                 >
+                  <motion.div variants={itemVariants}>
+                    <DeployAccessCard />
+                  </motion.div>
+
                   <motion.section
                     variants={itemVariants}
                     className="glass-light rounded-xl p-6 border border-overlay/5"

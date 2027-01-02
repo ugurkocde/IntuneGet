@@ -35,7 +35,7 @@ function request(body: object) {
 describe('SCCM exclusion requests', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.auth.mockResolvedValue({ userId: 'user-1', tenantId: 'tenant-1' });
+    mocks.auth.mockResolvedValue({ userId: 'user-1', tenantId: 'tenant-1', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] });
   });
   it.each([
     ['POST', false], ['POST', true], ['GET', false], ['GET', true], ['PATCH', false], ['PATCH', true],
@@ -92,7 +92,7 @@ describe('SCCM exclusion requests', () => {
 describe('SCCM application sorting', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.auth.mockResolvedValue({ userId: 'user-1', tenantId: 'tenant-1' });
+    mocks.auth.mockResolvedValue({ userId: 'user-1', tenantId: 'tenant-1', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] });
   });
   it.each([
     ['name', 'asc', [['display_name', { ascending: true }]]],

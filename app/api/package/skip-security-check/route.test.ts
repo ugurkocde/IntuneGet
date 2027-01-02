@@ -109,6 +109,7 @@ describe('POST /api/package/skip-security-check', () => {
       userId: 'user-actor',
       userEmail: 'operator@example.invalid',
       tenantId: TENANT_ID,
+      directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'],
     });
     mocks.resolveTargetTenantId.mockResolvedValue({
       tenantId: TENANT_ID,

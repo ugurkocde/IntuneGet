@@ -79,7 +79,7 @@ export function useAddToEsp() {
 
       if (!response.ok) {
         const errorBody = await response.json().catch(() => ({}));
-        throw new Error(errorBody.error || 'Failed to add app to ESP profiles');
+        throw new Error(errorBody.message || errorBody.error || 'Failed to add app to ESP profiles');
       }
 
       return response.json();

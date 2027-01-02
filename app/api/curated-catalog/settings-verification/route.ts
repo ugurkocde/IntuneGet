@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
+import { requireTenantWriteAccess } from '@/lib/auth/tenant-write-access';
 import { hasPermission, type MspRole } from '@/lib/msp-permissions';
 import { CuratedCatalogError } from '@/lib/curated-catalog/core.mjs';
 import { CuratedConfigVerificationError } from '@/lib/curated-catalog/custom-config';
@@ -33,6 +34,8 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'You do not have permission to deploy applications to this tenant.' }, { status: 403, headers: NO_STORE });
       }
     }
+    const denied = await requireTenantWriteAccess({ user, authHeader: request.headers.get('Authorization'), tenantId: target.tenantId });
+    if (denied) return denied;
     const body = await request.json().catch(() => null);
     if (!Array.isArray(body?.items) || body.items.length === 0 || body.items.length > 100 ||
         body.items.some((item: Win32CartItem) => !item || !isWin32CartItem(item) || item.sourceType !== 'curated' ||

@@ -1268,6 +1268,36 @@ export interface Database {
         };
         Relationships: GenericRelationship[];
       };
+      tenant_deployer_groups: {
+        Row: {
+          tenant_id: string;
+          group_id: string;
+          group_name: string;
+          updated_by_user_id: string;
+          updated_by_email: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          tenant_id: string;
+          group_id: string;
+          group_name: string;
+          updated_by_user_id: string;
+          updated_by_email?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          tenant_id?: string;
+          group_id?: string;
+          group_name?: string;
+          updated_by_user_id?: string;
+          updated_by_email?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: GenericRelationship[];
+      };
       tenant_consent: {
         Row: {
           id: string;

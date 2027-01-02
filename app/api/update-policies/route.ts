@@ -13,6 +13,7 @@ import { getDatabase, isSqliteMode } from '@/lib/db';
 import { getCatalogSource } from '@/lib/catalog';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
+import { requireTenantWriteAccess } from '@/lib/auth/tenant-write-access';
 import {
   buildDeploymentConfigForApp,
   buildDeploymentConfigFromAdapter,
@@ -234,6 +235,8 @@ export async function POST(request: NextRequest) {
           { status: 403 }
         );
       }
+      const denied = await requireTenantWriteAccess({ user, authHeader: request.headers.get('Authorization'), tenantId: user.tenantId });
+      if (denied) return denied;
       return await savePolicySqlite(user.userId, body);
     }
 
@@ -258,6 +261,8 @@ export async function POST(request: NextRequest) {
     if (tenantResolution.errorResponse) {
       return tenantResolution.errorResponse;
     }
+    const denied = await requireTenantWriteAccess({ user, authHeader: request.headers.get('Authorization'), tenantId: body.tenant_id });
+    if (denied) return denied;
 
     for (let attempt = 0; attempt < 3; attempt++) {
       const { data: existingPolicy, error: readError } = await supabase

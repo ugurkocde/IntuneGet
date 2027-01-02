@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { ensureSccmProfile } from '@/lib/sccm/profile';
 import { createServerClient } from '@/lib/supabase';
 import { getAuthFromRequest } from '@/lib/auth/parse-token';
+import { requireTenantWriteAccess } from '@/lib/auth/tenant-write-access';
 import { logMigrationHistoryAsync, createSuccessEntry } from '@/lib/sccm/history-logger';
 import type {
   SccmMigration,
@@ -180,6 +181,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Migration data is shared by everyone in the tenant.
+    const denied = await requireTenantWriteAccess({ user: auth, authHeader: request.headers.get('Authorization'), tenantId: auth.tenantId });
+    if (denied) return denied;
+
     const supabase = createServerClient();
 
     await ensureSccmProfile(supabase, auth);
@@ -254,6 +259,10 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
+    // Migration data is shared by everyone in the tenant.
+    const denied = await requireTenantWriteAccess({ user: auth, authHeader: request.headers.get('Authorization'), tenantId: auth.tenantId });
+    if (denied) return denied;
+
     const supabase = createServerClient();
 
     // Verify ownership
@@ -326,6 +335,10 @@ export async function DELETE(request: NextRequest) {
         { status: 400 }
       );
     }
+
+    // Migration data is shared by everyone in the tenant.
+    const denied = await requireTenantWriteAccess({ user: auth, authHeader: request.headers.get('Authorization'), tenantId: auth.tenantId });
+    if (denied) return denied;
 
     const supabase = createServerClient();
 

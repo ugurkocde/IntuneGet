@@ -1,0 +1,5 @@
+{
+  "title": "Choose who can deploy apps",
+  "summary": "Deploying and changing apps now needs the Global Administrator, Privileged Role Administrator or Intune Administrator role. To let more people deploy, an administrator can choose a deployer group in Settings under Permissions.",
+  "type": "improved"
+}

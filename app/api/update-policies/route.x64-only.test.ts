@@ -114,7 +114,7 @@ describe.each([['hosted Supabase', false], ['self-hosted SQLite', true]] as cons
       state.revision = 0;
       state.writes = [];
       state.storedConfig = null;
-      mocks.parseAccessToken.mockResolvedValue({ userId: 'user-1', tenantId: 'tenant-1' });
+      mocks.parseAccessToken.mockResolvedValue({ userId: 'user-1', tenantId: 'tenant-1', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] });
     });
 
     it.each(['notify', 'ignore', 'pin_version'])('keeps settings and upload on %s', async type => {

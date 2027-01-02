@@ -275,6 +275,7 @@ export function useTriggerUpdate() {
 
       if (!response.ok) {
         const message =
+          (parsed as { message?: string } | null)?.message ||
           (parsed as { error?: string } | null)?.error ||
           `Update request failed with status ${response.status}` +
             (response.status === 504 || response.status === 502
@@ -333,7 +334,7 @@ export function useUpdatePolicy() {
 
       if (!response.ok) {
         const error = await response.json();
-        throw new Error(error.error || 'Failed to update policy');
+        throw new Error(error.message || error.error || 'Failed to update policy');
       }
 
       return response.json();

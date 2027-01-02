@@ -13,6 +13,7 @@ import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getDatabase, isSqliteMode } from '@/lib/db';
 import { parseAccessToken, type TokenUserInfo } from '@/lib/auth-utils';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
+import { isSameTenant, requireTenantWriteAccess } from '@/lib/auth/tenant-write-access';
 import type { AppUpdatePolicy, DeploymentConfig, UpdatePolicyType } from '@/types/update-policies';
 import type { Database } from '@/types/database';
 
@@ -43,12 +44,20 @@ interface PolicyPatchBody {
  * SQLite (self-hosted) implementation of PATCH. Mirrors the Supabase path's
  * validation and field selection through the database adapter.
  */
-async function patchPolicySqlite(id: string, userId: string, body: PolicyPatchBody, attempt = 1): Promise<NextResponse> {
+async function patchPolicySqlite(id: string, user: TokenUserInfo, authHeader: string | null, body: PolicyPatchBody, attempt = 1): Promise<NextResponse> {
+  const userId = user.userId;
   const database = getDatabase();
   const existing = await database.updatePolicies.getById(id, userId);
   if (!existing) {
     return NextResponse.json({ error: 'Policy not found' }, { status: 404 });
   }
+
+  // A self-hosted installation serves one tenant: the caller's own.
+  if (!isSameTenant(existing.tenant_id, user.tenantId)) {
+    return NextResponse.json({ error: 'This installation cannot manage another tenant' }, { status: 403 });
+  }
+  const denied = await requireTenantWriteAccess({ user, authHeader, tenantId: existing.tenant_id });
+  if (denied) return denied;
 
   if (body.policy_type !== undefined) {
     const validPolicyTypes: UpdatePolicyType[] = ['auto_update', 'notify', 'ignore', 'pin_version'];
@@ -101,7 +110,7 @@ async function patchPolicySqlite(id: string, userId: string, body: PolicyPatchBo
 
   const policy = await database.updatePolicies.update(id, userId, updateData, existing.updated_at);
   if (!policy && body.deployment_config === undefined && attempt < 3) {
-    return patchPolicySqlite(id, userId, body, attempt + 1);
+    return patchPolicySqlite(id, user, authHeader, body, attempt + 1);
   }
   if (!policy) return policyConflict();
   return NextResponse.json({ policy });
@@ -194,7 +203,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     }
 
     if (isSqliteMode()) {
-      return patchPolicySqlite(id, user.userId, body);
+      return await patchPolicySqlite(id, user, request.headers.get('Authorization'), body);
     }
 
     if (!isSupabaseServerConfigured()) {
@@ -204,7 +213,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       );
     }
 
-    return await patchPolicyHosted(id, user, body);
+    return await patchPolicyHosted(id, user, request.headers.get('Authorization'), body);
   } catch {
     return NextResponse.json(
       { error: 'Internal server error' },
@@ -213,7 +222,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
   }
 }
 
-async function patchPolicyHosted(id: string, user: TokenUserInfo, body: PolicyPatchBody) {
+async function patchPolicyHosted(id: string, user: TokenUserInfo, authHeader: string | null, body: PolicyPatchBody) {
   const supabase = createServerClient();
   const attempts = body.deployment_config === undefined ? 3 : 1;
   for (let attempt = 0; attempt < attempts; attempt++) {
@@ -251,6 +260,8 @@ async function patchPolicyHosted(id: string, user: TokenUserInfo, body: PolicyPa
     if (tenantResolution.errorResponse) {
       return tenantResolution.errorResponse;
     }
+    const denied = await requireTenantWriteAccess({ user, authHeader, tenantId: existingPolicy.tenant_id });
+    if (denied) return denied;
 
     // Validate the policy type if provided, then the effective state after the
     // update so clearing pinned_version or deployment_config is rejected.

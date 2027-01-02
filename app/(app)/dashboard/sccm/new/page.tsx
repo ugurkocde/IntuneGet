@@ -172,12 +172,12 @@ export default function NewMigrationPage() {
         }),
       });
 
-      const data: SccmImportResponse & { error?: unknown } = await response.json();
+      const data: SccmImportResponse & { error?: unknown; message?: string } = await response.json();
 
       if (!response.ok || !data.success) {
         setState(prev => ({ ...prev, result: data }));
         throw new Error(
-          (typeof data.error === 'string' ? data.error : '') ||
+          data.message || (typeof data.error === 'string' ? data.error : '') ||
           data.errors?.[0]?.message || 'Failed to import applications'
         );
       }

@@ -29,7 +29,7 @@ describe('settings failure phase diagnostics', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mocks.convert.mockImplementation((x: unknown) => x);
-    mocks.auth.mockResolvedValue({ userId: 'private-fixture-user', tenantId: 'private-fixture-tenant' });
+    mocks.auth.mockResolvedValue({ userId: 'private-fixture-user', tenantId: 'private-fixture-tenant', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] });
     mocks.resolve.mockResolvedValue({ tenantId: 'private-fixture-tenant', errorResponse: null });
     mocks.single.mockResolvedValue({ data: true, error: null });
     mocks.token.mockResolvedValue('private-fixture-graph-token');

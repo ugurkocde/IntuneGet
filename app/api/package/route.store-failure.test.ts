@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/auth-utils', () => ({
-  parseAccessToken: async () => ({ userId: 'user-1', tenantId: 'tenant-1', userEmail: 'user@example.test' }),
+  parseAccessToken: async () => ({ userId: 'user-1', tenantId: 'tenant-1', userEmail: 'user@example.test', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] }),
 }));
 vi.mock('@/lib/msp/tenant-resolution', () => ({
   resolveTargetTenantId: async () => ({ tenantId: 'tenant-1', errorResponse: null }),

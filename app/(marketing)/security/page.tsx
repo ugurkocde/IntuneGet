@@ -266,10 +266,11 @@ export default function SecurityPage() {
                 </strong>{" "}
                 <T>
                   After consent, team members sign in with their normal
-                  Microsoft work account. We recommend an Intune Administrator
-                  or an equivalently permissioned account for managing
-                  deployments, but a Global Administrator is not needed for
-                  everyday work.
+                  Microsoft work account. Deploying and changing apps needs the
+                  Global Administrator, Privileged Role Administrator or Intune
+                  Administrator role, or membership of a deployer group that an
+                  administrator chooses in Settings. A Global Administrator is
+                  not needed for everyday work.
                 </T>
               </li>
             </ul>

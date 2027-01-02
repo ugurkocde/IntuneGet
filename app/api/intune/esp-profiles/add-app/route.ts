@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerClientOrNull } from '@/lib/supabase';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
+import { requireTenantWriteAccess } from '@/lib/auth/tenant-write-access';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { acquireGraphToken } from '@/lib/graph-token';
 import { addAppToEspProfile } from '@/lib/esp-api';
@@ -72,6 +73,8 @@ export async function POST(request: NextRequest) {
     }
 
     const tenantId = tenantResolution.tenantId;
+    const denied = await requireTenantWriteAccess({ user, authHeader: request.headers.get('Authorization'), tenantId });
+    if (denied) return denied;
 
     const { data: consentData, error: consentError } = await supabase
       .from('tenant_consent')

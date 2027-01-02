@@ -8,6 +8,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@/lib/supabase';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { hasPermission, type MspRole } from '@/lib/msp-permissions';
+import { PRIMARY_TENANT_ERROR } from '@/lib/msp/tenant-resolution';
+import { isSameTenant, requireTenantWriteAccess } from '@/lib/auth/tenant-write-access';
 import { findCuratedApp } from '@/lib/curated-catalog/definitions';
 import { createAuditLog } from '@/lib/audit-logger';
 
@@ -159,20 +161,32 @@ export async function POST(request: NextRequest) {
 
     const concurrencyLimit = Math.min(10, Math.max(1, body.concurrency_limit || 3));
 
-    // Members limited to customer tenants cannot deploy to the MSP's primary tenant
-    if (membership.access_mode === 'customer_only') {
-      const { data: org } = await supabase
-        .from('msp_organizations')
-        .select('primary_tenant_id')
-        .eq('id', membership.msp_organization_id)
-        .single();
+    // The organization's own tenant is listed as managed without an approval by
+    // one of its administrators, so it needs the checks below.
+    const { data: org } = await supabase
+      .from('msp_organizations')
+      .select('primary_tenant_id')
+      .eq('id', membership.msp_organization_id)
+      .single();
+    if (!org) {
+      return NextResponse.json({ error: 'Failed to read the MSP organization' }, { status: 500 });
+    }
 
-      if (org && body.tenant_ids.includes(org.primary_tenant_id)) {
-        return NextResponse.json(
-          { error: 'Your MSP membership is limited to customer tenants. Remove your organization\'s primary tenant from the selection.' },
-          { status: 403 }
-        );
+    for (const tenantId of new Set(body.tenant_ids.map(String))) {
+      if (isSameTenant(tenantId, org.primary_tenant_id)) {
+        // Members limited to customer tenants cannot deploy to the MSP's primary tenant
+        if (membership.access_mode === 'customer_only') {
+          return NextResponse.json(
+            { error: 'Your MSP membership is limited to customer tenants. Remove your organization\'s primary tenant from the selection.' },
+            { status: 403 }
+          );
+        }
+        if (!isSameTenant(tenantId, user.tenantId)) {
+          return NextResponse.json({ error: PRIMARY_TENANT_ERROR }, { status: 403 });
+        }
       }
+      const denied = await requireTenantWriteAccess({ user, authHeader: request.headers.get('Authorization'), tenantId });
+      if (denied) return denied;
     }
 
     // Verify all tenant_ids belong to this organization and have consent

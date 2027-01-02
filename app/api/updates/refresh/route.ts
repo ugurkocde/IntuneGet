@@ -10,6 +10,7 @@ import { getDatabase, isSqliteMode } from '@/lib/db';
 import { runSqliteUpdateCheck } from '@/lib/auto-update/sqlite';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
+import { requireTenantWriteAccess } from '@/lib/auth/tenant-write-access';
 import { GET as getLiveIntuneUpdates } from '@/app/api/intune/apps/updates/route';
 import { notifyUserOfPendingUpdates } from '@/lib/notifications/notify-user';
 import type { AppUpdateInfo } from '@/types/inventory';
@@ -62,6 +63,9 @@ export async function POST(request: NextRequest) {
     // Graph matching path needs the hosted consent plus the claimed and manual
     // mapping tables, which a self-hosted deployment does not have.
     if (isSqliteMode()) {
+      // This check can start deployments for automatic update policies.
+      const denied = await requireTenantWriteAccess({ user, authHeader, tenantId: user.tenantId });
+      if (denied) return denied;
       const summary = await runSqliteUpdateCheck(getDatabase(), { userId: user.userId });
       if (summary.catalogErrors?.length) {
         return NextResponse.json({ success: false, error: summary.catalogErrors.join(' ') }, { status: 503 });

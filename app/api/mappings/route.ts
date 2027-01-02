@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
+import { requireTenantWriteAccess } from '@/lib/auth/tenant-write-access';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { isSqliteMode } from '@/lib/db';
 import type { ManualAppMapping, CreateMappingRequest } from '@/types/unmanaged';
@@ -24,6 +25,8 @@ async function localMappings(request: NextRequest, method: 'GET' | 'POST' | 'DEL
     if (method === 'GET') {
       return NextResponse.json({ mappings: (await sqliteManualMappings.list(user.tenantId)).map(formatMapping) });
     }
+    const denied = await requireTenantWriteAccess({ user, authHeader: request.headers.get('Authorization'), tenantId: user.tenantId });
+    if (denied) return denied;
     if (method === 'DELETE') {
       const id = request.nextUrl.searchParams.get('id');
       if (!id) return NextResponse.json({ error: 'Missing mapping ID' }, { status: 400 });
@@ -155,6 +158,8 @@ export async function POST(request: NextRequest) {
     }
 
     const tenantId = tenantResolution.tenantId;
+    const denied = await requireTenantWriteAccess({ user, authHeader: request.headers.get('Authorization'), tenantId });
+    if (denied) return denied;
 
     // Check if mapping already exists
     const { data: existing } = await supabase
@@ -294,6 +299,8 @@ export async function DELETE(request: NextRequest) {
     }
 
     const tenantId = tenantResolution.tenantId;
+    const denied = await requireTenantWriteAccess({ user, authHeader: request.headers.get('Authorization'), tenantId });
+    if (denied) return denied;
 
     // Get the mapping first to verify ownership
     const { data: mapping, error: fetchError } = await supabase

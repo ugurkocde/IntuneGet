@@ -15,7 +15,7 @@ vi.mock('@/lib/supabase', async () => {
     } },
   }) };
 });
-vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => ({ userId: 'fixture-owner', tenantId: 'fixture-tenant' }) }));
+vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => ({ userId: 'fixture-owner', tenantId: 'fixture-tenant', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] }) }));
 vi.mock('@/lib/msp/tenant-resolution', () => ({ resolveTargetTenantId: async () => ({ tenantId: 'fixture-tenant', errorResponse: null }) }));
 vi.mock('@/lib/intune/graph-client', () => ({ getServicePrincipalToken: async () => 'fixture-token' }));
 vi.mock('@/lib/intune-api', () => ({

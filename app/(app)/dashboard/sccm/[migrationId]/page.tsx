@@ -26,6 +26,7 @@ import { T } from 'gt-next';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
+import { responseMessage } from '@/lib/response-message';
 import { useDebounce } from '@/hooks/use-debounce';
 import { PageHeader, AnimatedStatCard, StatCardGrid, SkeletonGrid } from '@/components/dashboard';
 import { SccmManualMatchModal, SccmMigrationStepper } from '@/components/sccm';
@@ -214,7 +215,7 @@ export default function MigrationDetailPage({ params }: PageProps) {
         }),
       });
 
-      if (!response.ok) throw new Error('Failed to run matching');
+      if (!response.ok) throw new Error(await responseMessage(response, 'Failed to run matching'));
 
       // Start polling for progress
       pollIntervalRef.current = setInterval(async () => {
@@ -318,7 +319,7 @@ export default function MigrationDetailPage({ params }: PageProps) {
       }),
     });
 
-    if (!response.ok) throw new Error('Failed to link package');
+    if (!response.ok) throw new Error(await responseMessage(response, 'Failed to link package'));
 
     toast.success('Package linked successfully');
     await fetchApps();
@@ -341,7 +342,7 @@ export default function MigrationDetailPage({ params }: PageProps) {
       }),
     });
 
-    if (!response.ok) throw new Error('Failed to exclude app');
+    if (!response.ok) throw new Error(await responseMessage(response, 'Failed to exclude app'));
 
     toast.success('App excluded');
     await fetchApps();
@@ -377,7 +378,9 @@ export default function MigrationDetailPage({ params }: PageProps) {
         [...current].filter(id => !ids.includes(id) || failedIds.includes(id))
       ));
       if (failedIds.length > 0) {
-        throw new Error(`Excluded ${ids.length - failedIds.length} of ${ids.length} apps; ${failedIds.length} failed. Please try again.`);
+        const failed = results.find(result => result.status === 'fulfilled' && !result.value.ok);
+        const body = failed?.status === 'fulfilled' ? await failed.value.json().catch(() => null) : null;
+        throw new Error(`Excluded ${ids.length - failedIds.length} of ${ids.length} apps; ${failedIds.length} failed. ${body?.message || 'Please try again.'}`);
       }
 
       toast.success(`Excluded ${ids.length} apps`);

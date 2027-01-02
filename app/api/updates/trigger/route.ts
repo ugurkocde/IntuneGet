@@ -14,6 +14,7 @@ import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
 import { getCatalogSource } from '@/lib/catalog';
 import { parseAccessToken } from '@/lib/auth-utils';
 import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
+import { requireTenantWriteAccess } from '@/lib/auth/tenant-write-access';
 import {
   AutoUpdateTrigger,
   getLatestInstallerInfo,
@@ -243,6 +244,8 @@ export async function POST(request: NextRequest) {
       if (tenantResolution.errorResponse) {
         return tenantResolution.errorResponse;
       }
+      const denied = await requireTenantWriteAccess({ user, authHeader: request.headers.get('Authorization'), tenantId: tenantResolution.tenantId });
+      if (denied) return denied;
     }
 
     // Get Supabase config for trigger

@@ -2,7 +2,8 @@
 import { act, createElement, useLayoutEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const f = vi.hoisted(() => ({ token: vi.fn(), claim: vi.fn() }));
+const f = vi.hoisted(() => ({ token: vi.fn(), claim: vi.fn(), toast: vi.fn() }));
+vi.mock('@/hooks/use-toast', () => ({ toast: f.toast, useToast: () => ({ toast: f.toast }) }));
 vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ isAuthenticated: false, getAccessToken: f.token }) }));
 vi.mock('@/hooks/useMspOptional', () => ({ useMspOptional: () => ({ isMspUser: false, selectedTenantId: null }) }));
 vi.mock('@/components/providers/UserSettingsProvider', () => ({ useUserSettings: () => ({ settings: { viewMode: 'grid' }, setViewMode: vi.fn() }) }));
@@ -141,4 +142,38 @@ it('preserves a cart item that was already present when a claim conflicts', asyn
  f.claim.mockImplementation(() => Response.json({ error: 'Already deployed' }, { status: 409 }));
  await act(async () => { await expect(api.handleClaimApp(app)).rejects.toThrow('Already deployed'); });
  expect(useCartStore.getState().items).toEqual([before]);
+});
+
+const refusals = [['DEPLOY_ROLE_REQUIRED', 403], ['DEPLOY_ACCESS_UNAVAILABLE', 503]] as const;
+it.each(refusals)('explains a claim refused with %s and removes the added app', async (code, status) => {
+ f.claim.mockImplementation(() => Response.json({ code, error: 'Refused', message: 'Ask an administrator.' }, { status }));
+ await act(async () => { await expect(api.handleClaimApp(app)).rejects.toThrow('Ask an administrator.'); });
+ expect(useCartStore.getState().items).toHaveLength(0);
+});
+
+it.each(refusals)('explains a bulk claim refused with %s once and removes the added apps', async (code, status) => {
+ f.toast.mockClear();
+ f.claim.mockImplementation(() => Response.json({ code, error: 'Refused', message: 'Ask an administrator.' }, { status }));
+ const apps = Array.from({ length: 6 }, (_, i) => ({ ...app, discoveredAppId: `fixture-${i}`, matchedPackageId: `Example.App${i}` }));
+ await act(async () => api.setClaimAllModal({ apps, results: new Map(), isComplete: false } as never));
+ await act(async () => api.processClaimAll(apps));
+ expect([...api.claimAllModal!.results.values()]).toEqual(Array(6).fill('failed'));
+ expect(useCartStore.getState().items).toHaveLength(0);
+ expect(f.toast.mock.calls.map(([value]) => value.description)).toEqual(['Ask an administrator.']);
+});
+
+it('keeps an app that was in the cart before its claim was refused', async () => {
+ f.claim.mockImplementationOnce(() => Response.json({ success: true }));
+ await act(async () => api.handleClaimApp(app));
+ const before = useCartStore.getState().items;
+ f.claim.mockImplementation(() => Response.json({ error: 'Your MSP role does not allow this.' }, { status: 403 }));
+ await act(async () => { await expect(api.handleClaimApp(app)).rejects.toThrow('Your MSP role does not allow this.'); });
+ expect(useCartStore.getState().items).toEqual(before);
+});
+
+it('explains a refused package link', async () => {
+ f.toast.mockClear();
+ vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'Refused', message: 'Ask an administrator.' }, { status: 403 })));
+ await act(async () => { await api.handleLinkPackage(app, 'Example.App').catch(() => {}); });
+ expect(f.toast).toHaveBeenCalledWith(expect.objectContaining({ description: 'Ask an administrator.' }));
 });

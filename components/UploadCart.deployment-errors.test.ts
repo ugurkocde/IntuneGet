@@ -54,11 +54,13 @@ const consentOk = { verified: true, tenantId: 'test-tenant' };
 const settle = async () => { for (let i = 0; i < 4; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); }); };
 const buttonByText = (text: string) => [...document.querySelectorAll('button')].find(value => value.textContent?.trim() === text);
 
-async function mount(response: Response | (() => Response), entries: (Win32CartItem | StoreCartItem)[] = [item], consent: Record<string, unknown> = consentOk, statuses = {}) {
+async function mount(response: Response | (() => Response), entries: (Win32CartItem | StoreCartItem)[] = [item], consent: Record<string, unknown> = consentOk, statuses = {},
+  settingsCheck?: () => Response) {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url === '/api/package') return typeof response === 'function' ? response() : response;
     if (url.startsWith('/api/auth/verify-consent')) return Response.json(consent);
+    if (settingsCheck && url === '/api/curated-catalog/settings-verification') return settingsCheck();
     return Response.json({ statuses, tenantDeployments: [] });
   }));
   useCartStore.setState({ scope: 'fixture|test-tenant', activeScope: 'fixture|test-tenant', isOpen: true, items: entries });
@@ -74,6 +76,42 @@ async function deploy(response: Response | (() => Response), entries: (Win32Cart
   expect(button.disabled).toBe(false);
   await act(async () => button.click());
 }
+
+describe('deploy role refusals', () => {
+  const message = 'Your account needs one of these roles in your organization.';
+
+  it('shows the explanation without advice about the app', async () => {
+    await deploy(Response.json({ code: 'DEPLOY_ROLE_REQUIRED', error: 'You need a deploy role for this action', message }, { status: 403 }));
+    const alert = document.querySelector('[role="alert"]')!.textContent;
+    expect(alert).toContain(message);
+    expect(alert).toContain('No packaging pipeline was started');
+    expect(alert).not.toContain('trusted WinGet manifest');
+  });
+
+  it.each([
+    ['DEPLOY_ROLE_REQUIRED', 403, 1],
+    ['DEPLOY_ACCESS_UNAVAILABLE', 503, 2],
+  ])('shows a %s refusal of the settings check for a cart with a curated app', async (code, status, checks) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      await mount(Response.json({}), [{ ...item, sourceType: 'curated' } as Win32CartItem], consentOk, {},
+        () => Response.json({ code, error: 'Refused', message }, { status }));
+      const retryable = code === 'DEPLOY_ACCESS_UNAVAILABLE';
+      expect(document.body.textContent).toContain(message);
+      expect(document.body.textContent?.includes('You need a deploy role')).toBe(!retryable);
+      expect(document.body.textContent).not.toContain('Retry the check before deploying');
+      expect(Boolean(buttonByText('Retry settings check'))).toBe(retryable);
+      expect(Boolean(buttonByText('Awaiting verification'))).toBe(retryable);
+      if (!retryable) expect(document.body.textContent).not.toContain('Checking settings');
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+      await settle();
+      expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/curated-catalog/settings-verification')).toHaveLength(checks);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('deployment result presentation', () => {
   it.each(['SAME_APP_RUN_AS_ACCOUNT_CHANGE', 'MANIFEST_CHANGED'])('shows recovery advice for %s', async code => {

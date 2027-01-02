@@ -328,7 +328,7 @@ vi.mock('@/lib/catalog-installer-reconciliation', () => ({
 }));
 vi.mock('@/lib/installer-preflight', () => ({ enforceInstallerPreflight: async () => ({ status: 'healthy' }) }));
 vi.mock('@/lib/auto-update/sqlite', () => ({ runSqliteUpdateCheck: vi.fn() }));
-vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: () => ({ userId: 'user-1', tenantId: 'tenant-1' }) }));
+vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: () => ({ userId: 'user-1', tenantId: 'tenant-1', directoryRoles: ['62e90394-69f5-4237-9190-012177145e10'] }) }));
 vi.mock('@/lib/msp/tenant-resolution', () => ({ resolveTargetTenantId: () => ({ tenantId: 'tenant-1' }) }));
 vi.mock('@/lib/supabase', () => ({ createServerClient: () => ({ from: query }), isSupabaseServerConfigured: () => true }));
 vi.mock('@/lib/github-actions', () => ({ isGitHubActionsConfigured: () => true, triggerPackagingWorkflow: state.dispatch }));
