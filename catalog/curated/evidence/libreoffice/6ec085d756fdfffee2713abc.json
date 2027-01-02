@@ -1,0 +1,149 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "failedPhase": null,
+  "vmRestored": true,
+  "provenance": {
+    "websiteCommit": "40093ee41a3129b587949495b58ee0515a7163c0",
+    "runAttempt": "1",
+    "workflowCommit": "823d6cfa9d77dca472f9a3c49fc0fb0e6fa5243b",
+    "repository": "ugurkocde/IntuneGet-Workflows",
+    "workflowPath": ".github/workflows/curated-catalog-verification.yml",
+    "runId": "53214464873"
+  },
+  "candidate": {
+    "appId": "libreoffice",
+    "version": "26.8.4",
+    "installerUrl": "https://download.documentfoundation.org/libreoffice/stable/26.8.4/win/x86_64/LibreOffice_26.8.4_Win_x86-64.msi",
+    "vendorSha256": "ee44cbdb322e78eb730ccc4f6a3363443f71918b8ac7970dd3297a44da4588db",
+    "releaseNotesUrl": "https://www.libreoffice.org/download/release-notes/",
+    "discoveredAt": "2026-12-26T03:15:11.454Z",
+    "id": "6ec085d756fdfffee2713abc"
+  },
+  "previous": {
+    "appId": "libreoffice",
+    "version": "26.8.3",
+    "installerUrl": "https://download.documentfoundation.org/libreoffice/stable/26.8.3/win/x86_64/LibreOffice_26.8.3_Win_x86-64.msi",
+    "vendorSha256": "0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94",
+    "releaseNotesUrl": "https://www.libreoffice.org/download/release-notes/",
+    "discoveredAt": "2026-11-24T14:16:29.091Z",
+    "id": "f8eb053d8a2f160dea0450cd"
+  },
+  "inspection": {
+    "current": {
+      "candidateId": "6ec085d756fdfffee2713abc",
+      "installerSha256": "ee44cbdb322e78eb730ccc4f6a3363443f71918b8ac7970dd3297a44da4588db",
+      "sourceUrl": "https://download.documentfoundation.org/libreoffice/stable/26.8.4/win/x86_64/LibreOffice_26.8.4_Win_x86-64.msi",
+      "finalOrigin": "https://ftp.fau.de",
+      "signature": {
+        "status": "valid",
+        "publisher": "The Document Foundation"
+      },
+      "security": {
+        "engineVersion": "1.1.26110.12",
+        "installerSha256": "ee44cbdb322e78eb730ccc4f6a3363443f71918b8ac7970dd3297a44da4588db",
+        "suspicious": 0,
+        "signatureVersion": "1.469.76.0",
+        "scanner": "defender",
+        "scannedAt": "2027-01-01T23:36:50.3280988Z",
+        "malicious": 0,
+        "status": "clean"
+      }
+    },
+    "previous": {
+      "candidateId": "f8eb053d8a2f160dea0450cd",
+      "installerSha256": "0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94",
+      "sourceUrl": "https://download.documentfoundation.org/libreoffice/stable/26.8.3/win/x86_64/LibreOffice_26.8.3_Win_x86-64.msi",
+      "finalOrigin": "https://mirror1.hs-esslingen.de",
+      "signature": {
+        "status": "valid",
+        "publisher": "The Document Foundation"
+      },
+      "security": {
+        "engineVersion": "1.1.26110.12",
+        "installerSha256": "0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94",
+        "suspicious": 0,
+        "signatureVersion": "1.469.76.0",
+        "scanner": "defender",
+        "scannedAt": "2027-01-01T23:46:19.921446Z",
+        "malicious": 0,
+        "status": "clean"
+      }
+    }
+  },
+  "profile": {
+    "candidateId": "6ec085d756fdfffee2713abc",
+    "packageId": "IntuneGet.Curated.LibreOffice",
+    "installerUrl": "https://download.documentfoundation.org/libreoffice/stable/26.8.4/win/x86_64/LibreOffice_26.8.4_Win_x86-64.msi",
+    "installerSha256": "ee44cbdb322e78eb730ccc4f6a3363443f71918b8ac7970dd3297a44da4588db",
+    "workflowInput": {
+      "wingetId": "IntuneGet.Curated.LibreOffice",
+      "displayName": "LibreOffice",
+      "publisher": "The Document Foundation",
+      "version": "26.8.4",
+      "architecture": "x64",
+      "installerSha256": "ee44cbdb322e78eb730ccc4f6a3363443f71918b8ac7970dd3297a44da4588db",
+      "installerType": "msi",
+      "installScope": "machine",
+      "silentSwitches": "/qn /norestart ALLUSERS=1",
+      "uninstallCommand": "REGISTRY_UNINSTALL:LibreOffice",
+      "psadtConfig": "{\"processesToClose\":[],\"showClosePrompt\":false,\"closeCountdown\":60,\"blockExecution\":false,\"promptToSave\":false,\"persistPrompt\":false,\"minimizeWindows\":false,\"windowLocation\":\"Default\",\"allowDefer\":false,\"deferTimes\":3,\"checkDiskSpace\":false,\"restartBehavior\":\"Suppress\",\"deployMode\":\"Silent\",\"removeExistingInstall\":false,\"progressDialog\":{\"enabled\":false},\"customPrompts\":[],\"restartPrompt\":{\"enabled\":false,\"countdownSeconds\":600,\"countdownNoHideSeconds\":60},\"balloonTips\":[],\"detectionRules\":[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_LibreOffice\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"26.8.4\"}],\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"postInstallCommands\":[],\"postUninstallCommands\":[]}",
+      "detectionRules": "[{\"type\":\"registry\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_LibreOffice\",\"valueName\":\"Version\",\"check32BitOn64System\":false,\"detectionType\":\"version\",\"operator\":\"greaterThanOrEqual\",\"detectionValue\":\"26.8.4\"}]",
+      "packageDependencies": []
+    },
+    "executionProfileSha256": "B57C569313B6DA358A3217E64B2C796877A484ED8671BD6A115026D360363E4A",
+    "packageProfileCanonicalJson": "{\"app\":{\"architecture\":\"x64\",\"displayName\":\"IntuneGet.Curated.LibreOffice\",\"publisher\":\"IntuneGet QA\",\"version\":\"26.8.4\",\"wingetId\":\"IntuneGet.Curated.LibreOffice\"},\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"26.8.4\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_LibreOffice\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"detectionRulesSha256\":\"4DCDB5C7E03BE09DB800EB6EEF42E6898AE61C050AE42E21CCC115B10130F21F\",\"installer\":{\"installScope\":\"machine\",\"nestedInstallerFiles\":[],\"nestedInstallerType\":\"\",\"sha256\":\"EE44CBDB322E78EB730CCC4F6A3363443F71918B8AC7970DD3297A44DA4588DB\",\"silentArgs\":\"/qn /norestart ALLUSERS=1\",\"sourceType\":\"msi\",\"uninstallCommand\":\"REGISTRY_UNINSTALL:LibreOffice\"},\"profileKind\":\"deployment-config\",\"psadtConfig\":{\"allowDefer\":false,\"balloonTips\":[],\"blockExecution\":false,\"checkDiskSpace\":false,\"closeCountdown\":60,\"customPrompts\":[],\"deferTimes\":3,\"deployMode\":\"Silent\",\"detectionRules\":[{\"check32BitOn64System\":false,\"detectionType\":\"version\",\"detectionValue\":\"26.8.4\",\"keyPath\":\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\IntuneGet\\\\Apps\\\\IntuneGet_Curated_LibreOffice\",\"operator\":\"greaterThanOrEqual\",\"type\":\"registry\",\"valueName\":\"Version\"}],\"minimizeWindows\":false,\"persistPrompt\":false,\"postInstallCommands\":[],\"postUninstallCommands\":[],\"processesToClose\":[],\"progressDialog\":{\"enabled\":false},\"promptToSave\":false,\"removeExistingInstall\":false,\"restartBehavior\":\"Suppress\",\"restartPrompt\":{\"countdownNoHideSeconds\":60,\"countdownSeconds\":600,\"enabled\":false},\"reviewedInstallArguments\":[],\"reviewedUninstallArguments\":[],\"showClosePrompt\":false,\"windowLocation\":\"Default\"},\"psadtConfigSha256\":\"AA771A80E3E17A2F11B5A7955244A6682C01AE516E79B0A60568643D8AA5AAA9\",\"schemaVersion\":4,\"testLevel\":\"psadt-package\",\"toolchain\":{\"packagerCommit\":\"86349804c98d0410cd7e49d4a83b2cbb7599d64d\",\"packagerRepository\":\"ugurkocde/IntuneGet\",\"packagerScriptPath\":\".github/scripts/Create-PSADTPackage.ps1\",\"psadtVersion\":\"4.1.8\",\"templateSha256\":\"50CB8D32973FC7648060A48CAD63912ECB5CACA5A70754F37E83AA06BD380283\",\"templateUrl\":\"https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases/download/4.1.8/PSAppDeployToolkit_Template_v4.zip\"}}",
+    "psadtConfigSha256": "aa771a80e3e17a2f11b5a7955244a6682c01ae516e79b0a60568643d8aa5aaa9",
+    "packagerCommit": "86349804c98d0410cd7e49d4a83b2cbb7599d64d",
+    "approvalRequired": true
+  },
+  "qa": {
+    "upgradeFromVersion": "26.8.3",
+    "architecture": "x64",
+    "testedAt": "2027-01-02T00:03:20.6400527Z",
+    "testLevel": "psadt-package",
+    "phases": {
+      "upgrade": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterUpgrade": {
+        "passed": true
+      },
+      "install": {
+        "exitCode": 0,
+        "passed": true
+      },
+      "detectionAfterInstall": {
+        "passed": true
+      },
+      "uninstall": {
+        "passed": true,
+        "finalUninstallExitCode": 0,
+        "cleanUninstallExitCode": 0
+      },
+      "detectionAfterUninstall": {
+        "passed": true
+      }
+    },
+    "installerSha256": "ee44cbdb322e78eb730ccc4f6a3363443f71918b8ac7970dd3297a44da4588db",
+    "installerVersion": "26.8.4",
+    "previousInstallerSha256": "0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94",
+    "candidateId": "6ec085d756fdfffee2713abc",
+    "executionContext": "LocalSystem",
+    "packagerCommit": "86349804c98d0410cd7e49d4a83b2cbb7599d64d",
+    "executionProfileSha256": "B57C569313B6DA358A3217E64B2C796877A484ED8671BD6A115026D360363E4A"
+  },
+  "verifiedAt": "2027-01-02T00:03:42.6945820Z",
+  "authenticatedArtifact": {
+    "id": 164809014499,
+    "sha256": "4519903bade1dc9bc6b5f55e6be1c8af2d6a50e904589fe82ecfa7952310dc43",
+    "source": "job-log"
+  },
+  "automatedApproval": {
+    "approvedBy": "github-actions:ugurkocde/IntuneGet/.github/workflows/curated-catalog-automation.yml",
+    "approvedAt": "2027-01-02T00:50:17.460Z",
+    "unsignedException": null,
+    "upgradeException": null
+  }
+}
