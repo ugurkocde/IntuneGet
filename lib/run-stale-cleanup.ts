@@ -101,6 +101,7 @@ export async function runStaleCleanup(supabase: SupabaseClient) {
     const staleCandidates = await keepActuallyStaleJobs(staleJobs || [], {
       tenantsWithExecutingJobs,
       sharedRunnerBusy: Boolean(busyRunners?.length),
+      awaitingRunnerInspection: id => inspectedJobs.size > 0 && !inspectedJobs.has(id),
     });
 
     // The rotating recovery pass reads five of the oldest hundred candidates.

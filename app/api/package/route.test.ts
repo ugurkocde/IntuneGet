@@ -337,6 +337,17 @@ describe('GET /api/package (userId listing)', () => {
       { status: staleJob.status, updated_at: staleJob.updated_at, callback_run_id: owner });
   });
 
+  it.each([[80, 'packaging'], [150, 'failed']] as const)(
+    'allows runner recovery before read-side expiry at %i minutes', async (age, expected) => {
+      getByUserIdMock.mockResolvedValue([makeJob({ status: 'packaging', github_run_id: '42',
+        callback_run_id: null, updated_at: minutesAgo(age) })]);
+      isGitHubActionsConfiguredMock.mockReturnValueOnce(true);
+      getWorkflowRunMock.mockResolvedValueOnce({ status: 'completed', conclusion: 'failure' });
+      const response = await GET(new NextRequest('http://localhost/api/package'));
+      expect((await response.json()).jobs[0].status).toBe(expected);
+      expect(updateMock).toHaveBeenCalledTimes(expected === 'failed' ? 1 : 0);
+    });
+
   it('does not heal a stale row while its authenticated owner is running', async () => {
     const staleJob = makeJob({ status: 'packaging', github_run_id: '42', callback_run_id: '43',
       updated_at: minutesAgo(STALE_JOB_TIMEOUT_MINUTES + 5) });

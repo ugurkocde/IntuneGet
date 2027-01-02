@@ -647,6 +647,47 @@ describe('once-only runner recovery integration', () => {
       expect(state.cleanup).not.toHaveBeenCalled();
     });
 
+  it.each([80, 150])('checks an unowned loss outside the first batch at %i minutes', async age => {
+    const lost = state.recentJobs[0];
+    const failure = await state.getWorkflowRun();
+    state.getWorkflowRun.mockClear().mockImplementation(async id => id === 42 ? failure : { status: 'queued' });
+    state.recentJobs = [...Array.from({ length: 5 }, (_, i) => ({
+      ...lost, id: 'waiting-' + i, github_run_id: String(100 + i),
+    })), lost];
+    state.staleJobs = state.recentJobs;
+    // Start at index zero, then rotate onto the sixth job.
+    const start = Math.floor(Date.now() / 1_800_000) * 1_800_000;
+    const started = new Date(start - age * 60_000).toISOString();
+    for (const job of state.recentJobs) job.updated_at = started;
+    lost.packaging_started_at = failure.created_at = failure.updated_at = started;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const first = await (await call()).json();
+      expect(state.getWorkflowRunAttemptJobs).not.toHaveBeenCalled();
+      if (age === 150) {
+        expect(first).toMatchObject({ cleaned: 1, jobs: [{ id: lost.id }] });
+        expect(state.queries.find(q => q.kind === 'update')?.data?.error_code).toBe('WORKFLOW_INITIAL_CALLBACK_TIMEOUT');
+        return;
+      }
+      expect(first).toMatchObject({ cleaned: 0, reconciled: 0 });
+      expect(state.queries.some(q => q.kind === 'update')).toBe(false);
+      now.mockReturnValue(start + 300_000);
+      // The retry updates the row before the next stale query.
+      state.staleJobs = state.recentJobs.slice(0, 5);
+      expect(await (await call()).json()).toMatchObject({ cleaned: 0, reconciled: 1 });
+      expect(state.queries.filter(q => q.kind === 'update').map(q => q.data))
+        .toEqual([expect.objectContaining({ infrastructure_retry_run_id: '42' })]);
+    } finally { now.mockRestore(); }
+  });
+
+  it.each([true, false])('keeps the existing timeout when inspection occurred or was unavailable (inspected %s)', async inspected => {
+    state.staleJobs = state.recentJobs;
+    state.staleJobs[0].updated_at = new Date(Date.now() - 80 * 60_000).toISOString();
+    if (!inspected) state.recentJobs = [];
+    state.getWorkflowRun.mockResolvedValue({ status: 'completed', conclusion: 'failure' });
+    expect(await (await call()).json()).toMatchObject({ cleaned: 1, reconciled: 0 });
+  });
+
   it('does not expire an owner outside the rotating receipt batch', async () => {
     const updated_at = new Date(Date.now() - 25 * 3600_000).toISOString();
     state.recentJobs = Array.from({ length: 6 }, (_, index) => ({

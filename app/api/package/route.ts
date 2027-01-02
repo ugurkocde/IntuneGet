@@ -1974,14 +1974,17 @@ async function healStaleJobs(
     })
     .slice(0, STALE_HEAL_BATCH_SIZE);
 
-  const staleJobs = await keepActuallyStaleJobs(staleCandidates);
+  const { localPackager } = getFeatureFlags();
+  const staleJobs = await keepActuallyStaleJobs(staleCandidates, {
+    // Only the cleanup pass inspects completed workflows for runner loss.
+    awaitingRunnerInspection: () => !localPackager,
+  });
 
   if (staleJobs.length === 0) {
     return jobs;
   }
 
   const now = new Date().toISOString();
-  const { localPackager } = getFeatureFlags();
   const healedById = new Map<string, PackagingJob>();
   await Promise.all(staleJobs.map(async (job) => {
     // Let the cron perform its final receipt check before settling an unknown result.

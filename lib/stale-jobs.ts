@@ -106,6 +106,8 @@ export function staleJobFailurePatch(
 }
 
 interface ReconciliableJob {
+  id: string;
+  app_source?: string | null;
   status?: string;
   github_run_id?: string | null;
   callback_run_id?: string | null;
@@ -121,6 +123,8 @@ interface StaleJobOptions {
   tenantsWithExecutingJobs?: ReadonlySet<string>;
   /** A recent callback from any tenant indicates shared runner activity. */
   sharedRunnerBusy?: boolean;
+  /** Give the rotating runner-loss check a second timeout window. */
+  awaitingRunnerInspection?: (id: string) => boolean;
 }
 
 /**
@@ -155,6 +159,9 @@ export async function keepActuallyStaleJobs<T extends ReconciliableJob>(
       // A retry or a result publisher can still be waiting for its runner.
       if (job.status === 'uploading' && UNSTARTED_WORKFLOW_RUN_STATUSES.includes(run.status)) return null;
       if (job.status === 'uploading' || run.conclusion === 'success') return unresolved();
+      if (run.status === 'completed' && owner === null && job.status === 'packaging'
+        && job.app_source !== 'store' && now - Date.parse(job.updated_at) < doubleTimeoutMs
+        && options.awaitingRunnerInspection?.(job.id)) return null;
       if (owner && run.status === 'completed' && run.conclusion) {
         const attempt = await getWorkflowRunAttemptJobs(Number(owner));
         if (mayHaveDeploymentResult(attempt)) return unresolved();
